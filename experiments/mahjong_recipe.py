@@ -53,14 +53,17 @@ FORECAST_METRICS = {
 }
 
 
-def directory(architecture, version="v1"):
+def directory(architecture, version="v1", device="cpu", width=32):
     # Preserve the path of the first four-player run.
     name = "public" if architecture == "public_players" else architecture
-    return Path("runs") / f"mj-ppo-{name}-{version}"
+    suffix = (f"-w{width}" if width != 32 else "") + (
+        "-cuda" if device == "cuda" else ""
+    )
+    return Path("runs") / f"mj-ppo-{name}-{version}{suffix}"
 
 
-def command(architecture, action, version="v1"):
-    out = directory(architecture, version)
+def command(architecture, action, version="v1", device="cpu", width=32):
+    out = directory(architecture, version, device, width)
     python = [sys.executable, "-u", "-m"]
     if action == "evaluate":
         return [
@@ -77,6 +80,9 @@ def command(architecture, action, version="v1"):
             "--workers",
             "2",
         ]
+    options = COMMON.copy()
+    options[options.index("--device") + 1] = device
+    options[options.index("--width") + 1] = str(width)
     return [
         *python,
         "experiments.mahjong_ppo",
@@ -84,7 +90,7 @@ def command(architecture, action, version="v1"):
         str(out),
         "--architecture",
         architecture,
-        *COMMON,
+        *options,
         *(["--curriculum-version", version] if version != "v1" else []),
         *(
             GATE
@@ -117,7 +123,14 @@ def progress(out):
                 for key, value in row.items():
                     if key.startswith("scenario."):
                         group[key] += value
-                for key in ("draws.reach4", "draws.exhaustive", "env_steps"):
+                for key in (
+                    "draws.reach4",
+                    "draws.exhaustive",
+                    "env_steps",
+                    "rollout_seconds",
+                    "ppo_seconds",
+                    "replay_seconds",
+                ):
                     if key in row:
                         group[key] += row[key]
                 if row.get("forecast_samples"):
@@ -159,6 +172,12 @@ def progress(out):
             ("take_yao9", "actions.yao9", "offers.yao9"),
         ):
             group[key] = group[num] / group[den] if group[den] else None
+        elapsed = sum(
+            group[k] for k in ("rollout_seconds", "ppo_seconds", "replay_seconds")
+        )
+        if elapsed:
+            group["seconds_per_match"] = elapsed / group["matches"]
+            group["env_steps_per_second"] = group["env_steps"] / elapsed
     return {
         "run": str(out),
         "update": iteration,
@@ -175,6 +194,8 @@ def progress(out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("architecture", choices=ARCHITECTURES)
+    ap.add_argument("--width", type=int, default=32)
+    ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     ap.add_argument("--recipe", choices=("v1", "v2"), default="v1")
     ap.add_argument(
         "action",
@@ -184,13 +205,15 @@ def main():
     )
     ap.add_argument("--dry-run", action="store_true", help="print the exact command")
     args = ap.parse_args()
-    out = directory(args.architecture, args.recipe)
+    if args.width <= 0 or args.width % 4:
+        ap.error("width must be a positive multiple of four")
+    out = directory(args.architecture, args.recipe, args.device, args.width)
     if args.action == "status":
         if not (out / "config.json").exists():
             ap.error(f"no training run in {out}")
         print(json.dumps(progress(out), indent=2))
         return
-    cmd = command(args.architecture, args.action, args.recipe)
+    cmd = command(args.architecture, args.action, args.recipe, args.device, args.width)
     print(shlex.join(cmd), flush=True)
     if args.dry_run:
         return

@@ -125,3 +125,26 @@ def test_v2_uses_its_own_directory_and_keeps_the_optimizer_and_model(
     resume = recipe.command(name, "resume", "v2")
     assert training_config(parse_args(resume[4:])[1]) == v2
     assert str(path / "step-0128.pt") in recipe.command(name, "evaluate", "v2")
+
+
+def test_gpu_run_is_separate_but_keeps_all_training_settings():
+    name = "public_players_forecast_critic"
+    cpu = recipe.command(name, "train", "v2")
+    gpu = recipe.command(name, "train", "v2", "cuda")
+    cfg = training_config(parse_args(cpu[4:])[1])
+    path = recipe.directory(name, "v2", "cuda")
+    assert path != recipe.directory(name, "v2")
+    assert training_config(parse_args(gpu[4:])[1]) == cfg | {
+        "out": str(path),
+        "device": "cuda",
+    }
+    assert str(path / "step-0128.pt") in recipe.command(name, "evaluate", "v2", "cuda")
+
+
+def test_width_comparison_isolated_from_default_run():
+    name = "public_players_forecast_critic"
+    original = config(name)
+    larger = recipe.command(name, "train", width=96)
+    cfg = training_config(parse_args(larger[4:])[1])
+    assert cfg == original | {"width": 96, "out": str(recipe.directory(name, width=96))}
+    assert cfg["out"] != original["out"]

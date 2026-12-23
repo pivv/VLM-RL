@@ -10,6 +10,8 @@ Transformer Actor-Critic을 무작위 초기화한 뒤 환경 보상만으로 �
 
 ## 마작 웹 대국
 
+[MahJax 공개 코드와 직접 대국 비교](docs/mahjong-mahjax.md) · [희귀 역 배패 레시피 v2](docs/mahjong-training.md#역별-합성-배패-레시피-v2) · [GPU 실행과 모니터링](docs/mahjong-training.md#gpu-실행과-관측)
+
 [아키텍처 비교용 PPO 레시피](docs/mahjong-training.md#아키텍처-비교용-ppo-레시피-v1)로 1,024반장 학습을 실행하려면 `bash scripts/mahjong_ppo.sh public_players`를 사용한다. 다른 구조는 마지막 이름만 바꾼다.
 
 새 대국과 친구 방에서 천봉룰·작혼룰, 동풍전·반장전을 선택한다. [규칙별 차이와 동시 론](docs/mahjong.md#4인전-규칙과-정산) · [텐파이 훈련과 기존 AI 비교](docs/mahjong-training.md#텐파이부터-시작하는-ppo) · [PPO와 지도학습 AI의 반장전 및 역만 판단](docs/mahjong-ppo-vs-sl.md) · [상대 위험과 부로 후 역 예측](docs/mahjong-opponents.md) · [마작 상대 토큰과 후보별 타점](docs/mahjong-encoder.md#상대-토큰과-행동-후보를-함께-쓰는-실험) · [Astra와 기존 AI의 반장전 기록과 복기](docs/mahjong-astra.md) · [MCTS 5초와 일반 AI 100반장 비교](docs/mahjong-mcts.md)

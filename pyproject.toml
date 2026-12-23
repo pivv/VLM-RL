@@ -11,6 +11,7 @@ dependencies = ["torch>=2.2", "numpy>=1.26"]
 [project.optional-dependencies]
 test = ["pytest>=8", "Cython>=3.0", "setuptools>=68"]
 astra = ["openai>=2"]
+mahjax = ["mahjax==0.4.1", "jax==0.6.2", "flax==0.10.7"]
 
 [tool.setuptools.packages.find]
 include = ["vlm_rl*"]

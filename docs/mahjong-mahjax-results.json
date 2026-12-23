@@ -1,0 +1,1376 @@
+{
+  "tournaments": {
+    "web-vs-mahjax": {
+      "config": {
+        "checkpoint": null,
+        "web": true,
+        "start": 1000080000,
+        "pairs": 10,
+        "reference": "red_4p_ppo_v0",
+        "web_weights": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ]
+      },
+      "summary": {
+        "candidate": {
+          "ranks": [
+            11,
+            12,
+            6,
+            11
+          ],
+          "first_per_table": 0.55,
+          "first_per_seat": 0.275,
+          "last_per_seat": 0.275,
+          "avg_rank": 2.425,
+          "avg_score": 24885.0,
+          "tenpai": 22,
+          "draw_seats": 54,
+          "avg_points": 1.8850000000000005,
+          "agari": 100,
+          "agari_per_seat_hand": 0.24390243902439024,
+          "deal_in": 67,
+          "deal_in_per_seat_hand": 0.16341463414634147,
+          "riichi": 72,
+          "riichi_per_seat_hand": 0.17560975609756097
+        },
+        "mahjax": {
+          "ranks": [
+            9,
+            8,
+            14,
+            9
+          ],
+          "first_per_table": 0.45,
+          "first_per_seat": 0.225,
+          "last_per_seat": 0.225,
+          "avg_rank": 2.575,
+          "avg_score": 25115.0,
+          "tenpai": 28,
+          "draw_seats": 54,
+          "avg_points": -1.8849999999999987,
+          "agari": 79,
+          "agari_per_seat_hand": 0.1926829268292683,
+          "deal_in": 55,
+          "deal_in_per_seat_hand": 0.13414634146341464,
+          "riichi": 83,
+          "riichi_per_seat_hand": 0.20243902439024392
+        },
+        "hands": 205,
+        "matched_walls": 81,
+        "matched_round_and_honba": 21,
+        "sweeps": {
+          "candidate": 3,
+          "split": 5,
+          "mahjax": 2
+        },
+        "sign_test_p": 1.0,
+        "pair_bootstrap_95": {
+          "candidate_first_per_table": [
+            0.35,
+            0.75
+          ],
+          "rank_diff": [
+            -0.8,
+            0.5
+          ],
+          "score_diff": [
+            -7640.0,
+            7630.0
+          ]
+        }
+      }
+    },
+    "forecast-vs-mahjax-v1-0048": {
+      "config": {
+        "checkpoint": "runs/mj-ppo-public_players_forecast-v1/step-0048.pt",
+        "start": 1000080000,
+        "pairs": 10,
+        "reference": "red_4p_ppo_v0"
+      },
+      "summary": {
+        "candidate": {
+          "ranks": [
+            0,
+            2,
+            18,
+            20
+          ],
+          "first_per_table": 0.0,
+          "first_per_seat": 0.0,
+          "last_per_seat": 0.5,
+          "avg_rank": 3.45,
+          "avg_score": 5997.5,
+          "tenpai": 2,
+          "draw_seats": 72,
+          "avg_points": -38.00249999999999,
+          "agari": 13,
+          "agari_per_seat_hand": 0.034031413612565446,
+          "deal_in": 76,
+          "deal_in_per_seat_hand": 0.19895287958115182,
+          "riichi": 16,
+          "riichi_per_seat_hand": 0.041884816753926704
+        },
+        "mahjax": {
+          "ranks": [
+            20,
+            18,
+            2,
+            0
+          ],
+          "first_per_table": 1.0,
+          "first_per_seat": 0.5,
+          "last_per_seat": 0.0,
+          "avg_rank": 1.55,
+          "avg_score": 44002.5,
+          "tenpai": 47,
+          "draw_seats": 72,
+          "avg_points": 38.002500000000005,
+          "agari": 143,
+          "agari_per_seat_hand": 0.3743455497382199,
+          "deal_in": 28,
+          "deal_in_per_seat_hand": 0.07329842931937172,
+          "riichi": 106,
+          "riichi_per_seat_hand": 0.2774869109947644
+        },
+        "hands": 191,
+        "matched_walls": 82,
+        "matched_round_and_honba": 27,
+        "sweeps": {
+          "candidate": 0,
+          "split": 0,
+          "mahjax": 10
+        },
+        "sign_test_p": 0.001953125,
+        "pair_bootstrap_95": {
+          "candidate_first_per_table": [
+            0.0,
+            0.0
+          ],
+          "rank_diff": [
+            1.75,
+            2.0
+          ],
+          "score_diff": [
+            -42140.0,
+            -33820.0
+          ]
+        }
+      }
+    },
+    "forecast-vs-mahjax-v1-0064": {
+      "config": {
+        "checkpoint": "runs/mj-ppo-public_players_forecast-v1/step-0064.pt",
+        "start": 1000080000,
+        "pairs": 10,
+        "reference": "red_4p_ppo_v0"
+      },
+      "summary": {
+        "candidate": {
+          "ranks": [
+            1,
+            9,
+            12,
+            18
+          ],
+          "first_per_table": 0.05,
+          "first_per_seat": 0.025,
+          "last_per_seat": 0.45,
+          "avg_rank": 3.175,
+          "avg_score": 12427.5,
+          "tenpai": 15,
+          "draw_seats": 46,
+          "avg_points": -26.322499999999998,
+          "agari": 42,
+          "agari_per_seat_hand": 0.11864406779661017,
+          "deal_in": 75,
+          "deal_in_per_seat_hand": 0.211864406779661,
+          "riichi": 75,
+          "riichi_per_seat_hand": 0.211864406779661
+        },
+        "mahjax": {
+          "ranks": [
+            19,
+            11,
+            8,
+            2
+          ],
+          "first_per_table": 0.95,
+          "first_per_seat": 0.475,
+          "last_per_seat": 0.05,
+          "avg_rank": 1.825,
+          "avg_score": 37472.5,
+          "tenpai": 26,
+          "draw_seats": 46,
+          "avg_points": 26.322499999999998,
+          "agari": 114,
+          "agari_per_seat_hand": 0.3220338983050847,
+          "deal_in": 22,
+          "deal_in_per_seat_hand": 0.062146892655367235,
+          "riichi": 79,
+          "riichi_per_seat_hand": 0.2231638418079096
+        },
+        "hands": 177,
+        "matched_walls": 72,
+        "matched_round_and_honba": 27,
+        "sweeps": {
+          "candidate": 0,
+          "split": 1,
+          "mahjax": 9
+        },
+        "sign_test_p": 0.00390625,
+        "pair_bootstrap_95": {
+          "candidate_first_per_table": [
+            0.0,
+            0.15
+          ],
+          "rank_diff": [
+            1.05,
+            1.65
+          ],
+          "score_diff": [
+            -30490.125,
+            -19515.0
+          ]
+        }
+      }
+    },
+    "forecast-vs-sl-v1-0048": {
+      "config": {
+        "checkpoint": "runs/mj-ppo-public_players_forecast-v1/step-0048.pt",
+        "sha256": "9de1da4dd395d859464449658be233812ff62a1614a97365862adfcdb8585085",
+        "training_games": 384,
+        "web": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ],
+        "start": 1000080000,
+        "pairs": 10,
+        "sample": false,
+        "rules": "tenhou",
+        "game_type": 169
+      },
+      "summary": {
+        "pairs": 10,
+        "moves": 13380,
+        "verified": true,
+        "decisions": {
+          "sl": {
+            "farther_opportunities": 2536,
+            "farther_kept": 2473,
+            "discards": 4970,
+            "tsumogiri": 1988,
+            "offered_chi": 886,
+            "took_chi": 110,
+            "offered_pon": 511,
+            "took_pon": 113,
+            "one_away_opportunities": 1620,
+            "one_away_kept": 1543,
+            "hands_reached_tenpai": 256,
+            "tenpai_opportunities": 814,
+            "tenpai_kept": 789,
+            "vs_riichi": 485,
+            "vs_riichi_shanten_increase_over_min": 99,
+            "offered_tsumo": 44,
+            "took_tsumo": 44,
+            "offered_ron": 103,
+            "took_ron": 103,
+            "offered_ankan": 61,
+            "took_ankan": 7,
+            "offered_daiminkan": 28,
+            "took_daiminkan": 0,
+            "offered_chakan": 6,
+            "took_chakan": 1
+          },
+          "ppo": {
+            "farther_opportunities": 4487,
+            "farther_kept": 3829,
+            "discards": 5130,
+            "tsumogiri": 2141,
+            "offered_chi": 736,
+            "took_chi": 3,
+            "offered_ankan": 64,
+            "took_ankan": 0,
+            "offered_pon": 457,
+            "took_pon": 14,
+            "offered_daiminkan": 18,
+            "took_daiminkan": 1,
+            "one_away_opportunities": 593,
+            "one_away_kept": 384,
+            "hands_reached_tenpai": 28,
+            "tenpai_opportunities": 50,
+            "tenpai_kept": 50,
+            "vs_riichi": 718,
+            "vs_riichi_shanten_increase_over_min": 102,
+            "offered_tsumo": 7,
+            "took_tsumo": 7,
+            "offered_ron": 4,
+            "took_ron": 4
+          }
+        },
+        "ppo": {
+          "ranks": [
+            0,
+            5,
+            16,
+            19
+          ],
+          "first_per_table": 0.0,
+          "first_per_seat": 0.0,
+          "last_per_seat": 0.475,
+          "avg_rank": 3.35,
+          "avg_score": 9812.5,
+          "tenpai": 9,
+          "draw_seats": 94,
+          "avg_points": -32.43749999999999,
+          "agari": 11,
+          "agari_per_seat_hand": 0.02696078431372549,
+          "deal_in": 76,
+          "deal_in_per_seat_hand": 0.18627450980392157,
+          "riichi": 17,
+          "riichi_per_seat_hand": 0.041666666666666664
+        },
+        "sl": {
+          "ranks": [
+            20,
+            15,
+            4,
+            1
+          ],
+          "first_per_table": 1.0,
+          "first_per_seat": 0.5,
+          "last_per_seat": 0.025,
+          "avg_rank": 1.65,
+          "avg_score": 40087.5,
+          "tenpai": 56,
+          "draw_seats": 94,
+          "avg_points": 32.4375,
+          "agari": 147,
+          "agari_per_seat_hand": 0.3602941176470588,
+          "deal_in": 30,
+          "deal_in_per_seat_hand": 0.07352941176470588,
+          "riichi": 78,
+          "riichi_per_seat_hand": 0.19117647058823528
+        },
+        "hands": 204,
+        "matched_walls": 92,
+        "matched_round_and_honba": 34,
+        "sweeps": {
+          "ppo": 0,
+          "split": 0,
+          "sl": 10
+        },
+        "sign_test_p": 0.001953125,
+        "pair_bootstrap_95": {
+          "ppo_first_per_table": [
+            0.0,
+            0.0
+          ],
+          "rank_diff": [
+            1.5,
+            1.9
+          ],
+          "score_diff": [
+            -35960.125,
+            -25135.0
+          ]
+        }
+      }
+    },
+    "direct-vs-sl-v1-0048": {
+      "config": {
+        "checkpoint": "runs/mj-ppo-public_players_direct-v1/step-0048.pt",
+        "sha256": "db01e55d341f5f4cf82d351e75b27750ef99dd257a83352ac61110aa4f26d0d8",
+        "training_games": 384,
+        "web": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ],
+        "start": 1000080000,
+        "pairs": 10,
+        "sample": false,
+        "rules": "tenhou",
+        "game_type": 169
+      },
+      "summary": {
+        "pairs": 10,
+        "moves": 12683,
+        "verified": true,
+        "decisions": {
+          "sl": {
+            "farther_opportunities": 2502,
+            "farther_kept": 2429,
+            "discards": 4699,
+            "tsumogiri": 1847,
+            "offered_pon": 512,
+            "took_pon": 103,
+            "offered_chi": 810,
+            "took_chi": 95,
+            "one_away_opportunities": 1454,
+            "one_away_kept": 1392,
+            "hands_reached_tenpai": 242,
+            "tenpai_opportunities": 743,
+            "tenpai_kept": 727,
+            "offered_tsumo": 50,
+            "took_tsumo": 50,
+            "offered_ankan": 67,
+            "took_ankan": 6,
+            "offered_ron": 94,
+            "took_ron": 94,
+            "vs_riichi": 452,
+            "vs_riichi_shanten_increase_over_min": 80,
+            "offered_daiminkan": 32,
+            "took_daiminkan": 0,
+            "offered_chakan": 3,
+            "took_chakan": 0
+          },
+          "ppo": {
+            "farther_opportunities": 4345,
+            "farther_kept": 3522,
+            "discards": 4929,
+            "tsumogiri": 1710,
+            "offered_chi": 642,
+            "took_chi": 60,
+            "offered_ankan": 35,
+            "took_ankan": 1,
+            "offered_pon": 419,
+            "took_pon": 54,
+            "offered_daiminkan": 13,
+            "took_daiminkan": 0,
+            "one_away_opportunities": 520,
+            "one_away_kept": 286,
+            "vs_riichi": 739,
+            "vs_riichi_shanten_increase_over_min": 148,
+            "hands_reached_tenpai": 25,
+            "tenpai_opportunities": 64,
+            "tenpai_kept": 61,
+            "offered_ron": 4,
+            "took_ron": 4,
+            "offered_chakan": 4,
+            "took_chakan": 2,
+            "offered_tsumo": 4,
+            "took_tsumo": 4
+          }
+        },
+        "ppo": {
+          "ranks": [
+            0,
+            3,
+            18,
+            19
+          ],
+          "first_per_table": 0.0,
+          "first_per_seat": 0.0,
+          "last_per_seat": 0.475,
+          "avg_rank": 3.4,
+          "avg_score": 9547.5,
+          "tenpai": 9,
+          "draw_seats": 84,
+          "avg_points": -33.70249999999999,
+          "agari": 8,
+          "agari_per_seat_hand": 0.020618556701030927,
+          "deal_in": 69,
+          "deal_in_per_seat_hand": 0.17783505154639176,
+          "riichi": 16,
+          "riichi_per_seat_hand": 0.041237113402061855
+        },
+        "sl": {
+          "ranks": [
+            20,
+            17,
+            2,
+            1
+          ],
+          "first_per_table": 1.0,
+          "first_per_seat": 0.5,
+          "last_per_seat": 0.025,
+          "avg_rank": 1.6,
+          "avg_score": 40452.5,
+          "tenpai": 46,
+          "draw_seats": 84,
+          "avg_points": 33.70250000000001,
+          "agari": 144,
+          "agari_per_seat_hand": 0.3711340206185567,
+          "deal_in": 29,
+          "deal_in_per_seat_hand": 0.07474226804123711,
+          "riichi": 75,
+          "riichi_per_seat_hand": 0.19329896907216496
+        },
+        "hands": 194,
+        "matched_walls": 86,
+        "matched_round_and_honba": 23,
+        "sweeps": {
+          "ppo": 0,
+          "split": 0,
+          "sl": 10
+        },
+        "sign_test_p": 0.001953125,
+        "pair_bootstrap_95": {
+          "ppo_first_per_table": [
+            0.0,
+            0.0
+          ],
+          "rank_diff": [
+            1.5,
+            2.0
+          ],
+          "score_diff": [
+            -35250.0,
+            -26484.87500000001
+          ]
+        }
+      }
+    },
+    "duel-forecast-direct-v1-0048": {
+      "config": {
+        "candidate": "runs/mj-ppo-public_players_forecast-v1/step-0048.pt",
+        "reference": "runs/mj-ppo-public_players_direct-v1/step-0048.pt",
+        "start": 1000080000,
+        "pairs": 10
+      },
+      "summary": {
+        "candidate": {
+          "ranks": [
+            12,
+            11,
+            10,
+            7
+          ],
+          "first_per_table": 0.6,
+          "first_per_seat": 0.3,
+          "last_per_seat": 0.175,
+          "avg_rank": 2.3,
+          "avg_score": 25240.0,
+          "tenpai": 15,
+          "draw_seats": 298,
+          "avg_points": 4.039999999999999,
+          "agari": 24,
+          "agari_per_seat_hand": 0.06153846153846154,
+          "deal_in": 16,
+          "deal_in_per_seat_hand": 0.041025641025641026,
+          "riichi": 28,
+          "riichi_per_seat_hand": 0.07179487179487179
+        },
+        "reference": {
+          "ranks": [
+            8,
+            9,
+            10,
+            13
+          ],
+          "first_per_table": 0.4,
+          "first_per_seat": 0.2,
+          "last_per_seat": 0.325,
+          "avg_rank": 2.7,
+          "avg_score": 24635.0,
+          "tenpai": 24,
+          "draw_seats": 298,
+          "avg_points": -4.039999999999999,
+          "agari": 22,
+          "agari_per_seat_hand": 0.05641025641025641,
+          "deal_in": 16,
+          "deal_in_per_seat_hand": 0.041025641025641026,
+          "riichi": 25,
+          "riichi_per_seat_hand": 0.0641025641025641
+        },
+        "hands": 195,
+        "matched_walls": 87,
+        "matched_round_and_honba": 25,
+        "sweeps": {
+          "candidate": 3,
+          "split": 6,
+          "reference": 1
+        },
+        "sign_test_p": 0.625,
+        "pair_bootstrap_95": {
+          "candidate_first_per_table": [
+            0.4,
+            0.8
+          ],
+          "rank_diff": [
+            -0.9,
+            0.0
+          ],
+          "score_diff": [
+            -2855.0,
+            4370.124999999989
+          ]
+        }
+      }
+    }
+  },
+  "review": {
+    "checkpoint": "runs/mj-ppo-public_players_forecast-v1/step-0048.pt",
+    "normal_seat_hands": 202,
+    "counts": {
+      "chi.tier1.width1": 2,
+      "pon.tier1.width1": 1,
+      "pon.tier1.width2": 2,
+      "chi.tier1.width2": 1
+    },
+    "normal": {
+      "unique_calls": 4,
+      "methods": {
+        "random": {
+          "calls": 4,
+          "changed": 1,
+          "better": 1,
+          "worse": 0,
+          "mean_delta": 375,
+          "ids": [
+            3,
+            2,
+            1,
+            0
+          ]
+        },
+        "entropy": {
+          "calls": 4,
+          "changed": 1,
+          "better": 1,
+          "worse": 0,
+          "mean_delta": 375,
+          "ids": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "gap": {
+          "calls": 4,
+          "changed": 1,
+          "better": 1,
+          "worse": 0,
+          "mean_delta": 375,
+          "ids": [
+            3,
+            2,
+            1,
+            0
+          ]
+        },
+        "rare_declined": {
+          "calls": 0,
+          "changed": 0,
+          "better": 0,
+          "worse": 0,
+          "mean_delta": null,
+          "ids": []
+        }
+      },
+      "rows": [
+        {
+          "key": "pon.tier1.width2",
+          "kind": "pon",
+          "points": 2000,
+          "forecast": 6973.0615234375,
+          "gap": 0,
+          "go_probability": 0.6177254319190979,
+          "policy": 1,
+          "declines": false,
+          "entropy": 0.9596325789026187,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "chi.tier1.width2",
+          "kind": "chi",
+          "points": 2000,
+          "forecast": 6553.87890625,
+          "gap": 0,
+          "go_probability": 0.3085189759731293,
+          "policy": 0,
+          "declines": true,
+          "entropy": 0.8914565063174655,
+          "advice": 0,
+          "delta": 0
+        },
+        {
+          "key": "chi.tier1.width2",
+          "kind": "chi",
+          "points": 5200,
+          "forecast": 9300.986328125,
+          "gap": 0,
+          "go_probability": 0.7100043892860413,
+          "policy": 1,
+          "declines": false,
+          "entropy": 0.8687155843591781,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "chi.tier1.width1",
+          "kind": "chi",
+          "points": 1500,
+          "forecast": 8911.90234375,
+          "gap": 0,
+          "go_probability": 0.22701828181743622,
+          "policy": 0,
+          "declines": true,
+          "entropy": 0.7727772123584961,
+          "advice": 3,
+          "delta": 1500,
+          "control": 0,
+          "guided": 1500
+        }
+      ]
+    },
+    "constructed": {
+      "unique_calls": 16,
+      "methods": {
+        "random": {
+          "calls": 6,
+          "changed": 2,
+          "better": 2,
+          "worse": 0,
+          "mean_delta": 16000,
+          "ids": [
+            8,
+            20,
+            0,
+            17,
+            6,
+            9
+          ]
+        },
+        "entropy": {
+          "calls": 6,
+          "changed": 6,
+          "better": 6,
+          "worse": 0,
+          "mean_delta": 48000,
+          "ids": [
+            7,
+            9,
+            1,
+            11,
+            13,
+            23
+          ]
+        },
+        "gap": {
+          "calls": 6,
+          "changed": 6,
+          "better": 6,
+          "worse": 0,
+          "mean_delta": 48000,
+          "ids": [
+            3,
+            13,
+            23,
+            21,
+            19,
+            7
+          ]
+        },
+        "rare_declined": {
+          "calls": 6,
+          "changed": 6,
+          "better": 6,
+          "worse": 0,
+          "mean_delta": 48000,
+          "ids": [
+            3,
+            5,
+            15,
+            17,
+            21,
+            19
+          ]
+        }
+      },
+      "rows": [
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5245.3935546875,
+          "gap": 0,
+          "go_probability": 0.03257112205028534,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.20712633816421247,
+          "kinds": 9,
+          "seed": 32100,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14328.0478515625,
+          "gap": 33671.9521484375,
+          "go_probability": 0.41366133093833923,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9783829874129364,
+          "kinds": 13,
+          "seed": 32100,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5272.63037109375,
+          "gap": 0,
+          "go_probability": 0.029499761760234833,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.1918769589796776,
+          "kinds": 9,
+          "seed": 32101
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 12690.1455078125,
+          "gap": 35309.8544921875,
+          "go_probability": 0.19954951107501984,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.72102625685267,
+          "kinds": 13,
+          "seed": 32101,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5372.56201171875,
+          "gap": 0,
+          "go_probability": 0.03346870467066765,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.2114995560060147,
+          "kinds": 9,
+          "seed": 32102
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14164.390625,
+          "gap": 33835.609375,
+          "go_probability": 0.3306274712085724,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9155661522026446,
+          "kinds": 13,
+          "seed": 32102,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5221.21923828125,
+          "gap": 0,
+          "go_probability": 0.02922217547893524,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.19047590231442374,
+          "kinds": 9,
+          "seed": 32103,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 13777.0986328125,
+          "gap": 34222.9013671875,
+          "go_probability": 0.4333101212978363,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9871288211572627,
+          "kinds": 13,
+          "seed": 32103,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5377.02734375,
+          "gap": 0,
+          "go_probability": 0.028498411178588867,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.18680463166211808,
+          "kinds": 9,
+          "seed": 32104,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14328.0478515625,
+          "gap": 33671.9521484375,
+          "go_probability": 0.41366133093833923,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9783829874129364,
+          "kinds": 13,
+          "seed": 32104,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5287.99560546875,
+          "gap": 0,
+          "go_probability": 0.027846496552228928,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.18347435961081066,
+          "kinds": 9,
+          "seed": 32105
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14328.0478515625,
+          "gap": 33671.9521484375,
+          "go_probability": 0.41366133093833923,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9783829874129364,
+          "kinds": 13,
+          "seed": 32105,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5221.8583984375,
+          "gap": 0,
+          "go_probability": 0.029832838103175163,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.19355277942751617,
+          "kinds": 9,
+          "seed": 32106
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 13099.8876953125,
+          "gap": 34900.1123046875,
+          "go_probability": 0.397805392742157,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9696522881418859,
+          "kinds": 13,
+          "seed": 32106,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5118.6953125,
+          "gap": 0,
+          "go_probability": 0.026416674256324768,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.1760902737471003,
+          "kinds": 9,
+          "seed": 32107
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14164.390625,
+          "gap": 33835.609375,
+          "go_probability": 0.3306274712085724,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9155661522026446,
+          "kinds": 13,
+          "seed": 32107,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5217.970703125,
+          "gap": 0,
+          "go_probability": 0.027613718062639236,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.18227989710490572,
+          "kinds": 9,
+          "seed": 32108
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 14080.0,
+          "gap": 33920.0,
+          "go_probability": 0.35011357069015503,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9341694295551493,
+          "kinds": 13,
+          "seed": 32108,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5318.11181640625,
+          "gap": 0,
+          "go_probability": 0.028169866651296616,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.18512919817524395,
+          "kinds": 9,
+          "seed": 32109
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 13581.474609375,
+          "gap": 34418.525390625,
+          "go_probability": 0.3723030984401703,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9524240980743549,
+          "kinds": 13,
+          "seed": 32109,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 4974.439453125,
+          "gap": 0,
+          "go_probability": 0.025480791926383972,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.17119524979366463,
+          "kinds": 9,
+          "seed": 32110,
+          "advice": 1,
+          "delta": 0
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 13581.474609375,
+          "gap": 34418.525390625,
+          "go_probability": 0.3723030984401703,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9524240980743549,
+          "kinds": 13,
+          "seed": 32110,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        },
+        {
+          "key": "yao9.tier0.width0",
+          "kind": "yao9",
+          "points": 0,
+          "forecast": 5302.55029296875,
+          "gap": 0,
+          "go_probability": 0.028974583372473717,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.1892230946942136,
+          "kinds": 9,
+          "seed": 32111
+        },
+        {
+          "key": "yao9.tier4.width3",
+          "kind": "yao9",
+          "points": 48000,
+          "forecast": 13427.80859375,
+          "gap": 34572.19140625,
+          "go_probability": 0.3948802351951599,
+          "policy": 1,
+          "declines": true,
+          "entropy": 0.9678767392543782,
+          "kinds": 13,
+          "seed": 32111,
+          "advice": 0,
+          "delta": 48000,
+          "control": 0,
+          "guided": 48000
+        }
+      ]
+    }
+  },
+  "discard_ablation_0048": {
+    "opponent": {
+      "decisions": 840,
+      "changed": 6,
+      "tv_sum": 0.2817291072278749
+    },
+    "opponent_cross": {
+      "decisions": 840,
+      "changed": 404,
+      "tv_sum": 13.24736369762104
+    },
+    "previous_hands": {
+      "decisions": 840,
+      "changed": 16,
+      "tv_sum": 0.6074724849895574
+    },
+    "public_self": {
+      "decisions": 840,
+      "changed": 9,
+      "tv_sum": 0.48541884671431035
+    },
+    "hand_correction": {
+      "decisions": 840,
+      "changed": 14,
+      "tv_sum": 0.6552724675857462
+    },
+    "advice": {
+      "decisions": 840,
+      "changed": 28,
+      "tv_sum": 1.6718929366907105
+    },
+    "points": {
+      "decisions": 840,
+      "changed": 19,
+      "tv_sum": 1.0940601461625192
+    },
+    "discard_calls": {
+      "decisions": 840,
+      "changed": 0,
+      "tv_sum": 0.016900995426112786
+    },
+    "outcomes": {
+      "decisions": 840,
+      "changed": 747,
+      "tv_sum": 269.0386847704649
+    },
+    "suit_routes": {
+      "decisions": 840,
+      "changed": 258,
+      "tv_sum": 9.533816771145212
+    },
+    "outcome_width": {
+      "decisions": 840,
+      "changed": 58,
+      "tv_sum": 2.1571400878892746
+    },
+    "public_visibility": {
+      "decisions": 840,
+      "changed": 4,
+      "tv_sum": 1.5581475560320541
+    },
+    "forecast": {
+      "decisions": 840,
+      "changed": 34,
+      "tv_sum": 3.1164682253147475
+    },
+    "forecast_win": {
+      "decisions": 840,
+      "changed": 1,
+      "tv_sum": 0.04335300624370575
+    },
+    "forecast_value": {
+      "decisions": 840,
+      "changed": 14,
+      "tv_sum": 0.8888141068746336
+    },
+    "forecast_goals": {
+      "decisions": 840,
+      "changed": 0,
+      "tv_sum": 0.009620971497497521
+    },
+    "forecast_time": {
+      "decisions": 840,
+      "changed": 25,
+      "tv_sum": 2.263605061743874
+    },
+    "forecast_wait": {
+      "decisions": 840,
+      "changed": 2,
+      "tv_sum": 0.1454186642949935
+    },
+    "forecast_overlap": {
+      "decisions": 840,
+      "changed": 0,
+      "tv_sum": 0.007171851742896251
+    },
+    "opponent_future": {
+      "decisions": 840,
+      "changed": 4,
+      "tv_sum": 0.15926663804566488
+    },
+    "all_forecasts": {
+      "decisions": 840,
+      "changed": 39,
+      "tv_sum": 3.0732887093618046
+    },
+    "yaku_only": {
+      "decisions": 129,
+      "changed": 0,
+      "tv_sum": 0.012321997492108494
+    },
+    "all_open": {
+      "decisions": 129,
+      "changed": 0,
+      "tv_sum": 0.02962187965749763
+    }
+  },
+  "cpu_smoke": {
+    "32": {
+      "config": {
+        "seed": 1222,
+        "updates": 1,
+        "batch": 1,
+        "epochs": 2,
+        "minibatch": 32,
+        "gae_lambda": 0.95,
+        "save_every": 1,
+        "width": 32,
+        "layers": 3,
+        "architecture": "public_players_forecast_critic",
+        "opponent_points": true,
+        "action_tokens": true,
+        "yaku_features": true,
+        "strategy_slots": 0,
+        "opponent_history": true,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 1,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "curriculum_version": "v2",
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 1024,
+        "replay_steps": 2,
+        "replay_batch": 32,
+        "structured_aux": true,
+        "match_format": true
+      },
+      "metrics": {
+        "env_steps": 638,
+        "rounds": 8,
+        "ppo_steps": 638,
+        "rollout_seconds": 15.522961708949879,
+        "ppo_seconds": 12.232035425957292,
+        "replay_seconds": 0.18979762610979378,
+        "env_steps_per_second": 22.830727706399585,
+        "grad_norm": 0.5569742918014526,
+        "approx_kl": 0.00019724031153600663,
+        "replay_size": 628
+      }
+    },
+    "96": {
+      "config": {
+        "seed": 1222,
+        "updates": 1,
+        "batch": 1,
+        "epochs": 2,
+        "minibatch": 32,
+        "gae_lambda": 0.95,
+        "save_every": 1,
+        "width": 96,
+        "layers": 3,
+        "architecture": "public_players_forecast_critic",
+        "opponent_points": true,
+        "action_tokens": true,
+        "yaku_features": true,
+        "strategy_slots": 0,
+        "opponent_history": true,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 1,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "curriculum_version": "v2",
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 1024,
+        "replay_steps": 2,
+        "replay_batch": 32,
+        "structured_aux": true,
+        "match_format": true
+      },
+      "metrics": {
+        "env_steps": 683,
+        "rounds": 10,
+        "ppo_steps": 660,
+        "rollout_seconds": 19.018482550047338,
+        "ppo_seconds": 25.59893267089501,
+        "replay_seconds": 0.3263001509476453,
+        "env_steps_per_second": 15.196785453727347,
+        "grad_norm": 1.2735257148742676,
+        "approx_kl": 0.0026319182943552732,
+        "replay_size": 645
+      }
+    }
+  }
+}

@@ -13,6 +13,7 @@ bash scripts/mahjong_ppo.sh public_players_calls
 bash scripts/mahjong_ppo.sh public_players_hand
 bash scripts/mahjong_ppo.sh public_players_direct
 bash scripts/mahjong_ppo.sh public_players_forecast
+bash scripts/mahjong_ppo.sh public_players_forecast_critic
 bash scripts/mahjong_ppo.sh opponent_attention
 ```
 
@@ -46,6 +47,8 @@ bash scripts/mahjong_ppo.sh opponent_attention
 
 실험마다 `runs/mj-ppo-<이름>-v1/`에 설정과 지표를 저장한다. 첫 실행과의 호환을 위해 `public_players`의 폴더명은 `runs/mj-ppo-public-v1/`이다. `config.json`은 실제 적용한 설정, `metrics.jsonl`은 업데이트별 측정값, `step-XXXX.pt`는 체크포인트다. 실행 로그는 폴더와 같은 이름의 `.log` 파일이다.
 
+`public_players_forecast_critic`에서는 분리된 가치 인코더도 행동별 전망, 상대별 전망, 타패별 위험을 읽는다. 격리된 입력 경로와 실험 결과는 [예측과 가치 추정](mahjong-encoder.md#전망을-읽는-critic)과 [MahJax 비교](mahjong-mahjax.md)에 정리했다.
+
 ### 배패와 단계 전환
 
 | 업데이트 | 반장 수 | 각 국의 네 좌석 시작 상태 | 관찰할 지표 |
@@ -55,6 +58,49 @@ bash scripts/mahjong_ppo.sh opponent_attention
 | 97–128 | 256 | 일반 배패 | 일반 배패 화료율, 방총률, 최종 모델의 외부 대국 순위 |
 
 [배패 생성기](../experiments/mahjong_curriculum.py)는 매 국 실물 패 136장을 유지하고 미공개 패산을 섞는다. 첫 두 단계는 합성 배패이며 첫 쯔모와 손패를 교환하지 않는다. 샨텐은 첫 쯔모 전의 기준이다. 임계치에 따른 조기 전환은 사용하지 않는다. 모든 구조가 시드 1222–2245를 한 번씩 사용한다. 같은 시드에서도 선택이 달라지면 이후 국 수, 의사결정 수와 학습 시간은 달라질 수 있다.
+
+### 역별 합성 배패 레시피 v2
+
+```bash
+bash scripts/mahjong_ppo.sh public_players_forecast_critic --recipe v2
+bash scripts/mahjong_ppo.sh public_players_forecast_critic status --recipe v2
+```
+
+기보나 교사 행동 없이 희귀한 결정을 직접 경험하는 실험이다. 새 가중치와 빈 보조 버퍼로 시작한다. v1과 같은 네 자리 PPO, 샨텐·역별 구조 정보와 정산 보상을 쓴다. 사람이 설계한 배패 분포와 규칙 특징은 들어간다. 시나리오 이름과 대상 좌석은 통계 전용이다. 일반 배패 평가에 합성 배패를 섞지 않는다.
+
+아래 숫자는 각 구간에서 반복하는 **8회 갱신당 배치 수**다. 한 배치는 반장 8개이며 매 국 배패를 다시 정한다. [실행 순서](../experiments/mahjong_curriculum.py)는 구조와 독립이다.
+
+| 갱신 | 특정 역 | 네 명 텐파이 | 혼합 | 네 명 1샨텐 | 일반 |
+|---|---:|---:|---:|---:|---:|
+| 1–16 | 3 | 3 | 1 | 0 | 1 |
+| 17–48 | 2 | 1 | 2 | 2 | 1 |
+| 49–80 | 1 | 0 | 1 | 2 | 4 |
+| 81–128 | 0 | 0 | 0 | 0 | 8 |
+| 전체 반장 수 | 144 | 80 | 112 | 128 | 560 |
+
+- [역별 배패](../experiments/mahjong_yaku_starts.py)는 무작위 한 자리의 13장만 구성한다. 같은 패 번호의 실물 패는 중복하지 않는다. 도라 표시패와 다른 세 명의 손패, 첫 쯔모를 포함한 나머지 123장을 섞는다. 혼합 배패에서는 텐파이 한 자리, 1샨텐 한 자리를 구성하고 두 자리는 남은 패에서 뽑는다.
+- 13개 유형은 국사 13·12·11종, 서로 다른 요구패 9종, 치또이, 사암각 단기, 또이또이, 혼일색, 청일색, 삼원패와 수패의 퐁 기회, 탕야오가 가능한 치와 비교용 치 형태다. 의도한 역 이외의 길도 열려 있고 상대가 필요한 패를 내주는 보장은 없다. 사암각 전용 예측 출력은 없다. 해당 결과는 화료·타점·정산에 반영된다.
+- `scenario.<형태>.rounds`, `.delta`, `.wins`, `.yakuman`, `.yaku.<역>`은 대상 좌석의 국 수, 누적 국 점수 증감, 화료 수, 역만 화료 수, 실제 정산 역 빈도다. `.yao9.offers`와 `.yao9.takes`로 구종구패 선택률을 계산한다. `.chi`와 `.pon`은 그 자리에서 받은 모든 해당 제안을 포함한다. 제안 횟수는 같은 국에서 반복될 수 있다.
+- 첫 8반장 86국에서 13개 유형이 모두 나왔고 구종구패가 22번 제시돼 11번 선택됐다. 첫 갱신 전 수집값이다. v1의 기존 `forecast`는 384반장까지 구종구패 기회가 0번이었다. 합성 배패의 빈도는 일반 대국에서의 희귀도 추정에 사용하지 않는다.
+- v2는 구간을 섞고 일반 배패와 특정 역의 비중을 함께 바꾼다. v1과의 차이 전체를 특정 역 배패 하나의 효과로 해석할 수 없다. 같은 구조의 두 버전을 일반 패산과 미사용 합성 진단에서 비교하고 환경 스텝, 실시간도 함께 보고한다.
+
+### GPU 실행과 관측
+
+GPU가 노출된 WSL 터미널에서 저장소 루트로 이동한다. 아래 첫 명령은 사용자 실행용이다. `scripts/mahjong_cuda.sh`는 CUDA 행렬곱을 먼저 확인한다. CPU로 자동 전환하지 않는다. 새 실행 폴더가 이미 있으면 중단한다.
+
+```bash
+bash scripts/mahjong_cuda.sh
+bash scripts/mahjong_ppo.sh public_players_forecast_critic status --recipe v2 --device cuda
+```
+
+기본값은 `public_players_forecast_critic v2 train`이다. 이전 GPU 실행이 중단된 경우 `bash scripts/mahjong_cuda.sh public_players_forecast_critic v2 resume`을 사용한다. `runs/mj-ppo-public_players_forecast_critic-v2-cuda/metrics.jsonl`은 완료된 갱신을 기록한다. 같은 이름의 폴더 옆 `.log`에 오류가 남는다. `runs/mj-gpu-*.csv`는 실행마다 새로 만들며 5초 간격으로 장치 전체 사용률과 VRAM을 기록한다. 같은 GPU의 다른 작업도 포함한다. 훈련 프로세스의 PyTorch 최대 할당 용량은 `cuda_peak_mib`다. `rollout_seconds`, `ppo_seconds`, `replay_seconds`는 수집·최적화·보조 리플레이 시간이다. `env_steps_per_second`는 세 구간의 합으로 나누며 체크포인트 저장 시간은 제외한다. 실제 전체 시간은 `seconds`를 확인한다.
+
+폭을 바꾸는 실험에서는 네 번째 인자에 폭을 지정한다. 아래 두 명령은 96차원 모델의 학습과 진행률 확인이다. 저장 위치는 `runs/mj-ppo-public_players_forecast_critic-v2-w96-cuda/`다. 기존 32차원 가중치를 불러오지 않는다. 폭은 4의 양의 배수이며, 32와 96의 비교에서는 초기 시드, 학습 단계, 업데이트 수, 평가 상대와 패산을 맞춘다. 같은 시드에서 학습 중 선택한 행동까지 같을 필요는 없다.
+
+```bash
+bash scripts/mahjong_cuda.sh public_players_forecast_critic v2 train 96
+bash scripts/mahjong_ppo.sh public_players_forecast_critic status --recipe v2 --device cuda --width 96
+```
 
 ### 고정 학습 조건
 

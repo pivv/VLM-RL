@@ -7,6 +7,7 @@ not a reproduction of MahJax's native evaluator.
 
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ from experiments.mahjong_mixed import load
 from experiments.mahjong_pair_report import pair_results
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
+from play.mahjong.model import CHECKPOINTS, load_models
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong.constants import AKADORAS
 from vlm_rl.envs.mahjong.hands import waits
@@ -212,58 +214,85 @@ def choose(t, infer):
 @torch.inference_mode()
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("checkpoint", type=Path)
+    ap.add_argument("checkpoint", type=Path, nargs="?")
+    ap.add_argument("--web", action="store_true")
+    ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--cache", type=Path, default=Path("runs/mahjax-weights"))
     ap.add_argument("--start", type=int, default=1000080000)
     ap.add_argument("--pairs", type=int, default=10)
     args = ap.parse_args()
     torch.set_num_threads(1)
-    cfg = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    begin = cfg["config"]["seed"]
-    if args.pairs <= 0 or max(args.start, begin) < min(
-        args.start + args.pairs, begin + cfg["iteration"] * cfg["config"]["batch"]
-    ):
-        ap.error("use positive pair count and disjoint training and evaluation seeds")
-    del cfg
-    policy = load(args.checkpoint)
+    if (args.checkpoint is None) != args.web or min(args.pairs, args.workers) < 1:
+        ap.error("use a PPO checkpoint or --web and positive worker and pair counts")
+    if args.web:
+        policy = None
+    else:
+        cfg = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        begin = cfg["config"]["seed"]
+        if max(args.start, begin) < min(
+            args.start + args.pairs, begin + cfg["iteration"] * cfg["config"]["batch"]
+        ):
+            ap.error("use disjoint training and evaluation seeds")
+        del cfg
+        policy = load(args.checkpoint)
     infer = official(args.cache)
+    # Compile the fixed input shapes once before sharing the frozen model.
+    np.asarray(infer(public_inputs(Table((), 0, 169).observation, False)))
+    models = load_models() if args.web else ()
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "config.json").write_text(
-        json.dumps(vars(args) | {"reference": MODEL}, default=str, indent=2)
+        json.dumps(
+            vars(args)
+            | {
+                "reference": MODEL,
+                "web_weights": CHECKPOINTS[:3] if args.web else None,
+            },
+            default=str,
+            indent=2,
+        )
     )
 
     def action(t, ours, step):
         if ours:
+            if args.web:
+                return t.suggest(), []
             logits = policy.action_logits([t.observation])[0]
             return choose_greedy(t.choices, logits), []
         return choose(t, infer), []
 
+    @torch.inference_mode()
+    def match_one(job):
+        seed, side = job
+        moves = []
+        match = play_match(
+            Table(models, seed, 169),
+            seed,
+            side,
+            [],
+            action,
+            moves.append,
+            candidate="candidate",
+        )
+        path = args.out / f"{seed}-{side}.json"
+        path.write_text(
+            json.dumps({"match": match, "moves": moves}, default=int, allow_nan=False)
+        )
+        checked = verify(path, seed, side)
+        print(seed, side, match["ranks"], flush=True)
+        return checked
+
     pairs = []
-    for seed in range(args.start, args.start + args.pairs):
-        pair = []
-        for side in (0, 1):
-            moves = []
-            match = play_match(
-                Table((), seed, 169),
-                seed,
-                side,
-                [],
-                action,
-                moves.append,
-                candidate="candidate",
-            )
-            path = args.out / f"{seed}-{side}.json"
-            path.write_text(
-                json.dumps(
-                    {"match": match, "moves": moves}, default=int, allow_nan=False
-                )
-            )
-            pair.append(verify(path, seed, side))
-            print(seed, side, match["ranks"], flush=True)
-        pairs.append(pair)
-        summary = pair_results(pairs, candidate="candidate", baseline="mahjax")
-        (args.out / "summary.json").write_text(json.dumps(summary, indent=2))
+    jobs = [(s, j) for s in range(args.start, args.start + args.pairs) for j in (0, 1)]
+    # Threads share read-only web weights and JAX executable. Never fork after JAX initialization.
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results = pool.map(match_one, jobs)
+        for a, b in zip(results, results, strict=True):
+            pairs.append([a, b])
+            summary = pair_results(pairs, candidate="candidate", baseline="mahjax")
+            temp = args.out / "summary.tmp"
+            temp.write_text(json.dumps(summary, indent=2))
+            temp.replace(args.out / "summary.json")
     print(summary)
 
 

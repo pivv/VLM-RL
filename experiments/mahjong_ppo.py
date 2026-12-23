@@ -382,7 +382,7 @@ def minibatch_update(
                             [supervision.get(("forecast", id(o))) for o in obs],
                         )
                         for key, term in parts.items():
-                            metrics[key] += len(batch) / n * term.detach().item()
+                            metrics[key] += len(batch) / n * term.detach()
                         auxiliary["forecast"] = sum(parts.values()) / len(parts)
                 if call_weight:
                     auxiliary.update(
@@ -402,7 +402,7 @@ def minibatch_update(
                 # slot is closed. No reward or rollout distribution is changed.
                 penalty = policy.actor_decoder.gate.balance(scores)
                 loss = loss + gate_balance * penalty
-                metrics["gate_balance"] += len(batch) / n * penalty.detach().item()
+                metrics["gate_balance"] += len(batch) / n * penalty.detach()
             if auxiliary:
                 for key, term in auxiliary.items():
                     loss = (
@@ -410,7 +410,7 @@ def minibatch_update(
                         + (call_weight if key.startswith("open_") else aux_weight)
                         * term
                     )
-                    metrics["aux_" + key] += len(batch) / n * term.detach().item()
+                    metrics["aux_" + key] += len(batch) / n * term.detach()
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(
                 policy.parameters(), 1.0, error_if_nonfinite=True
@@ -418,13 +418,14 @@ def minibatch_update(
             optimizer.step()
             with torch.no_grad():
                 diff = logp - old[ix]
-                metrics["approx_kl"] += (
-                    len(batch) / n * (diff.expm1() - diff).mean().item()
-                )
-                metrics["grad_norm"] += len(batch) / n * norm.item()
+                metrics["approx_kl"] += len(batch) / n * (diff.expm1() - diff).mean()
+                metrics["grad_norm"] += len(batch) / n * norm
                 for key in ("actor", "critic", "entropy"):
-                    metrics[key] += len(batch) / n * getattr(terms, key).item()
-    return {"ppo_steps": n, **metrics}
+                    metrics[key] += len(batch) / n * getattr(terms, key)
+    # Transfer logged scalars once per update. Calling item() on each loss
+    # inside the minibatch loop forces repeated synchronization on CUDA.
+    values = torch.stack(list(metrics.values())).tolist()
+    return {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
 
 
 def parse_args(argv=None):
@@ -704,6 +705,7 @@ def main():
                 else "normal"
             )
             supervision = {} if args.opponent_aux or args.call_aux else None
+            started = perf_counter()
             paths, stats = play(
                 policy,
                 range(first, first + args.batch),
@@ -713,6 +715,7 @@ def main():
                 shuffle_opening=args.shuffle_opening,
                 supervision=supervision,
             )
+            collected = perf_counter()
             stats["start"] = start_mode
             losses = (
                 minibatch_update(
@@ -730,6 +733,7 @@ def main():
                 if args.minibatch
                 else update(policy, opt, paths, args.epochs)
             )
+            optimized = perf_counter()
             if replay is not None:
                 replay.collect(paths, supervision)
                 losses.update(
@@ -741,6 +745,17 @@ def main():
                         aux_weight=args.opponent_aux,
                         call_weight=args.call_aux,
                     )
+                )
+            finished = perf_counter()
+            stats.update(
+                rollout_seconds=collected - started,
+                ppo_seconds=optimized - collected,
+                replay_seconds=finished - optimized,
+                env_steps_per_second=stats["env_steps"] / (finished - started),
+            )
+            if torch.device(args.device).type == "cuda":
+                stats["cuda_peak_mib"] = (
+                    torch.cuda.max_memory_allocated(args.device) / 2**20
                 )
             log(i, "self_play", stats | losses)
         if i % args.save_every and i != args.updates:
