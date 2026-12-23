@@ -8,8 +8,9 @@ arch="${1:-public_players_forecast_critic}"
 recipe="${2:-v2}"
 action="${3:-train}"
 width="${4:-32}"
+extra=("${@:5}")
 if [[ "$action" != train && "$action" != resume ]]; then
-    echo "Usage: bash scripts/mahjong_cuda.sh [architecture] [v1|v2] [train|resume] [width]" >&2
+    echo "Usage: bash scripts/mahjong_cuda.sh [architecture] [v1|v2|v3] [train|resume] [width] [--experiment A..G] [--workers N]" >&2
     exit 2
 fi
 if [[ -e /sys/class/misc/dxg && ! -e /dev/dxg ]]; then
@@ -30,4 +31,4 @@ printf 'GPU log %s\n' "$log"
 nvidia-smi --query-gpu=timestamp,index,name,utilization.gpu,memory.used,memory.total --format=csv -l 5 > "$log" &
 monitor=$!
 trap 'kill "$monitor" 2>/dev/null || true' EXIT
-"$python_bin" -u -m experiments.mahjong_recipe "$arch" "$action" --recipe "$recipe" --device cuda --width "$width"
+"$python_bin" -u -m experiments.mahjong_recipe "$arch" "$action" --recipe "$recipe" --device cuda --width "$width" "${extra[@]}"

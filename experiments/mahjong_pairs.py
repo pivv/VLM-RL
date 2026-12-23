@@ -55,7 +55,16 @@ def finish(table, seed, parity, rounds, candidate="mcts"):
 
 
 def play_match(
-    table, seed, parity, moves, choose, save, *, inspect_move=None, candidate="mcts"
+    table,
+    seed,
+    parity,
+    moves,
+    choose,
+    save,
+    *,
+    inspect_move=None,
+    candidate="mcts",
+    single_round=False,
 ):
     """Replay committed moves after interruption. Never sample the same decision twice."""
     rounds = []
@@ -107,7 +116,7 @@ def play_match(
                 **table.result,
             )
         )
-        if table.phase == "end":
+        if table.phase == "end" or single_round:
             if step < len(moves):
                 raise ValueError("unexpected actions after game end")
             return finish(table, seed, parity, rounds, candidate)

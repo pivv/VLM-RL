@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Optional offline arena dependencies for Linux x86_64. Keep third-party
+# weights, sources, JNI and Python extensions outside the repository index.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-all}" in all|mahjax|mortal|epsilon) target=${1:-all} ;; *) echo "Expected all, mahjax, mortal or epsilon" >&2; exit 2 ;; esac
+py="${PYTHON_BIN:-$PWD/.venv/bin/python}"
+dir="$PWD/runs/refs/players"
+mkdir -p "$dir"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+fetch() {
+    local url=$1 file=$2 hash=$3
+    if [[ ! -f "$file" ]] || ! echo "$hash  $file" | sha256sum -c --status; then
+        curl -fsSL --retry 3 "$url" -o "$file.part"
+        echo "$hash  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+}
+
+if [[ $target == mahjax || $target == all ]]; then
+    cache="$PWD/runs/mahjax-weights"
+    mkdir -p "$cache"
+    fetch https://huggingface.co/nissymorimori/mahjax-baselines/resolve/f633cf152e5e1ef46620153973006f9e435f5765/red_4p_ppo_v0.msgpack \
+        "$cache/red_4p_ppo_v0.msgpack" f6b032d86c7120c735aaaa0c465fbdc8b23ab1a506d2f37d1946af9e60cdc47b
+    if [[ ! -d "$dir/mahjax-deps/mahjax" ]]; then
+        "$py" -m pip install --target "$dir/mahjax-deps" mahjax==0.4.1 flax==0.10.7 jax==0.6.2
+    fi
+fi
+
+if [[ $target == mortal || $target == all ]]; then
+    base=https://huggingface.co/haor/Mortal-S42/resolve/524981f21a929e3c3b269f65af79b84163bd02ca
+    root="$dir/Mortal-S42"
+    mkdir -p "$root"
+    fetch "$base/SHA256SUMS.txt" "$root/SHA256SUMS.txt" b0eafb5ca0a09c33b3fb40202c6a4842b2768fe5cdb0afff82716e7d345019c3
+    while read -r hash path; do
+        mkdir -p "$root/$(dirname "$path")"
+        fetch "$base/$path" "$root/$path" "$hash"
+    done < "$root/SHA256SUMS.txt"
+    (cd "$root" && sha256sum --quiet -c SHA256SUMS.txt)
+    if [[ ! -f "$root/runtime/mortal/libriichi.so" ]]; then
+        # The release omits this workspace member. Only the Python encoder is needed.
+        cp -a "$root/runtime" "$tmp/runtime"
+        sed -i '/"exe-wrapper",/d' "$tmp/runtime/Cargo.toml"
+        (cd "$tmp/runtime" && PYO3_PYTHON="$py" CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false \
+            CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p libriichi --lib)
+        cp "$tmp/runtime/target/release/libriichi.so" "$root/runtime/mortal/"
+    fi
+fi
+
+if [[ $target == epsilon || $target == all ]]; then
+    base=https://github.com/KoutaChan/Epsilon/releases/download/epsilon-prism-v760
+    jar=epsilon-prism-1.0-SNAPSHOT-all.jar
+    fetch "$base/$jar" "$dir/$jar" d2e67af6946631890db3b088feb48cc5bf85f0ca8d29c1f680cdb6986893a34b
+    fetch "$base/epsilon-prism-v760.zip" "$dir/epsilon-prism-v760.zip" d1c269fbbd4153ec4840fe3950cbd62fd14874bbdd263ebd377c7ae38cc48239
+    if [[ ! -f "$dir/epsilon-prism-v760/m0/weights.bin" ]]; then
+        unzip -q -o "$dir/epsilon-prism-v760.zip" -d "$dir"
+    fi
+    echo "0b8a5af40a0b0bc3e546f6303293023d82f8258df0b4cf11670e2edfd54f2310  $dir/epsilon-prism-v760/m0/weights.bin" | sha256sum -c -
+    if [[ ! -f "$dir/prism-cpu/libdjl_torch.so" ]]; then
+        : "${JAVA_HOME:?Set JAVA_HOME to a JDK 21 directory}"
+        export PATH="$JAVA_HOME/bin:$PATH"
+        "$py" -m pip install --target "$tmp/torch-cpu" --no-deps --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
+        # The published Java runtime uses the developer's fork of DJL.
+        curl -fsSL --retry 3 https://codeload.github.com/KoutaChan/djl-rocm/tar.gz/44249bdaf5b4b223508abe49035fb1b92e9f3b4b \
+            | tar -xz -C "$tmp" --strip-components=1
+        (
+            cd "$tmp/engines/pytorch/pytorch-native"
+            javac -d build/classes -h build/include ../pytorch-engine/src/main/java/ai/djl/pytorch/jni/PyTorchLibrary.java
+            cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+                -DCMAKE_PREFIX_PATH="$tmp/torch-cpu/torch"
+            cmake --build build -j2
+            mkdir -p "$dir/prism-cpu"
+            cp -a "$tmp/torch-cpu/torch/lib/." "$dir/prism-cpu/"
+            cp build/libdjl_torch.so "$dir/prism-cpu/"
+        )
+    fi
+fi

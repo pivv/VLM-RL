@@ -1,6 +1,8 @@
 """Bounded supervised replay for Mahjong. No policy decisions or returns are stored."""
 
-from dataclasses import dataclass
+import json
+import zlib
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -36,10 +38,58 @@ class Example:
         return "other"
 
 
+def narrow(obs):
+    # The policy pads these two integer tables into int64 before embedding.
+    # Reject overflow instead of silently aliasing a future feature.
+    def pack(a, dtype):
+        b = a.astype(dtype, copy=False)
+        if not np.array_equal(a, b):
+            raise OverflowError("observation exceeds compact representation")
+        return b
+
+    return replace(
+        obs, tokens=pack(obs.tokens, np.uint8), choices=pack(obs.choices, np.int16)
+    )
+
+
+def compress(row):
+    arrays = [*vars(narrow(row.obs)).values(), row.defense, row.opened]
+    layout = [
+        [a.dtype.str, a.shape]
+        if isinstance(a, np.ndarray)
+        else None
+        if a is None
+        else int(a)
+        for a in arrays
+    ]
+    data = b"".join(a.tobytes() for a in arrays if isinstance(a, np.ndarray))
+    return zlib.compress(json.dumps(layout).encode() + b"\n" + data, 1)
+
+
+def expand(blob):
+    header, data = zlib.decompress(blob).split(b"\n", 1)
+    values = []
+    offset = 0
+    for field in json.loads(header):
+        if isinstance(field, list):
+            dtype, shape = field
+            array = np.frombuffer(
+                data, dtype, count=int(np.prod(shape)), offset=offset
+            ).reshape(shape)
+            offset += array.nbytes
+            values.append(array)
+        else:
+            values.append(field)
+    if offset != len(data):
+        raise ValueError("bad replay layout")
+    return Example(Encoded(*values[:-2]), *values[-2:])
+
+
 class AuxiliaryReplay:
     """FIFO ring. Half uniform draws, half uniform over nonempty label strata."""
 
-    def __init__(self, capacity, seed):
+    def __init__(self, capacity, seed, *, compact=False):
+        self.compact = compact
         if capacity < 1:
             raise ValueError("positive replay capacity required")
         self.capacity = capacity
@@ -52,6 +102,8 @@ class AuxiliaryReplay:
         if row.defense is None and row.opened is None:
             return
         self.strata[self.cursor] = row.stratum()
+        if self.compact:
+            row = compress(row)
         if self.cursor == len(self.rows):
             self.rows.append(row)
         else:
@@ -105,7 +157,7 @@ class AuxiliaryReplay:
             ignored = np.full(head.target_shape, -1, dtype=np.int8)
         metrics = {}
         for ix in indices:
-            rows = [self.rows[i] for i in ix]
+            rows = [expand(self.rows[i]) if self.compact else self.rows[i] for i in ix]
             # Self-normalized inverse sampling probabilities inside each mask.
             weights = 1 / (len(prob) * prob[ix])
             _, _, *pred = policy(
@@ -156,7 +208,15 @@ class AuxiliaryReplay:
             "cursor": self.cursor,
             "rng": self.rng.bit_generator.state,
         }
+        if self.compact:
+            state["compact"] = True
         if not self.rows:
+            return state
+        if self.compact:
+            state["packed_lengths"] = torch.tensor(list(map(len, self.rows)))
+            state["packed"] = torch.frombuffer(
+                bytearray().join(self.rows), dtype=torch.uint8
+            )
             return state
         obs = [r.obs for r in self.rows]
         defense_shape = next(
@@ -220,8 +280,18 @@ class AuxiliaryReplay:
 
     @classmethod
     def restore(cls, state):
-        buf = cls(state["capacity"], 0)
+        buf = cls(state["capacity"], 0, compact=state.get("compact", False))
         buf.rng.bit_generator.state = state["rng"]
+        if "packed" in state:
+            data = state["packed"].numpy()
+            offset = 0
+            for i, size in enumerate(state["packed_lengths"].tolist()):
+                blob = data[offset : offset + size].tobytes()
+                buf.rows.append(blob)
+                buf.strata[i] = expand(blob).stratum()
+                offset += size
+            buf.cursor = state["cursor"]
+            return buf
         if "lengths" not in state:
             return buf
         a = {k: v.numpy() for k, v in state.items() if isinstance(v, torch.Tensor)}

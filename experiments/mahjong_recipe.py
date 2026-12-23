@@ -53,17 +53,38 @@ FORECAST_METRICS = {
 }
 
 
-def directory(architecture, version="v1", device="cpu", width=32):
+def directory(architecture, version="v1", device="cpu", width=32, experiment=None):
     # Preserve the path of the first four-player run.
     name = "public" if architecture == "public_players" else architecture
     suffix = (f"-w{width}" if width != 32 else "") + (
         "-cuda" if device == "cuda" else ""
     )
+    if experiment:
+        suffix += f"-{experiment}"
     return Path("runs") / f"mj-ppo-{name}-{version}{suffix}"
 
 
-def command(architecture, action, version="v1", device="cpu", width=32):
-    out = directory(architecture, version, device, width)
+EXPERIMENTS = tuple("ABCDEFG")
+
+
+def settings(experiment):
+    if experiment not in EXPERIMENTS:
+        raise ValueError("unknown experiment")
+    return ("v3" if experiment in "EFG" else "v2", 32 if experiment == "A" else 96)
+
+
+def command(
+    architecture,
+    action,
+    version="v1",
+    device="cpu",
+    width=32,
+    experiment=None,
+    workers=None,
+):
+    if experiment:
+        version, width = settings(experiment)
+    out = directory(architecture, version, device, width, experiment)
     python = [sys.executable, "-u", "-m"]
     if action == "evaluate":
         return [
@@ -81,6 +102,28 @@ def command(architecture, action, version="v1", device="cpu", width=32):
             "2",
         ]
     options = COMMON.copy()
+    if experiment:
+        options[options.index("--lr") + 1] = "0.0003"
+        options += [
+            "--final-lr",
+            "0.00003",
+            "--entropy-coef",
+            "0.03",
+            "--final-entropy",
+            "0.005",
+            "--compact-replay",
+        ]
+        if experiment in "CDEFG":
+            options += ["--value-head", "hlgauss"]
+        if experiment in "DEFG":
+            options[options.index("--gae-lambda") + 1] = "0.8"
+            options += ["--value-lambda", "0.95"]
+        if experiment in "FG":
+            options += ["--league-size", "4"]
+        if experiment == "G":
+            options += ["--suit-swap"]
+    if workers is not None or experiment:
+        options += ["--rollout-workers", str(2 if workers is None else workers)]
     options[options.index("--device") + 1] = device
     options[options.index("--width") + 1] = str(width)
     return [
@@ -196,7 +239,13 @@ def main():
     ap.add_argument("architecture", choices=ARCHITECTURES)
     ap.add_argument("--width", type=int, default=32)
     ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    ap.add_argument("--recipe", choices=("v1", "v2"), default="v1")
+    ap.add_argument("--recipe", choices=("v1", "v2", "v3"), default="v1")
+    ap.add_argument(
+        "--experiment",
+        choices=EXPERIMENTS,
+        help="preset overrides width and curriculum",
+    )
+    ap.add_argument("--workers", type=int)
     ap.add_argument(
         "action",
         nargs="?",
@@ -205,15 +254,27 @@ def main():
     )
     ap.add_argument("--dry-run", action="store_true", help="print the exact command")
     args = ap.parse_args()
+    if args.experiment:
+        args.recipe, args.width = settings(args.experiment)
     if args.width <= 0 or args.width % 4:
         ap.error("width must be a positive multiple of four")
-    out = directory(args.architecture, args.recipe, args.device, args.width)
+    out = directory(
+        args.architecture, args.recipe, args.device, args.width, args.experiment
+    )
     if args.action == "status":
         if not (out / "config.json").exists():
             ap.error(f"no training run in {out}")
         print(json.dumps(progress(out), indent=2))
         return
-    cmd = command(args.architecture, args.action, args.recipe, args.device, args.width)
+    cmd = command(
+        args.architecture,
+        args.action,
+        args.recipe,
+        args.device,
+        args.width,
+        args.experiment,
+        args.workers,
+    )
     print(shlex.join(cmd), flush=True)
     if args.dry_run:
         return

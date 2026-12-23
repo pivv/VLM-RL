@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -13,8 +14,14 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from experiments.mahjong_aux_replay import AuxiliaryReplay
-from experiments.mahjong_curriculum import deal_near_ready, stage
+from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow
+from experiments.mahjong_curriculum import (
+    deal_near_ready,
+    defense_table,
+    stage,
+    transform_wall,
+)
+from experiments.mahjong_parallel import ParallelTables, infer
 from experiments.mahjong_yaku_starts import YakuStart
 from play.mahjong.table import Table
 from vlm_rl import ppo
@@ -59,6 +66,10 @@ def play(
     round_rewards=False,
     shuffle_opening=False,
     supervision=None,
+    rival=None,
+    predict=infer,
+    compact=False,
+    suit_swap=False,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -66,8 +77,8 @@ def play(
     ron and deal transitions as the web game. Models receive only seat views.
     """
     training = reference is None
-    if start not in ("tenpai", "one_away", "mixed", "yaku", "normal") or (
-        not training and start != "normal"
+    if start not in ("defense", "tenpai", "one_away", "mixed", "yaku", "normal") or (
+        not training and (start != "normal" or rival is not None or suit_swap)
     ):
         raise ValueError("benchmarks require normal starts")
 
@@ -80,6 +91,14 @@ def play(
             mixed=start == "mixed",
             shuffle_from=dealer if shuffle_opening else None,
         )
+
+    # One or two historic seats, rotated across seeds. A rival is held
+    # fixed throughout a match. Only live decisions can enter PPO.
+    def live(seed, seat):
+        return rival is None or (seat - seed) % 4 >= 1 + (seed // 4) % 2
+
+    def mirror(seed):
+        return suit_swap and Random(seed ^ 0x5A17).random() < 0.5
 
     tables = {}
     scenarios = {}
@@ -99,44 +118,41 @@ def play(
     results = []
     for seed in seeds:
         for focus in [None] if training else range(4):
+            if start == "defense":
+                tables[seed, focus], name = defense_table(seed, game_type, mirror(seed))
+                counts["scenario.defense_" + name] += 1
+                continue
             if start == "yaku":
                 scenarios[seed, focus] = YakuStart()
             tables[seed, focus] = Table(
                 (),
                 seed,
                 game_type,
-                wall_transform=scenarios.get((seed, focus)) or transform(0),
+                wall_transform=transform_wall(
+                    scenarios.get((seed, focus)) or transform(0), mirror(seed)
+                ),
             )
     rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
     while tables:
         groups = defaultdict(list)
         for key, t in tables.items():
             model = policy if training or t.turn == key[1] else reference
+            if not live(key[0], t.turn):
+                model = rival
             groups[model].append(key)
         for model, keys in groups.items():
             obs = [model.encode(tables[key].observation) for key in keys]
-            inputs = model._inputs(obs)
-            if track_forecast:
-                logits, values, forecast = model(inputs, forecast_predictions=True)
-            else:
-                logits, values = model(inputs)
-            lp = logits.log_softmax(-1)
-            # A per-match random stream keeps evaluation independent of which
-            # other tables have already finished and of model grouping.
-            u = lp.new_tensor([rngs[k].random() for k in keys], dtype=torch.float64)
-            cdf = lp.double().softmax(-1).cumsum(-1)
-            actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
-            if track_forecast:
-                forecast_rows.update(hand_forecast.selected(forecast, obs, actions))
-            log_probs = lp.gather(1, actions[:, None]).flatten()
-            for key, o, a, logp, v in zip(
-                keys,
+            if compact:
+                obs = [narrow(o) for o in obs]
+            batch = predict(
+                model,
                 obs,
-                actions.tolist(),
-                log_probs.tolist(),
-                values.tolist(),
-                strict=True,
-            ):
+                [rngs[k].random() for k in keys],
+                track_forecast and model is policy,
+            )
+            for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
+                if forecast is not None:
+                    forecast_rows[id(o)] = forecast
                 seed, focus = key
                 t = tables[key]
                 seat = t.turn
@@ -144,17 +160,17 @@ def play(
                 if key in scenarios:
                     scenarios[key].log_choice(counts, t.observation, c)
                 if track_forecast:
-                    rounds[key].record(o, a, t)
+                    rounds[key].record(o, a, t, learn=model is policy)
                 if track_calls:
                     pending_calls[key] = discard_calls.observe(
                         pending_calls.get(key), seat, c.kind
                     )
                 counts["env_steps"] += 1
-                if training or seat == focus:
+                if model is policy:
                     counts["actions." + c.kind] += 1
                     for kind in {choice.kind for choice in t.choices}:
                         counts["offers." + kind] += 1
-                if training and len(t.choices) > 1:
+                if training and model is policy and len(t.choices) > 1:
                     paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                     if (
                         supervision is not None
@@ -220,7 +236,9 @@ def play(
                         pending = later.pop((key, s), None)
                         if pending and any(w["seat"] == s for w in result["wins"]):
                             pending.success()
-                tracked = range(4) if training else [focus]
+                tracked = (
+                    [s for s in range(4) if live(seed, s)] if training else [focus]
+                )
                 counts["seat_rounds"] += len(tracked)
                 if result["draw"] in ("exhaustive", "nm"):
                     counts["draw_seats"] += len(tracked)
@@ -237,8 +255,14 @@ def play(
                             None if result["points"] is None else result["points"][s],
                         )
                 if t.phase == "round":
-                    if shuffle_opening and key not in scenarios:
-                        t._state.game.wall_transform = transform(t.board.oya)
+                    if start == "defense":
+                        t._state.game.wall_transform = transform_wall(
+                            None, mirror(seed)
+                        )
+                    elif shuffle_opening and key not in scenarios:
+                        t._state.game.wall_transform = transform_wall(
+                            transform(t.board.oya), mirror(seed)
+                        )
                     t.deal()
                     continue
                 points = result["points"]
@@ -322,9 +346,11 @@ def minibatch_update(
     aux_weight=0.0,
     call_weight=0.0,
     gate_balance=0.0,
+    value_lambda=None,
+    entropy_coef=0.01,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
-    cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda)
+    cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
     steps = [s for path in paths for s in path.steps]
     n = len(steps)
     if not n:
@@ -338,7 +364,13 @@ def minibatch_update(
             raise ValueError("missing opponent heads or targets")
         ignored = np.full(policy.opponents.target_shape, -1, dtype=np.int8)
     adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
-    targets = adv + old.new_tensor([s.value for s in steps])
+    returns = adv
+    if value_lambda is not None and value_lambda != gae_lambda:
+        vcfg = replace(cfg, gae_lambda=value_lambda)
+        returns = old.new_tensor([a for path in paths for a in ppo.gae(path, vcfg)])
+    rollout_values = old.new_tensor([s.value for s in steps])
+    targets = returns + rollout_values
+    histogram = getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     metrics = Counter()
     forecast = bool(aux_weight and policy.has_forecast)
@@ -349,7 +381,7 @@ def minibatch_update(
             batch = [steps[i] for i in ix.tolist()]
             obs, actions = [s.obs for s in batch], [s.action for s in batch]
             auxiliary = {}
-            if aux_weight or call_weight or gate_balance:
+            if aux_weight or call_weight or gate_balance or histogram:
                 logits, v, *pred = policy(
                     policy._inputs(obs),
                     predictions=bool(aux_weight),
@@ -357,7 +389,10 @@ def minibatch_update(
                     call_predictions=bool(call_weight),
                     forecast_predictions=forecast,
                     return_gate=bool(gate_balance),
+                    **({"value_logits": True} if histogram else {}),
                 )
+                if histogram:
+                    value_logits = pred.pop()
                 if gate_balance:
                     scores = pred.pop()
                 if forecast:
@@ -395,6 +430,10 @@ def minibatch_update(
             terms = ppo.clipped_terms(
                 logp, v, entropy, old[ix], adv[ix], targets[ix], cfg
             )
+            if histogram:
+                terms = replace(
+                    terms, critic=policy.critic.loss(value_logits, targets[ix])
+                )
             optimizer.zero_grad(set_to_none=True)
             loss = terms.combine(1, cfg.value_coef, cfg.entropy_coef)
             if gate_balance:
@@ -422,6 +461,14 @@ def minibatch_update(
                 metrics["grad_norm"] += len(batch) / n * norm
                 for key in ("actor", "critic", "entropy"):
                     metrics[key] += len(batch) / n * getattr(terms, key)
+    var = targets.var(unbiased=False)
+    metrics["value_explained_variance"] = 1 - returns.var(
+        unbiased=False
+    ) / var.clamp_min(1e-8)
+    if histogram:
+        metrics["value_clip_fraction"] = (
+            (targets.abs() > policy.critic.centers[-1]).float().mean()
+        )
     # Transfer logged scalars once per update. Calling item() on each loss
     # inside the minibatch loop forces repeated synchronization on CUDA.
     values = torch.stack(list(metrics.values())).tolist()
@@ -437,6 +484,15 @@ def parse_args(argv=None):
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--minibatch", type=int, default=0, help="0 retains full-batch PPO")
     ap.add_argument("--gae-lambda", type=float, default=1.0)
+    ap.add_argument("--value-lambda", type=float)
+    ap.add_argument("--value-head", choices=("mse", "hlgauss"), default="mse")
+    ap.add_argument("--final-lr", type=float)
+    ap.add_argument("--entropy-coef", type=float, default=0.01)
+    ap.add_argument("--final-entropy", type=float)
+    ap.add_argument("--compact-replay", action="store_true")
+    ap.add_argument("--rollout-workers", type=int, default=1)
+    ap.add_argument("--league-size", type=int, default=0)
+    ap.add_argument("--suit-swap", action="store_true")
     ap.add_argument("--save-every", type=int, default=1)
     ap.add_argument(
         "--resume", action="store_true", help="continue the last saved training update"
@@ -480,7 +536,7 @@ def parse_args(argv=None):
         help="enable seat tenpai, conditional wait and legal ron losses",
     )
     ap.add_argument("--curriculum", action="store_true")
-    ap.add_argument("--curriculum-version", choices=("v1", "v2"), default="v1")
+    ap.add_argument("--curriculum-version", choices=("v1", "v2", "v3"), default="v1")
     ap.add_argument(
         "--shuffle-opening",
         action="store_true",
@@ -576,8 +632,25 @@ def parse_args(argv=None):
         )
     if args.shuffle_opening and not args.curriculum:
         ap.error("--shuffle-opening requires --curriculum")
-    if args.curriculum_version == "v2" and not args.curriculum:
-        ap.error("--curriculum-version v2 requires --curriculum")
+    if args.curriculum_version != "v1" and not args.curriculum:
+        ap.error("curriculum versions v2 and v3 require --curriculum")
+    if not 1 <= args.rollout_workers <= args.batch or args.league_size < 0:
+        ap.error("invalid rollout workers or league size")
+    if args.value_lambda is not None and not 0 <= args.value_lambda <= 1:
+        ap.error("invalid critic lambda")
+    if not args.minibatch and (
+        args.value_head != "mse"
+        or args.value_lambda is not None
+        or args.entropy_coef != 0.01
+        or args.final_entropy is not None
+    ):
+        ap.error("custom targets and entropy require minibatch training")
+    if args.lr <= 0 or any(
+        not np.isfinite(x) or x < 0
+        for x in (args.lr, args.final_lr, args.entropy_coef, args.final_entropy)
+        if x is not None
+    ):
+        ap.error("invalid optimizer schedule")
     if (
         min(args.batch, args.epochs, args.updates, args.threads, args.save_every) < 1
         or args.minibatch < 0
@@ -596,6 +669,19 @@ def parse_args(argv=None):
 def training_config(args):
     config = vars(args) | {"out": str(args.out)}
     del config["resume"]
+    for k, default in {
+        "value_head": "mse",
+        "value_lambda": None,
+        "entropy_coef": 0.01,
+        "final_entropy": None,
+        "final_lr": None,
+        "compact_replay": False,
+        "rollout_workers": 1,
+        "league_size": 0,
+        "suit_swap": False,
+    }.items():
+        if config[k] == default:
+            del config[k]
     if args.curriculum_version == "v1":
         del config["curriculum_version"]
     if not args.gate_balance:
@@ -619,6 +705,27 @@ def training_config(args):
     return config
 
 
+def schedule(start, end, i, updates):
+    if end is None or updates == 1:
+        return start
+    return start + (end - start) * ((i - 1) / (updates - 1))
+
+
+def history_checkpoint(args, i):
+    if not args.league_size:
+        return None
+    history = list(range(args.save_every, i, args.save_every))
+    if not history:
+        return None
+    # Reservoir across the full history, keeping the most recent opponent.
+    rng = Random(args.seed + i)
+    pool = [
+        history[-1],
+        *rng.sample(history[:-1], min(len(history) - 1, args.league_size - 1)),
+    ]
+    return args.out / f"step-{rng.choice(pool):04}.pt"
+
+
 def main():
     ap, args = parse_args()
     if not args.resume:
@@ -626,7 +733,11 @@ def main():
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     config = training_config(args)
-    replay = AuxiliaryReplay(args.aux_replay, args.seed) if args.aux_replay else None
+    replay = (
+        AuxiliaryReplay(args.aux_replay, args.seed, compact=args.compact_replay)
+        if args.aux_replay
+        else None
+    )
     policy = MahjongPolicy(
         args.width,
         args.layers,
@@ -640,6 +751,7 @@ def main():
         opponent_points=args.opponent_points,
         action_tokens=args.action_tokens,
         yaku_features=args.yaku_features,
+        value_head=args.value_head,
         match_format=config.get("match_format", False),
     ).to(args.device)
     reference = deepcopy(policy).eval().requires_grad_(False)
@@ -696,92 +808,128 @@ def main():
             flush=True,
         )
 
-    for i in range(begin, args.updates + 1):
-        if i:
-            first = args.seed + (i - 1) * args.batch
-            start_mode = (
-                stage(i, args.updates, version=args.curriculum_version)
-                if args.curriculum
-                else "normal"
-            )
-            supervision = {} if args.opponent_aux or args.call_aux else None
-            started = perf_counter()
-            paths, stats = play(
-                policy,
-                range(first, first + args.batch),
-                game_type=game_type,
-                start=start_mode,
-                round_rewards=args.round_rewards,
-                shuffle_opening=args.shuffle_opening,
-                supervision=supervision,
-            )
-            collected = perf_counter()
-            stats["start"] = start_mode
-            losses = (
-                minibatch_update(
-                    policy,
-                    opt,
-                    paths,
-                    args.epochs,
-                    args.minibatch,
-                    args.gae_lambda,
-                    supervision=supervision,
-                    aux_weight=args.opponent_aux,
-                    call_weight=args.call_aux,
-                    gate_balance=args.gate_balance,
+    with (
+        ParallelTables(policy, args.rollout_workers)
+        if args.rollout_workers > 1
+        else nullcontext()
+    ) as pool:
+        collect = pool.collect if pool else play
+        previous = None
+        rival = None
+        for i in range(begin, args.updates + 1):
+            if i:
+                first = args.seed + (i - 1) * args.batch
+                start_mode = (
+                    stage(i, args.updates, version=args.curriculum_version)
+                    if args.curriculum
+                    else "normal"
                 )
-                if args.minibatch
-                else update(policy, opt, paths, args.epochs)
-            )
-            optimized = perf_counter()
-            if replay is not None:
-                replay.collect(paths, supervision)
-                losses.update(
-                    replay.update(
+                supervision = {} if args.opponent_aux or args.call_aux else None
+                started = perf_counter()
+                path = history_checkpoint(args, i)
+                if path != previous:
+                    from experiments.mahjong_mixed import load
+
+                    with torch.random.fork_rng(devices=[]):
+                        rival = load(path).to(args.device)
+                    previous = path
+                lr = schedule(args.lr, args.final_lr, i, args.updates)
+                entropy = schedule(
+                    args.entropy_coef, args.final_entropy, i, args.updates
+                )
+                for group in opt.param_groups:
+                    group["lr"] = lr
+                paths, stats = collect(
+                    policy,
+                    range(first, first + args.batch),
+                    game_type=game_type,
+                    start=start_mode,
+                    round_rewards=args.round_rewards,
+                    shuffle_opening=args.shuffle_opening,
+                    supervision=supervision,
+                    rival=rival,
+                    compact=args.compact_replay,
+                    suit_swap=args.suit_swap,
+                )
+                stats.update(
+                    lr=lr,
+                    entropy_coef=entropy,
+                    league_opponent=path.name if path else None,
+                )
+                collected = perf_counter()
+                stats["start"] = start_mode
+                losses = (
+                    minibatch_update(
                         policy,
                         opt,
-                        steps=args.replay_steps,
-                        batch=args.replay_batch,
+                        paths,
+                        args.epochs,
+                        args.minibatch,
+                        args.gae_lambda,
+                        supervision=supervision,
                         aux_weight=args.opponent_aux,
                         call_weight=args.call_aux,
+                        gate_balance=args.gate_balance,
+                        value_lambda=args.value_lambda,
+                        entropy_coef=entropy,
                     )
+                    if args.minibatch
+                    else update(policy, opt, paths, args.epochs)
                 )
-            finished = perf_counter()
-            stats.update(
-                rollout_seconds=collected - started,
-                ppo_seconds=optimized - collected,
-                replay_seconds=finished - optimized,
-                env_steps_per_second=stats["env_steps"] / (finished - started),
-            )
-            if torch.device(args.device).type == "cuda":
-                stats["cuda_peak_mib"] = (
-                    torch.cuda.max_memory_allocated(args.device) / 2**20
+                optimized = perf_counter()
+                if replay is not None:
+                    replay.collect(paths, supervision)
+                    losses.update(
+                        replay.update(
+                            policy,
+                            opt,
+                            steps=args.replay_steps,
+                            batch=args.replay_batch,
+                            aux_weight=args.opponent_aux,
+                            call_weight=args.call_aux,
+                        )
+                    )
+                finished = perf_counter()
+                stats.update(
+                    rollout_seconds=collected - started,
+                    ppo_seconds=optimized - collected,
+                    replay_seconds=finished - optimized,
+                    env_steps_per_second=stats["env_steps"] / (finished - started),
                 )
-            log(i, "self_play", stats | losses)
-        if i % args.save_every and i != args.updates:
-            continue
-        checkpoint = args.out / f"step-{i:04}.pt"
-        temp = checkpoint.with_suffix(".tmp")
-        torch.save(
-            {
-                "config": config,
-                "iteration": i,
-                "policy": policy.state_dict(),
-                "optimizer": opt.state_dict(),
-                "shuffle_rng": torch.get_rng_state(),
-                **({"aux_replay": replay.state_dict()} if replay is not None else {}),
-            },
-            temp,
-        )
-        temp.replace(checkpoint)
-        if args.eval_seeds and i in (0, args.updates):
-            _, stats = play(
-                policy,
-                range(args.eval_start, args.eval_start + args.eval_seeds),
-                reference=reference,
-                game_type=game_type,
+                if torch.device(args.device).type == "cuda":
+                    stats["cuda_peak_mib"] = (
+                        torch.cuda.max_memory_allocated(args.device) / 2**20
+                    )
+                log(i, "self_play", stats | losses)
+                del paths, supervision
+            if i % args.save_every and i != args.updates:
+                continue
+            checkpoint = args.out / f"step-{i:04}.pt"
+            temp = checkpoint.with_suffix(".tmp")
+            torch.save(
+                {
+                    "config": config,
+                    "iteration": i,
+                    "policy": policy.state_dict(),
+                    "optimizer": opt.state_dict(),
+                    "shuffle_rng": torch.get_rng_state(),
+                    **(
+                        {"aux_replay": replay.state_dict()}
+                        if replay is not None
+                        else {}
+                    ),
+                },
+                temp,
             )
-            log(i, "benchmark", stats)
+            temp.replace(checkpoint)
+            if args.eval_seeds and i in (0, args.updates):
+                _, stats = play(
+                    policy,
+                    range(args.eval_start, args.eval_start + args.eval_seeds),
+                    reference=reference,
+                    game_type=game_type,
+                )
+                log(i, "benchmark", stats)
 
 
 if __name__ == "__main__":

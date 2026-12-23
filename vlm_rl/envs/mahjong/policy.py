@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...hl_gauss import HistogramValue
 from ...strategy_towers import OneHotGate
 from ...transformer import DiscreteActorCritic
 from . import yaku_distance
@@ -301,6 +302,7 @@ class MahjongPolicy(DiscreteActorCritic):
         action_tokens=False,
         yaku_features=False,
         match_format=True,
+        value_head="mse",
     ):
         super().__init__()
         if architecture not in ARCHITECTURES:
@@ -413,6 +415,15 @@ class MahjongPolicy(DiscreteActorCritic):
         if architecture == "public_players_forecast_critic":
             with torch.random.fork_rng(devices=[]):
                 self.critic_forecast = CriticForecast(width, self.actions.riichi)
+
+        self.value_head = value_head
+        if value_head == "hlgauss":
+            # One bin per 1,000 points in the trainer's /50,000 units.
+            # Initialize after all shared weights to preserve paired actor seeds.
+            with torch.random.fork_rng(devices=[]):
+                self.critic = HistogramValue(width, limit=1.92, bins=193)
+        elif value_head != "mse":
+            raise ValueError("unknown value head")
 
     def encode(self, observation):
         return encode(
@@ -587,7 +598,10 @@ class MahjongPolicy(DiscreteActorCritic):
         forecast_predictions=False,
         actor_only=False,
         return_gate=False,
+        value_logits=False,
     ):
+        if value_logits and (actor_only or self.value_head != "hlgauss"):
+            raise ValueError("value logits require the histogram critic")
         if forecast_predictions and not self.has_forecast:
             raise ValueError("no hand forecast head")
         if return_gate and (
@@ -675,10 +689,15 @@ class MahjongPolicy(DiscreteActorCritic):
                 summary = self.critic_forecast(
                     b, c, forecast.features, self.actor_decoder.forecast.scale
                 )
-            value = self.critic(summary)
-            if self.opponents is not None:
-                value = value + value_bias
-            value = value.squeeze(-1)
+            if self.value_head == "hlgauss":
+                value, histogram = self.critic(
+                    summary, value_bias if self.opponents is not None else None
+                )
+            else:
+                value = self.critic(summary)
+                if self.opponents is not None:
+                    value = value + value_bias
+                value = value.squeeze(-1)
         context = h[:, 0]
         ids = c[..., 2:6]
         selected = selected_tiles(h, ids)
@@ -737,4 +756,6 @@ class MahjongPolicy(DiscreteActorCritic):
             result = (*result, open_logits)
         if forecast_predictions:
             result = (*result, forecast)
-        return (*result, scores) if return_gate else result
+        if return_gate:
+            result = (*result, scores)
+        return (*result, histogram) if value_logits else result

@@ -1,0 +1,514 @@
+{
+  "date": "2026-12-23",
+  "hanchan": {
+    "mahjax": {
+      "config": {
+        "opponent": "mahjax",
+        "start": 1000190000,
+        "web": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ],
+        "rules": "tenhou",
+        "game_type": 169
+      },
+      "summary": {
+        "web": {
+          "games": 8,
+          "ranks": [
+            2,
+            5,
+            0,
+            1
+          ],
+          "avg_rank": 2.0,
+          "rank_se": 0.32732683535398854,
+          "points": 10825.0,
+          "hands": 73,
+          "agari": 22,
+          "deal_in": 7,
+          "dan": 33.75,
+          "rank_by_seed": [
+            2,
+            2,
+            1,
+            2,
+            2,
+            4,
+            1,
+            2
+          ]
+        },
+        "mahjax": {
+          "games": 8,
+          "ranks": [
+            1,
+            2,
+            1,
+            4
+          ],
+          "avg_rank": 3.0,
+          "rank_se": 0.4225771273642583,
+          "points": -18687.5,
+          "hands": 75,
+          "agari": 17,
+          "deal_in": 16,
+          "dan": -45.0,
+          "rank_by_seed": [
+            4,
+            4,
+            1,
+            4,
+            4,
+            2,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "ppo96-mahjax": {
+      "config": {
+        "opponent": "mahjax",
+        "start": 1000190000,
+        "rules": "tenhou",
+        "game_type": 169,
+        "checkpoint": "894ccdac48a500015dc7e0010df86ea50737323c24aea6ff70b1e0a60f6e7bf9"
+      },
+      "summary": {
+        "ppo": {
+          "games": 8,
+          "ranks": [
+            0,
+            1,
+            1,
+            6
+          ],
+          "avg_rank": 3.625,
+          "rank_se": 0.26305214040457564,
+          "points": -35825.0,
+          "hands": 67,
+          "agari": 9,
+          "deal_in": 20,
+          "dan": -95.625,
+          "rank_by_seed": [
+            4,
+            3,
+            4,
+            4,
+            4,
+            4,
+            4,
+            2
+          ]
+        },
+        "mahjax": {
+          "games": 8,
+          "ranks": [
+            7,
+            0,
+            1,
+            0
+          ],
+          "avg_rank": 1.25,
+          "rank_se": 0.25,
+          "points": 58687.5,
+          "hands": 87,
+          "agari": 35,
+          "deal_in": 4,
+          "dan": 78.75,
+          "rank_by_seed": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            3,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "mortal": {
+      "config": {
+        "opponent": "mortal",
+        "start": 1000190000,
+        "web": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ],
+        "rules": "tenhou",
+        "game_type": 169
+      },
+      "summary": {
+        "web": {
+          "games": 8,
+          "ranks": [
+            3,
+            1,
+            2,
+            2
+          ],
+          "avg_rank": 2.375,
+          "rank_se": 0.46049274850812955,
+          "points": 2025.0,
+          "hands": 86,
+          "agari": 20,
+          "deal_in": 10,
+          "dan": 5.625,
+          "rank_by_seed": [
+            3,
+            3,
+            4,
+            1,
+            1,
+            4,
+            2,
+            1
+          ]
+        },
+        "mortal": {
+          "games": 8,
+          "ranks": [
+            3,
+            1,
+            0,
+            4
+          ],
+          "avg_rank": 2.625,
+          "rank_se": 0.5324304112812704,
+          "points": -2850.0,
+          "hands": 81,
+          "agari": 20,
+          "deal_in": 14,
+          "dan": -28.125,
+          "rank_by_seed": [
+            1,
+            4,
+            4,
+            2,
+            4,
+            4,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "ppo96-mortal": {
+      "config": {
+        "opponent": "mortal",
+        "start": 1000190000,
+        "rules": "tenhou",
+        "game_type": 169,
+        "checkpoint": "894ccdac48a500015dc7e0010df86ea50737323c24aea6ff70b1e0a60f6e7bf9"
+      },
+      "summary": {
+        "ppo": {
+          "games": 8,
+          "ranks": [
+            0,
+            1,
+            3,
+            4
+          ],
+          "avg_rank": 3.375,
+          "rank_se": 0.26305214040457564,
+          "points": -29900.0,
+          "hands": 76,
+          "agari": 7,
+          "deal_in": 16,
+          "dan": -61.875,
+          "rank_by_seed": [
+            4,
+            4,
+            4,
+            3,
+            3,
+            2,
+            3,
+            4
+          ]
+        },
+        "mortal": {
+          "games": 8,
+          "ranks": [
+            5,
+            2,
+            1,
+            0
+          ],
+          "avg_rank": 1.5,
+          "rank_se": 0.2672612419124244,
+          "points": 47837.5,
+          "hands": 67,
+          "agari": 30,
+          "deal_in": 5,
+          "dan": 67.5,
+          "rank_by_seed": [
+            2,
+            3,
+            1,
+            1,
+            1,
+            2,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "epsilon": {
+      "config": {
+        "opponent": "epsilon",
+        "start": 1000190000,
+        "web": [
+          "hand_model/netHand_epoch_5_single.pth",
+          "thrown_model/0/netThrown_epoch_25_single.pth",
+          "thrown_model/1/netThrown_epoch_20_single.pth"
+        ],
+        "rules": "tenhou",
+        "game_type": 169
+      },
+      "summary": {
+        "web": {
+          "games": 8,
+          "ranks": [
+            0,
+            1,
+            2,
+            5
+          ],
+          "avg_rank": 3.5,
+          "rank_se": 0.2672612419124244,
+          "points": -35950.0,
+          "hands": 72,
+          "agari": 13,
+          "deal_in": 16,
+          "dan": -78.75,
+          "rank_by_seed": [
+            3,
+            3,
+            4,
+            4,
+            4,
+            4,
+            2,
+            4
+          ]
+        },
+        "epsilon": {
+          "games": 8,
+          "ranks": [
+            3,
+            4,
+            0,
+            1
+          ],
+          "avg_rank": 1.875,
+          "rank_se": 0.35038244411336755,
+          "points": 17225.0,
+          "hands": 79,
+          "agari": 21,
+          "deal_in": 7,
+          "dan": 39.375,
+          "rank_by_seed": [
+            2,
+            1,
+            1,
+            2,
+            2,
+            2,
+            4,
+            1
+          ]
+        }
+      }
+    },
+    "ppo96-epsilon": {
+      "config": {
+        "opponent": "epsilon",
+        "start": 1000190000,
+        "rules": "tenhou",
+        "game_type": 169,
+        "checkpoint": "894ccdac48a500015dc7e0010df86ea50737323c24aea6ff70b1e0a60f6e7bf9"
+      },
+      "summary": {
+        "ppo": {
+          "games": 8,
+          "ranks": [
+            0,
+            1,
+            1,
+            6
+          ],
+          "avg_rank": 3.625,
+          "rank_se": 0.26305214040457564,
+          "points": -38262.5,
+          "hands": 82,
+          "agari": 8,
+          "deal_in": 25,
+          "dan": -95.625,
+          "rank_by_seed": [
+            4,
+            4,
+            4,
+            2,
+            3,
+            4,
+            4,
+            4
+          ]
+        },
+        "epsilon": {
+          "games": 8,
+          "ranks": [
+            7,
+            0,
+            1,
+            0
+          ],
+          "avg_rank": 1.25,
+          "rank_se": 0.25,
+          "points": 46175.0,
+          "hands": 82,
+          "agari": 26,
+          "deal_in": 2,
+          "dan": 78.75,
+          "rank_by_seed": [
+            3,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  },
+  "initial_wall_sha256": {
+    "1000190000": "b40f957e0381a1e912d73a4741de0672f5c57006aebe00cb7fc209b4e80133db",
+    "1000190001": "487f721fa4ed5d5561d8bc82775bf2ea6b85fe2565e5de4f72d4707ff0911101",
+    "1000190002": "86e8b85737aacaa29b4e547b7c715cc0efd0923d793042fc901a85e14c52e8d4",
+    "1000190003": "ee422c80098709306f8db2998dcb43c1d6d4ec398b5dd704a078ef3f0fdf3181",
+    "1000190004": "d71d86c22e7c65e00d863bb31c9a73cbde36b780ee3876f7a76bb90d395d7af5",
+    "1000190005": "fd0e47f5f874fe2dbb555156167ae891db78aece8b90ea3ba4b089de19e81097",
+    "1000190006": "3a6052e22937290c9328687a163c85fae641a1ddb8583174809b916f55e21bc0",
+    "1000190007": "8e68367f68f0b3f2218e6db26cf8120c756fd451fa46665b82d97d4b5a47c225"
+  },
+  "rank_gap_ppo_minus_web": {
+    "by_seed": [
+      1.3333333333333333,
+      1,
+      1,
+      0.6666666666666666,
+      1,
+      -0.6666666666666666,
+      2,
+      1
+    ],
+    "mean": 0.9166666666666666,
+    "se": 0.26539877154295183
+  },
+  "single_no_red": {
+    "config": {
+      "opponent": "web",
+      "start": 1000200000,
+      "web": [
+        "hand_model/netHand_epoch_5_single.pth",
+        "thrown_model/0/netThrown_epoch_25_single.pth",
+        "thrown_model/1/netThrown_epoch_20_single.pth"
+      ],
+      "rules": "tenhou",
+      "game_type": 171,
+      "checkpoint": "894ccdac48a500015dc7e0010df86ea50737323c24aea6ff70b1e0a60f6e7bf9"
+    },
+    "summary": {
+      "games": 64,
+      "ranks": [
+        5,
+        21,
+        10,
+        28
+      ],
+      "avg_rank": 2.953125,
+      "rank_se": 0.13068365623119205,
+      "points": -1534.375,
+      "hands": 64,
+      "agari": 4,
+      "deal_in": 16,
+      "rank_by_seed": [
+        2,
+        2,
+        1,
+        3,
+        4,
+        2,
+        3,
+        1,
+        4,
+        1,
+        2,
+        4,
+        4,
+        2,
+        4,
+        4,
+        4,
+        2,
+        3,
+        4,
+        4,
+        2,
+        4,
+        4,
+        4,
+        2,
+        2,
+        4,
+        4,
+        2,
+        3,
+        3,
+        2,
+        2,
+        4,
+        3,
+        4,
+        2,
+        3,
+        4,
+        2,
+        3,
+        2,
+        4,
+        4,
+        2,
+        4,
+        4,
+        4,
+        1,
+        3,
+        4,
+        4,
+        4,
+        2,
+        4,
+        2,
+        2,
+        1,
+        4,
+        2,
+        2,
+        4,
+        3
+      ]
+    }
+  }
+}

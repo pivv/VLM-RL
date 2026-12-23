@@ -10,6 +10,8 @@ Transformer Actor-Critic을 무작위 초기화한 뒤 환경 보상만으로 �
 
 ## 마작 웹 대국
 
+[웹 AI와 PPO의 1대3 대국](docs/mahjong-arena.md) · [병렬 수집과 HL-Gauss 실험 A–G](docs/mahjong-training.md#병렬-수집과-가치-학습-실험-ag)
+
 [MahJax 공개 코드와 직접 대국 비교](docs/mahjong-mahjax.md) · [희귀 역 배패 레시피 v2](docs/mahjong-training.md#역별-합성-배패-레시피-v2) · [GPU 실행과 모니터링](docs/mahjong-training.md#gpu-실행과-관측)
 
 [아키텍처 비교용 PPO 레시피](docs/mahjong-training.md#아키텍처-비교용-ppo-레시피-v1)로 1,024반장 학습을 실행하려면 `bash scripts/mahjong_ppo.sh public_players`를 사용한다. 다른 구조는 마지막 이름만 바꾼다.

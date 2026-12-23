@@ -74,10 +74,10 @@ class RoundLabels:
     def __init__(self):
         self.pending = []
 
-    def record(self, obs, action, table):
+    def record(self, obs, action, table, *, learn=True):
         view = table.observation
         choice = view.choices[action]
-        train = len(view.choices) > 1 and choice.kind not in RESOLVED
+        train = learn and len(view.choices) > 1 and choice.kind not in RESOLVED
         discard = choice.tiles[0] // 4 if choice.kind in ("discard", "riichi") else None
         rows = obs.outcomes
         immediate = rows[rows[:, yd.PARENT] == action + 1, yd.IMMEDIATE :]

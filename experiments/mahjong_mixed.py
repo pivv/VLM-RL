@@ -30,7 +30,7 @@ def lineups(index):
 
 
 def load(path):
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     cfg = checkpoint["config"]
     p = MahjongPolicy(
         cfg["width"],
@@ -45,6 +45,7 @@ def load(path):
         opponent_points=cfg.get("opponent_points", False),
         action_tokens=cfg.get("action_tokens", False),
         yaku_features=cfg.get("yaku_features", False),
+        value_head=cfg.get("value_head", "mse"),
         match_format=cfg.get("match_format", False),
     )
     p.load_state_dict(checkpoint["policy"])
