@@ -1,0 +1,194 @@
+{
+  "B": {
+    "checkpoint": "runs/mj-ppo-replay-v1/step-0128.pt",
+    "start": 1000230000,
+    "games": 32,
+    "decisions": 19429,
+    "minibatch": {
+      "batches": 78,
+      "median_norm": {
+        "actor": 0.18458377976972148,
+        "critic": 0.022218217584995027,
+        "opponents": 0.007334187125794372,
+        "open": 0.08992852828527095
+      },
+      "actor_critic": {
+        "valid": 78,
+        "mean_cos": 0.008698981904094103,
+        "median_cos": 0.006676807456560777,
+        "negative_fraction": 0.3974358974358974
+      },
+      "actor_opponents": {
+        "valid": 78,
+        "mean_cos": -0.00011521132438808347,
+        "median_cos": -0.00417242136726121,
+        "negative_fraction": 0.5128205128205128
+      },
+      "actor_open": {
+        "valid": 78,
+        "mean_cos": -0.0043876759481122265,
+        "median_cos": -0.003910565620156069,
+        "negative_fraction": 0.5128205128205128
+      },
+      "critic_opponents": {
+        "valid": 78,
+        "mean_cos": 0.003706961761211752,
+        "median_cos": 0.0026838940556805184,
+        "negative_fraction": 0.44871794871794873
+      },
+      "critic_open": {
+        "valid": 78,
+        "mean_cos": 0.0013208590647069928,
+        "median_cos": 0.0016633711834630263,
+        "negative_fraction": 0.44871794871794873
+      },
+      "opponents_open": {
+        "valid": 78,
+        "mean_cos": 0.0015858100182432576,
+        "median_cos": 0.0011012203209581504,
+        "negative_fraction": 0.48717948717948717
+      }
+    },
+    "rollout_batch": {
+      "batches": 4,
+      "median_norm": {
+        "actor": 0.041654522797634444,
+        "critic": 0.007968152488114258,
+        "opponents": 0.005168779513601935,
+        "open": 0.03130574269087673
+      },
+      "actor_critic": {
+        "valid": 4,
+        "mean_cos": -0.0032270986856115904,
+        "median_cos": -0.006454106619552031,
+        "negative_fraction": 0.5
+      },
+      "actor_opponents": {
+        "valid": 4,
+        "mean_cos": 0.008805524542338803,
+        "median_cos": 0.004497888671567528,
+        "negative_fraction": 0.5
+      },
+      "actor_open": {
+        "valid": 4,
+        "mean_cos": -0.008137317201793816,
+        "median_cos": -0.038633808274768984,
+        "negative_fraction": 0.75
+      },
+      "critic_opponents": {
+        "valid": 4,
+        "mean_cos": -0.014166723356783513,
+        "median_cos": -0.023057356088665326,
+        "negative_fraction": 0.75
+      },
+      "critic_open": {
+        "valid": 4,
+        "mean_cos": 0.02219665703575298,
+        "median_cos": 0.008907399693767006,
+        "negative_fraction": 0.0
+      },
+      "opponents_open": {
+        "valid": 4,
+        "mean_cos": 0.028155779417691235,
+        "median_cos": 0.026430642184127356,
+        "negative_fraction": 0.25
+      }
+    }
+  },
+  "D": {
+    "checkpoint": "runs/mj-ppo-structured-v1/step-0128.pt",
+    "start": 1000230000,
+    "games": 32,
+    "decisions": 22105,
+    "minibatch": {
+      "batches": 89,
+      "median_norm": {
+        "actor": 0.1933605493492371,
+        "critic": 0.02814703044205554,
+        "opponents": 0.014196478125000616,
+        "open": 0.14468274550435886
+      },
+      "actor_critic": {
+        "valid": 89,
+        "mean_cos": 0.0021142724037882038,
+        "median_cos": 0.0005875144741642537,
+        "negative_fraction": 0.4606741573033708
+      },
+      "actor_opponents": {
+        "valid": 89,
+        "mean_cos": 0.003922317264661882,
+        "median_cos": 0.004290324791900156,
+        "negative_fraction": 0.43820224719101125
+      },
+      "actor_open": {
+        "valid": 89,
+        "mean_cos": -0.006562161459378624,
+        "median_cos": -0.013328418910729509,
+        "negative_fraction": 0.5842696629213483
+      },
+      "critic_opponents": {
+        "valid": 89,
+        "mean_cos": -0.017863588323334352,
+        "median_cos": -0.0293691892523936,
+        "negative_fraction": 0.6741573033707865
+      },
+      "critic_open": {
+        "valid": 89,
+        "mean_cos": 0.0023956324192482585,
+        "median_cos": -0.0006793023424040759,
+        "negative_fraction": 0.5168539325842697
+      },
+      "opponents_open": {
+        "valid": 89,
+        "mean_cos": -0.006379069696852765,
+        "median_cos": 0.004510463751255998,
+        "negative_fraction": 0.4943820224719101
+      }
+    },
+    "rollout_batch": {
+      "batches": 4,
+      "median_norm": {
+        "actor": 0.044370970718875774,
+        "critic": 0.011178461423693702,
+        "opponents": 0.012567429546521335,
+        "open": 0.05438144159212144
+      },
+      "actor_critic": {
+        "valid": 4,
+        "mean_cos": 0.022295039335786086,
+        "median_cos": 0.019633723608854882,
+        "negative_fraction": 0.0
+      },
+      "actor_opponents": {
+        "valid": 4,
+        "mean_cos": 0.024802624787909504,
+        "median_cos": 0.04134128294766447,
+        "negative_fraction": 0.25
+      },
+      "actor_open": {
+        "valid": 4,
+        "mean_cos": -0.005385238813748394,
+        "median_cos": -0.019956705570328845,
+        "negative_fraction": 0.75
+      },
+      "critic_opponents": {
+        "valid": 4,
+        "mean_cos": -0.045186374378787975,
+        "median_cos": -0.0451293235621481,
+        "negative_fraction": 1.0
+      },
+      "critic_open": {
+        "valid": 4,
+        "mean_cos": -0.000211691645789382,
+        "median_cos": -0.006111751604253434,
+        "negative_fraction": 0.5
+      },
+      "opponents_open": {
+        "valid": 4,
+        "mean_cos": 0.002172709868538989,
+        "median_cos": -0.016255693217997184,
+        "negative_fraction": 0.5
+      }
+    }
+  }
+}

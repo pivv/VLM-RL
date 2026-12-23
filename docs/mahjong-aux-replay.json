@@ -1,0 +1,2786 @@
+{
+  "fixed_replay": {
+    "checkpoint": "runs/mj-ppo-shape-v2/step-0128.pt",
+    "sha256": "a156dcce09a475120d860dbd7b1e829070345d0a2ed9ad4c8e34ad642af4faf8",
+    "training_games": 1024,
+    "web": [
+      "hand_model/netHand_epoch_5_single.pth",
+      "thrown_model/0/netThrown_epoch_25_single.pth",
+      "thrown_model/1/netThrown_epoch_20_single.pth"
+    ],
+    "start": 1000060000,
+    "pairs": 50,
+    "sample": false,
+    "rules": "tenhou",
+    "game_type": 169
+  },
+  "defense_test_pairs": 15,
+  "legacy": {
+    "tenpai": {
+      "candidates": 18480,
+      "positive": 1397,
+      "brier": 0.066538,
+      "called_positive": 2356,
+      "precision": 0.441426,
+      "recall": 0.744452,
+      "auc": 0.934414,
+      "adjacent_accuracy": 0.902882
+    },
+    "wait": {
+      "all": {
+        "top1": 0.177338,
+        "top5": 0.565108
+      },
+      "unannounced": {
+        "top1": 0.227631,
+        "top5": 0.629205
+      },
+      "riichi": {
+        "top1": 0.126537,
+        "top5": 0.500362
+      }
+    },
+    "ron": {
+      "candidates": 75371,
+      "positive": 1645,
+      "brier": 0.019781,
+      "called_positive": 62,
+      "precision": 0.419355,
+      "recall": 0.015805,
+      "auc": 0.897774,
+      "within_decision_auc": 0.746851
+    }
+  },
+  "groups": {
+    "A": {
+      "config": {
+        "out": "runs/mj-ppo-both-v2",
+        "seed": 1222,
+        "updates": 128,
+        "batch": 8,
+        "epochs": 2,
+        "minibatch": 256,
+        "gae_lambda": 0.95,
+        "save_every": 8,
+        "width": 32,
+        "layers": 2,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 2,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1
+      },
+      "checkpoint_sha256": "811f95e28e582cca7e0fc98e413140c9c15e64a010f62fe0f34618b5a5beeb92",
+      "progress": {
+        "128": {
+          "training": {
+            "matches": 128,
+            "rounds": 990,
+            "env_steps": 49282,
+            "ppo_steps": 46324,
+            "replay_draws": 0,
+            "seconds": 648.13,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.140269,
+            "called_positive": 1800,
+            "precision": 0.008889,
+            "recall": 0.011453,
+            "auc": 0.324834,
+            "adjacent_accuracy": 0.570971
+          },
+          "wait": {
+            "all": {
+              "top1": 0.046403,
+              "top5": 0.240288
+            },
+            "unannounced": {
+              "top1": 0.062992,
+              "top5": 0.283465
+            },
+            "riichi": {
+              "top1": 0.029646,
+              "top5": 0.196674
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021605,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.62408,
+            "within_decision_auc": 0.61903
+          },
+          "calls": {
+            "auc": 0.600095,
+            "brier": 0.238636,
+            "joint_ready_yaku": {
+              "auc": 0.399474,
+              "brier": 0.027501,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.338388,
+              "brier": 0.094018,
+              "called_positive": 0,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": null,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.146828,
+              "chi.with_yaku": 0.145626,
+              "pon.no_yaku": 0.581243,
+              "pon.with_yaku": 0.579825
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 134,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 81
+            },
+            "precision": 0.375,
+            "recall": 0.453488
+          }
+        },
+        "384": {
+          "training": {
+            "matches": 384,
+            "rounds": 2689,
+            "env_steps": 70376,
+            "ppo_steps": 63730,
+            "replay_draws": 0,
+            "seconds": 834.34,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.141334,
+            "called_positive": 1549,
+            "precision": 0.0,
+            "recall": 0.0,
+            "auc": 0.190068,
+            "adjacent_accuracy": 0.537887
+          },
+          "wait": {
+            "all": {
+              "top1": 0.068705,
+              "top5": 0.27518
+            },
+            "unannounced": {
+              "top1": 0.057981,
+              "top5": 0.280601
+            },
+            "riichi": {
+              "top1": 0.079537,
+              "top5": 0.269704
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021875,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.461051,
+            "within_decision_auc": 0.616089
+          },
+          "calls": {
+            "auc": 0.603542,
+            "brier": 0.207009,
+            "joint_ready_yaku": {
+              "auc": 0.497123,
+              "brier": 0.034242,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.412793,
+              "brier": 0.13313,
+              "called_positive": 298,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.016779,
+              "recall": 0.008197
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.057047,
+              "chi.with_yaku": 0.054456,
+              "pon.no_yaku": 0.519677,
+              "pon.with_yaku": 0.520534
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 133,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 74
+            },
+            "precision": 0.475,
+            "recall": 0.22093
+          }
+        },
+        "512": {
+          "training": {
+            "matches": 512,
+            "rounds": 3842,
+            "env_steps": 126111,
+            "ppo_steps": 115573,
+            "replay_draws": 0,
+            "seconds": 1232.68,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.102349,
+            "called_positive": 3168,
+            "precision": 0.32702,
+            "recall": 0.741589,
+            "auc": 0.902771,
+            "adjacent_accuracy": 0.66809
+          },
+          "wait": {
+            "all": {
+              "top1": 0.089209,
+              "top5": 0.306835
+            },
+            "unannounced": {
+              "top1": 0.073014,
+              "top5": 0.313529
+            },
+            "riichi": {
+              "top1": 0.105568,
+              "top5": 0.300072
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020211,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.871935,
+            "within_decision_auc": 0.651756
+          },
+          "calls": {
+            "auc": 0.671552,
+            "brier": 0.260374,
+            "joint_ready_yaku": {
+              "auc": 0.599081,
+              "brier": 0.063711,
+              "called_positive": 150,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.086667,
+              "recall": 0.075581
+            },
+            "learned_ready": {
+              "auc": 0.456269,
+              "brier": 0.173384,
+              "called_positive": 1054,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.074004,
+              "recall": 0.127869
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.054469,
+              "chi.with_yaku": 0.049853,
+              "pon.no_yaku": 0.648971,
+              "pon.with_yaku": 0.644681
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 134,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 80
+            },
+            "precision": 0.32598,
+            "recall": 0.773256
+          }
+        },
+        "768": {
+          "training": {
+            "matches": 768,
+            "rounds": 6049,
+            "env_steps": 194852,
+            "ppo_steps": 174965,
+            "replay_draws": 0,
+            "seconds": 1705.25,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.391709,
+            "called_positive": 10549,
+            "precision": 0.130723,
+            "recall": 0.987115,
+            "auc": 0.898743,
+            "adjacent_accuracy": 0.608324
+          },
+          "wait": {
+            "all": {
+              "top1": 0.070144,
+              "top5": 0.272662
+            },
+            "unannounced": {
+              "top1": 0.07015,
+              "top5": 0.249105
+            },
+            "riichi": {
+              "top1": 0.070137,
+              "top5": 0.296457
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020455,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.852593,
+            "within_decision_auc": 0.674289
+          },
+          "calls": {
+            "auc": 0.700946,
+            "brier": 0.202847,
+            "joint_ready_yaku": {
+              "auc": 0.605561,
+              "brier": 0.067321,
+              "called_positive": 267,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.059925,
+              "recall": 0.093023
+            },
+            "learned_ready": {
+              "auc": 0.480704,
+              "brier": 0.210528,
+              "called_positive": 1542,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.086252,
+              "recall": 0.218033
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.00415,
+              "chi.with_yaku": 0.003656,
+              "pon.no_yaku": 0.445798,
+              "pon.with_yaku": 0.487843
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 40,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 35
+            },
+            "precision": 0.467662,
+            "recall": 0.546512
+          }
+        },
+        "1024": {
+          "training": {
+            "matches": 1024,
+            "rounds": 8822,
+            "env_steps": 398037,
+            "ppo_steps": 371855,
+            "replay_draws": 0,
+            "seconds": 2395.57,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.051676,
+            "called_positive": 1198,
+            "precision": 0.535058,
+            "recall": 0.45884,
+            "auc": 0.914611,
+            "adjacent_accuracy": 0.711846
+          },
+          "wait": {
+            "all": {
+              "top1": 0.064748,
+              "top5": 0.293165
+            },
+            "unannounced": {
+              "top1": 0.064424,
+              "top5": 0.293486
+            },
+            "riichi": {
+              "top1": 0.065076,
+              "top5": 0.292842
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020097,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.880819,
+            "within_decision_auc": 0.660722
+          },
+          "calls": {
+            "auc": 0.700406,
+            "brier": 0.179015,
+            "by_kind": {
+              "chi": {
+                "auc": 0.665264,
+                "brier": 0.16692,
+                "called_positive": 11,
+                "candidates": 386,
+                "positive": 91,
+                "precision": 0.909091,
+                "recall": 0.10989
+              },
+              "pon": {
+                "auc": 0.729767,
+                "brier": 0.200629,
+                "called_positive": 60,
+                "candidates": 216,
+                "positive": 81,
+                "precision": 0.65,
+                "recall": 0.481481
+              }
+            },
+            "called_positive": 71,
+            "candidates": 602,
+            "direct_effects": {
+              "opponent": {
+                "discard": {
+                  "changed": 1,
+                  "decisions": 21423,
+                  "tv_sum": 6.490178
+                }
+              },
+              "ready_and_yaku": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.05598
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.063516
+                },
+                "pon": {
+                  "changed": 1,
+                  "decisions": 2222,
+                  "tv_sum": 1.169052
+                }
+              },
+              "yaku_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.003287
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.004737
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.177646
+                }
+              }
+            },
+            "joint_ready_yaku": {
+              "auc": 0.696198,
+              "brier": 0.025307,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.624742,
+              "brier": 0.083346,
+              "called_positive": 0,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": null,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.00407,
+              "chi.with_yaku": 0.003431,
+              "pon.no_yaku": 0.257107,
+              "pon.with_yaku": 0.564067
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 24,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 48
+            },
+            "oracle_yaku_only": {
+              "changed": 0,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.takes": 24,
+              "pon.with_yaku.takes": 48,
+              "tv_sum": 0.023375,
+              "weight": 0.015848
+            },
+            "pon_by_tile": {
+              "other_wind": {
+                "auc": 0.789474,
+                "brier": 0.311907,
+                "called_positive": 11,
+                "candidates": 20,
+                "offers": {
+                  "no_yaku.offers": 19,
+                  "no_yaku.takes": 12,
+                  "with_yaku.offers": 1,
+                  "with_yaku.takes": 0
+                },
+                "positive": 1,
+                "precision": 0.090909,
+                "recall": 1.0
+              },
+              "suited": {
+                "auc": 0.578217,
+                "brier": 0.217371,
+                "called_positive": 14,
+                "candidates": 157,
+                "offers": {
+                  "no_yaku.offers": 115,
+                  "no_yaku.takes": 12,
+                  "with_yaku.offers": 41,
+                  "with_yaku.takes": 12
+                },
+                "positive": 41,
+                "precision": 0.214286,
+                "recall": 0.073171
+              },
+              "yakuhai": {
+                "brier": 0.07617,
+                "called_positive": 35,
+                "candidates": 39,
+                "offers": {
+                  "with_yaku.offers": 39,
+                  "with_yaku.takes": 36
+                },
+                "positive": 39,
+                "precision": 1.0,
+                "recall": 0.897436
+              }
+            },
+            "positive": 172,
+            "precision": 0.690141,
+            "recall": 0.284884,
+            "structural_checks": {
+              "matched": 0,
+              "total": 0
+            }
+          }
+        }
+      },
+      "training_normal_deals": {
+        "actions.chakan": 686,
+        "actions.chi": 101,
+        "actions.daiminkan": 237,
+        "actions.discard": 157674,
+        "actions.pass": 34780,
+        "actions.pon": 5944,
+        "actions.riichi": 2058,
+        "actions.ron": 1273,
+        "actions.tsumo": 394,
+        "actions.yao9": 38,
+        "call_offers.no_yaku": 2744,
+        "call_offers.other": 36057,
+        "call_offers.with_yaku": 1647,
+        "calls.no_yaku": 292,
+        "calls.other": 5598,
+        "calls.with_yaku": 392,
+        "offers.ankan": 596,
+        "offers.chakan": 702,
+        "offers.chi": 25703,
+        "offers.daiminkan": 402,
+        "offers.discard": 159732,
+        "offers.pass": 43453,
+        "offers.pon": 14343,
+        "offers.riichi": 2143,
+        "offers.ron": 1274,
+        "offers.tsumo": 394,
+        "offers.yao9": 39,
+        "rare_stored_last": null
+      }
+    },
+    "B": {
+      "config": {
+        "out": "runs/mj-ppo-replay-v1",
+        "seed": 1222,
+        "updates": 128,
+        "batch": 8,
+        "epochs": 2,
+        "minibatch": 256,
+        "gae_lambda": 0.95,
+        "save_every": 8,
+        "width": 32,
+        "layers": 2,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 2,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 32768,
+        "replay_steps": 32,
+        "replay_batch": 128
+      },
+      "checkpoint_sha256": "78afba25f057dbd8ffdd99218706e5a46c9ea1f0e0dd6b334ff9869800914865",
+      "progress": {
+        "128": {
+          "training": {
+            "matches": 128,
+            "rounds": 1011,
+            "env_steps": 50655,
+            "ppo_steps": 47931,
+            "replay_draws": 65536,
+            "seconds": 188.6,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.14129,
+            "called_positive": 1919,
+            "precision": 0.00938,
+            "recall": 0.012885,
+            "auc": 0.506168,
+            "adjacent_accuracy": 0.672359
+          },
+          "wait": {
+            "all": {
+              "top1": 0.094604,
+              "top5": 0.301079
+            },
+            "unannounced": {
+              "top1": 0.10451,
+              "top5": 0.284896
+            },
+            "riichi": {
+              "top1": 0.084599,
+              "top5": 0.317426
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021819,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.593826,
+            "within_decision_auc": 0.63616
+          },
+          "calls": {
+            "auc": 0.623378,
+            "brier": 0.198891,
+            "joint_ready_yaku": {
+              "auc": 0.416805,
+              "brier": 0.027957,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.373308,
+              "brier": 0.105451,
+              "called_positive": 2,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.0,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.583626,
+              "chi.with_yaku": 0.583085,
+              "pon.no_yaku": 0.533804,
+              "pon.with_yaku": 0.532098
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 270,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 81,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 134,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 81
+            },
+            "precision": 0.8,
+            "recall": 0.023256
+          }
+        },
+        "384": {
+          "training": {
+            "matches": 384,
+            "rounds": 2699,
+            "env_steps": 74962,
+            "ppo_steps": 67967,
+            "replay_draws": 196608,
+            "seconds": 358.81,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.125293,
+            "called_positive": 1193,
+            "precision": 0.0,
+            "recall": 0.0,
+            "auc": 0.484071,
+            "adjacent_accuracy": 0.751334
+          },
+          "wait": {
+            "all": {
+              "top1": 0.101439,
+              "top5": 0.354676
+            },
+            "unannounced": {
+              "top1": 0.106657,
+              "top5": 0.362205
+            },
+            "riichi": {
+              "top1": 0.096168,
+              "top5": 0.347072
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021592,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.657302,
+            "within_decision_auc": 0.672671
+          },
+          "calls": {
+            "auc": 0.681598,
+            "brier": 0.212433,
+            "joint_ready_yaku": {
+              "auc": 0.558179,
+              "brier": 0.030064,
+              "called_positive": 6,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.0,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.428927,
+              "brier": 0.106402,
+              "called_positive": 176,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.011364,
+              "recall": 0.003279
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.074156,
+              "chi.with_yaku": 0.074571,
+              "pon.no_yaku": 0.473575,
+              "pon.with_yaku": 0.470465
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 1,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.430556,
+            "recall": 0.540698
+          }
+        },
+        "512": {
+          "training": {
+            "matches": 512,
+            "rounds": 3897,
+            "env_steps": 141296,
+            "ppo_steps": 130511,
+            "replay_draws": 262144,
+            "seconds": 659.29,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.062726,
+            "called_positive": 37,
+            "precision": 0.891892,
+            "recall": 0.023622,
+            "auc": 0.84133,
+            "adjacent_accuracy": 0.782284
+          },
+          "wait": {
+            "all": {
+              "top1": 0.057914,
+              "top5": 0.256115
+            },
+            "unannounced": {
+              "top1": 0.060845,
+              "top5": 0.244094
+            },
+            "riichi": {
+              "top1": 0.054953,
+              "top5": 0.268257
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020848,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.863232,
+            "within_decision_auc": 0.665989
+          },
+          "calls": {
+            "auc": 0.762317,
+            "brier": 0.20061,
+            "joint_ready_yaku": {
+              "auc": 0.657932,
+              "brier": 0.03184,
+              "called_positive": 10,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.0,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.462378,
+              "brier": 0.101375,
+              "called_positive": 95,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.0,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.024361,
+              "chi.with_yaku": 0.024208,
+              "pon.no_yaku": 0.331203,
+              "pon.with_yaku": 0.332053
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.495935,
+            "recall": 0.709302
+          }
+        },
+        "768": {
+          "training": {
+            "matches": 768,
+            "rounds": 6141,
+            "env_steps": 215532,
+            "ppo_steps": 193807,
+            "replay_draws": 393216,
+            "seconds": 1000.4,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.05384,
+            "called_positive": 524,
+            "precision": 0.658397,
+            "recall": 0.246958,
+            "auc": 0.88294,
+            "adjacent_accuracy": 0.795091
+          },
+          "wait": {
+            "all": {
+              "top1": 0.079137,
+              "top5": 0.310432
+            },
+            "unannounced": {
+              "top1": 0.058697,
+              "top5": 0.294202
+            },
+            "riichi": {
+              "top1": 0.099783,
+              "top5": 0.326826
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020309,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.869619,
+            "within_decision_auc": 0.65793
+          },
+          "calls": {
+            "auc": 0.729016,
+            "brier": 0.188884,
+            "joint_ready_yaku": {
+              "auc": 0.624942,
+              "brier": 0.039962,
+              "called_positive": 52,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.019231,
+              "recall": 0.005814
+            },
+            "learned_ready": {
+              "auc": 0.449887,
+              "brier": 0.120806,
+              "called_positive": 251,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.031873,
+              "recall": 0.013115
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.001432,
+              "chi.with_yaku": 0.001354,
+              "pon.no_yaku": 0.025787,
+              "pon.with_yaku": 0.028565
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.517442,
+            "recall": 0.517442
+          }
+        },
+        "1024": {
+          "training": {
+            "matches": 1024,
+            "rounds": 8702,
+            "env_steps": 401296,
+            "ppo_steps": 369919,
+            "replay_draws": 524288,
+            "seconds": 1955.9,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.054037,
+            "called_positive": 443,
+            "precision": 0.744921,
+            "recall": 0.23622,
+            "auc": 0.907975,
+            "adjacent_accuracy": 0.783351
+          },
+          "wait": {
+            "all": {
+              "top1": 0.060072,
+              "top5": 0.285252
+            },
+            "unannounced": {
+              "top1": 0.075161,
+              "top5": 0.272011
+            },
+            "riichi": {
+              "top1": 0.04483,
+              "top5": 0.298626
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020251,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.879987,
+            "within_decision_auc": 0.64598
+          },
+          "calls": {
+            "auc": 0.744024,
+            "brier": 0.163516,
+            "by_kind": {
+              "chi": {
+                "auc": 0.711753,
+                "brier": 0.162478,
+                "called_positive": 42,
+                "candidates": 386,
+                "positive": 91,
+                "precision": 0.571429,
+                "recall": 0.263736
+              },
+              "pon": {
+                "auc": 0.835574,
+                "brier": 0.165372,
+                "called_positive": 40,
+                "candidates": 216,
+                "positive": 81,
+                "precision": 0.825,
+                "recall": 0.407407
+              }
+            },
+            "called_positive": 82,
+            "candidates": 602,
+            "direct_effects": {
+              "opponent": {
+                "discard": {
+                  "changed": 12,
+                  "decisions": 21423,
+                  "tv_sum": 8.565405
+                }
+              },
+              "ready_and_yaku": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.06124
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.000689
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.211729
+                }
+              },
+              "yaku_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.011797
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.000127
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.048811
+                }
+              }
+            },
+            "joint_ready_yaku": {
+              "auc": 0.779809,
+              "brier": 0.02441,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.690462,
+              "brier": 0.080642,
+              "called_positive": 0,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": null,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.001569,
+              "chi.with_yaku": 0.001654,
+              "pon.no_yaku": 0.00567,
+              "pon.with_yaku": 0.007561
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "oracle_yaku_only": {
+              "changed": 0,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.takes": 0,
+              "tv_sum": 0.006689,
+              "weight": -0.083503
+            },
+            "pon_by_tile": {
+              "other_wind": {
+                "auc": 0.315789,
+                "brier": 0.196805,
+                "called_positive": 7,
+                "candidates": 20,
+                "offers": {
+                  "no_yaku.offers": 19,
+                  "no_yaku.takes": 0,
+                  "with_yaku.offers": 1,
+                  "with_yaku.takes": 0
+                },
+                "positive": 1,
+                "precision": 0.0,
+                "recall": 0.0
+              },
+              "suited": {
+                "auc": 0.788267,
+                "brier": 0.17045,
+                "called_positive": 2,
+                "candidates": 157,
+                "offers": {
+                  "no_yaku.offers": 115,
+                  "no_yaku.takes": 0,
+                  "with_yaku.offers": 41,
+                  "with_yaku.takes": 0
+                },
+                "positive": 41,
+                "precision": 1.0,
+                "recall": 0.04878
+              },
+              "yakuhai": {
+                "brier": 0.128813,
+                "called_positive": 31,
+                "candidates": 39,
+                "offers": {
+                  "with_yaku.offers": 39,
+                  "with_yaku.takes": 0
+                },
+                "positive": 39,
+                "precision": 1.0,
+                "recall": 0.794872
+              }
+            },
+            "positive": 172,
+            "precision": 0.695122,
+            "recall": 0.331395,
+            "structural_checks": {
+              "matched": 0,
+              "total": 0
+            }
+          }
+        }
+      },
+      "training_normal_deals": {
+        "actions.ankan": 13,
+        "actions.chakan": 47,
+        "actions.chi": 35,
+        "actions.daiminkan": 3,
+        "actions.discard": 140612,
+        "actions.pass": 39664,
+        "actions.pon": 397,
+        "actions.riichi": 3295,
+        "actions.ron": 1272,
+        "actions.tsumo": 425,
+        "actions.yao9": 1,
+        "call_offers.no_yaku": 2550,
+        "call_offers.other": 35520,
+        "call_offers.with_yaku": 1080,
+        "calls.no_yaku": 23,
+        "calls.other": 397,
+        "calls.with_yaku": 15,
+        "offers.ankan": 919,
+        "offers.chakan": 55,
+        "offers.chi": 23575,
+        "offers.daiminkan": 680,
+        "offers.discard": 143907,
+        "offers.pass": 41857,
+        "offers.pon": 14895,
+        "offers.riichi": 3414,
+        "offers.ron": 1272,
+        "offers.tsumo": 426,
+        "offers.yao9": 35,
+        "rare_stored_last": null
+      }
+    },
+    "C": {
+      "config": {
+        "out": "runs/mj-ppo-structured-only",
+        "seed": 1222,
+        "updates": 128,
+        "batch": 8,
+        "epochs": 2,
+        "minibatch": 256,
+        "gae_lambda": 0.95,
+        "save_every": 8,
+        "width": 32,
+        "layers": 2,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 2,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "structured_aux": true
+      },
+      "checkpoint_sha256": "f7c92e8739cf152bec5b1db897077089dab3820ac7e9746f0d965268b3e1ee9f",
+      "progress": {
+        "128": {
+          "training": {
+            "matches": 128,
+            "rounds": 973,
+            "env_steps": 40641,
+            "ppo_steps": 37567,
+            "replay_draws": 0,
+            "seconds": 178.67,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.132648,
+            "called_positive": 1432,
+            "precision": 0.0,
+            "recall": 0.0,
+            "auc": 0.171611,
+            "adjacent_accuracy": 0.512273
+          },
+          "wait": {
+            "all": {
+              "top1": 0.053597,
+              "top5": 0.260072
+            },
+            "unannounced": {
+              "top1": 0.060845,
+              "top5": 0.254116
+            },
+            "riichi": {
+              "top1": 0.046276,
+              "top5": 0.266088
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.0222,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.452411,
+            "within_decision_auc": 0.606244
+          },
+          "calls": {
+            "auc": 0.630503,
+            "brier": 0.196717,
+            "joint_ready_yaku": {
+              "auc": 0.975355,
+              "brier": 0.017891,
+              "called_positive": 0,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": null,
+              "recall": 0.0
+            },
+            "learned_ready": {
+              "auc": 0.365052,
+              "brier": 0.12196,
+              "called_positive": 0,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": null,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.190023,
+              "chi.with_yaku": 0.187931,
+              "pon.no_yaku": 0.382933,
+              "pon.with_yaku": 0.381753
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": null,
+            "recall": 0.0
+          }
+        },
+        "384": {
+          "training": {
+            "matches": 384,
+            "rounds": 2794,
+            "env_steps": 55410,
+            "ppo_steps": 49489,
+            "replay_draws": 0,
+            "seconds": 237.95,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.149995,
+            "called_positive": 1548,
+            "precision": 0.0,
+            "recall": 0.0,
+            "auc": 0.131658,
+            "adjacent_accuracy": 0.477054
+          },
+          "wait": {
+            "all": {
+              "top1": 0.060072,
+              "top5": 0.216906
+            },
+            "unannounced": {
+              "top1": 0.073729,
+              "top5": 0.246958
+            },
+            "riichi": {
+              "top1": 0.046276,
+              "top5": 0.186551
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.022175,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.343555,
+            "within_decision_auc": 0.606147
+          },
+          "calls": {
+            "auc": 0.650135,
+            "brier": 0.206517,
+            "joint_ready_yaku": {
+              "auc": 0.976665,
+              "brier": 0.018783,
+              "called_positive": 86,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.604651,
+              "recall": 0.302326
+            },
+            "learned_ready": {
+              "auc": 0.407788,
+              "brier": 0.178082,
+              "called_positive": 717,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.026499,
+              "recall": 0.031148
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.025972,
+              "chi.with_yaku": 0.025671,
+              "pon.no_yaku": 0.019881,
+              "pon.with_yaku": 0.019747
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.604651,
+            "recall": 0.302326
+          }
+        },
+        "512": {
+          "training": {
+            "matches": 512,
+            "rounds": 4006,
+            "env_steps": 140870,
+            "ppo_steps": 131313,
+            "replay_draws": 0,
+            "seconds": 575.58,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.065339,
+            "called_positive": 9,
+            "precision": 0.777778,
+            "recall": 0.005011,
+            "auc": 0.758991,
+            "adjacent_accuracy": 0.704376
+          },
+          "wait": {
+            "all": {
+              "top1": 0.070504,
+              "top5": 0.372662
+            },
+            "unannounced": {
+              "top1": 0.055118,
+              "top5": 0.389406
+            },
+            "riichi": {
+              "top1": 0.086045,
+              "top5": 0.355748
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020574,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.833085,
+            "within_decision_auc": 0.644516
+          },
+          "calls": {
+            "auc": 0.747796,
+            "brier": 0.188709,
+            "joint_ready_yaku": {
+              "auc": 0.983179,
+              "brier": 0.017163,
+              "called_positive": 178,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.544944,
+              "recall": 0.563953
+            },
+            "learned_ready": {
+              "auc": 0.432454,
+              "brier": 0.114489,
+              "called_positive": 111,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.036036,
+              "recall": 0.006557
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.037396,
+              "chi.with_yaku": 0.036153,
+              "pon.no_yaku": 0.027263,
+              "pon.with_yaku": 0.028428
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.544944,
+            "recall": 0.563953
+          }
+        },
+        "768": {
+          "training": {
+            "matches": 768,
+            "rounds": 6239,
+            "env_steps": 212730,
+            "ppo_steps": 192072,
+            "replay_draws": 0,
+            "seconds": 850.27,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.082004,
+            "called_positive": 2442,
+            "precision": 0.377969,
+            "recall": 0.660702,
+            "auc": 0.89735,
+            "adjacent_accuracy": 0.686233
+          },
+          "wait": {
+            "all": {
+              "top1": 0.102158,
+              "top5": 0.444604
+            },
+            "unannounced": {
+              "top1": 0.096636,
+              "top5": 0.405154
+            },
+            "riichi": {
+              "top1": 0.107737,
+              "top5": 0.484454
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020126,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.876991,
+            "within_decision_auc": 0.650639
+          },
+          "calls": {
+            "auc": 0.736682,
+            "brier": 0.173929,
+            "joint_ready_yaku": {
+              "auc": 0.982437,
+              "brier": 0.015819,
+              "called_positive": 151,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.556291,
+              "recall": 0.488372
+            },
+            "learned_ready": {
+              "auc": 0.447479,
+              "brier": 0.162438,
+              "called_positive": 946,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.069767,
+              "recall": 0.108197
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.008059,
+              "chi.with_yaku": 0.008025,
+              "pon.no_yaku": 0.010397,
+              "pon.with_yaku": 0.012059
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.556291,
+            "recall": 0.488372
+          }
+        },
+        "1024": {
+          "training": {
+            "matches": 1024,
+            "rounds": 8789,
+            "env_steps": 404570,
+            "ppo_steps": 375894,
+            "replay_draws": 0,
+            "seconds": 1793.56,
+            "buffer": 0
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.052665,
+            "called_positive": 955,
+            "precision": 0.619895,
+            "recall": 0.423765,
+            "auc": 0.916455,
+            "adjacent_accuracy": 0.723586
+          },
+          "wait": {
+            "all": {
+              "top1": 0.101439,
+              "top5": 0.421583
+            },
+            "unannounced": {
+              "top1": 0.112384,
+              "top5": 0.422334
+            },
+            "riichi": {
+              "top1": 0.090383,
+              "top5": 0.420824
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020041,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.884476,
+            "within_decision_auc": 0.672363
+          },
+          "calls": {
+            "auc": 0.768361,
+            "brier": 0.170525,
+            "by_kind": {
+              "chi": {
+                "auc": 0.696443,
+                "brier": 0.175467,
+                "called_positive": 3,
+                "candidates": 386,
+                "positive": 91,
+                "precision": 1.0,
+                "recall": 0.032967
+              },
+              "pon": {
+                "auc": 0.846456,
+                "brier": 0.161694,
+                "called_positive": 37,
+                "candidates": 216,
+                "positive": 81,
+                "precision": 1.0,
+                "recall": 0.45679
+              }
+            },
+            "called_positive": 40,
+            "candidates": 602,
+            "direct_effects": {
+              "all_open": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.016712
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.004527
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.189649
+                }
+              },
+              "later_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.005522
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.004527
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.074289
+                }
+              },
+              "opponent": {
+                "discard": {
+                  "changed": 3,
+                  "decisions": 21423,
+                  "tv_sum": 4.338563
+                }
+              },
+              "yaku_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.002367
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.0
+                },
+                "pon": {
+                  "changed": 0,
+                  "decisions": 2222,
+                  "tv_sum": 0.046571
+                }
+              }
+            },
+            "joint_ready_yaku": {
+              "auc": 0.98455,
+              "brier": 0.015509,
+              "called_positive": 40,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 1.0,
+              "recall": 0.232558
+            },
+            "learned_ready": {
+              "auc": 0.681633,
+              "brier": 0.081652,
+              "called_positive": 0,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": null,
+              "recall": 0.0
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.001973,
+              "chi.with_yaku": 0.001911,
+              "pon.no_yaku": 0.019094,
+              "pon.with_yaku": 0.023399
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "oracle_yaku_only": {
+              "changed": 0,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.takes": 0,
+              "tv_sum": 0.042909,
+              "weight": -0.035448
+            },
+            "pon_by_tile": {
+              "other_wind": {
+                "auc": 0.631579,
+                "brier": 0.076155,
+                "called_positive": 0,
+                "candidates": 20,
+                "offers": {
+                  "no_yaku.offers": 19,
+                  "no_yaku.takes": 0,
+                  "with_yaku.offers": 1,
+                  "with_yaku.takes": 0
+                },
+                "positive": 1,
+                "precision": null,
+                "recall": 0.0
+              },
+              "suited": {
+                "auc": 0.736964,
+                "brier": 0.192541,
+                "called_positive": 0,
+                "candidates": 157,
+                "offers": {
+                  "no_yaku.offers": 115,
+                  "no_yaku.takes": 0,
+                  "with_yaku.offers": 41,
+                  "with_yaku.takes": 0
+                },
+                "positive": 41,
+                "precision": null,
+                "recall": 0.0
+              },
+              "yakuhai": {
+                "brier": 0.08138,
+                "called_positive": 37,
+                "candidates": 39,
+                "offers": {
+                  "with_yaku.offers": 39,
+                  "with_yaku.takes": 0
+                },
+                "positive": 39,
+                "precision": 1.0,
+                "recall": 0.948718
+              }
+            },
+            "positive": 172,
+            "precision": 1.0,
+            "recall": 0.232558,
+            "structural_checks": {
+              "matched": 6627,
+              "total": 6627
+            }
+          }
+        }
+      },
+      "training_normal_deals": {
+        "actions.ankan": 28,
+        "actions.chakan": 21,
+        "actions.chi": 150,
+        "actions.daiminkan": 9,
+        "actions.discard": 147292,
+        "actions.pass": 39954,
+        "actions.pon": 354,
+        "actions.riichi": 2613,
+        "actions.ron": 1068,
+        "actions.tsumo": 351,
+        "call_offers.no_yaku": 1972,
+        "call_offers.other": 37045,
+        "call_offers.with_yaku": 764,
+        "calls.no_yaku": 20,
+        "calls.other": 485,
+        "calls.with_yaku": 8,
+        "offers.ankan": 636,
+        "offers.chakan": 58,
+        "offers.chi": 24733,
+        "offers.daiminkan": 557,
+        "offers.discard": 149905,
+        "offers.pass": 41935,
+        "offers.pon": 14491,
+        "offers.riichi": 2692,
+        "offers.ron": 1070,
+        "offers.tsumo": 351,
+        "offers.yao9": 39,
+        "rare_stored_last": null
+      }
+    },
+    "D": {
+      "config": {
+        "out": "runs/mj-ppo-structured-v1",
+        "seed": 1222,
+        "updates": 128,
+        "batch": 8,
+        "epochs": 2,
+        "minibatch": 256,
+        "gae_lambda": 0.95,
+        "save_every": 8,
+        "width": 32,
+        "layers": 2,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 2,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 32768,
+        "replay_steps": 32,
+        "replay_batch": 128,
+        "structured_aux": true
+      },
+      "checkpoint_sha256": "4c391a7ae562cc3c1624cd223b44dd93af1befb34773d1c44fdacf1e00dd60fa",
+      "progress": {
+        "128": {
+          "training": {
+            "matches": 128,
+            "rounds": 1021,
+            "env_steps": 56125,
+            "ppo_steps": 53418,
+            "replay_draws": 65536,
+            "seconds": 272.67,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.149206,
+            "called_positive": 2184,
+            "precision": 0.032509,
+            "recall": 0.050823,
+            "auc": 0.540366,
+            "adjacent_accuracy": 0.701174
+          },
+          "wait": {
+            "all": {
+              "top1": 0.073022,
+              "top5": 0.355755
+            },
+            "unannounced": {
+              "top1": 0.065855,
+              "top5": 0.347888
+            },
+            "riichi": {
+              "top1": 0.08026,
+              "top5": 0.363702
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021587,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.673078,
+            "within_decision_auc": 0.636625
+          },
+          "calls": {
+            "auc": 0.691279,
+            "brier": 0.195396,
+            "joint_ready_yaku": {
+              "auc": 0.979409,
+              "brier": 0.017771,
+              "called_positive": 62,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.677419,
+              "recall": 0.244186
+            },
+            "learned_ready": {
+              "auc": 0.388622,
+              "brier": 0.106123,
+              "called_positive": 103,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.009709,
+              "recall": 0.001639
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.438704,
+              "chi.with_yaku": 0.437735,
+              "pon.no_yaku": 0.511795,
+              "pon.with_yaku": 0.507899
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 131,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 76
+            },
+            "precision": 0.677419,
+            "recall": 0.244186
+          }
+        },
+        "384": {
+          "training": {
+            "matches": 384,
+            "rounds": 2881,
+            "env_steps": 79007,
+            "ppo_steps": 72068,
+            "replay_draws": 196608,
+            "seconds": 447.51,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.144836,
+            "called_positive": 1461,
+            "precision": 0.003422,
+            "recall": 0.003579,
+            "auc": 0.442102,
+            "adjacent_accuracy": 0.77588
+          },
+          "wait": {
+            "all": {
+              "top1": 0.082014,
+              "top5": 0.396403
+            },
+            "unannounced": {
+              "top1": 0.08733,
+              "top5": 0.423765
+            },
+            "riichi": {
+              "top1": 0.076645,
+              "top5": 0.368764
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.021673,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.63098,
+            "within_decision_auc": 0.659482
+          },
+          "calls": {
+            "auc": 0.707829,
+            "brier": 0.210857,
+            "joint_ready_yaku": {
+              "auc": 0.980513,
+              "brier": 0.019177,
+              "called_positive": 229,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.449782,
+              "recall": 0.598837
+            },
+            "learned_ready": {
+              "auc": 0.359918,
+              "brier": 0.1302,
+              "called_positive": 364,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.024725,
+              "recall": 0.014754
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.013238,
+              "chi.with_yaku": 0.012919,
+              "pon.no_yaku": 0.113065,
+              "pon.with_yaku": 0.11286
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.449782,
+            "recall": 0.598837
+          }
+        },
+        "512": {
+          "training": {
+            "matches": 512,
+            "rounds": 4067,
+            "env_steps": 138060,
+            "ppo_steps": 126551,
+            "replay_draws": 262144,
+            "seconds": 721.92,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.051994,
+            "called_positive": 501,
+            "precision": 0.676647,
+            "recall": 0.242663,
+            "auc": 0.896511,
+            "adjacent_accuracy": 0.760939
+          },
+          "wait": {
+            "all": {
+              "top1": 0.097122,
+              "top5": 0.410072
+            },
+            "unannounced": {
+              "top1": 0.110236,
+              "top5": 0.447387
+            },
+            "riichi": {
+              "top1": 0.083876,
+              "top5": 0.372379
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020866,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.853267,
+            "within_decision_auc": 0.660086
+          },
+          "calls": {
+            "auc": 0.76225,
+            "brier": 0.157905,
+            "joint_ready_yaku": {
+              "auc": 0.984143,
+              "brier": 0.014362,
+              "called_positive": 90,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.744444,
+              "recall": 0.389535
+            },
+            "learned_ready": {
+              "auc": 0.43789,
+              "brier": 0.120379,
+              "called_positive": 259,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.073359,
+              "recall": 0.031148
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.036743,
+              "chi.with_yaku": 0.035171,
+              "pon.no_yaku": 0.134957,
+              "pon.with_yaku": 0.129125
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.744444,
+            "recall": 0.389535
+          }
+        },
+        "768": {
+          "training": {
+            "matches": 768,
+            "rounds": 6346,
+            "env_steps": 206156,
+            "ppo_steps": 184048,
+            "replay_draws": 393216,
+            "seconds": 1077.57,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.074065,
+            "called_positive": 2255,
+            "precision": 0.396896,
+            "recall": 0.640659,
+            "auc": 0.906208,
+            "adjacent_accuracy": 0.757737
+          },
+          "wait": {
+            "all": {
+              "top1": 0.094964,
+              "top5": 0.452878
+            },
+            "unannounced": {
+              "top1": 0.09592,
+              "top5": 0.44524
+            },
+            "riichi": {
+              "top1": 0.093999,
+              "top5": 0.460593
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020419,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.863373,
+            "within_decision_auc": 0.655205
+          },
+          "calls": {
+            "auc": 0.717212,
+            "brier": 0.221646,
+            "joint_ready_yaku": {
+              "auc": 0.981139,
+              "brier": 0.020159,
+              "called_positive": 302,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.390728,
+              "recall": 0.686047
+            },
+            "learned_ready": {
+              "auc": 0.504153,
+              "brier": 0.157916,
+              "called_positive": 769,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.092328,
+              "recall": 0.116393
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.044603,
+              "chi.with_yaku": 0.042858,
+              "pon.no_yaku": 0.181791,
+              "pon.with_yaku": 0.19073
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 0,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 0
+            },
+            "precision": 0.390728,
+            "recall": 0.686047
+          }
+        },
+        "1024": {
+          "training": {
+            "matches": 1024,
+            "rounds": 9092,
+            "env_steps": 408194,
+            "ppo_steps": 379147,
+            "replay_draws": 524288,
+            "seconds": 2160.56,
+            "buffer": 32768
+          },
+          "tenpai": {
+            "candidates": 18480,
+            "positive": 1397,
+            "brier": 0.047987,
+            "called_positive": 671,
+            "precision": 0.718331,
+            "recall": 0.345025,
+            "auc": 0.915761,
+            "adjacent_accuracy": 0.782284
+          },
+          "wait": {
+            "all": {
+              "top1": 0.08777,
+              "top5": 0.435971
+            },
+            "unannounced": {
+              "top1": 0.079456,
+              "top5": 0.468146
+            },
+            "riichi": {
+              "top1": 0.096168,
+              "top5": 0.403471
+            }
+          },
+          "ron": {
+            "candidates": 75371,
+            "positive": 1645,
+            "brier": 0.020168,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.879282,
+            "within_decision_auc": 0.669421
+          },
+          "calls": {
+            "auc": 0.773445,
+            "brier": 0.151633,
+            "by_kind": {
+              "chi": {
+                "auc": 0.711753,
+                "brier": 0.15944,
+                "called_positive": 8,
+                "candidates": 386,
+                "positive": 91,
+                "precision": 1.0,
+                "recall": 0.087912
+              },
+              "pon": {
+                "auc": 0.850023,
+                "brier": 0.137683,
+                "called_positive": 50,
+                "candidates": 216,
+                "positive": 81,
+                "precision": 0.86,
+                "recall": 0.530864
+              }
+            },
+            "called_positive": 58,
+            "candidates": 602,
+            "direct_effects": {
+              "all_open": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.486907
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.08813
+                },
+                "pon": {
+                  "changed": 19,
+                  "decisions": 2222,
+                  "tv_sum": 16.467854
+                }
+              },
+              "later_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.118836
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.08813
+                },
+                "pon": {
+                  "changed": 7,
+                  "decisions": 2222,
+                  "tv_sum": 5.167839
+                }
+              },
+              "opponent": {
+                "discard": {
+                  "changed": 9,
+                  "decisions": 21423,
+                  "tv_sum": 15.311931
+                }
+              },
+              "yaku_only": {
+                "chi": {
+                  "changed": 0,
+                  "decisions": 3590,
+                  "tv_sum": 0.084277
+                },
+                "daiminkan": {
+                  "changed": 0,
+                  "decisions": 102,
+                  "tv_sum": 0.0
+                },
+                "pon": {
+                  "changed": 4,
+                  "decisions": 2222,
+                  "tv_sum": 4.108516
+                }
+              }
+            },
+            "joint_ready_yaku": {
+              "auc": 0.984889,
+              "brier": 0.013791,
+              "called_positive": 58,
+              "candidates": 6619,
+              "positive": 172,
+              "precision": 0.87931,
+              "recall": 0.296512
+            },
+            "learned_ready": {
+              "auc": 0.661318,
+              "brier": 0.083106,
+              "called_positive": 6,
+              "candidates": 6627,
+              "positive": 610,
+              "precision": 0.166667,
+              "recall": 0.001639
+            },
+            "mean_call_probability": {
+              "chi.no_yaku": 0.007671,
+              "chi.with_yaku": 0.007249,
+              "pon.no_yaku": 0.376117,
+              "pon.with_yaku": 0.420415
+            },
+            "offers": {
+              "chi.no_yaku.offers": 270,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.offers": 81,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.offers": 134,
+              "pon.no_yaku.takes": 1,
+              "pon.with_yaku.offers": 81,
+              "pon.with_yaku.takes": 13
+            },
+            "oracle_yaku_only": {
+              "changed": 0,
+              "chi.no_yaku.takes": 0,
+              "chi.with_yaku.takes": 0,
+              "pon.no_yaku.takes": 1,
+              "pon.with_yaku.takes": 13,
+              "tv_sum": 3.452567,
+              "weight": 0.214195
+            },
+            "pon_by_tile": {
+              "other_wind": {
+                "auc": 0.894737,
+                "brier": 0.074837,
+                "called_positive": 1,
+                "candidates": 20,
+                "offers": {
+                  "no_yaku.offers": 19,
+                  "no_yaku.takes": 0,
+                  "with_yaku.offers": 1,
+                  "with_yaku.takes": 0
+                },
+                "positive": 1,
+                "precision": 0.0,
+                "recall": 0.0
+              },
+              "suited": {
+                "auc": 0.698486,
+                "brier": 0.17777,
+                "called_positive": 10,
+                "candidates": 157,
+                "offers": {
+                  "no_yaku.offers": 115,
+                  "no_yaku.takes": 1,
+                  "with_yaku.offers": 41,
+                  "with_yaku.takes": 2
+                },
+                "positive": 41,
+                "precision": 0.4,
+                "recall": 0.097561
+              },
+              "yakuhai": {
+                "brier": 0.008536,
+                "called_positive": 39,
+                "candidates": 39,
+                "offers": {
+                  "with_yaku.offers": 39,
+                  "with_yaku.takes": 11
+                },
+                "positive": 39,
+                "precision": 1.0,
+                "recall": 1.0
+              }
+            },
+            "positive": 172,
+            "precision": 0.87931,
+            "recall": 0.296512,
+            "structural_checks": {
+              "matched": 6627,
+              "total": 6627
+            }
+          }
+        }
+      },
+      "training_normal_deals": {
+        "actions.ankan": 81,
+        "actions.chakan": 521,
+        "actions.chi": 1029,
+        "actions.daiminkan": 82,
+        "actions.discard": 157040,
+        "actions.pass": 33498,
+        "actions.pon": 5872,
+        "actions.riichi": 2150,
+        "actions.ron": 1294,
+        "actions.tsumo": 469,
+        "actions.yao9": 2,
+        "call_offers.no_yaku": 3308,
+        "call_offers.other": 34692,
+        "call_offers.with_yaku": 1889,
+        "calls.no_yaku": 583,
+        "calls.other": 5901,
+        "calls.with_yaku": 499,
+        "offers.ankan": 405,
+        "offers.chakan": 756,
+        "offers.chi": 24784,
+        "offers.daiminkan": 417,
+        "offers.discard": 159190,
+        "offers.pass": 42848,
+        "offers.pon": 14688,
+        "offers.riichi": 2250,
+        "offers.ron": 1297,
+        "offers.tsumo": 472,
+        "offers.yao9": 29,
+        "rare_stored_last": 214
+      }
+    }
+  },
+  "tournament": {
+    "models": [
+      "runs/mj-ppo-both-v2/step-0128.pt",
+      "runs/mj-ppo-replay-v1/step-0128.pt",
+      "runs/mj-ppo-structured-only/step-0128.pt",
+      "runs/mj-ppo-structured-v1/step-0128.pt"
+    ],
+    "start": 1000200000,
+    "walls": 60,
+    "sampled_later": false,
+    "results": [
+      {
+        "counts": {
+          "actions.discard": 31804,
+          "actions.pass": 7197,
+          "actions.yao9": 7,
+          "rounds": 2435,
+          "wins": 447,
+          "deal_in": 382,
+          "actions.pon": 854,
+          "actions.riichi": 571,
+          "actions.chakan": 97,
+          "actions.ron": 354,
+          "actions.tsumo": 93,
+          "rank.4": 87,
+          "rank.2": 47,
+          "rank.1": 54,
+          "rank.3": 52
+        },
+        "mean_rank": 2.716667,
+        "rank_delta_vs_first_ci95": [
+          0.0,
+          0.0
+        ],
+        "first_rate": 0.225,
+        "last_rate": 0.3625,
+        "win_rate": 0.183573,
+        "deal_in_rate": 0.156879
+      },
+      {
+        "counts": {
+          "rounds": 2435,
+          "wins": 527,
+          "deal_in": 330,
+          "actions.discard": 31123,
+          "actions.pass": 8973,
+          "actions.riichi": 941,
+          "actions.ron": 414,
+          "actions.tsumo": 114,
+          "rank.1": 88,
+          "rank.3": 54,
+          "rank.4": 43,
+          "rank.2": 55
+        },
+        "mean_rank": 2.216667,
+        "rank_delta_vs_first_ci95": [
+          -0.770833,
+          -0.216667
+        ],
+        "first_rate": 0.366667,
+        "last_rate": 0.179167,
+        "win_rate": 0.216427,
+        "deal_in_rate": 0.135524
+      },
+      {
+        "counts": {
+          "rounds": 2435,
+          "wins": 392,
+          "deal_in": 362,
+          "actions.discard": 31344,
+          "actions.pass": 8638,
+          "actions.riichi": 724,
+          "actions.tsumo": 91,
+          "actions.ron": 302,
+          "rank.2": 78,
+          "rank.1": 39,
+          "rank.3": 61,
+          "rank.4": 62
+        },
+        "mean_rank": 2.608333,
+        "rank_delta_vs_first_ci95": [
+          -0.333333,
+          0.116667
+        ],
+        "first_rate": 0.1625,
+        "last_rate": 0.258333,
+        "win_rate": 0.160986,
+        "deal_in_rate": 0.148665,
+        "later_by_acting_policy": [
+          {
+            "candidates": 760,
+            "positive": 293,
+            "brier": 0.274742,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.619501,
+            "constant_brier": 0.236896
+          },
+          {
+            "candidates": 0,
+            "positive": 0
+          },
+          {
+            "candidates": 0,
+            "positive": 0
+          },
+          {
+            "candidates": 62,
+            "positive": 26,
+            "brier": 0.262458,
+            "called_positive": 0,
+            "precision": null,
+            "recall": 0.0,
+            "auc": 0.633547,
+            "constant_brier": 0.243496
+          }
+        ],
+        "later_pooled": {
+          "candidates": 822,
+          "positive": 319,
+          "brier": 0.273816,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.619032,
+          "constant_brier": 0.237473
+        }
+      },
+      {
+        "counts": {
+          "rounds": 2435,
+          "wins": 461,
+          "deal_in": 337,
+          "actions.discard": 31268,
+          "actions.pass": 8617,
+          "actions.riichi": 828,
+          "actions.ron": 366,
+          "actions.tsumo": 96,
+          "actions.pon": 99,
+          "rank.3": 73,
+          "rank.2": 60,
+          "actions.chakan": 8,
+          "rank.4": 48,
+          "rank.1": 59
+        },
+        "mean_rank": 2.458333,
+        "rank_delta_vs_first_ci95": [
+          -0.504167,
+          -0.0125
+        ],
+        "first_rate": 0.245833,
+        "last_rate": 0.2,
+        "win_rate": 0.189322,
+        "deal_in_rate": 0.138398,
+        "later_by_acting_policy": [
+          {
+            "candidates": 760,
+            "positive": 293,
+            "brier": 0.211796,
+            "called_positive": 368,
+            "precision": 0.532609,
+            "recall": 0.668942,
+            "auc": 0.696333,
+            "constant_brier": 0.236896
+          },
+          {
+            "candidates": 0,
+            "positive": 0
+          },
+          {
+            "candidates": 0,
+            "positive": 0
+          },
+          {
+            "candidates": 62,
+            "positive": 26,
+            "brier": 0.203707,
+            "called_positive": 31,
+            "precision": 0.645161,
+            "recall": 0.769231,
+            "auc": 0.791667,
+            "constant_brier": 0.243496
+          }
+        ],
+        "later_pooled": {
+          "candidates": 822,
+          "positive": 319,
+          "brier": 0.211186,
+          "called_positive": 399,
+          "precision": 0.541353,
+          "recall": 0.677116,
+          "auc": 0.700624,
+          "constant_brier": 0.237473
+        }
+      }
+    ],
+    "results_order": "ABCD"
+  },
+  "sampled_later": {
+    "models": [
+      "runs/mj-ppo-structured-only/step-0128.pt",
+      "runs/mj-ppo-structured-v1/step-0128.pt"
+    ],
+    "start": 1000210000,
+    "walls": 48,
+    "sampled_later": true,
+    "results": [
+      [
+        {
+          "candidates": 67,
+          "positive": 3,
+          "brier": 0.04441,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.744792,
+          "constant_brier": 0.042771
+        },
+        {
+          "candidates": 67,
+          "positive": 3,
+          "brier": 0.099437,
+          "called_positive": 11,
+          "precision": 0.181818,
+          "recall": 0.666667,
+          "auc": 0.802083,
+          "constant_brier": 0.042771
+        }
+      ],
+      [
+        {
+          "candidates": 916,
+          "positive": 190,
+          "brier": 0.163104,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.682434,
+          "constant_brier": 0.164399
+        },
+        {
+          "candidates": 916,
+          "positive": 190,
+          "brier": 0.150787,
+          "called_positive": 153,
+          "precision": 0.490196,
+          "recall": 0.394737,
+          "auc": 0.727447,
+          "constant_brier": 0.164399
+        }
+      ]
+    ],
+    "axes": [
+      "acting_policy",
+      "predictor"
+    ]
+  }
+}

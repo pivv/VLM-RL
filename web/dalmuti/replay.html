@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>달무티 · 대국 다시보기</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #101d20;
+      color: #faf4df;
+      font:
+        15px/1.5 system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 980px;
+      margin: 4vh auto;
+      padding: 0 16px;
+    }
+    header,
+    nav,
+    .handHead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    header {
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: 25px;
+      margin: 0;
+      letter-spacing: -1px;
+    }
+    h1 span {
+      font-weight: 400;
+      font-size: 15px;
+      margin-left: 10px;
+      color: #abbbb7;
+    }
+    small {
+      color: #bad0c4;
+    }
+    #deal,
+    .gold {
+      color: #fbd68b;
+      font-weight: bold;
+    }
+    #players {
+      display: grid;
+      grid-template-columns: repeat(var(--cols), 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .player {
+      padding: 12px;
+      background: #1c3035;
+      border: 1px solid #314b4c;
+      border-radius: 12px;
+      min-width: 0;
+    }
+    .player b {
+      display: block;
+      font-size: 14px;
+    }
+    .player.active {
+      border-color: #efc97b;
+      box-shadow: inset 0 0 0 1px #efc97b;
+      background: #284644;
+    }
+    .player small {
+      display: block;
+      font-size: 12px;
+    }
+    .board {
+      border: 1px solid #827959;
+      outline: 1px solid #ad96604a;
+      outline-offset: -7px;
+      border-radius: 22px;
+      background: radial-gradient(ellipse at top, #296057, #143b36);
+      text-align: center;
+      padding: 26px 14px;
+    }
+    .cards {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      justify-content: center;
+      align-items: center;
+      min-height: 68px;
+      margin: 9px 0;
+    }
+    .card {
+      display: grid;
+      place-items: center;
+      width: 44px;
+      aspect-ratio: 0.72;
+      background: #fff5dd;
+      border: 3px double #daceaf;
+      border-radius: 6px;
+      box-shadow:
+        0 3px #b7a177,
+        0 6px 6px #07181869;
+      color: #1b403b;
+      font: bold 22px Georgia;
+    }
+    .j {
+      color: #a84139;
+    }
+    #move {
+      font-size: 20px;
+      font-weight: bold;
+      color: #ffe4ac;
+      margin: 10px 0 0;
+    }
+    .handHead {
+      border-top: 1px solid #dfeacb42;
+      padding-top: 15px;
+      margin: 18px 10px 0;
+    }
+    #hand .card {
+      width: 38px;
+      font-size: 19px;
+    }
+    button {
+      background: #20353a;
+      border: 1px solid #42595d;
+      color: inherit;
+      border-radius: 9px;
+      padding: 10px 16px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    #run {
+      background: #efcd8b;
+      color: #152421;
+      font-weight: bold;
+    }
+    nav {
+      margin-top: 18px;
+      flex-wrap: wrap;
+    }
+    input {
+      flex: 1;
+      min-width: 80px;
+      accent-color: #efcd8b;
+    }
+    #counter {
+      font-variant-numeric: tabular-nums;
+    }
+    footer {
+      text-align: center;
+      margin-top: 14px;
+      font-size: 13px;
+      color: #a3b9b3;
+    }
+    @media (max-width: 680px) {
+      main {
+        margin: 16px auto;
+        padding: 0 10px;
+      }
+      #players {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .player {
+        padding: 7px;
+      }
+      .player small {
+        display: inline;
+        margin-right: 6px;
+      }
+      button {
+        padding: 8px;
+      }
+      input {
+        order: -1;
+        flex-basis: 100%;
+      }
+      .board {
+        padding: 18px 10px;
+      }
+      #hand .card {
+        width: 30px;
+      }
+      .card {
+        width: 35px;
+      }
+      .cards {
+        min-height: 45px;
+      }
+      h1 {
+        font-size: 20px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <h1>달무티<span>대국 다시보기</span></h1>
+      <div id="deal"></div>
+    </header>
+    <div id="players"></div>
+    <section class="board">
+      <small>현재 바닥</small>
+      <div id="table" class="cards"></div>
+      <div id="move"></div>
+      <div id="cards" class="cards"></div>
+      <div class="handHead"><b>내 손패 · PPO</b><small id="count"></small></div>
+      <div id="hand" class="cards"></div>
+    </section>
+    <nav>
+      <button id="prev">← 이전</button><button id="run">재생</button
+      ><button id="next">다음 →</button>
+      <input
+        type="range"
+        aria-label="대국 시점"
+        id="slider"
+        min="0"
+        value="0"
+      />
+      <span id="counter"></span>
+    </nav>
+    <footer>
+      행동 직전의 상태 · 상대는 무작위 정책 · J는 광대 · 방향키로 이동
+    </footer>
+  </main>
+  <script>
+    const frames = __FRAMES__;
+    const $ = (id) => document.getElementById(id);
+    const nameOf = (s) => (s ? "상대 " + s : "나");
+    const label = {
+      pass: "패스",
+      play: "카드 내기",
+      revolution: "혁명",
+      decline: "혁명 포기",
+      tax: "세금 교환",
+    };
+    function cards(values, empty = "") {
+      return values.length
+        ? values
+            .map(
+              (c) =>
+                '<span class="card ' +
+                (c === 13 ? "j" : "") +
+                '">' +
+                (c === 13 ? "J" : c) +
+                "</span>",
+            )
+            .join("")
+        : empty;
+    }
+    let i = 0,
+      timer;
+    $("slider").max = frames.length - 1;
+    function show(n) {
+      i = Math.max(0, Math.min(n, frames.length - 1));
+      const f = frames[i],
+        size = f.order.length,
+        done = f.turn === null;
+      $("deal").textContent = size + "인 · " + f.deal + "판";
+      $("players").style.setProperty("--cols", size > 6 ? 4 : size);
+      $("players").innerHTML = f.order
+        .map((s, k) => {
+          const cls =
+            k === 0
+              ? "대달무티"
+              : k === 1
+                ? "소달무티"
+                : k === size - 1
+                  ? "대빈민"
+                  : k === size - 2
+                    ? "소빈민"
+                    : "상인";
+          const rank = f.finished.indexOf(s) + 1;
+          return (
+            '<div class="player ' +
+            (s === f.turn ? "active" : "") +
+            '"><small>' +
+            (k + 1) +
+            " · " +
+            cls +
+            "</small><b>" +
+            nameOf(s) +
+            "</b><small>" +
+            (rank ? rank + "위" : f.counts[s] + "장") +
+            " · " +
+            f.scores[s] +
+            "점</small></div>"
+          );
+        })
+        .join("");
+      $("move").textContent = done
+        ? "대국 종료"
+        : nameOf(f.turn) +
+          " · " +
+          (f.kind === "revolution" && f.turn === f.order[size - 1]
+            ? "대혁명"
+            : label[f.kind]);
+      $("table").innerHTML = cards(f.table, "새로 시작");
+      $("cards").innerHTML = done
+        ? "최다 득점 · " +
+          f.order
+            .filter((s) => f.scores[s] === Math.max(...f.scores))
+            .map(nameOf)
+            .join(", ")
+        : cards(f.cards, f.kind === "tax" ? "비공개" : "");
+      $("hand").innerHTML = cards(f.hand, "손패 없음");
+      $("count").textContent = f.hand.length + "장";
+      $("counter").textContent = i + 1 + " / " + frames.length;
+      $("slider").value = i;
+      $("prev").disabled = !i;
+      $("next").disabled = done;
+      if (done) stopReplay();
+    }
+    function stopReplay() {
+      clearInterval(timer);
+      timer = null;
+      $("run").textContent = "재생";
+    }
+    function seek(n) {
+      stopReplay();
+      show(n);
+    }
+    $("run").onclick = () => {
+      if (timer) return stopReplay();
+      if (i === frames.length - 1) show(0);
+      $("run").textContent = "정지";
+      timer = setInterval(() => show(i + 1), 800);
+    };
+    $("prev").onclick = () => seek(i - 1);
+    $("next").onclick = () => seek(i + 1);
+    $("slider").oninput = (e) => seek(Number(e.target.value));
+    document.onkeydown = (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        seek(i + (e.key === "ArrowLeft" ? -1 : 1));
+      }
+    };
+    show(0);
+  </script>
+</html>

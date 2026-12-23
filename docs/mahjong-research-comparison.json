@@ -1,0 +1,746 @@
+{
+  "date": "2026-12-23",
+  "source": "runs/mj-sl-shape-128",
+  "pairs": 10,
+  "wall_seed_start": 1000060000,
+  "probe": {
+    "encoding": {
+      "discard_other": {
+        "n": 8082,
+        "mean_ms": 1.9461799802918212,
+        "median_ms": 0.9705559350550175,
+        "p95_ms": 7.5682111666537795,
+        "max_rows": 14
+      },
+      "response": {
+        "n": 2708,
+        "mean_ms": 2.089421208339167,
+        "median_ms": 1.5831660712137818,
+        "p95_ms": 5.548383062705398,
+        "max_rows": 39
+      },
+      "discard_tenpai": {
+        "n": 754,
+        "mean_ms": 4.372498359585512,
+        "median_ms": 3.0088715720921755,
+        "p95_ms": 13.169896847102796,
+        "max_rows": 54
+      }
+    },
+    "greedy": {
+      "runs/mj-ppo-public-v1/step-0048.pt": {
+        "slot_2": 2451,
+        "slot_1": 8507,
+        "can_reduce": 2220,
+        "reduced": 1200,
+        "slot_4": 262,
+        "slot_3": 324,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 105,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 17,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.3370867073535919,
+            "called_positive": 4230,
+            "precision": 0.04231678486997636,
+            "recall": 0.4398034398034398,
+            "auc": 0.4385037081543632,
+            "wait_top5_any": 0.35626535626535627
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.26281672716140747,
+            "called_positive": 8049,
+            "precision": 0.04422909678220897,
+            "recall": 0.26292466765140327,
+            "auc": 0.4942022886509268,
+            "wait_top5_any": 0.36927621861152143
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.29699862003326416,
+            "called_positive": 9319,
+            "precision": 0.046786135851486214,
+            "recall": 0.32200886262924666,
+            "auc": 0.48726665523339546,
+            "wait_top5_any": 0.41654357459379615
+          }
+        },
+        "ron_mae_points": 3248.8106500985577,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.296998646418994,
+          "called_positive": 9319,
+          "precision": 0.046786135851486214,
+          "recall": 0.32200886262924666,
+          "auc": 0.48726665523339546
+        }
+      },
+      "runs/mj-ppo-public_players_riichi-v1/step-0048.pt": {
+        "slot_2": 963,
+        "slot_3": 7996,
+        "slot_1": 2455,
+        "can_reduce": 2220,
+        "reduced": 1141,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 96,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 22,
+        "slot_4": 130,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.24871735274791718,
+            "called_positive": 2764,
+            "precision": 0.02604920405209841,
+            "recall": 0.1769041769041769,
+            "auc": 0.4406087310017441,
+            "wait_top5_any": 0.32923832923832924
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.16292831301689148,
+            "called_positive": 3574,
+            "precision": 0.010072747621712367,
+            "recall": 0.026587887740029542,
+            "auc": 0.45436646355759264,
+            "wait_top5_any": 0.3707533234859675
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.2071697860956192,
+            "called_positive": 5777,
+            "precision": 0.02232992902890774,
+            "recall": 0.09527326440177253,
+            "auc": 0.4536155748878309,
+            "wait_top5_any": 0.4224519940915805
+          }
+        },
+        "ron_mae_points": 3041.065525190503,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.20716977595919397,
+          "called_positive": 5777,
+          "precision": 0.02232992902890774,
+          "recall": 0.09527326440177253,
+          "auc": 0.4536155748878309
+        }
+      },
+      "runs/mj-ppo-public-v1/step-0072.pt": {
+        "slot_2": 4454,
+        "slot_3": 1137,
+        "slot_1": 4061,
+        "slot_4": 1892,
+        "can_reduce": 2220,
+        "reduced": 1230,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 176,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 35,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.15498629212379456,
+            "called_positive": 1851,
+            "precision": 0.08049702863317126,
+            "recall": 0.36609336609336607,
+            "auc": 0.7124788544002518,
+            "wait_top5_any": 0.2751842751842752
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.12573787569999695,
+            "called_positive": 3887,
+            "precision": 0.10367892976588629,
+            "recall": 0.29763663220088626,
+            "auc": 0.7380565556488403,
+            "wait_top5_any": 0.3205317577548006
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.12405156344175339,
+            "called_positive": 3823,
+            "precision": 0.10332199843055193,
+            "recall": 0.2917282127031019,
+            "auc": 0.7383948641084499,
+            "wait_top5_any": 0.4623338257016248
+          }
+        },
+        "ron_mae_points": 3031.3920372140174,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.12405156586388014,
+          "called_positive": 3823,
+          "precision": 0.10332199843055193,
+          "recall": 0.2917282127031019,
+          "auc": 0.7383948641084499
+        }
+      }
+    }
+  },
+  "paired_model_order": [
+    "public_players@48",
+    "public_players_riichi@48",
+    "public_players_riichi@48 opponent ippatsu flag off"
+  ],
+  "paired": {
+    "riichi_n": 1029,
+    "ippatsu_n": 240,
+    "riichi_deal_in": [
+      105.0,
+      96.0,
+      96.0
+    ],
+    "ippatsu_deal_in": [
+      17.0,
+      22.0,
+      22.0
+    ],
+    "ippatsu_both": 11,
+    "ippatsu_changed_new_vs_old": 98,
+    "ippatsu_changed_on_vs_off": 4,
+    "ippatsu_mean_probability": [
+      0.1072275898293204,
+      0.10688064211863094,
+      0.10688119074087202
+    ],
+    "ippatsu_prob_mean_abs_change": 9.920000205359732e-05,
+    "ippatsu_risk_on_off_disagreements": 0
+  },
+  "probe_after_one_away_64": {
+    "encoding": {
+      "discard_other": {
+        "n": 8082,
+        "mean_ms": 1.9888165658381343,
+        "median_ms": 0.9908195352181792,
+        "p95_ms": 7.7355653163976905,
+        "max_rows": 14
+      },
+      "response": {
+        "n": 2708,
+        "mean_ms": 2.157067556324191,
+        "median_ms": 1.5826899325475097,
+        "p95_ms": 5.783801455982032,
+        "max_rows": 39
+      },
+      "discard_tenpai": {
+        "n": 754,
+        "mean_ms": 4.470602922951827,
+        "median_ms": 3.0737865017727017,
+        "p95_ms": 13.091058097779753,
+        "max_rows": 54
+      }
+    },
+    "greedy": {
+      "runs/mj-ppo-public-v1/step-0056.pt": {
+        "slot_2": 3625,
+        "slot_4": 1748,
+        "slot_1": 3489,
+        "slot_3": 2682,
+        "can_reduce": 2220,
+        "reduced": 1071,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 174,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 35,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.2722238302230835,
+            "called_positive": 3626,
+            "precision": 0.07391064533921676,
+            "recall": 0.6584766584766585,
+            "auc": 0.6309629399149049,
+            "wait_top5_any": 0.2972972972972973
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.2289700210094452,
+            "called_positive": 8555,
+            "precision": 0.08720046756282876,
+            "recall": 0.55096011816839,
+            "auc": 0.6569471938663743,
+            "wait_top5_any": 0.327178729689808
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.23445118963718414,
+            "called_positive": 8832,
+            "precision": 0.08831521739130435,
+            "recall": 0.5760709010339734,
+            "auc": 0.6575883918086654,
+            "wait_top5_any": 0.4608567208271787
+          }
+        },
+        "ron_mae_points": 3117.086253750558,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.2344511902362199,
+          "called_positive": 8832,
+          "precision": 0.08831521739130435,
+          "recall": 0.5760709010339734,
+          "auc": 0.6575883918086654
+        }
+      },
+      "runs/mj-ppo-public_players_riichi-v1/step-0056.pt": {
+        "slot_3": 4763,
+        "slot_1": 3087,
+        "slot_2": 2149,
+        "slot_4": 1545,
+        "can_reduce": 2220,
+        "reduced": 1305,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 118,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 24,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.2181086540222168,
+            "called_positive": 2698,
+            "precision": 0.052260934025203855,
+            "recall": 0.3464373464373464,
+            "auc": 0.5958801695701259,
+            "wait_top5_any": 0.32432432432432434
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.15093553066253662,
+            "called_positive": 4521,
+            "precision": 0.059500110595001106,
+            "recall": 0.1986706056129985,
+            "auc": 0.6130259932686138,
+            "wait_top5_any": 0.36484490398818314
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.1430242955684662,
+            "called_positive": 4263,
+            "precision": 0.05887872390335445,
+            "recall": 0.18537666174298376,
+            "auc": 0.611737906183969,
+            "wait_top5_any": 0.4423929098966027
+          }
+        },
+        "ron_mae_points": 3089.216635460947,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.1430242990831414,
+          "called_positive": 4263,
+          "precision": 0.05887872390335445,
+          "recall": 0.18537666174298376,
+          "auc": 0.611737906183969
+        }
+      },
+      "runs/mj-ppo-public-v1/step-0080.pt": {
+        "slot_1": 2884,
+        "slot_2": 4311,
+        "slot_3": 2434,
+        "slot_4": 1915,
+        "can_reduce": 2220,
+        "reduced": 1384,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 157,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 32,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.2924213707447052,
+            "called_positive": 3066,
+            "precision": 0.05283757338551859,
+            "recall": 0.39803439803439805,
+            "auc": 0.5941780903571297,
+            "wait_top5_any": 0.2800982800982801
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.24667143821716309,
+            "called_positive": 7163,
+            "precision": 0.06770906044953232,
+            "recall": 0.3581979320531758,
+            "auc": 0.6206284986175471,
+            "wait_top5_any": 0.29320531757754803
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.24710039794445038,
+            "called_positive": 7186,
+            "precision": 0.06693570832173672,
+            "recall": 0.3552437223042836,
+            "auc": 0.6196707078002444,
+            "wait_top5_any": 0.48670605612998524
+          }
+        },
+        "ron_mae_points": 3032.161286765454,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.24710040131313488,
+          "called_positive": 7186,
+          "precision": 0.06693570832173672,
+          "recall": 0.3552437223042836,
+          "auc": 0.6196707078002444
+        }
+      }
+    }
+  },
+  "paired_model_order_56": [
+    "public_players@56",
+    "public_players_riichi@56",
+    "public_players_riichi@56 opponent ippatsu flag off"
+  ],
+  "paired56": {
+    "riichi_n": 1029,
+    "ippatsu_n": 240,
+    "riichi_deal_in": [
+      174.0,
+      118.0,
+      118.0
+    ],
+    "ippatsu_deal_in": [
+      35.0,
+      24.0,
+      24.0
+    ],
+    "ippatsu_both": 9,
+    "ippatsu_changed_new_vs_old": 204,
+    "ippatsu_changed_on_vs_off": 5,
+    "ippatsu_mean_probability": [
+      0.1084755796417691,
+      0.10665601270156913,
+      0.10663841797941132
+    ],
+    "ippatsu_prob_mean_abs_change": 0.00017020801266577715,
+    "ippatsu_risk_on_off_disagreements": 0
+  },
+  "paired56_all_extra_features_off": {
+    "riichi_n": 1029,
+    "ippatsu_n": 240,
+    "riichi_deal_in": [
+      174.0,
+      118.0,
+      117.0
+    ],
+    "ippatsu_deal_in": [
+      35.0,
+      24.0,
+      24.0
+    ],
+    "ippatsu_both": 9,
+    "ippatsu_changed_new_vs_old": 204,
+    "ippatsu_changed_on_vs_off": 5,
+    "ippatsu_mean_probability": [
+      0.1084755796417691,
+      0.10665601270156913,
+      0.10663868955137636
+    ],
+    "ippatsu_prob_mean_abs_change": 0.00017136216799068887,
+    "ippatsu_risk_on_off_disagreements": 0
+  },
+  "ron_probe": {
+    "source": "runs/mj-sl-shape-128",
+    "checkpoint": "runs/mj-ppo-public_players_riichi-v1/step-0056.pt",
+    "matches": 20,
+    "rounds": 189,
+    "added_kan_offers": 14,
+    "robbable_added_kan": 0,
+    "labels": 2040,
+    "fu_counts": {
+      "25": 103,
+      "30": 865,
+      "40": 1045,
+      "50": 20,
+      "60": 6,
+      "70": 1
+    },
+    "han_counts": {
+      "1": 297,
+      "2": 610,
+      "3": 527,
+      "4": 357,
+      "5": 183,
+      "6": 58,
+      "7": 7,
+      "8": 1
+    },
+    "mae": {
+      "oracle_han_30fu": 408.87254901960785,
+      "oracle_han_40fu": 377.79411764705884,
+      "oracle_han_closed40_open30": 247.54901960784315,
+      "network": 3089.2166383827434
+    },
+    "ippatsu": {
+      "labels": 290,
+      "mean_with": 7211.379310344828,
+      "mean_without": 4619.6551724137935,
+      "unchanged": 20,
+      "network": 8910.142094513465,
+      "network_flag_off": 5908.681789759932,
+      "mean_abs_response": 3001.460304753534
+    },
+    "order": [
+      "full",
+      "ippatsu_flag_off",
+      "hand_points_off",
+      "hand_advice_off"
+    ],
+    "riichi": {
+      "n": 1029,
+      "dangerous": [
+        118,
+        118,
+        122,
+        121
+      ],
+      "face_changed": [
+        0,
+        5,
+        31,
+        47
+      ],
+      "risk_changed": [
+        0,
+        0,
+        4,
+        3
+      ]
+    },
+    "ippatsu_choices": {
+      "n": 240,
+      "dangerous": [
+        24,
+        24,
+        25,
+        25
+      ],
+      "face_changed": [
+        0,
+        5,
+        11,
+        14
+      ],
+      "risk_changed": [
+        0,
+        0,
+        1,
+        1
+      ]
+    }
+  },
+  "kan_replay_50_pairs": {
+    "stats": {
+      "ankan_offered": 229,
+      "daiminkan_offered": 212,
+      "matches": 100,
+      "rounds": 989,
+      "ankan_taken": 7,
+      "chakan_offered": 80,
+      "chakan_taken": 7
+    },
+    "examples": []
+  },
+  "paired_576": {
+    "encoding": {
+      "discard_other": {
+        "n": 8082,
+        "mean_ms": 2.169160537376301,
+        "median_ms": 1.1265295324847102,
+        "p95_ms": 8.359100646339357,
+        "max_rows": 14
+      },
+      "response": {
+        "n": 2708,
+        "mean_ms": 2.355035583497585,
+        "median_ms": 1.719733001664281,
+        "p95_ms": 6.608410680200906,
+        "max_rows": 39
+      },
+      "discard_tenpai": {
+        "n": 754,
+        "mean_ms": 4.916576420349768,
+        "median_ms": 3.380615613423288,
+        "p95_ms": 14.474421797785917,
+        "max_rows": 54
+      }
+    },
+    "greedy": {
+      "runs/mj-ppo-public-v1/step-0072.pt": {
+        "slot_2": 4454,
+        "slot_3": 1137,
+        "slot_1": 4061,
+        "slot_4": 1892,
+        "can_reduce": 2220,
+        "reduced": 1230,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 176,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 35,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.15498629212379456,
+            "called_positive": 1851,
+            "precision": 0.08049702863317126,
+            "recall": 0.36609336609336607,
+            "auc": 0.7124788544002518,
+            "wait_top5_any": 0.2751842751842752
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.12573787569999695,
+            "called_positive": 3887,
+            "precision": 0.10367892976588629,
+            "recall": 0.29763663220088626,
+            "auc": 0.7380565556488403,
+            "wait_top5_any": 0.3205317577548006
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.12405156344175339,
+            "called_positive": 3823,
+            "precision": 0.10332199843055193,
+            "recall": 0.2917282127031019,
+            "auc": 0.7383948641084499,
+            "wait_top5_any": 0.4623338257016248
+          }
+        },
+        "ron_mae_points": 3031.3920372140174,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.12405156586388014,
+          "called_positive": 3823,
+          "precision": 0.10332199843055193,
+          "recall": 0.2917282127031019,
+          "auc": 0.7383948641084499
+        }
+      },
+      "runs/mj-ppo-public_players_riichi-v1/step-0072.pt": {
+        "slot_3": 5082,
+        "slot_4": 963,
+        "slot_2": 2772,
+        "slot_1": 2727,
+        "can_reduce": 2220,
+        "reduced": 1300,
+        "ron_labels": 2040,
+        "riichi_choices": 1029,
+        "immediate_ron": 133,
+        "ippatsu_choices": 240,
+        "ippatsu_ron": 25,
+        "public_players": {
+          "self_pre_draw": {
+            "candidates": 8651,
+            "positive": 407,
+            "brier": 0.2164534479379654,
+            "called_positive": 2321,
+            "precision": 0.0986643688065489,
+            "recall": 0.5626535626535627,
+            "auc": 0.7302538246861391,
+            "wait_top5_any": 0.2800982800982801
+          },
+          "opponents_public": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.17675204575061798,
+            "called_positive": 5122,
+            "precision": 0.11187036313939867,
+            "recall": 0.42319054652880356,
+            "auc": 0.7188671008130277,
+            "wait_top5_any": 0.2880354505169867
+          },
+          "opponents_corrected": {
+            "candidates": 24583,
+            "positive": 1354,
+            "brier": 0.17406728863716125,
+            "called_positive": 5012,
+            "precision": 0.11093375897845172,
+            "recall": 0.41063515509601184,
+            "auc": 0.7170186530830757,
+            "wait_top5_any": 0.4379615952732644
+          }
+        },
+        "ron_mae_points": 3358.84844901515,
+        "unannounced_tenpai": {
+          "candidates": 24583,
+          "positive": 1354,
+          "brier": 0.1740672856091635,
+          "called_positive": 5012,
+          "precision": 0.11093375897845172,
+          "recall": 0.41063515509601184,
+          "auc": 0.7170186530830757
+        }
+      }
+    }
+  },
+  "hand_plan_smoke": {
+    "path": "runs/mj-hand-plan-smoke/step-0004.pt",
+    "pairs": 1,
+    "decisions": 1099,
+    "with_tenpai_discard": 100,
+    "changes": {
+      "routes": 40,
+      "width": 2,
+      "readability": 0,
+      "calls": 2
+    },
+    "mean_tv": {
+      "routes": 0.0007000049106688582,
+      "width": 2.8317023044938496e-05,
+      "readability": 2.3716472570629313e-06,
+      "calls": 5.289617319124411e-06
+    }
+  },
+  "flush_wins_50_pairs": {
+    "rounds": 989,
+    "ppo": {
+      "wins": 279,
+      "chiitoi": 31,
+      "chiitoi_discards": 371
+    },
+    "sl": {
+      "wins": 572,
+      "chiitoi": 20,
+      "chiitoi_discards": 224,
+      "honitsu": 12,
+      "honitsu_discards": 164,
+      "chinitsu": 2,
+      "chinitsu_discards": 24
+    }
+  }
+}

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>달무티 · 12 네 장과 다섯 장의 행동 표현</title>
+<style>
+*{box-sizing:border-box}
+body{max-width:1040px;margin:auto;background:#f2f5f7;color:#182f42;padding:24px 15px;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
+p,h1,h2{margin:4px 0 10px}h1{font-size:clamp(23px,4vw,32px);letter-spacing:-.04em}h2{font-size:17px}
+small,p{color:#495f72}small{font-weight:600}label{font-size:13px;color:#4d6070}
+nav,.stats,.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}nav{margin:16px 0}
+select{font:inherit;color:#183144;background:white;border:1px solid #c9d7df;border-radius:8px;padding:8px 5px;max-width:100%}
+nav select{display:block;margin-top:4px;font-size:15px}
+main{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}
+article,aside,section{background:white;border-radius:15px;border:1px solid #dae3ea;padding:17px;min-width:0}
+section{margin-top:14px}
+aside{background:#102d43;border:0;color:white}aside small,aside p{color:#cedae3}
+aside select{width:100%;margin:10px 0}aside strong{font-size:24px}
+#plot{width:100%;display:block;overflow:visible}circle{cursor:pointer;stroke:white;stroke-width:1}circle:hover{stroke:#091f2e;stroke-width:3}
+.stats{margin:14px 0 6px}.stats>div{flex:1;min-width:110px;border-radius:8px;padding:9px;background:#f1f6f9}
+.stats b{display:block;font-size:23px}.row{justify-content:space-between}
+.a{color:#2568c7}.b{color:#b65115}#hand{display:flex;gap:4px;flex-wrap:wrap;margin:10px 0 17px}#hand b{background:#fffdf7;color:#192e42;padding:6px;min-width:34px;text-align:center;border-radius:4px}
+.rule{border-top:1px solid #446276;margin:18px 0;padding-top:13px}
+meter{display:block;width:100%;height:18px;accent-color:#227673}
+@media(max-width:710px){main{grid-template-columns:1fr}article,aside,section{padding:13px}.stats b{font-size:20px}}
+</style>
+</head>
+<body>
+<small>DALMUTI　/　ACTION-CONDITIONED LATENT</small>
+<h1>12 네 장과 다섯 장을 어떻게 구분할까?</h1>
+<p>두 수가 모두 가능한 선공 25곳에 같은 모델을 적용했다. 각 선은 같은 장면의 두 제출 토큰을 연결한다. 점을 선택하면 그때의 손패와 두 수의 확률을 확인할 수 있다.</p>
+<nav>
+<label>학습 판수<select id="step"><option value="30000">30,000판</option><option value="24000">24,000판</option></select></label>
+<label>학습 시드<select id="seed"><option>201</option><option>202</option><option>203</option></select></label>
+<label>Decoder에서 읽는 위치<select id="layer">
+<option value="query">초기 질의</option><option value="delta1">첫 cross-attention 출력</option>
+<option value="residual1">첫 질의 + cross-attention</option><option value="block1" selected>첫 블록 출력</option>
+<option value="delta2">두 번째 cross-attention 출력</option><option value="residual2">두 번째 잔차 합</option>
+<option value="final">최종 LayerNorm 출력</option></select></label>
+</nav>
+<main>
+<article>
+<div class="row"><b class="a">● 12 × 4</b><b class="b">● 12 × 5</b><small id="variance"></small></div>
+<svg id="plot" viewBox="0 0 540 330" role="img" aria-label="두 행동 토큰의 주성분 산점도"></svg>
+<div class="stats"><div><small>같은 판에서 4장 ↔ 5장</small><b id="actions"></b></div><div><small>서로 다른 판의 5장끼리</small><b id="states"></b></div></div>
+<small>거리는 원래 32차원에서 계산한 유클리드 거리의 RMS 값이다. 그래프는 모델과 층마다 PCA를 새로 적용한다. 층별 좌표축과 배율은 서로 다르다.</small>
+</article>
+<aside>
+<small>다섯 장을 네 장보다 선호한 장면</small>
+<div><strong id="votes"></strong></div>
+<div class="rule">
+<label for="scene" style="color:white">공개 장면</label>
+<select id="scene"></select>
+<div id="hand"></div>
+<div class="row"><span>12 × 4</span><strong id="four"></strong></div>
+<div class="row"><span>12 × 5</span><strong id="five"></strong></div>
+<p>전체 합법 행동에 대한 최종 확률이다. 층을 바꾸면 관측 위치만 달라진다.</p>
+</div>
+<div class="rule"><small>두 수가 똑같은 cross-attention 출력을 받도록 바꿨을 때</small>
+<div id="shared"></div></div>
+</aside>
+</main>
+<section>
+<h2>이 위치에서 선형 모델로 읽어낸 장수</h2>
+<p>해당 시드의 별도 자율 대국에서 합법적인 12 묶음 전체를 사용했다. 광대를 섞지 않은 선공 제출 기준이다. 장수를 올바르게 반올림한 비율을 표시한다.</p>
+<div id="readout"></div>
+</section>
+<script>
+const models=LATENT_DATA;
+const $=id=>document.getElementById(id);
+const fmt=p=>p<0.00001?(100*p).toExponential(2)+"%":(100*p).toFixed(3)+"%";
+const data=()=>models[$('step').value+'-'+$('seed').value];
+data().ids.forEach((id,i)=>{
+  const [set,replica,deal,turn]=id.split('-');
+  const source=set==='base'?'기본':'추가';
+  $('scene').add(new Option((i+1)+'번 · '+source+' 검사 · 판 '+deal+' · 내 '+(Number(turn)+1)+'번째 선택',i));
+});
+function show(){
+  const m=data(),k=$('layer').value,g=m.geometry[k],idx=$('scene').selectedIndex;
+  $('actions').textContent=g.same_state_gap.toFixed(3);
+  $('states').textContent=g.same_action_gap.toFixed(3);
+  $('variance').textContent='PCA 설명 분산 '+(100*g.explained).toFixed(1)+'%';
+  const points=g.xy.flat(), scale=Math.max(...points.map(([x,y])=>Math.max(Math.abs(x)/246,Math.abs(y)/142)),1e-8);
+  const coords=g.xy.map(pair=>pair.map(([x,y])=>[270+x/scale,165-y/scale]));
+  const order=coords.map((_,i)=>i).filter(i=>i!==idx).concat(idx);
+  $('plot').innerHTML='<path d="M0 165H540 M270 0V330" stroke="#d1dce4" stroke-dasharray="4 5"/>'+order.map(i=>{
+    const [[x,y],[u,v]]=coords[i],hi=i===idx;
+    return '<line x1="'+x+'" y1="'+y+'" x2="'+u+'" y2="'+v+'" stroke="'+(hi?'#193f55':'#d2dbe3')+'" stroke-width="'+(hi?2.5:1)+'"/>';
+  }).join('')+order.map(i=>coords[i].map(([x,y],j)=>'<circle data-i="'+i+'" cx="'+x+'" cy="'+y+'" r="'+(i===idx?8:4.5)+'" fill="'+(j?'#d96825':'#2568c7')+'" opacity="'+(i===idx?1:.62)+'"><title>'+(i+1)+'번 · 12 × '+(j+4)+'</title></circle>').join('')).join('');
+  $('votes').textContent=m.log_odds.filter(x=>x>0).length+' / '+m.n+'곳';
+  $('hand').innerHTML=m.hands[idx].map(v=>'<b>'+(v===13?'J':v)+'</b>').join('');
+  $('four').textContent=fmt(m.p4_p5[idx][0]);$('five').textContent=fmt(m.p4_p5[idx][1]);
+  $('shared').textContent='선호 역전 '+m.log_odds.filter((x,i)=>x*m.shared_log_odds[i]<0).length+' / '+m.n+'곳';
+  $('readout').innerHTML=['제출 장수','현재 가진 12','제출 후 남는 12'].map((label,i)=>'<div class="row"><span>'+label+'</span><b>'+fmt(m.accuracy[k][i])+'</b></div><meter value="'+m.accuracy[k][i]+'" min="0" max="1"></meter>').join('');
+}
+$('plot').onclick=e=>{if(e.target.hasAttribute('data-i')){$('scene').selectedIndex=+e.target.dataset.i;show()}};
+document.querySelectorAll('select').forEach(el=>el.onchange=show);show();
+</script></body></html>

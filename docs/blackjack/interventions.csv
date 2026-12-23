@@ -1,0 +1,4 @@
+seed,update,observation,original_actions,control_first_actions,actions,error,advantage,branch_steps,training_suffixes
+12,2,"[16, 10, 1]",[1],"[0, 0, 0, 0, 0, 0, 0, 0]",[1],,-0.25,22,2
+200012,2,"[16, 10, 1]",[1],"[0, 1, 0, 0, 1, 0, 1, 1]",[1],,-0.5,25,2
+400012,2,"[16, 10, 1]",[1],"[0, 0, 1, 1, 0, 0, 0, 1]",[1],,1.25,27,2

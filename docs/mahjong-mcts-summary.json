@@ -1,0 +1,129 @@
+{
+  "complete_games": 100,
+  "pairs": 50,
+  "included_moves": 64205,
+  "mcts": {
+    "ranks": [
+      51,
+      42,
+      58,
+      49
+    ],
+    "first_per_table": 0.51,
+    "first_per_seat": 0.255,
+    "last_per_seat": 0.245,
+    "avg_rank": 2.525,
+    "avg_score": 24984.5,
+    "avg_points": -0.5055000000000003,
+    "agari": 484,
+    "agari_per_seat_hand": 0.22201834862385322,
+    "deal_in": 288,
+    "deal_in_per_seat_hand": 0.13211009174311927,
+    "riichi": 355,
+    "riichi_per_seat_hand": 0.1628440366972477
+  },
+  "greedy": {
+    "ranks": [
+      49,
+      58,
+      42,
+      51
+    ],
+    "first_per_table": 0.49,
+    "first_per_seat": 0.245,
+    "last_per_seat": 0.255,
+    "avg_rank": 2.475,
+    "avg_score": 24995.5,
+    "avg_points": 0.505500000000001,
+    "agari": 488,
+    "agari_per_seat_hand": 0.22385321100917432,
+    "deal_in": 306,
+    "deal_in_per_seat_hand": 0.14036697247706423,
+    "riichi": 393,
+    "riichi_per_seat_hand": 0.18027522935779816
+  },
+  "hands": 1090,
+  "matched_walls": 487,
+  "matched_round_and_honba": 234,
+  "sweeps": {
+    "mcts": 11,
+    "split": 29,
+    "greedy": 10
+  },
+  "sign_test_p": 1.0,
+  "pair_bootstrap_95": {
+    "mcts_first_per_table": [
+      0.42,
+      0.6
+    ],
+    "rank_diff": [
+      -0.15,
+      0.24
+    ],
+    "score_diff": [
+      -2470.05,
+      2474.0
+    ]
+  },
+  "verified_games": 100,
+  "verified_discards": {
+    "discards": 23580,
+    "physical_id_changed": 1469,
+    "multiple_faces_visited": 13275,
+    "face_changed": 983,
+    "same_face_tsumogiri_changed": 46
+  },
+  "search_seat_nonforced": {
+    "decisions": 30753,
+    "mean_seconds": 4.784021590923223,
+    "max_seconds": 4.9531487808562815,
+    "over_budget": 0
+  },
+  "search": {
+    "defg": {
+      "count": 23580,
+      "total_rollouts": 251639,
+      "median_rollouts": 9.0,
+      "no_rollouts": 0,
+      "one_positive_prior": 0,
+      "multiple_visited": 14087,
+      "changed_from_prior": 1469
+    },
+    "pon": {
+      "count": 2410,
+      "total_rollouts": 16703,
+      "median_rollouts": 6.0,
+      "no_rollouts": 0,
+      "one_positive_prior": 0,
+      "multiple_visited": 679,
+      "changed_from_prior": 39
+    },
+    "chi": {
+      "count": 3918,
+      "total_rollouts": 26549,
+      "median_rollouts": 6.0,
+      "no_rollouts": 0,
+      "one_positive_prior": 0,
+      "multiple_visited": 1116,
+      "changed_from_prior": 51
+    },
+    "reach": {
+      "count": 844,
+      "total_rollouts": 2570,
+      "median_rollouts": 2.0,
+      "no_rollouts": 47,
+      "one_positive_prior": 0,
+      "multiple_visited": 86,
+      "changed_from_prior": 25
+    },
+    "agari": {
+      "count": 484,
+      "total_rollouts": 39100,
+      "median_rollouts": 100.0,
+      "no_rollouts": 93,
+      "one_positive_prior": 93,
+      "multiple_visited": 40,
+      "changed_from_prior": 0
+    }
+  }
+}

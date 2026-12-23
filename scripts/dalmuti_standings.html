@@ -1,0 +1,211 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>달무티 · 정책 순위표</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f6f2;color:#152628;margin:0;font:15px/1.6 system-ui,"Noto Sans CJK KR",sans-serif;word-break:keep-all}
+main{max-width:1100px;margin:auto;padding:40px 24px 60px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px;align-items:baseline}
+h1,h2,p{margin:0}h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.045em}h2{font-size:19px;letter-spacing:-.03em}
+small,p{color:#516264}small{font-size:13px}p{margin-top:6px;font-size:14px}
+section{margin:24px 0;background:white;border:1px solid #dce3df;border-radius:14px;padding:22px}
+select{font:inherit;border:1px solid #bcc9c5;border-radius:8px;padding:4px 15px;background:#fafbf9;color:inherit}
+div.scroll{overflow:auto;margin:18px -2px 8px}table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{padding:10px 12px;border-bottom:1px solid #eaedeb;text-align:right}th{font-size:13px;color:#526566;background:#f6f8f5}
+td:first-child,th:first-child{text-align:left}td:first-child{font-weight:600}td:last-child{color:#425859}
+.line{display:flex;gap:10px;align-items:center;justify-content:flex-end}
+.line span{width:60px}.bar{width:98px;height:8px;background:#eaf0ed;border-radius:4px;overflow:hidden}
+.bar i{height:100%;display:block;background:#168273}tr.ctrl .bar i{background:#cf7629}tr.base .bar i{background:#7589a0}
+b{color:#076759}.key{color:#147968;font-size:12px;font-weight:700;letter-spacing:.1em}
+#curve{margin-top:16px;color:#526566;font-variant-numeric:tabular-nums}
+#curve svg{display:block;width:100%;font-size:13px}
+#curve circle{cursor:pointer;outline-offset:3px}
+#curve circle:hover,#curve circle:focus{stroke-width:4px}
+@media(max-width:640px){main{padding:22px 10px}section{padding:14px}td,th{padding:8px}.bar{width:55px}}
+</style>
+<main>
+<div class="key">DALMUTI &nbsp;/&nbsp; TRANSFORMER PPO</div>
+<header><h1>달무티 정책 순위표</h1><small id="clock"></small></header>
+<p>같은 초기 패, 좌석과 평가 리그에서 각 정책이 직접 플레이한 결과다. 학습 중에는 100판마다 상대 리그를 갱신했다.</p>
+<section id="training" hidden>
+<h2>시드별 학습 판수</h2><div class="scroll" id="counts"></div>
+<p>훈련 로그의 마지막 업데이트를 표시한다. 대국 평가는 학습과 별도로 진행한다. 세 시드의 평가가 모두 시작되기 전에는 평가가 시작된 시드끼리만 같은 수의 대국을 비교한다.</p></section>
+<section>
+<header><h2>모델별 순위</h2>
+<label>학습량 <select id="steps"></select></label>
+<label>테이블 <select id="players"><option value="0">4~8인 전체</option></select></label>
+<label>정렬 <select id="order"><option value="mean">평균 순위</option><option value="first">1위율</option><option value="score">순위 점수</option><option value="last">꼴찌율</option></select></label></header>
+<p id="status"></p><div class="scroll" id="results"></div>
+<p id="detail"></p>
+<p id="prior">‘초기 일치’는 처음에 합법 행동별 확률을 A와 맞춘 조건이다. 순위 점수는 인원수에 따라 최하위를 0, 1위를 1로 환산한다.</p>
+</section>
+<section id="trend"><h2>손패 합산 A와 규칙 묶음 B의 학습 경과</h2>
+<p>위에서 선택한 테이블 인원수로 비교한다. 각 시점에 동일한 대국을 재사용한다.</p>
+<label id="metricLabel" hidden>그래프
+<select id="metric"><option value="first">1위율</option><option value="mean">평균 순위</option><option value="last">꼴찌율</option></select></label>
+<div id="curve" hidden></div>
+<div class="scroll" id="baseline"></div></section>
+<section id="ablations" hidden>
+<h2>전략 슬롯과 고정 출력 비교</h2>
+<p>각 조건에서 4~8인전 전체 2,700판을 비교했다. 게이트 고정은 모든 판에서 같은 확률로 슬롯을 뽑고, 단일 슬롯은 한 번호만 쓴다. 두 조건 모두 판 정보를 계속 읽는다.</p>
+<div class="scroll" id="ablationResults"></div>
+<p>제출 점수 고정은 패스와 카드 조합별로 항상 같은 점수를 쓴다. 전체 점수 고정은 세금과 혁명도 고정한다. 모든 조건에서 합법 행동에 대해서만 확률을 계산한다.</p>
+<small>순위 변경은 같은 학습량의 Decoder와 최종 순위가 달라진 판 수다. Sampling의 고정 출력은 원래 Sampling과, FiLM 차단은 학습한 FiLM 모델과 비교했다. 전략 교체는 고정 관측 22,062건 중 슬롯을 바꾸면 최우선 행동이 달라진 횟수다.</small>
+</section>
+<section id="diagnostics" hidden>
+<h2>판 정보에 따라 행동을 바꾸는 정도</h2>
+<p>위에서 고른 학습량을 기준으로 4~8인전 전체를 집계한다. 제출 후보와 합법 행동은 고정했다. 평균 TV는 두 행동 확률분포의 총변동거리로 0이면 분포가 같다.</p>
+<div class="scroll" id="probes"></div>
+<p id="static"></p>
+<small>판 교체는 다른 관측에서 계산한 A의 출력과 전략 선택 확률을 사용한다. 같은 손패 검사는 손패와 선택지가 같은 실제 관측끼리 비교한다. 전략 교체는 최상위 슬롯과 나머지 슬롯 사이의 최대 차이를 사용한다.</small>
+</section>
+<small>새로고침하면 마지막으로 저장한 평가 결과를 표시한다.</small>
+</main>
+<script>
+const x=STANDINGS_DATA;
+const $=id=>document.getElementById(id), pct=v=>(v*100).toFixed(2)+'%', num=v=>v.toLocaleString('ko-KR');
+let names={base:'A　손패 합산',groups:'B　규칙 묶음',rank:'C　숫자 우선',size:'D　장수 우선',slots:'E　학습 슬롯 · 장수 우선'};
+if(x.factorial) names['slots-rank']='F　학습 슬롯 · 숫자 우선';
+for(const k of ['rank','size','slots','slots-rank'].filter(k=>names[k])) names[k+'-matched']=names[k]+' · 초기 일치';
+if(x.cross){
+  names={'slot-once':'K　합산 후 1회','slot-twice':'L　합산 전후 2회'};
+  $('prior').textContent='두 정책 모두 전략 슬롯 8개에서 잔차 연결이 시작된다. 순위 점수는 인원수에 따라 최하위를 0, 1위를 1로 환산한다.';
+  $('trend').querySelector('h2').textContent='손패 어텐션 횟수에 따른 성적 변화';
+}
+if(x.gated){
+  names={'slots-rank':'F　학습 슬롯 · 숫자 우선','gated-skip':'H−　게이트 합산','gated':'H　게이트 합산 + 손패 재조회'};
+  $('prior').textContent='H와 H−는 같은 행동 확률과 가치로 시작한다. 순위 점수는 인원수에 따라 최하위를 0, 1위를 1로 환산한다.';
+  $('trend').querySelector('h2').textContent='손패 재조회에 따른 성적 변화';
+}
+if(x.gates){
+  names={ste:'STE',sample:'Sampling',split:'Split · 같은 학습량',split_6000:'Split · 6,000판 고정'};
+  if(x.decoder) names={decoder:'Decoder · 제출 토큰',...names};
+  $('prior').textContent='4~8인 리그에서 Astra 없이 평가했다. 6,000판 기준선과 같은 학습량의 Split을 구분해서 표시한다.';
+  $('trend').querySelector('h2').textContent=x.decoder?'제출 방식에 따른 학습 경과':'전략 선택 방식에 따른 1위율';
+  $('order').value='first';
+}
+function table(id,cols,rows) {
+  $(id).innerHTML='<table><thead><tr>'+cols.map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(s=>'<td>'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+$('clock').textContent=x.utc;
+if(x.ablations?.length){
+  $('ablations').hidden=false;
+  const labels={sample:'Sampling',fixed:'Sampling 고정 출력',decoder:'Decoder',film:'Decoder + FiLM',neutral:'FiLM 차단',gate:'게이트 고정',single:'단일 슬롯',table:'제출 점수 고정',constant:'전체 점수 고정'};
+  table('ablationResults',['학습량','조건','1위율','평균 순위','꼴찌율','순위 변경','전략 교체'],x.ablations.map(row=>[
+    num(row.deals)+'판',labels[row.name],pct(row.first),row.mean.toFixed(3),pct(row.last),
+    row.places==null?'—':num(row.places),row.changes==null?'—':num(row.changes)
+  ]));
+}
+if(x.training){
+  $('training').hidden=false;
+  table('counts',['정책','시드 201','시드 202','시드 203'],Object.keys(names).filter(k=>x.training[k]).map(k=>[names[k],...x.training[k].map(num)]));
+}
+for(const step of Object.keys(x.factorial||{}).reverse()) $('steps').add(new Option(num(+step)+'판 · A~F','F'+step));
+for(const step of Object.keys(x.paired).reverse()) $('steps').add(new Option(num(+step)+'판'+(x.factorial&&step!=='0'?' · A~E':''),step));
+for(let i=4;i<=8;i++) $('players').add(new Option(i+'인',i));
+function growth(n,selected,cap){
+  const el=$('curve');
+  const points=Object.entries(x.paired).filter(([,byN])=>byN[n]?.games===cap)
+     .map(([step,byN])=>({step:Number(step),...byN[n].arms}));
+  el.hidden=points.length<2;
+  if(el.hidden)return;
+  const end=points.at(-1).step;
+  $('metricLabel').hidden=false;
+  const metric=$('metric').value, rank=metric==='mean';
+  const value=d=>rank?d.mean:100*d[metric];
+  const format=d=>rank?d.mean.toFixed(3)+'위':pct(d[metric]);
+  const maximum=Math.max(...points.flatMap(d=>[value(d.decoder),value(d.sample)]));
+  const top=rank?Math.max(2,Math.ceil(maximum)):Math.max(10,Math.ceil(maximum/10)*10);
+  const X=s=>52+714*s/end, Y=p=>rank?52+180*(p-1)/(top-1):232-180*p/top;
+  const arms=[['decoder','Decoder','#08786c'],['sample','Sampling','#ad5917']];
+  const parts=[];
+  for(let y=rank?1:0;y<=top;y+=rank?1:top>30?10:5){
+    parts.push(`<path d="M52 ${Y(y)}h714" stroke="#e4ebe9"/><text x="42" y="${Y(y)+4}" text-anchor="end">${y}${rank?'위':'%'}</text>`);
+  }
+  if(end>6000)parts.push(`<path d="M${X(6000)} 44V232" stroke="#708280" stroke-dasharray="4 5"/><text x="${X(6000)}" y="36" text-anchor="middle">6,000판</text>`);
+  for(let i=0;i<=4;i++){
+    const step=end*i/4;
+    parts.push(`<text x="${X(step)}" y="256" text-anchor="middle">${num(step)}판</text>`);
+  }
+  arms.forEach(([key,label,color],i)=>{
+    const line=points.map(d=>X(d.step)+','+Y(value(d[key]))).join(' ');
+    parts.push(`<text x="${52+i*135}" y="21" fill="${color}" font-weight="bold">● ${label}</text><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2.5"/>`);
+    for(const d of points){
+      const tip=label+' · '+num(d.step)+'판 · '+format(d[key]);
+      parts.push(`<circle cx="${X(d.step)}" cy="${Y(value(d[key]))}" r="${d.step===Number(selected)?6:3.5}" fill="white" stroke="${color}" stroke-width="2" data-step="${d.step}" tabindex="0" role="button" aria-label="${tip}"><title>${tip}</title></circle>`);
+    }
+  });
+  el.innerHTML='<svg viewBox="0 0 806 270" fill="currentColor" aria-label="학습 판수에 따른 '+$('metric').selectedOptions[0].text+'">'+parts.join('')+'</svg><small>평가를 마친 시점만 연결했다. 점을 선택하면 해당 시점의 순위표를 볼 수 있다.</small>';
+  for(const point of el.querySelectorAll('circle')){
+    point.onclick=()=>{$('steps').value=point.dataset.step;show()};
+    point.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();point.onclick()}};
+  }
+}
+function show() {
+  const step=$('steps').value,n=$('players').value,order=$('order').value;
+  const includeF=step.startsWith('F'), games=includeF?step.slice(1):step;
+  const seeds=(includeF?x.factorial_seeds:x.seeds)?.[games]||[201,202,203];
+  const block=(includeF?x.factorial:x.paired)[games]?.[n], cap=n==='0'?2700:540;
+  if(block?.arms) {
+    const entries=Object.entries(block.arms).filter(([k])=>!(x.gates&&k==='split_6000'&&games==='6000')).sort((a,b)=>(a[1][order]-b[1][order])*(order==='mean'||order==='last'?1:-1));
+    const count=block.games;
+    $('status').innerHTML='<b>'+(count===cap?'평가 완료':'중간 집계')+' · 정책당 '+num(count)+' / '+num(cap)+'판</b>　평가 시드 '+seeds.join(' · ');
+    const max=Math.max(...entries.map(([k,m])=>m.first),.01);
+    table('results',['정책','평균 순위','1위율','1위 횟수','꼴찌율','순위 점수'],entries.map(([k,m])=>[names[k],m.mean.toFixed(3)+'위','<div class="line"><div class="bar"><i style="width:'+100*m.first/max+'%"></i></div><span>'+pct(m.first)+'</span></div>',m.wins,pct(m.last),m.score.toFixed(4)]));
+    $('detail').textContent=x.gated?'세 모델은 모두 숫자를 먼저 고른다. H와 H−는 독립된 다섯 인코더와 전략 슬롯 8개를 사용한다. H에서만 행동별로 손패를 한 번 더 읽는다.':step==='0'?'학습 전에는 초기 정책이 다른 A, C, D만 평가했다. B와 초기 일치 조건은 A, E는 D와 같은 분포로 시작한다.':'C와 D는 규칙으로 묶음을 구성하고 E는 학습 슬롯 8개를 쓴다. C는 숫자를 먼저, D와 E는 장수를 먼저 고른다.'+(x.factorial?' F는 E와 같은 슬롯을 쓰고 숫자를 먼저 고른다.':'');
+  } else $('status').textContent='세 시드의 공통 평가를 기다리고 있다.';
+  if(x.decoder){
+    growth(n,games,cap);
+    $('prior').textContent='인원수별로 같은 배패와 좌석을 사용한다. 6,000판 이후에는 Decoder와 Sampling을 같은 학습량에서 다시 평가한다.';
+    $('detail').textContent='두 모델 모두 전략을 확률로 뽑는다. Decoder는 제출 후보마다 Actor 전체를 읽고, Sampling은 전략 토큰 하나로 숫자와 장수 등을 결정한다.';
+    const probes=x.probes?.[games];
+    $('diagnostics').hidden=!probes;
+    if(probes){
+      const labels={swap:'판 교체',same_hand_choices:'같은 손패',slots:'전략 교체'};
+      const f=probes.decoder.fixed;
+      $('static').textContent=f ? '별도 관측에서 조합별 점수를 하나씩 맞추고 합법 행동만 남겼을 때, 검증 '+num(f.decisions)+'건 중 '+pct(1-f.changed/f.decisions)+'에서 Decoder와 최우선 행동이 같았다. 평균 TV는 '+f.tv.toFixed(5)+'였다.' : '';
+      table('probes',['검사','모델','비교 건수','최우선 행동 변경','변경 비율','평균 TV'],Object.entries(labels).flatMap(([key,label])=>
+        Object.entries(probes).map(([name,row])=>{
+          const {decisions,changed,tv}=row[key];
+          return [label,names[name],num(decisions),num(changed),pct(changed/decisions),tv.toFixed(6)];
+        })));
+    }
+    table('baseline',['학습량','평가 판수','Decoder','Sampling','차이','Decoder 평균 순위','Sampling 평균 순위'],Object.entries(x.paired).map(([s,b])=>{
+      const {decoder,sample}=b[n].arms;
+      const diff=(decoder.first-sample.first)*100;
+      return [num(+s)+'판',num(b[n].games),pct(decoder.first),pct(sample.first),(diff>0?'+':'')+diff.toFixed(2)+'%p',decoder.mean.toFixed(3),sample.mean.toFixed(3)];
+    }));
+    return;
+  }
+  if(x.gates){
+    $('detail').textContent='STE는 가장 높은 점수의 전략을 선택한다. Sampling은 전략을 확률로 뽑고 PPO 학습에 전략 선택 확률을 포함한다.';
+    table('baseline',['학습량','평가 판수','STE','Sampling','Split','Sampling − STE','Split 6,000판'],Object.entries(x.paired).map(([s,b])=>{
+      const {ste,sample,split,split_6000}=b[n].arms;
+      const diff=(sample.first-ste.first)*100;
+      return [num(+s)+'판',num(b[n].games),pct(ste.first),pct(sample.first),pct(split.first),(diff>0?'+':'')+diff.toFixed(2)+'%p',pct(split_6000.first)];
+    }));
+    return;
+  }
+  if(x.cross){
+    $('detail').textContent='공통으로 전략 벡터 한 개가 손패를 읽는다. L에서는 게이트 합산 전에 각 슬롯도 손패를 읽는다.';
+    table('baseline',['학습량','평가 판수','K 평균','L 평균','K 1위율','L 1위율','L − K','K 꼴찌율','L 꼴찌율'],Object.entries(x.paired).map(([s,b])=>{
+      const [k,l]=Object.keys(names).map(key=>b[n].arms[key]);
+      const diff=(l.first-k.first)*100;
+      return [num(+s)+'판',num(b[n].games),k.mean.toFixed(3),l.mean.toFixed(3),pct(k.first),pct(l.first),(diff>0?'+':'')+diff.toFixed(2)+'%p',pct(k.last),pct(l.last)];
+    }));
+    return;
+  }
+  if(x.gated){
+    table('baseline',['학습량','평가 판수','F 평균','H− 평균','H 평균','F 1위율','H− 1위율','H 1위율','H − H−'],Object.entries(x.paired).map(([s,b])=>{
+      const arms=Object.keys(names).map(k=>b[n].arms[k]);
+      const diff=(arms[2].first-arms[1].first)*100;
+      return [num(+s)+'판',num(b[n].games),...arms.map(a=>a.mean.toFixed(3)),...arms.map(a=>pct(a.first)),(diff>0?'+':'')+diff.toFixed(2)+'%p'];
+    }));
+    return;
+  }
+  table('baseline',['학습량','평가 판수','A 평균','B 평균','A 1위율','B 1위율','A 꼴찌율','B 꼴찌율'],Object.entries(x.groups).map(([s,block])=>{
+    const {base:a,groups:b}=block[n].arms;
+    return [num(+s)+'판',num(block[n].games),a.mean.toFixed(3),b.mean.toFixed(3),pct(a.first),pct(b.first),pct(a.last),pct(b.last)];
+  }));
+}
+for(const id of ['steps','order','players','metric']) $(id).onchange=show;
+show();
+</script></html>

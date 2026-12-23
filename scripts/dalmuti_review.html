@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>달무티 · Astra 검토 후보</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:26px 16px 60px;background:#f4f6f9;color:#142e37;font:15px/1.6 system-ui,sans-serif;max-width:1000px;word-break:keep-all;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0 0 8px}h1{font-size:clamp(22px,4vw,32px)}h2{font-size:18px}small,p{color:#47606c}small{font-weight:600}
+nav,.row,.deck,.legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{margin:20px 0}button,select{font:inherit;padding:8px 12px;background:white;border:1px solid #bdcbd2;border-radius:8px;color:inherit;cursor:pointer}
+select{flex:1;min-width:140px}button:hover,button[aria-pressed=true]{background:#153b49;color:white}button:disabled{opacity:.4}
+article,details{background:white;margin:12px 0;padding:18px;border:1px solid #dce5ea;border-radius:14px}
+.board{background:#123f40;color:white}.board small{color:#aee0d8}.deck{margin:10px 0 18px;gap:5px}
+.deck b{border-radius:6px;background:#fffdf5;color:#203344;display:grid;place-items:center;width:38px;height:52px;font-size:19px;box-shadow:0 2px #b8c4be}
+.deck b.j{background:#fedb8b}.row{justify-content:space-between}.seat{padding:5px 8px;background:#265253;border-radius:5px;font-size:14px}.seat.me{background:#b9f4d5;color:#163b37}
+.legend{justify-content:space-between;align-items:stretch}.metric{flex:1;min-width:190px;padding:10px 12px;background:#eef3f9;border-radius:8px}.metric:nth-child(2){background:#e0f6ef}
+.metric strong{display:block;font-size:21px}.metric em{font-size:14px;font-style:normal;margin-left:10px}
+#gain{color:#006b5b;font-weight:bold}.hist{display:grid;grid-template-columns:2.5em 1fr 3.5em;gap:4px 9px;align-items:center;margin:12px 0}
+.bar{height:10px;border-radius:2px;background:#e9eff3}.bar i{display:block;border-radius:2px;background:#476392;height:100%}.bar.alt i{background:#059477}
+summary{cursor:pointer;font-weight:bold}table{border-collapse:collapse;width:100%;margin:10px 0;font-size:14px}
+td,th{text-align:right;border-bottom:1px solid #e0e8eb;padding:6px 3px}td:first-child,th:first-child{text-align:left}tr.pick{color:#007565;font-weight:bold}tr.played{color:#3256a5;font-weight:bold}
+pre{white-space:pre-wrap;word-break:break-all;font-size:13px}#meta{margin-top:12px}
+</style></head><body>
+<small>DALMUTI · 6인전 · 동결 PPO</small>
+<h1>Astra에 어떤 장면을 물어볼까?</h1>
+<p>검토 전 로컬 실험입니다. 모든 합법 수를 시험한 뒤 첫 수 하나만 바꾸고 이후 선택은 PPO에 맡겼습니다. Astra 호출은 0회입니다.</p>
+<nav><button id="back">← 이전</button><select aria-label="검토 장면" id="cases"></select><button id="next">다음 →</button></nav>
+<main id="panel"></main>
+<script>
+const rows=REVIEW_DATA;
+const $=id=>document.getElementById(id);
+const labels={rare_closed:"희귀 기회 포기",combined:"정체와 기회 포기",neglected:"반복 미선택",extension:"더 큰 묶음 포기",state:"상태 희귀도",random:"무작위",gate_plateau:"정체와 게이트 혼란",plateau:"가치 정체"};
+const label=r=>(r.priority?"★ 우선 검토 · ":"")+r.groups.map(g=>labels[g]).join(" · ");
+const move=a=>a==="pass"?"패스":a.replace(/^play /,"").replaceAll(" "," · ");
+const prob=p=>p===0?"0%":p<0.00001?(100*p).toExponential(2)+"%":(100*p).toFixed(3)+"%";
+rows.forEach((r,i)=>$("cases").add(new Option((i+1)+" / "+rows.length+"　"+label(r)+"　·　시드 "+(200+Number(r.replica))+" 판 "+r.deal,i)));
+let mode="remixed";
+function show(i){
+ if(!rows.length){$("panel").textContent="아직 검토 조건을 충족한 장면이 없습니다.";return}
+ i=Math.max(0,Math.min(i,rows.length-1));$("cases").selectedIndex=i;$("back").disabled=!i;$("next").disabled=i===rows.length-1;
+ const r=rows[i],s=r.view.trajectory.at(-1),test=mode==="remixed"?r.remixed:r,draws=test.ranks.length;
+ const hands=s.hand.map(c=>'<b class="'+(c==="J"?"j":"")+'">'+c+"</b>").join("");
+ const seats=s.order.map(n=>'<span class="seat '+(n===s.seat?"me":"")+'">'+(n===s.seat?"나":"좌석 "+n)+" · "+s.sizes[n]+"장</span>").join("");
+ const rank=k=>test.ranks.reduce((sum,x)=>sum+x[k],0)/draws;
+ const count=(k,j)=>test.ranks.filter(x=>x[k]===j).length;
+ let hist="",actions="";
+ for(let j=1;j<=6;j++)for(let k=0;k<2;k++){
+   const n=count(k,j);
+   hist+='<span>'+(k?"":j+"위")+'</span><div class="bar '+(k?"alt":"")+'"><i style="width:'+100*n/draws+'%"></i></div><small>'+n+"회</small>";
+ }
+ r.actions.forEach((a,j)=>{
+   const lost=r.lost.find(x=>x.index===j);
+   actions+='<tr class="'+(j===r.best?"pick":j===r.played?"played":"")+'"><td>'+move(a)+(j===r.best?"　대안":j===r.played?"　기록":"")+"</td><td>"+prob(r.p[j])+"</td><td>"+(lost?lost.used+" / "+lost.offered:"—")+"</td><td>"+r.pilot_ranks[j].toFixed(2)+"</td></tr>";
+ });
+ $("panel").innerHTML=`
+ <div class="row"><strong>${label(r)}</strong><small>시드 ${200+Number(r.replica)} · 판 ${r.deal} · 내 ${r.turn+1}번째 선택</small></div>
+ <article class="board"><div class="row"><small>내 손패 · ${s.hand.length}장</small><strong>${s.table.length?"바닥　"+s.table.join(" · "):"선공"}</strong></div>
+ <div class="deck">${hands}</div><div class="row">${seats}</div>
+ <div id="meta"><small>기록된 PPO 선택</small>　${move(s.played)}　${prob(r.p[r.played])}</div></article>
+ <article><div class="row"><h2>첫 수에 따른 최종 순위 · 최초 검사</h2><div><button id="mix" aria-pressed="${mode==="remixed"}">상대 패 재배분</button> <button id="original" aria-pressed="${mode==="fixed"}">기존 배패</button></div></div>
+ <p>${draws}회 비교 · ${mode==="remixed"?test.layouts+"가지 배분":"같은 배분에서 새 난수 사용"} · <span id="gain">평균 ${test.gain.toFixed(2)}등 개선</span></p>
+ <div class="legend">${["자율 PPO","첫 수　"+move(r.actions[r.best])].map((title,k)=>`<div class="metric"><small>${title}</small><strong>${rank(k).toFixed(2)}위<em>1위율 ${(100*count(k,1)/draws).toFixed(1)}%</em></strong></div>`).join("")}</div>
+ <div class="hist">${hist}</div>
+ <small>위 막대는 자율 PPO, 아래 막대는 대안입니다. 대조군의 첫 수는 PPO가 매번 다시 뽑습니다. 재배분은 공개 정보와 세금 제약을 지키며 과거 상대의 선택 확률은 반영하지 않습니다.</small></article>
+ <article id="follow" hidden><h2>학습이 진행된 뒤 같은 장면에서의 선택</h2>
+ <p>처음 찾은 대안을 고정하고 각 시점의 PPO가 모든 자리를 맡았습니다. 동일한 새 배분과 난수열로 각 ${Object.values(r.checks||{})[0]?.ranks.length}회 비교했습니다.</p>
+ <table><thead><tr><th>학습 판수</th><th>대안 확률</th><th>자율 순위</th><th>대안 순위</th><th>이득</th></tr></thead><tbody id="followRows"></tbody></table></article>
+ <details open><summary>합법 수 ${r.actions.length}개와 최초 탐색</summary>
+ <table><thead><tr><th>행동</th><th>PPO 확률</th><th>채택 / 가능</th><th>예비 순위</th></tr></thead><tbody>${actions}</tbody></table>
+ <p>다음 선택에서 사라진 수만 비슷한 ${r.neighbors}판에서 집계했습니다. 0 / 0은 기회가 없었다는 뜻입니다. 예비 순위는 행동별 예비 시행의 평균이며 위의 검증에는 별도 난수를 썼습니다.</p></details>
+ <details><summary>Astra에 제공할 공개 장면</summary><pre id="public"></pre></details>`;
+ $("public").textContent=JSON.stringify(r.view,null,2);
+ if(r.checks){
+   $("follow").hidden=false;
+   for(const [deals,c] of Object.entries(r.checks)){
+     const avg=k=>(c.ranks.reduce((sum,x)=>sum+x[k],0)/c.ranks.length).toFixed(2);
+     const tr=$("followRows").insertRow();
+     [Number(deals).toLocaleString("ko"),prob(c.probs[r.best]),avg(0),avg(1),(c.gain>0?"+":"")+c.gain.toFixed(2)].forEach(v=>tr.insertCell().textContent=v);
+   }
+ }
+ $("mix").onclick=()=>{mode="remixed";show(i)};$("original").onclick=()=>{mode="fixed";show(i)};
+}
+$("cases").onchange=()=>show($("cases").selectedIndex);
+$("back").onclick=()=>show($("cases").selectedIndex-1);$("next").onclick=()=>show($("cases").selectedIndex+1);show(0);
+</script></body></html>

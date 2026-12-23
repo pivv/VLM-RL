@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>달무티 · 왕국의 밤</title>
+    <link rel="stylesheet" href="./app.css" />
+    <link rel="icon" href="data:," />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1><span id="brand"></span>달무티</h1>
+      <span id="info"></span>
+      <nav>
+        <button
+          id="log"
+          class="icon"
+          aria-label="이번 판 기록"
+          title="이번 판 기록"
+        >
+          ☷
+        </button>
+        <button id="help" class="icon" aria-label="도움말" title="도움말">
+          ?
+        </button>
+        <button id="friends">친구와 대국</button
+        ><button id="new" class="gold">＋ 새 대국</button>
+      </nav>
+    </header>
+    <main>
+      <div id="players"></div>
+      <section id="field" aria-live="polite"></section>
+      <section id="tray"></section>
+    </main>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 820" preserveAspectRatio="none">
+ <defs>
+  <radialGradient id="night" cy=".37" r=".72"><stop stop-color="#694366"/><stop offset=".65" stop-color="#3d2949"/><stop offset="1" stop-color="#1e172d"/></radialGradient>
+  <linearGradient id="mist" x2="0" y2="1"><stop stop-color="#edaa84" stop-opacity=".36"/><stop offset="1" stop-color="#e19185" stop-opacity="0"/></linearGradient>
+  <radialGradient id="glow"><stop stop-color="#fdd197" stop-opacity=".55"/><stop offset="1" stop-color="#ffbc69" stop-opacity="0"/></radialGradient>
+  <pattern id="stars" patternUnits="userSpaceOnUse" width="323" height="180">
+    <path fill="#fae5ab" d="M60 74l1 4 4 1-4 1-1 5-1-5-4-1 4-1zM235 9l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/>
+    <path stroke="#fff1cf" opacity=".85" stroke-width="2" stroke-linecap="round" d="M45 138h.1M113 50h.1M20 24h.1M213 90h.1M162 162h.1M293 100h.1M74 9h.1M308 149h.1"/>
+    <path stroke="#ffe4bf" stroke-linecap="round" d="M96 100h.1M25 77h.1M196 46h.1M153 79h.1M133 25h.1M301 25h.1M277 69h.1M79 142h.1M148 132h.1M206 170h.1M260 123h.1M14 119h.1"/>
+  </pattern>
+  <pattern id="windows" width="10" height="16" patternUnits="userSpaceOnUse"><path fill="#f7bf77" d="M3 5q1.5-4 3 0v5H3z"/></pattern>
+  <g id="spire">
+   <path d="M-14 10v-89h-4v-8L0-145l18 58v8h-4v89z" fill="#231a37"/>
+   <path fill="#3e2948" d="M0-145l18 58H0zM0-77h14v87H0z"/>
+   <path fill="#ffca88" d="M-6-66q2-8 4 0v8h-4zM3-66q2-8 4 0v8H3z"/>
+   <path stroke="#241b33" stroke-width="2" d="M0-138v-30"/>
+   <path d="M1-166q11 6 25-1l-8 7 8 3q-13 6-25 1z" fill="#c56863"/>
+  </g>
+  <g id="keep">
+    <use href="#spire" transform="translate(25 -45) scale(1.2)"/>
+    <use href="#spire" transform="translate(97 -24) scale(.85)"/>
+    <path d="M0-10v-66l33-25 48 3 39 24v67z" fill="#241a33"/>
+    <path fill="url(#windows)" d="M35-72h43v36H35z"/>
+    <path fill="#1b142b" d="M-8 0v-52H0v7h10v-7h10v7h10v-7h10v7h10v-7h10v7h10v-7h10v7h10v-7h10v7h10v-7h10v7h10v55z"/>
+    <use href="#spire" transform="translate(7 0) scale(.75)"/><use href="#spire" transform="translate(110 0) scale(.8)"/>
+    <path d="M35-15h53v-8H35z" fill="url(#windows)"/>
+  </g>
+  <path id="fir" d="M0 0l-11 2 7-13-6 3 7-14-4 2 7-23 7 23-4-2 7 14-6-3 7 13z"/>
+  <g id="ridge" fill="#1b152d">
+    <path d="M0 470l45-20 28-2 50-30 73 9 38 51 60 30 59 39 105 68 104 45H0z"/>
+    <use href="#fir" transform="translate(8 480) scale(3.1)"/><use href="#fir" transform="translate(43 458) scale(2.1)"/><use href="#fir" transform="translate(74 461) scale(1.5)"/><use href="#fir" transform="translate(215 471) scale(1.3)"/><use href="#fir" transform="translate(240 488) scale(1.9)"/><use href="#fir" transform="translate(288 510) scale(1.15)"/><use href="#fir" transform="translate(319 548) scale(1.6)"/>
+  </g>
+  <filter id="noise"><feTurbulence type="fractalNoise" baseFrequency=".64" numOctaves="3"/></filter>
+ </defs>
+ <path fill="url(#night)" d="M0 0h1500v820H0z"/>
+ <path fill="url(#stars)" opacity=".55" d="M0 0h1500v510H0z"/>
+ <circle cx="1316" cy="232" r="131" fill="url(#glow)"/>
+ <path fill="#ffe9b6" d="M1330 188a47 47 0 1 0 33 61 41 41 0 0 1-33-61"/>
+ <path fill="url(#mist)" d="M0 321l89 53 135-52 49 28 11-13 94 33 77 63 218 70 217 18 112-53 90-90 53 18 118-72 58 53 75-67 43 31 51-54v396H0z"/>
+ <path fill="#231936" opacity=".51" d="M0 368l132 30 84-39 126 79 82 4 108 101 510-22 91-64 38-8 114-85 38 29 64-4 113-38v343H0z"/>
+ <use href="#keep" transform="translate(87 430) scale(.96)"/>
+ <use href="#keep" transform="translate(1262 430) scale(.61)"/>
+ <use href="#ridge"/><use href="#ridge" transform="translate(1500 0) scale(-1 1)"/>
+ <path fill="#231931" d="M0 550q750-77 1500 0v270H0z"/>
+ <path d="M0 550q750-77 1500 0" stroke="#c8915f" opacity=".45" stroke-width="2" fill="none"/>
+ <path filter="url(#noise)" opacity=".11" style="mix-blend-mode:soft-light" d="M0 0h1500v820H0z"/>
+</svg>

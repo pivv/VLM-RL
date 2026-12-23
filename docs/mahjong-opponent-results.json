@@ -1,0 +1,2677 @@
+{
+  "probe_games": {
+    "checkpoint": "runs/mj-ppo-shape-v2/step-0128.pt",
+    "sha256": "a156dcce09a475120d860dbd7b1e829070345d0a2ed9ad4c8e34ad642af4faf8",
+    "training_games": 1024,
+    "web": [
+      "hand_model/netHand_epoch_5_single.pth",
+      "thrown_model/0/netThrown_epoch_25_single.pth",
+      "thrown_model/1/netThrown_epoch_20_single.pth"
+    ],
+    "start": 1000060000,
+    "pairs": 50,
+    "sample": false,
+    "rules": "tenhou",
+    "game_type": 169
+  },
+  "legacy": {
+    "name": "thrown_model/0/netThrown_epoch_25_single.pth",
+    "sha256": "f0e89500494c18e6f06daa48c5a61123002e717094b4e3e2b54c9cf83a1576e9"
+  },
+  "pilot_training": {
+    "out": "runs/mj-ppo-defense-128",
+    "seed": 1222,
+    "updates": 16,
+    "batch": 8,
+    "epochs": 2,
+    "minibatch": 256,
+    "gae_lambda": 0.95,
+    "save_every": 4,
+    "width": 32,
+    "layers": 2,
+    "lr": 0.0007,
+    "device": "cpu",
+    "threads": 1,
+    "eval_seeds": 0,
+    "eval_start": 1000000000,
+    "long": true,
+    "opponent_aux": 0.1,
+    "curriculum": true,
+    "shuffle_opening": false,
+    "hand_shape": true,
+    "round_rewards": true
+  },
+  "both_training": {
+    "out": "runs/mj-ppo-both-v2",
+    "seed": 1222,
+    "updates": 128,
+    "batch": 8,
+    "epochs": 2,
+    "minibatch": 256,
+    "gae_lambda": 0.95,
+    "save_every": 8,
+    "width": 32,
+    "layers": 2,
+    "lr": 0.0007,
+    "device": "cpu",
+    "threads": 2,
+    "eval_seeds": 0,
+    "eval_start": 1000000000,
+    "long": true,
+    "opponent_aux": 0.1,
+    "curriculum": true,
+    "shuffle_opening": false,
+    "hand_shape": true,
+    "round_rewards": true,
+    "call_aux": 0.1
+  },
+  "pilot": {
+    "train_pairs": 35,
+    "test_pairs": 15,
+    "unannounced_tenpai": {
+      "test": 18480,
+      "positive": 1397,
+      "one_adjacent_ready": 937,
+      "next_ready": 411,
+      "public": {
+        "auc": 0.9397619756269351,
+        "brier": 0.04414228704630913,
+        "adjacent_accuracy": 0.8175026680896478
+      },
+      "latent": {
+        "auc": 0.9020404860667848,
+        "brier": 0.05517034974876297,
+        "adjacent_accuracy": 0.5250800426894343
+      },
+      "combined": {
+        "auc": 0.9392520856212946,
+        "brier": 0.044644477621756135,
+        "adjacent_accuracy": 0.8121664887940235
+      },
+      "seat_history_sum": {
+        "auc": 0.9355810116685344,
+        "brier": 0.045437920941037664,
+        "adjacent_accuracy": 0.7769477054429029
+      },
+      "critic_scalar": {
+        "auc": 0.6953036065316036,
+        "brier": 0.06714806168860933,
+        "adjacent_accuracy": 0.5400213447171825
+      },
+      "aux_step-0000": {
+        "auc": 0.36958781101205695,
+        "brier": 0.22908573742244473,
+        "adjacent_accuracy": 0.5560298826040555
+      },
+      "aux_step-0004": {
+        "auc": 0.18111185311044634,
+        "brier": 0.1283542317953319,
+        "adjacent_accuracy": 0.5026680896478122
+      },
+      "aux_step-0008": {
+        "auc": 0.7045681551996482,
+        "brier": 0.0863898134788272,
+        "adjacent_accuracy": 0.6286019210245464
+      },
+      "aux_step-0012": {
+        "auc": 0.739300156115971,
+        "brier": 0.10494378932998841,
+        "adjacent_accuracy": 0.6723585912486659
+      },
+      "aux_step-0016": {
+        "auc": 0.8085578721699449,
+        "brier": 0.0810152267136995,
+        "adjacent_accuracy": 0.7193169690501601
+      },
+      "legacy": {
+        "auc": 0.9344143216552173,
+        "brier": 0.06653810059072313,
+        "adjacent_accuracy": 0.9028815368196371
+      }
+    },
+    "legal_ron": {
+      "test": 75371,
+      "positive": 1645,
+      "mixed_decisions": 1269,
+      "uniform_risk": 0.11669498087937806,
+      "chosen_risk": 0.08274231678486997,
+      "public": {
+        "auc": 0.7889053298226482,
+        "brier": 0.020688465498385093,
+        "within_decision_auc": 0.6331778482586206
+      },
+      "latent": {
+        "auc": 0.7875606853504313,
+        "brier": 0.02085899278721879,
+        "within_decision_auc": 0.5911533658677078
+      },
+      "combined": {
+        "auc": 0.8560841518917454,
+        "brier": 0.020376558354483196,
+        "within_decision_auc": 0.6652982588217025
+      },
+      "aux_step-0000": {
+        "auc": 0.5569616060518834,
+        "brier": 0.2245757249879228,
+        "within_decision_auc": 0.6724748746714861
+      },
+      "aux_step-0004": {
+        "auc": 0.40260813740056317,
+        "brier": 0.021599578981996093,
+        "within_decision_auc": 0.633491465302931
+      },
+      "aux_step-0008": {
+        "auc": 0.8128227025113195,
+        "brier": 0.021299948209749772,
+        "within_decision_auc": 0.6322802223314438
+      },
+      "aux_step-0012": {
+        "auc": 0.8308166721320139,
+        "brier": 0.020630381707825163,
+        "within_decision_auc": 0.6279854300983142
+      },
+      "aux_step-0016": {
+        "auc": 0.8390114650261334,
+        "brier": 0.020639344140033343,
+        "within_decision_auc": 0.623391142756785
+      },
+      "legacy": {
+        "auc": 0.8977739600510458,
+        "brier": 0.0197807436244918,
+        "within_decision_auc": 0.7468508339863739
+      }
+    },
+    "waits": {
+      "all": {
+        "test": 2780,
+        "frequency": {
+          "top1": 0.05647481977939606,
+          "top5": 0.3039568345323741
+        },
+        "latent": {
+          "top1": 0.07985611259937286,
+          "top5": 0.3255395683453237
+        },
+        "seat_history_sum": {
+          "top1": 0.0938848927617073,
+          "top5": 0.3640287769784173
+        },
+        "context_and_history": {
+          "top1": 0.07553956657648087,
+          "top5": 0.3428057553956835
+        },
+        "aux_step-0000": {
+          "top1": 0.03776978328824043,
+          "top5": 0.23201438848920863
+        },
+        "aux_step-0004": {
+          "top1": 0.057194244116544724,
+          "top5": 0.23093525179856114
+        },
+        "aux_step-0008": {
+          "top1": 0.021223021671175957,
+          "top5": 0.13489208633093525
+        },
+        "aux_step-0012": {
+          "top1": 0.043884892016649246,
+          "top5": 0.28129496402877696
+        },
+        "aux_step-0016": {
+          "top1": 0.030935252085328102,
+          "top5": 0.21474820143884893
+        },
+        "legacy": {
+          "top1": 0.1773381233215332,
+          "top5": 0.5651079136690648
+        }
+      },
+      "unannounced": {
+        "test": 1397,
+        "frequency": {
+          "top1": 0.05654975026845932,
+          "top5": 0.31424481030780244
+        },
+        "latent": {
+          "top1": 0.08589835464954376,
+          "top5": 0.3543307086614173
+        },
+        "seat_history_sum": {
+          "top1": 0.09019327163696289,
+          "top5": 0.35719398711524697
+        },
+        "context_and_history": {
+          "top1": 0.07659269869327545,
+          "top5": 0.33858267716535434
+        },
+        "aux_step-0000": {
+          "top1": 0.049391552805900574,
+          "top5": 0.24982104509663564
+        },
+        "aux_step-0004": {
+          "top1": 0.06227630749344826,
+          "top5": 0.25841088045812455
+        },
+        "aux_step-0008": {
+          "top1": 0.02576950564980507,
+          "top5": 0.13385826771653545
+        },
+        "aux_step-0012": {
+          "top1": 0.0458124540746212,
+          "top5": 0.2984967788117394
+        },
+        "aux_step-0016": {
+          "top1": 0.025053687393665314,
+          "top5": 0.20114531138153185
+        },
+        "legacy": {
+          "top1": 0.2276306301355362,
+          "top5": 0.6292054402290623
+        }
+      },
+      "riichi": {
+        "test": 1383,
+        "frequency": {
+          "top1": 0.056399133056402206,
+          "top5": 0.2935647143890094
+        },
+        "latent": {
+          "top1": 0.07375270873308182,
+          "top5": 0.29645697758496026
+        },
+        "seat_history_sum": {
+          "top1": 0.09761388599872589,
+          "top5": 0.37093275488069416
+        },
+        "context_and_history": {
+          "top1": 0.07447578012943268,
+          "top5": 0.3470715835140998
+        },
+        "aux_step-0000": {
+          "top1": 0.026030369102954865,
+          "top5": 0.21402747650036152
+        },
+        "aux_step-0004": {
+          "top1": 0.05206073820590973,
+          "top5": 0.2031814895155459
+        },
+        "aux_step-0008": {
+          "top1": 0.016630513593554497,
+          "top5": 0.13593637020968907
+        },
+        "aux_step-0012": {
+          "top1": 0.04193781688809395,
+          "top5": 0.26391901663051337
+        },
+        "aux_step-0016": {
+          "top1": 0.03687635436654091,
+          "top5": 0.2284887924801157
+        },
+        "legacy": {
+          "top1": 0.1265365183353424,
+          "top5": 0.5003615328994938
+        }
+      }
+    }
+  },
+  "both": {
+    "train_pairs": 35,
+    "test_pairs": 15,
+    "unannounced_tenpai": {
+      "test": 18480,
+      "positive": 1397,
+      "one_adjacent_ready": 937,
+      "next_ready": 411,
+      "public": {
+        "auc": 0.9397619756269351,
+        "brier": 0.04414228704630913,
+        "adjacent_accuracy": 0.8175026680896478
+      },
+      "latent": {
+        "auc": 0.9020404860667848,
+        "brier": 0.05517034974876297,
+        "adjacent_accuracy": 0.5250800426894343
+      },
+      "combined": {
+        "auc": 0.9392520856212946,
+        "brier": 0.044644477621756135,
+        "adjacent_accuracy": 0.8121664887940235
+      },
+      "seat_history_sum": {
+        "auc": 0.9355810116685344,
+        "brier": 0.045437920941037664,
+        "adjacent_accuracy": 0.7769477054429029
+      },
+      "critic_scalar": {
+        "auc": 0.6953036065316036,
+        "brier": 0.06714806168860933,
+        "adjacent_accuracy": 0.5400213447171825
+      },
+      "aux_step-0000": {
+        "auc": 0.36958781101205695,
+        "brier": 0.22908573742244473,
+        "adjacent_accuracy": 0.5560298826040555
+      },
+      "aux_step-0016": {
+        "auc": 0.32483400028770226,
+        "brier": 0.14026903290668505,
+        "adjacent_accuracy": 0.5709711846318036
+      },
+      "aux_step-0048": {
+        "auc": 0.19006764354973954,
+        "brier": 0.1413341072157727,
+        "adjacent_accuracy": 0.5378868729989328
+      },
+      "aux_step-0064": {
+        "auc": 0.9027713277098285,
+        "brier": 0.10234921785083725,
+        "adjacent_accuracy": 0.6680896478121665
+      },
+      "aux_step-0096": {
+        "auc": 0.89874318199941,
+        "brier": 0.39170865935203314,
+        "adjacent_accuracy": 0.608324439701174
+      },
+      "aux_step-0128": {
+        "auc": 0.9146111802198965,
+        "brier": 0.051675776992814705,
+        "adjacent_accuracy": 0.7118463180362861
+      },
+      "legacy": {
+        "auc": 0.9344143216552173,
+        "brier": 0.06653810059072313,
+        "adjacent_accuracy": 0.9028815368196371
+      }
+    },
+    "legal_ron": {
+      "test": 75371,
+      "positive": 1645,
+      "mixed_decisions": 1269,
+      "uniform_risk": 0.11669498087937806,
+      "chosen_risk": 0.08274231678486997,
+      "public": {
+        "auc": 0.7889053298226482,
+        "brier": 0.020688465498385093,
+        "within_decision_auc": 0.6331778482586206
+      },
+      "latent": {
+        "auc": 0.7875606853504313,
+        "brier": 0.02085899278721879,
+        "within_decision_auc": 0.5911533658677078
+      },
+      "combined": {
+        "auc": 0.8560841518917454,
+        "brier": 0.020376558354483196,
+        "within_decision_auc": 0.6652982588217025
+      },
+      "aux_step-0000": {
+        "auc": 0.5569616060518834,
+        "brier": 0.2245757249879228,
+        "within_decision_auc": 0.6724748746714861
+      },
+      "aux_step-0016": {
+        "auc": 0.6240796427946836,
+        "brier": 0.021605018496342367,
+        "within_decision_auc": 0.6190302282648619
+      },
+      "aux_step-0048": {
+        "auc": 0.46105101061376774,
+        "brier": 0.021874867924836252,
+        "within_decision_auc": 0.6160887635917187
+      },
+      "aux_step-0064": {
+        "auc": 0.8719345688673753,
+        "brier": 0.020211353876117766,
+        "within_decision_auc": 0.6517557519823083
+      },
+      "aux_step-0096": {
+        "auc": 0.8525927555467641,
+        "brier": 0.020455194122035194,
+        "within_decision_auc": 0.6742886219885825
+      },
+      "aux_step-0128": {
+        "auc": 0.880819191111556,
+        "brier": 0.020096648343135164,
+        "within_decision_auc": 0.6607221516845236
+      },
+      "legacy": {
+        "auc": 0.8977739600510458,
+        "brier": 0.0197807436244918,
+        "within_decision_auc": 0.7468508339863739
+      }
+    },
+    "waits": {
+      "all": {
+        "test": 2780,
+        "frequency": {
+          "top1": 0.05647481977939606,
+          "top5": 0.3039568345323741
+        },
+        "latent": {
+          "top1": 0.07985611259937286,
+          "top5": 0.3255395683453237
+        },
+        "seat_history_sum": {
+          "top1": 0.0938848927617073,
+          "top5": 0.3640287769784173
+        },
+        "context_and_history": {
+          "top1": 0.07553956657648087,
+          "top5": 0.3428057553956835
+        },
+        "aux_step-0000": {
+          "top1": 0.03776978328824043,
+          "top5": 0.23201438848920863
+        },
+        "aux_step-0016": {
+          "top1": 0.04640287905931473,
+          "top5": 0.24028776978417266
+        },
+        "aux_step-0048": {
+          "top1": 0.06870503723621368,
+          "top5": 0.2751798561151079
+        },
+        "aux_step-0064": {
+          "top1": 0.08920863270759583,
+          "top5": 0.30683453237410074
+        },
+        "aux_step-0096": {
+          "top1": 0.07014388591051102,
+          "top5": 0.27266187050359714
+        },
+        "aux_step-0128": {
+          "top1": 0.06474819779396057,
+          "top5": 0.2931654676258993
+        },
+        "legacy": {
+          "top1": 0.1773381233215332,
+          "top5": 0.5651079136690648
+        }
+      },
+      "unannounced": {
+        "test": 1397,
+        "frequency": {
+          "top1": 0.05654975026845932,
+          "top5": 0.31424481030780244
+        },
+        "latent": {
+          "top1": 0.08589835464954376,
+          "top5": 0.3543307086614173
+        },
+        "seat_history_sum": {
+          "top1": 0.09019327163696289,
+          "top5": 0.35719398711524697
+        },
+        "context_and_history": {
+          "top1": 0.07659269869327545,
+          "top5": 0.33858267716535434
+        },
+        "aux_step-0000": {
+          "top1": 0.049391552805900574,
+          "top5": 0.24982104509663564
+        },
+        "aux_step-0016": {
+          "top1": 0.06299212574958801,
+          "top5": 0.28346456692913385
+        },
+        "aux_step-0048": {
+          "top1": 0.05798139050602913,
+          "top5": 0.28060128847530424
+        },
+        "aux_step-0064": {
+          "top1": 0.07301360368728638,
+          "top5": 0.31352899069434503
+        },
+        "aux_step-0096": {
+          "top1": 0.07015032321214676,
+          "top5": 0.24910522548317823
+        },
+        "aux_step-0128": {
+          "top1": 0.06442376226186752,
+          "top5": 0.2934860415175376
+        },
+        "legacy": {
+          "top1": 0.2276306301355362,
+          "top5": 0.6292054402290623
+        }
+      },
+      "riichi": {
+        "test": 1383,
+        "frequency": {
+          "top1": 0.056399133056402206,
+          "top5": 0.2935647143890094
+        },
+        "latent": {
+          "top1": 0.07375270873308182,
+          "top5": 0.29645697758496026
+        },
+        "seat_history_sum": {
+          "top1": 0.09761388599872589,
+          "top5": 0.37093275488069416
+        },
+        "context_and_history": {
+          "top1": 0.07447578012943268,
+          "top5": 0.3470715835140998
+        },
+        "aux_step-0000": {
+          "top1": 0.026030369102954865,
+          "top5": 0.21402747650036152
+        },
+        "aux_step-0016": {
+          "top1": 0.02964569814503193,
+          "top5": 0.19667389732465654
+        },
+        "aux_step-0048": {
+          "top1": 0.07953723520040512,
+          "top5": 0.26970354302241506
+        },
+        "aux_step-0064": {
+          "top1": 0.10556760430335999,
+          "top5": 0.30007230657989875
+        },
+        "aux_step-0096": {
+          "top1": 0.0701373815536499,
+          "top5": 0.29645697758496026
+        },
+        "aux_step-0128": {
+          "top1": 0.06507591903209686,
+          "top5": 0.2928416485900217
+        },
+        "legacy": {
+          "top1": 0.1265365183353424,
+          "top5": 0.5003615328994938
+        }
+      }
+    }
+  },
+  "open_hand_fixed": {
+    "runs/mj-ppo-both-v2/step-0000.pt": {
+      "auc": 0.40772038939967553,
+      "by_kind": {
+        "chi": {
+          "auc": 0.4838144905941516,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.4186556927297668,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.5473400908487814,
+        "chi.with_yaku": 0.5463774174819758,
+        "pon.no_yaku": 0.5075651531788841,
+        "pon.with_yaku": 0.506651743694588
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 81
+      },
+      "oracle_yaku_only": {
+        "changed": 0,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.takes": 81,
+        "tv_sum": 0.0,
+        "weight": 0.0
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.2631578947368421,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 1
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.5611858704793944,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 115,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 41
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 39
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0016.pt": {
+      "auc": 0.6000946457544618,
+      "by_kind": {
+        "chi": {
+          "auc": 0.5201713540696592,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.5985368084133517,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.14682823761745736,
+        "chi.with_yaku": 0.1456259830314436,
+        "pon.no_yaku": 0.5812433477657944,
+        "pon.with_yaku": 0.5798249126952372
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 81
+      },
+      "oracle_yaku_only": {
+        "changed": 0,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.takes": 81,
+        "tv_sum": 0.07890677824616432,
+        "weight": -0.016566328704357147
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.05263157894736842,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 1
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.6978553406223718,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 115,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 41
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 39
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0048.pt": {
+      "auc": 0.6035424553812871,
+      "by_kind": {
+        "chi": {
+          "auc": 0.5047122369156267,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.6493827160493828,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.05704690493919231,
+        "chi.with_yaku": 0.05445550662683852,
+        "pon.no_yaku": 0.5196768058769738,
+        "pon.with_yaku": 0.5205340517891778
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 133,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 74
+      },
+      "oracle_yaku_only": {
+        "changed": 1,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 133,
+        "pon.with_yaku.takes": 73,
+        "tv_sum": 0.2831193758174777,
+        "weight": -0.03353197127580643
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.2631578947368421,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 1
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.5872582001682086,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 114,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 41
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 32
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0064.pt": {
+      "auc": 0.6715521903731747,
+      "by_kind": {
+        "chi": {
+          "auc": 0.5733283665487056,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.7715592135345222,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.05446890665701142,
+        "chi.with_yaku": 0.04985335391060806,
+        "pon.no_yaku": 0.6489707413894027,
+        "pon.with_yaku": 0.6446811523702409
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 80
+      },
+      "oracle_yaku_only": {
+        "changed": 0,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 134,
+        "pon.with_yaku.takes": 80,
+        "tv_sum": 0.24890772439539433,
+        "weight": -0.021274084225296974
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.0,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 1
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.6759882253994954,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 115,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 41
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 38
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0080.pt": {
+      "auc": 0.6954164413196322,
+      "by_kind": {
+        "chi": {
+          "auc": 0.6111752654125535,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.7750342935528121,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.035995500010472754,
+        "chi.with_yaku": 0.03257316682073805,
+        "pon.no_yaku": 0.5329053479788909,
+        "pon.with_yaku": 0.5420979070074764
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 95,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 64
+      },
+      "oracle_yaku_only": {
+        "changed": 1,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 96,
+        "pon.with_yaku.takes": 64,
+        "tv_sum": 0.31881259847432375,
+        "weight": -0.03180710971355438
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.05263157894736842,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 1
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.676829268292683,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 76,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 34
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 29
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0096.pt": {
+      "auc": 0.7009464575446188,
+      "by_kind": {
+        "chi": {
+          "auc": 0.6423915067982865,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.7805212620027434,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.004149644376054682,
+        "chi.with_yaku": 0.003656359469908991,
+        "pon.no_yaku": 0.4457982116893156,
+        "pon.with_yaku": 0.4878434047654823
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 40,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 35
+      },
+      "oracle_yaku_only": {
+        "changed": 0,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 40,
+        "pon.with_yaku.takes": 35,
+        "tv_sum": 0.3200888031278737,
+        "weight": -0.029165716841816902
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.3157894736842105,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 19,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 0
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.6892346509671994,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 21,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 8
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 27
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    },
+    "runs/mj-ppo-both-v2/step-0128.pt": {
+      "auc": 0.7004056246619795,
+      "by_kind": {
+        "chi": {
+          "auc": 0.6652635500093127,
+          "candidates": 386,
+          "positive": 91
+        },
+        "pon": {
+          "auc": 0.7297668038408779,
+          "candidates": 216,
+          "positive": 81
+        }
+      },
+      "candidates": 602,
+      "mean_call_probability": {
+        "chi.no_yaku": 0.004070476590897198,
+        "chi.with_yaku": 0.0034310838845730933,
+        "pon.no_yaku": 0.25710685703027714,
+        "pon.with_yaku": 0.564067346089876
+      },
+      "offers": {
+        "chi.no_yaku.offers": 270,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.offers": 81,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.offers": 134,
+        "pon.no_yaku.takes": 24,
+        "pon.with_yaku.offers": 81,
+        "pon.with_yaku.takes": 48
+      },
+      "oracle_yaku_only": {
+        "changed": 0,
+        "chi.no_yaku.takes": 0,
+        "chi.with_yaku.takes": 0,
+        "pon.no_yaku.takes": 24,
+        "pon.with_yaku.takes": 48,
+        "tv_sum": 0.0233749546459876,
+        "weight": 0.01584838517010212
+      },
+      "pon_by_tile": {
+        "other_wind": {
+          "auc": 0.7894736842105263,
+          "candidates": 20,
+          "offers": {
+            "no_yaku.offers": 19,
+            "no_yaku.takes": 12,
+            "with_yaku.offers": 1,
+            "with_yaku.takes": 0
+          },
+          "positive": 1
+        },
+        "suited": {
+          "auc": 0.5782169890664425,
+          "candidates": 157,
+          "offers": {
+            "no_yaku.offers": 115,
+            "no_yaku.takes": 12,
+            "with_yaku.offers": 41,
+            "with_yaku.takes": 12
+          },
+          "positive": 41
+        },
+        "yakuhai": {
+          "candidates": 39,
+          "offers": {
+            "with_yaku.offers": 39,
+            "with_yaku.takes": 36
+          },
+          "positive": 39
+        }
+      },
+      "positive": 172
+    }
+  },
+  "late_win_examples": [
+    {
+      "seed": 1000060034,
+      "side": 1,
+      "deal": 4,
+      "role": "ppo",
+      "seat": 1,
+      "round": 3,
+      "honba": 0,
+      "hand": [
+        20,
+        23,
+        39,
+        40,
+        45,
+        46,
+        50,
+        52,
+        53,
+        58
+      ],
+      "melds": [
+        [
+          "pon",
+          2,
+          2,
+          [
+            65,
+            66,
+            67
+          ]
+        ]
+      ],
+      "action": [
+        "pon",
+        44,
+        45,
+        46
+      ],
+      "continued": [
+        {
+          "seat": 1,
+          "kind": "pon",
+          "tiles": [
+            44,
+            45,
+            46
+          ]
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            53
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 1,
+          "kind": "pon",
+          "tiles": [
+            20,
+            21,
+            23
+          ]
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            39
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            9
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            60
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            36
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 1,
+          "kind": "discard",
+          "tiles": [
+            87
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 1,
+          "kind": "tsumo",
+          "tiles": [
+            43
+          ]
+        }
+      ],
+      "win": {
+        "seat": 1,
+        "kind": "tsumo",
+        "tiles": [
+          43
+        ],
+        "han": 2,
+        "fu": 30,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            8,
+            1
+          ],
+          [
+            54,
+            1
+          ]
+        ],
+        "hand_points": 2000,
+        "honba_points": 0,
+        "pot": 0,
+        "received": 2000,
+        "payments": [
+          500,
+          0,
+          500,
+          1000
+        ],
+        "concealed": [
+          40,
+          50,
+          52,
+          58
+        ]
+      },
+      "delta": 2000
+    },
+    {
+      "seed": 1000060035,
+      "side": 0,
+      "deal": 1,
+      "role": "sl",
+      "seat": 3,
+      "round": 0,
+      "honba": 1,
+      "hand": [
+        20,
+        29,
+        79,
+        81,
+        84,
+        90,
+        91,
+        99,
+        121,
+        123
+      ],
+      "melds": [
+        [
+          "pon",
+          0,
+          0,
+          [
+            85,
+            86,
+            87
+          ]
+        ]
+      ],
+      "action": [
+        "pon",
+        89,
+        90,
+        91
+      ],
+      "continued": [
+        {
+          "seat": 3,
+          "kind": "pon",
+          "tiles": [
+            89,
+            90,
+            91
+          ]
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            20
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            29
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            38
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            13
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            124
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            99
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            67
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            92
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "ron",
+          "tiles": [
+            72
+          ],
+          "from": 1
+        }
+      ],
+      "win": {
+        "seat": 3,
+        "kind": "ron",
+        "tiles": [
+          72
+        ],
+        "from": 1,
+        "han": 3,
+        "fu": 40,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            13,
+            1
+          ],
+          [
+            34,
+            2
+          ]
+        ],
+        "hand_points": 5200,
+        "honba_points": 300,
+        "pot": 1000,
+        "received": 6500,
+        "payments": [
+          0,
+          5500,
+          0,
+          0
+        ],
+        "concealed": [
+          75,
+          79,
+          81,
+          84,
+          121,
+          122,
+          123
+        ]
+      },
+      "delta": 6500
+    },
+    {
+      "seed": 1000060035,
+      "side": 0,
+      "deal": 6,
+      "role": "ppo",
+      "seat": 0,
+      "round": 4,
+      "honba": 0,
+      "hand": [
+        1,
+        4,
+        11,
+        32,
+        34,
+        40,
+        58,
+        60,
+        65,
+        68,
+        71,
+        86,
+        90
+      ],
+      "melds": [],
+      "action": [
+        "pon",
+        32,
+        33,
+        34
+      ],
+      "continued": [
+        {
+          "seat": 0,
+          "kind": "pon",
+          "tiles": [
+            32,
+            33,
+            34
+          ]
+        },
+        {
+          "seat": 0,
+          "kind": "discard",
+          "tiles": [
+            40
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 0,
+          "kind": "pon",
+          "tiles": [
+            68,
+            70,
+            71
+          ]
+        },
+        {
+          "seat": 0,
+          "kind": "discard",
+          "tiles": [
+            90
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 0,
+          "kind": "chakan",
+          "tiles": [
+            32,
+            33,
+            34,
+            35
+          ]
+        },
+        {
+          "seat": 0,
+          "kind": "tsumo",
+          "tiles": [
+            84
+          ]
+        }
+      ],
+      "win": {
+        "seat": 0,
+        "kind": "tsumo",
+        "tiles": [
+          84
+        ],
+        "han": 1,
+        "fu": 50,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            4,
+            1
+          ]
+        ],
+        "hand_points": 2400,
+        "honba_points": 0,
+        "pot": 0,
+        "received": 2400,
+        "payments": [
+          0,
+          800,
+          800,
+          800
+        ],
+        "concealed": [
+          1,
+          4,
+          11,
+          58,
+          60,
+          65,
+          86
+        ]
+      },
+      "delta": 2400
+    },
+    {
+      "seed": 1000060035,
+      "side": 0,
+      "deal": 6,
+      "role": "ppo",
+      "seat": 0,
+      "round": 4,
+      "honba": 0,
+      "hand": [
+        1,
+        4,
+        11,
+        58,
+        60,
+        65,
+        68,
+        71,
+        86,
+        90
+      ],
+      "melds": [
+        [
+          "pon",
+          2,
+          1,
+          [
+            32,
+            33,
+            34
+          ]
+        ]
+      ],
+      "action": [
+        "pon",
+        68,
+        70,
+        71
+      ],
+      "continued": [
+        {
+          "seat": 0,
+          "kind": "pon",
+          "tiles": [
+            68,
+            70,
+            71
+          ]
+        },
+        {
+          "seat": 0,
+          "kind": "discard",
+          "tiles": [
+            90
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 0,
+          "kind": "chakan",
+          "tiles": [
+            32,
+            33,
+            34,
+            35
+          ]
+        },
+        {
+          "seat": 0,
+          "kind": "tsumo",
+          "tiles": [
+            84
+          ]
+        }
+      ],
+      "win": {
+        "seat": 0,
+        "kind": "tsumo",
+        "tiles": [
+          84
+        ],
+        "han": 1,
+        "fu": 50,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            4,
+            1
+          ]
+        ],
+        "hand_points": 2400,
+        "honba_points": 0,
+        "pot": 0,
+        "received": 2400,
+        "payments": [
+          0,
+          800,
+          800,
+          800
+        ],
+        "concealed": [
+          1,
+          4,
+          11,
+          58,
+          60,
+          65,
+          86
+        ]
+      },
+      "delta": 2400
+    },
+    {
+      "seed": 1000060035,
+      "side": 0,
+      "deal": 13,
+      "role": "ppo",
+      "seat": 2,
+      "round": 7,
+      "honba": 1,
+      "hand": [
+        18,
+        19,
+        24,
+        27,
+        39,
+        43,
+        67,
+        89,
+        93,
+        98
+      ],
+      "melds": [
+        [
+          "pon",
+          0,
+          1,
+          [
+            116,
+            118,
+            119
+          ]
+        ]
+      ],
+      "action": [
+        "pon",
+        24,
+        25,
+        27
+      ],
+      "continued": [
+        {
+          "seat": 2,
+          "kind": "pon",
+          "tiles": [
+            24,
+            25,
+            27
+          ]
+        },
+        {
+          "seat": 2,
+          "kind": "discard",
+          "tiles": [
+            67
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 2,
+          "kind": "discard",
+          "tiles": [
+            120
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 2,
+          "kind": "discard",
+          "tiles": [
+            4
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 2,
+          "kind": "discard",
+          "tiles": [
+            127
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 2,
+          "kind": "tsumo",
+          "tiles": [
+            45
+          ]
+        }
+      ],
+      "win": {
+        "seat": 2,
+        "kind": "tsumo",
+        "tiles": [
+          45
+        ],
+        "han": 1,
+        "fu": 30,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            5,
+            1
+          ]
+        ],
+        "hand_points": 1100,
+        "honba_points": 300,
+        "pot": 0,
+        "received": 1400,
+        "payments": [
+          400,
+          400,
+          0,
+          600
+        ],
+        "concealed": [
+          18,
+          19,
+          39,
+          43,
+          89,
+          93,
+          98
+        ]
+      },
+      "delta": 1400
+    },
+    {
+      "seed": 1000060044,
+      "side": 1,
+      "deal": 8,
+      "role": "ppo",
+      "seat": 3,
+      "round": 7,
+      "honba": 0,
+      "hand": [
+        36,
+        45,
+        46,
+        59,
+        67,
+        97,
+        98,
+        99,
+        132,
+        135
+      ],
+      "melds": [
+        [
+          "pon",
+          2,
+          2,
+          [
+            1,
+            2,
+            3
+          ]
+        ]
+      ],
+      "action": [
+        "pon",
+        45,
+        46,
+        47
+      ],
+      "continued": [
+        {
+          "seat": 3,
+          "kind": "pon",
+          "tiles": [
+            45,
+            46,
+            47
+          ]
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            36
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            96
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            67
+          ],
+          "tsumogiri": false
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            106
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            91
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "discard",
+          "tiles": [
+            51
+          ],
+          "tsumogiri": true
+        },
+        {
+          "seat": 3,
+          "kind": "tsumo",
+          "tiles": [
+            57
+          ]
+        }
+      ],
+      "win": {
+        "seat": 3,
+        "kind": "tsumo",
+        "tiles": [
+          57
+        ],
+        "han": 2,
+        "fu": 40,
+        "yakuman": 0,
+        "limit": 0,
+        "yaku": [
+          [
+            28,
+            2
+          ]
+        ],
+        "hand_points": 3900,
+        "honba_points": 0,
+        "pot": 0,
+        "received": 3900,
+        "payments": [
+          1300,
+          1300,
+          1300,
+          0
+        ],
+        "concealed": [
+          56,
+          59,
+          97,
+          98,
+          99,
+          132,
+          135
+        ]
+      },
+      "delta": 3900
+    }
+  ],
+  "wind_probe": {
+    "start": 1000100000,
+    "count_per_cell": 32,
+    "seat_then_tile": {
+      "SS": {
+        "takes": 32,
+        "call_probability": 0.9404391925781965,
+        "yaku_probability": 0.9795949645340443,
+        "sl_takes": 32
+      },
+      "SW": {
+        "takes": 3,
+        "call_probability": 0.4083406077697873,
+        "yaku_probability": 0.9056928735226393,
+        "sl_takes": 0
+      },
+      "SN": {
+        "takes": 32,
+        "call_probability": 0.7541530840098858,
+        "yaku_probability": 0.9275224171578884,
+        "sl_takes": 0
+      },
+      "WS": {
+        "takes": 32,
+        "call_probability": 0.9431894924491644,
+        "yaku_probability": 0.9873859323561192,
+        "sl_takes": 0
+      },
+      "WW": {
+        "takes": 1,
+        "call_probability": 0.38489075284451246,
+        "yaku_probability": 0.9354891460388899,
+        "sl_takes": 32
+      },
+      "WN": {
+        "takes": 32,
+        "call_probability": 0.7951776012778282,
+        "yaku_probability": 0.9561030603945255,
+        "sl_takes": 0
+      },
+      "NS": {
+        "takes": 32,
+        "call_probability": 0.9425801262259483,
+        "yaku_probability": 0.9844554588198662,
+        "sl_takes": 0
+      },
+      "NW": {
+        "takes": 1,
+        "call_probability": 0.38761922158300877,
+        "yaku_probability": 0.9229727182537317,
+        "sl_takes": 0
+      },
+      "NN": {
+        "takes": 32,
+        "call_probability": 0.7730641048401594,
+        "yaku_probability": 0.9469684548676014,
+        "sl_takes": 32
+      }
+    }
+  },
+  "learning": [
+    {
+      "hanchan": 128,
+      "start": "tenpai",
+      "matches": 128,
+      "rounds": 990,
+      "env_steps": 49282,
+      "ppo_steps": 46324,
+      "wins": 560,
+      "dealt_in": 306,
+      "actions.chi": 1412,
+      "actions.pon": 1763,
+      "offers.pon": 2982,
+      "offers.chi": 4507,
+      "calls.with_yaku": 261,
+      "calls.no_yaku": 361,
+      "call_offers.with_yaku": 578,
+      "call_offers.no_yaku": 872
+    },
+    {
+      "hanchan": 256,
+      "start": "tenpai",
+      "matches": 128,
+      "rounds": 817,
+      "env_steps": 14104,
+      "ppo_steps": 11893,
+      "wins": 737,
+      "dealt_in": 514,
+      "actions.chi": 208,
+      "actions.pon": 436,
+      "offers.pon": 724,
+      "offers.chi": 1304,
+      "calls.with_yaku": 82,
+      "calls.no_yaku": 111,
+      "call_offers.with_yaku": 226,
+      "call_offers.no_yaku": 367
+    },
+    {
+      "hanchan": 384,
+      "start": "tenpai",
+      "matches": 128,
+      "rounds": 882,
+      "env_steps": 6990,
+      "ppo_steps": 5513,
+      "wins": 637,
+      "dealt_in": 413,
+      "actions.chi": 50,
+      "actions.pon": 102,
+      "offers.pon": 224,
+      "offers.chi": 590,
+      "calls.with_yaku": 37,
+      "calls.no_yaku": 51,
+      "call_offers.with_yaku": 152,
+      "call_offers.no_yaku": 246
+    },
+    {
+      "hanchan": 512,
+      "start": "one_away",
+      "matches": 128,
+      "rounds": 1153,
+      "env_steps": 55735,
+      "ppo_steps": 51843,
+      "wins": 907,
+      "dealt_in": 661,
+      "actions.chi": 302,
+      "actions.pon": 2048,
+      "offers.pon": 3337,
+      "offers.chi": 6827,
+      "calls.with_yaku": 415,
+      "calls.no_yaku": 592,
+      "call_offers.with_yaku": 1340,
+      "call_offers.no_yaku": 2255
+    },
+    {
+      "hanchan": 640,
+      "start": "one_away",
+      "matches": 128,
+      "rounds": 1122,
+      "env_steps": 35443,
+      "ppo_steps": 30815,
+      "wins": 1087,
+      "dealt_in": 836,
+      "actions.chi": 174,
+      "actions.pon": 1213,
+      "offers.pon": 2029,
+      "offers.chi": 3946,
+      "calls.with_yaku": 294,
+      "calls.no_yaku": 371,
+      "call_offers.with_yaku": 877,
+      "call_offers.no_yaku": 1405
+    },
+    {
+      "hanchan": 768,
+      "start": "one_away",
+      "matches": 128,
+      "rounds": 1085,
+      "env_steps": 33298,
+      "ppo_steps": 28577,
+      "wins": 1049,
+      "dealt_in": 788,
+      "actions.chi": 74,
+      "actions.pon": 820,
+      "offers.pon": 1802,
+      "offers.chi": 3811,
+      "calls.with_yaku": 205,
+      "calls.no_yaku": 235,
+      "call_offers.with_yaku": 860,
+      "call_offers.no_yaku": 1370
+    },
+    {
+      "hanchan": 896,
+      "start": "normal",
+      "matches": 128,
+      "rounds": 1386,
+      "env_steps": 105141,
+      "ppo_steps": 102381,
+      "wins": 720,
+      "dealt_in": 548,
+      "actions.chi": 58,
+      "actions.pon": 3478,
+      "offers.pon": 7250,
+      "offers.chi": 13104,
+      "calls.with_yaku": 185,
+      "calls.no_yaku": 180,
+      "call_offers.with_yaku": 743,
+      "call_offers.no_yaku": 1358
+    },
+    {
+      "hanchan": 1024,
+      "start": "normal",
+      "matches": 128,
+      "rounds": 1387,
+      "env_steps": 98044,
+      "ppo_steps": 94509,
+      "wins": 947,
+      "dealt_in": 714,
+      "actions.chi": 43,
+      "actions.pon": 2466,
+      "offers.pon": 7093,
+      "offers.chi": 12599,
+      "calls.with_yaku": 207,
+      "calls.no_yaku": 112,
+      "call_offers.with_yaku": 904,
+      "call_offers.no_yaku": 1386
+    }
+  ],
+  "call_comparison": {
+    "fit": {
+      "train": 1338,
+      "test": 472,
+      "test_seeds": 50,
+      "ppo": {
+        "takes": 72,
+        "changed": 0,
+        "mean_points": -390.46610169491527,
+        "mean_vs_ppo": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      "policy": {
+        "intercept": 1348.0340371978307,
+        "weights": [
+          -659.7054026347569,
+          132.17483057065098
+        ],
+        "takes": 470,
+        "changed": 398,
+        "mean_points": -420.5508474576271,
+        "mean_vs_ppo": -30.084745762711865,
+        "ci95": [
+          -448.15762875020056,
+          404.12430922264514
+        ]
+      },
+      "policy_guarded": {
+        "takes": 393,
+        "changed": 321,
+        "mean_points": -404.4491525423729,
+        "mean_vs_ppo": -13.983050847457626,
+        "ci95": [
+          -389.5796929984225,
+          371.2710084033613
+        ]
+      },
+      "predicted": {
+        "intercept": 34.153706815964256,
+        "weights": [
+          79.31543917398872,
+          -25.65520360456593,
+          -71.87898560448787,
+          1079.6835821869797
+        ],
+        "takes": 472,
+        "changed": 400,
+        "mean_points": -431.14406779661016,
+        "mean_vs_ppo": -40.67796610169491,
+        "ci95": [
+          -466.5394128618928,
+          396.41909359370794
+        ]
+      },
+      "predicted_guarded": {
+        "takes": 104,
+        "changed": 32,
+        "mean_points": -309.7457627118644,
+        "mean_vs_ppo": 80.72033898305085,
+        "ci95": [
+          -97.58483006355345,
+          299.1090903029782
+        ]
+      },
+      "checker": {
+        "intercept": -202.2884968798162,
+        "weights": [
+          187.71524001667356,
+          -51.97222847356023,
+          1237.8289886220157
+        ],
+        "takes": 441,
+        "changed": 417,
+        "mean_points": -389.8305084745763,
+        "mean_vs_ppo": 0.635593220338983,
+        "ci95": [
+          -431.317383236009,
+          452.17219608219693
+        ]
+      },
+      "checker_guarded": {
+        "takes": 165,
+        "changed": 93,
+        "mean_points": -116.73728813559322,
+        "mean_vs_ppo": 273.728813559322,
+        "ci95": [
+          4.116331898613105,
+          558.0203938872148
+        ]
+      }
+    },
+    "independent_test": {
+      "train": 1338,
+      "test": 1327,
+      "test_seeds": 636,
+      "ppo": {
+        "takes": 224,
+        "changed": 0,
+        "mean_points": 632.027128862095,
+        "mean_vs_ppo": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      "policy": {
+        "intercept": 1348.0340371978307,
+        "weights": [
+          -659.7054026347569,
+          132.17483057065098
+        ],
+        "takes": 1327,
+        "changed": 1103,
+        "mean_points": 618.2366239638282,
+        "mean_vs_ppo": -13.790504898266768,
+        "ci95": [
+          -277.12736640665673,
+          243.87542757338295
+        ]
+      },
+      "policy_guarded": {
+        "takes": 1182,
+        "changed": 958,
+        "mean_points": 609.1183119819141,
+        "mean_vs_ppo": -22.908816880180858,
+        "ci95": [
+          -272.38283252999696,
+          212.62013997937706
+        ]
+      },
+      "predicted": {
+        "intercept": 34.153706815964256,
+        "weights": [
+          79.31543917398872,
+          -25.65520360456593,
+          -71.87898560448787,
+          1079.6835821869797
+        ],
+        "takes": 1327,
+        "changed": 1103,
+        "mean_points": 618.2366239638282,
+        "mean_vs_ppo": -13.790504898266768,
+        "ci95": [
+          -277.12736640665673,
+          243.87542757338295
+        ]
+      },
+      "predicted_guarded": {
+        "takes": 552,
+        "changed": 328,
+        "mean_points": 791.3338357196684,
+        "mean_vs_ppo": 159.3067068575735,
+        "ci95": [
+          36.321185144361095,
+          283.8667346369689
+        ]
+      },
+      "checker": {
+        "intercept": -202.2884968798162,
+        "weights": [
+          187.71524001667356,
+          -51.97222847356023,
+          1237.8289886220157
+        ],
+        "takes": 1277,
+        "changed": 1139,
+        "mean_points": 641.145440844009,
+        "mean_vs_ppo": 9.118311981914092,
+        "ci95": [
+          -258.8075280693967,
+          268.1865253003889
+        ]
+      },
+      "checker_guarded": {
+        "takes": 583,
+        "changed": 359,
+        "mean_points": 853.5041446872646,
+        "mean_vs_ppo": 221.47701582516956,
+        "ci95": [
+          87.9367024924395,
+          361.60116429269647
+        ]
+      }
+    },
+    "fresh": {
+      "start": 1000110000,
+      "rounds": 1024,
+      "summary": {
+        "chi.no_yaku": {
+          "offers": 651,
+          "seeds": 407,
+          "chosen": 0,
+          "kept_yaku": 0,
+          "pass": {
+            "points": -27900,
+            "win": 110,
+            "deal_in": 92,
+            "mean_points": -42.857142857142854
+          },
+          "call": {
+            "points": -39600,
+            "win": 25,
+            "deal_in": 95,
+            "mean_points": -60.8294930875576,
+            "mean_vs_pass": -17.972350230414747,
+            "ci95": [
+              -446.7921267762369,
+              399.84194569984106
+            ]
+          }
+        },
+        "chi.with_yaku": {
+          "offers": 383,
+          "seeds": 252,
+          "chosen": 0,
+          "kept_yaku": 378,
+          "pass": {
+            "points": 61700,
+            "win": 86,
+            "deal_in": 43,
+            "mean_points": 161.09660574412533
+          },
+          "call": {
+            "points": 476600,
+            "win": 174,
+            "deal_in": 35,
+            "mean_points": 1244.3864229765013,
+            "mean_vs_pass": 1083.289817232376,
+            "ci95": [
+              553.1223407355599,
+              1607.5429962311557
+            ]
+          },
+          "keep": {
+            "points": 480000,
+            "win": 177,
+            "deal_in": 35,
+            "mean_points": 1253.2637075718017,
+            "mean_vs_pass": 1092.1671018276763,
+            "ci95": [
+              562.9983340716061,
+              1616.9324648098234
+            ]
+          }
+        },
+        "pon.no_yaku": {
+          "offers": 268,
+          "seeds": 184,
+          "chosen": 36,
+          "kept_yaku": 0,
+          "pass": {
+            "points": 27700,
+            "win": 44,
+            "deal_in": 31,
+            "mean_points": 103.35820895522389
+          },
+          "call": {
+            "points": 26900,
+            "win": 5,
+            "deal_in": 32,
+            "mean_points": 100.3731343283582,
+            "mean_vs_pass": -2.985074626865672,
+            "ci95": [
+              -518.683599793708,
+              500.39227357609707
+            ]
+          }
+        },
+        "pon.with_yaku": {
+          "offers": 274,
+          "seeds": 218,
+          "chosen": 204,
+          "kept_yaku": 272,
+          "pass": {
+            "points": 42300,
+            "win": 79,
+            "deal_in": 42,
+            "mean_points": 154.37956204379563
+          },
+          "call": {
+            "points": 386000,
+            "win": 137,
+            "deal_in": 31,
+            "mean_points": 1408.7591240875913,
+            "mean_vs_pass": 1254.3795620437957,
+            "ci95": [
+              650.9430455214982,
+              1829.1512915129151
+            ]
+          },
+          "keep": {
+            "points": 396000,
+            "win": 138,
+            "deal_in": 31,
+            "mean_points": 1445.2554744525548,
+            "mean_vs_pass": 1290.8759124087592,
+            "ci95": [
+              686.1687455954898,
+              1871.2190875545118
+            ]
+          }
+        }
+      }
+    },
+    "replay": {
+      "summary": {
+        "chi.no_yaku": {
+          "offers": 270,
+          "seeds": 50,
+          "chosen": 0,
+          "kept_yaku": 0,
+          "pass": {
+            "points": -184100,
+            "win": 44,
+            "deal_in": 51,
+            "mean_points": -681.8518518518518
+          },
+          "call": {
+            "points": -300700,
+            "win": 4,
+            "deal_in": 60,
+            "mean_points": -1113.7037037037037,
+            "mean_vs_pass": -431.85185185185185,
+            "ci95": [
+              -1031.4365079365077,
+              156.559163911195
+            ]
+          }
+        },
+        "chi.with_yaku": {
+          "offers": 81,
+          "seeds": 42,
+          "chosen": 0,
+          "kept_yaku": 81,
+          "pass": {
+            "points": -47100,
+            "win": 14,
+            "deal_in": 18,
+            "mean_points": -581.4814814814815
+          },
+          "call": {
+            "points": 67200,
+            "win": 41,
+            "deal_in": 12,
+            "mean_points": 829.6296296296297,
+            "mean_vs_pass": 1411.111111111111,
+            "ci95": [
+              -391.14949188803706,
+              3129.541139240506
+            ]
+          },
+          "keep": {
+            "points": 67200,
+            "win": 41,
+            "deal_in": 12,
+            "mean_points": 829.6296296296297,
+            "mean_vs_pass": 1411.111111111111,
+            "ci95": [
+              -391.14949188803706,
+              3129.541139240506
+            ]
+          }
+        },
+        "pon.no_yaku": {
+          "offers": 134,
+          "seeds": 41,
+          "chosen": 24,
+          "kept_yaku": 0,
+          "pass": {
+            "points": -68000,
+            "win": 22,
+            "deal_in": 23,
+            "mean_points": -507.46268656716416
+          },
+          "call": {
+            "points": -145900,
+            "win": 2,
+            "deal_in": 26,
+            "mean_points": -1088.8059701492537,
+            "mean_vs_pass": -581.3432835820895,
+            "ci95": [
+              -1338.8084058634904,
+              163.33928571428564
+            ]
+          }
+        },
+        "pon.with_yaku": {
+          "offers": 81,
+          "seeds": 39,
+          "chosen": 48,
+          "kept_yaku": 81,
+          "pass": {
+            "points": 13800,
+            "win": 17,
+            "deal_in": 10,
+            "mean_points": 170.37037037037038
+          },
+          "call": {
+            "points": 125000,
+            "win": 43,
+            "deal_in": 8,
+            "mean_points": 1543.20987654321,
+            "mean_vs_pass": 1372.8395061728395,
+            "ci95": [
+              388.48904939422187,
+              2300.0287356321833
+            ]
+          },
+          "keep": {
+            "points": 125000,
+            "win": 43,
+            "deal_in": 8,
+            "mean_points": 1543.20987654321,
+            "mean_vs_pass": 1372.8395061728395,
+            "ci95": [
+              388.48904939422187,
+              2300.0287356321833
+            ]
+          }
+        }
+      }
+    },
+    "confirm": {
+      "start": 1000120000,
+      "rounds": 1024,
+      "summary": {
+        "chi.no_yaku": {
+          "offers": 707,
+          "seeds": 409,
+          "chosen": 0,
+          "kept_yaku": 0,
+          "pass": {
+            "points": 101800,
+            "win": 125,
+            "deal_in": 99,
+            "mean_points": 143.98868458274399
+          },
+          "call": {
+            "points": -140200,
+            "win": 19,
+            "deal_in": 112,
+            "mean_points": -198.3026874115983,
+            "mean_vs_pass": -342.2913719943423,
+            "ci95": [
+              -748.093721719457,
+              43.90376808993316
+            ]
+          }
+        },
+        "chi.with_yaku": {
+          "offers": 364,
+          "seeds": 261,
+          "chosen": 0,
+          "kept_yaku": 357,
+          "pass": {
+            "points": 146000,
+            "win": 95,
+            "deal_in": 48,
+            "mean_points": 401.0989010989011
+          },
+          "call": {
+            "points": 477900,
+            "win": 165,
+            "deal_in": 36,
+            "mean_points": 1312.9120879120878,
+            "mean_vs_pass": 911.8131868131868,
+            "ci95": [
+              398.8876994939666,
+              1419.1379028890324
+            ]
+          },
+          "keep": {
+            "points": 481500,
+            "win": 166,
+            "deal_in": 35,
+            "mean_points": 1322.8021978021977,
+            "mean_vs_pass": 921.7032967032967,
+            "ci95": [
+              409.0348487129309,
+              1428.414200572975
+            ]
+          }
+        },
+        "pon.no_yaku": {
+          "offers": 255,
+          "seeds": 178,
+          "chosen": 43,
+          "kept_yaku": 0,
+          "pass": {
+            "points": 121000,
+            "win": 44,
+            "deal_in": 23,
+            "mean_points": 474.5098039215686
+          },
+          "call": {
+            "points": 45800,
+            "win": 11,
+            "deal_in": 24,
+            "mean_points": 179.6078431372549,
+            "mean_vs_pass": -294.9019607843137,
+            "ci95": [
+              -1014.3485589635114,
+              375.4265526140519
+            ]
+          }
+        },
+        "pon.with_yaku": {
+          "offers": 254,
+          "seeds": 195,
+          "chosen": 181,
+          "kept_yaku": 251,
+          "pass": {
+            "points": 306700,
+            "win": 82,
+            "deal_in": 24,
+            "mean_points": 1207.4803149606298
+          },
+          "call": {
+            "points": 566500,
+            "win": 146,
+            "deal_in": 18,
+            "mean_points": 2230.314960629921,
+            "mean_vs_pass": 1022.8346456692914,
+            "ci95": [
+              299.5364604573831,
+              1736.1839622641505
+            ]
+          },
+          "keep": {
+            "points": 576900,
+            "win": 148,
+            "deal_in": 17,
+            "mean_points": 2271.259842519685,
+            "mean_vs_pass": 1063.7795275590552,
+            "ci95": [
+              355.85493607954544,
+              1764.3773946360152
+            ]
+          }
+        }
+      }
+    }
+  }
+}

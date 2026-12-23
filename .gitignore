@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local experiment artifacts
+/runs/
+/.venv-cuda/
+/model/
+/web/mahjong/node_modules/
