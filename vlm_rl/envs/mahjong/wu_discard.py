@@ -304,6 +304,11 @@ class Discards:
         self.device = None
         self.remap = None
 
+    def price_bank(self, required):
+        from .wu_quotes import QuoteBank
+
+        return QuoteBank(self, required)
+
     def cpu(self, module, hands, safety, tokens, extra):
         fn = module.wu_discard
         fn.restype = None
@@ -323,10 +328,8 @@ class Discards:
         )
         fn(*(a.ctypes.data for a in args), self.stride, self.width, self.size)
 
-        from .wu_quotes import QuoteBank
-
         flags = self.raw[: self.size * ROW].reshape(self.size, ROW)[:, 374]
-        self.pricing = QuoteBank(self, np.flatnonzero(flags == 0))
+        self.pricing = self.price_bank(np.flatnonzero(flags == 0))
         self.pricing.cpu(module, self, hands, safety, tokens, extra)
 
     def cuda(self, launch, hands, safety, tokens, extra):
@@ -352,12 +355,17 @@ class Discards:
             extra,
             self.device,
             self.device[self.size * ROW :],
-            torch.from_numpy(self.jobs).to(device, non_blocking=True),
+            self.jobs
+            if isinstance(self.jobs, torch.Tensor)
+            else torch.from_numpy(self.jobs).to(device, non_blocking=True),
             self.device[self.offset :],
             self.stride,
             self.width,
             self.size,
         )
+
+    def stage_layout(self, flags):
+        """Resident packets may stage handles alongside the validity mask."""
 
     def start_archive(self):
         """Bound host staging to this batch. Hand it off only after the copy event.
@@ -373,6 +381,7 @@ class Discards:
         flags = src[: self.size * ROW].view(self.size, ROW)[:, 374].ne(0)
         mask = torch.empty_like(flags, device="cpu", pin_memory=True)
         mask.copy_(flags, non_blocking=True)
+        self.stage_layout(flags)
         ready = stream.record_event()
         staging = torch.empty_like(src, device="cpu", pin_memory=True)
         copy_stream = _copy_stream(src.device)
@@ -382,10 +391,8 @@ class Discards:
             src.record_stream(copy_stream)
             self._transfer = (staging, copy_stream.record_event())
         ready.synchronize()
-        from .wu_quotes import QuoteBank
-
         valid = mask.numpy()
-        self.pricing = QuoteBank(self, np.flatnonzero(~valid))
+        self.pricing = self.price_bank(np.flatnonzero(~valid))
         return self.validated(valid)
 
     def validated(self, flags):
@@ -546,7 +553,9 @@ class Discards:
                 quotes[i, -3:] = (
                     c.kind in ("chi", "pon"),
                     c.kind in ("ankan", "daiminkan", "chakan"),
-                    any(seat.ippatsu for seat in obs.seats),
+                    any(obs._row[57 + 28 * j] & 16 for j in range(4))
+                    if hasattr(obs, "_row")
+                    else any(seat.ippatsu for seat in obs.seats),
                 )
         # A pass on a self-turn offer can lead to a real tsumogiri.
         # Its standing hand is known only after selecting that continuation.

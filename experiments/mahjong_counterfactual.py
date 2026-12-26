@@ -506,9 +506,13 @@ def trial_batches(
             schedule = TrialSchedule(engine, active, roots, model_for)
     device_moves = pipeline and resident and initial[0][0].pool.cuda
     if device_moves:
-        commit = initial[0][0].pool.prepare(*zip(*initial, strict=True), deferred=True)
         if schedule is not None:
+            commit = engine.defer_jobs(
+                *zip(*initial, strict=True), schedule.arm_jobs(roots)
+            )
             schedule.advance()
+        else:
+            commit = engine.prepare(*zip(*initial, strict=True), deferred=True)
         yield steps
         commit()
         del commit
@@ -579,6 +583,8 @@ def trial_batches(
             )
             if dispatch is not None:
                 dispatch.pipeline = pipeline
+                if schedule is not None:
+                    dispatch.routes = schedule.routes[model]
             obs = encode_batch(
                 model,
                 (t.observation for t, _ in group),
@@ -604,7 +610,10 @@ def trial_batches(
                 moves.append((t, action))
         forced = None
         if device_moves and moves:
-            forced = moves[0][0].pool.prepare(*zip(*moves, strict=True), deferred=True)
+            if schedule is not None:
+                forced = engine.defer_jobs(*zip(*moves, strict=True), schedule.forced)
+            else:
+                forced = engine.prepare(*zip(*moves, strict=True), deferred=True)
         if schedule is not None and device_moves:
             schedule.advance()
         if pipeline and steps > previous_steps:

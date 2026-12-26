@@ -91,6 +91,7 @@ class Progress:
         sizes = torch.stack(
             ((bucket == 0).sum(), (bucket == 1).sum(), deal.sum(), done.sum())
         )
+        self.order = order
         self.edges = edges
         plan = torch.cat((sizes, order, edges))
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
@@ -121,6 +122,7 @@ class Progress:
         if ready is not None:
             wu_review.wait_report(ready, "schedule_wait_ns")
         a, b, c, f = host[:4].tolist()
+        self.batch_ids = (self.order[:a], self.order[a : a + b])
         order = host[4 : 4 + a + b].tolist()
         groups = [
             (i, [self.keys[j] for j in indices])
@@ -134,6 +136,12 @@ class Progress:
         self.final = self.edges[c : c + f]
         ids = host[4 + self.n : 4 + self.n + c + f].tolist()
         return groups, [self.lanes[i] for i in ids[:c]], [self.keys[i] for i in ids[c:]]
+
+    def routes(self, owner):
+        # Re-read slots after redeal, using the previous device order.
+        ids = self.batch_ids[owner]
+        routes = torch.stack((self.slots[ids], self.walls[ids]), 1).int()
+        return routes if routes.is_cuda else routes.numpy()
 
     def jobs(self):
         """Launch the native redeals using the slots selected on device."""
@@ -257,6 +265,9 @@ class TrialSchedule:
         ]
         self.models = list(models)
         self.lanes = active
+        self.walls = torch.tensor(
+            [engine.walls.slot[t._state.game] for _, _, _, t, _ in active], device=d
+        )
         self.rows = torch.arange(len(active), device=d)
         index = torch.tensor([i for i, *_ in active], device=d)
         self.owner = torch.tensor(owners, device=d)[index]
@@ -267,6 +278,16 @@ class TrialSchedule:
         self.slot = self.rows * 2
         self.ended = torch.zeros_like(self.rows)
         self.tick = 0
+
+    def arm_jobs(self, roots):
+        # The same pair of decisions is reused for every trial wall.
+        actions = self.slot.new_tensor([r.actions for r in roots])
+        actions = (
+            actions[:, None, :]
+            .expand(-1, len(self.rows) // (2 * len(roots)), 2)
+            .reshape(-1)
+        )
+        return torch.stack((self.slot, self.slot ^ 1, self.walls, actions), 1).int()
 
     @latency.timed("schedule")
     def advance(self):
@@ -285,7 +306,8 @@ class TrialSchedule:
         counts = torch.stack(
             [(group == i).sum() for i in range(forced + 1)] + [r[:, 24].sum()]
         )
-        plan = torch.cat((counts, (group * len(group) + self.rows).argsort()))
+        self.order = (group * len(group) + self.rows).argsort()
+        plan = torch.cat((counts, self.order))
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
 
     @latency.timed("schedule")
@@ -296,6 +318,8 @@ class TrialSchedule:
         k = len(self.models) + 2
         *counts, forced, self.terminal = host[:k].tolist()
         groups = {}
+        self.routes = {}
+        pos = 0
         for model, n in zip(self.models, counts, strict=True):
             if n:
                 group = []
@@ -303,7 +327,19 @@ class TrialSchedule:
                     _, _, _, t, streams = self.lanes[i]
                     group.append((t, streams[t.turn].random()))
                 groups[model] = group
+                ids = self.order[pos : pos + n]
+                self.routes[model] = torch.stack(
+                    (self.slot[ids], self.walls[ids]), 1
+                ).int()
+                pos += n
                 k += n
+        self.forced = None
+        if forced:
+            ids = self.order[pos : pos + forced]
+            slots = self.slot[ids]
+            self.forced = torch.stack(
+                (slots, slots ^ 1, self.walls[ids], torch.zeros_like(slots)), 1
+            ).int()
         moves = [(self.lanes[i][3], 0) for i in host[k : k + forced].tolist()]
         return groups, moves, sum(counts) + forced
 

@@ -115,7 +115,8 @@ class HandReview:
         seat = table.turn
         if focus:
             for name, actions in route_pairs(table, obs, played, focus, proposal):
-                review.offer(f"{focus[name]}_{name}", table, id(obs), actions)
+                if review is not None:
+                    review.offer(f"{focus[name]}_{name}", table, id(obs), actions)
                 # Preserve both positives and negatives. Never use simulated outcomes
                 # to label a predictor trained on ordinary matches.
                 for observer, (key, _) in self.latest.items():

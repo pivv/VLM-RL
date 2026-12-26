@@ -615,6 +615,27 @@ def play(
         reservoir = wu_resident.Reservoir(
             engine, tables, selectors, risk=risk_branches and track_forecast
         )
+    special = None
+    if (
+        reservoir is not None
+        and (defense or tactics or rare)
+        and os.getenv("WU_SPECIAL_PRISM", "1") != "0"
+    ):
+        from experiments.mahjong_wu_special import Specialty
+
+        reservoir.special = special = Specialty(
+            reservoir,
+            flow,
+            defense,
+            tactics,
+            changes,
+            rare,
+            review_contrasts,
+            yaku_focus,
+            rank_utility,
+        )
+    audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
+    legacy_reviews = special is None or audit_special
     linked = None
     if (
         rollout_cache is not None
@@ -664,7 +685,9 @@ def play(
         if training and learner and len(t.choices) > 1:
             if time_selection:
                 started = thread_time_ns()
-            if tactics_prism:
+            if special is not None and reviews is not None and reviews[lane, 40]:
+                special.remember(seed, t, o)
+            if tactics_prism and legacy_reviews:
                 tactics[seed].observe(t, o, a, proposal=proposal)
                 if seed in changes:
                     changes[seed].observe(t, o, a, proposal=proposal)
@@ -672,7 +695,7 @@ def play(
                 main_start = thread_time_ns()
                 review_times["special_cpu_ns"] += main_start - started
             if reservoir is not None:
-                selectors[seed].apply_pick(t, o, a, reviews[lane, 32:])
+                selectors[seed].apply_pick(t, o, a, reviews[lane, 32:40])
             elif selectors:
                 was_reserved = selectors[seed].required
                 selectors[seed].observe(
@@ -731,11 +754,11 @@ def play(
                     o,
                     a,
                     yaku_focus if rare_prism else {},
-                    rare.get(seed),
+                    rare.get(seed) if legacy_reviews else None,
                     forecast,
                     proposal=proposal,
                 )
-            if rare_prism:
+            if rare_prism and legacy_reviews:
                 rare[seed].observe(t, o, a, supervision.get(id(o)), proposal=proposal)
             if time_selection:
                 review_times["special_cpu_ns"] += thread_time_ns() - started
@@ -775,9 +798,20 @@ def play(
         if defense_prism and ours:
             if time_selection:
                 started = thread_time_ns()
-            defense[seed].observe(
-                t, o, a, signal, supervision, counts, proposal=proposal
-            )
+            if legacy_reviews:
+                defense[seed].observe(
+                    t, o, a, signal, supervision, counts, proposal=proposal
+                )
+            elif (
+                reviews is not None
+                and c.kind in ("discard", "riichi")
+                and signal is not None
+            ):
+                if reviews[lane, 4]:
+                    counts["defense.ron_contrasts"] += 1
+                if reviews[lane, 5]:
+                    counts["defense.ron_errors"] += 1
+                    supervision["risk_error", id(o)] = True
 
             if time_selection:
                 review_times["special_cpu_ns"] += thread_time_ns() - started
@@ -807,9 +841,9 @@ def play(
         result = t.result
         if time_selection:
             started = thread_time_ns()
-        if defense_prism:
+        if defense_prism and legacy_reviews:
             defense[seed].settle(t)
-        if tactics_prism:
+        if tactics_prism and legacy_reviews:
             tactics[seed].settle(t)
         if time_selection:
             review_times["special_cpu_ns"] += thread_time_ns() - started
@@ -875,21 +909,47 @@ def play(
         for (seed, t), flat in zip(views, flags.tolist(), strict=True):
             rare[seed].settle(t, None, rank_utility, review_counts, flat=flat)
 
-    def finish_reviews(credits, completed):
+    def finish_reviews(credits, completed, report=None):
         if time_selection:
             started = thread_time_ns()
-        for seed, t, delta in credits:
-            rare[seed].settle(t, delta, rank_utility, review_counts)
-        for seed in completed:
-            selected[seed] = cf.finalize_match(
-                selectors[seed],
-                defense.pop(seed, None),
-                tactics.pop(seed, None),
-                rare.pop(seed, None),
-                changes.pop(seed, None),
-                review_counts,
-                split=review_contrasts,
-            )
+        if legacy_reviews:
+            for seed, t, delta in credits:
+                rare[seed].settle(t, delta, rank_utility, review_counts)
+        if report is not None:
+            ready, rows = report
+            if ready is not None:
+                ready.synchronize()
+                rows = rows.numpy()
+        for i, seed in enumerate(completed):
+            if legacy_reviews:
+                mirror_counts = Counter() if audit_special else review_counts
+                expected = cf.finalize_match(
+                    selectors[seed],
+                    defense.pop(seed, None),
+                    tactics.pop(seed, None),
+                    rare.pop(seed, None),
+                    changes.pop(seed, None),
+                    mirror_counts,
+                    split=review_contrasts,
+                )
+            if special is not None:
+                selected[seed] = special.bind(
+                    seed, selectors[seed], rows[i], review_counts
+                )
+                if audit_special:
+
+                    def signature(groups):
+                        return [
+                            [(r.obs_id, r.kind, r.actions, r.nonce) for r in group]
+                            for group in groups
+                        ]
+
+                    if signature(expected) != signature(selected[seed]):
+                        raise ValueError(
+                            f"special PRISM selection mismatch seed {seed}: {signature(expected)} vs {signature(selected[seed])}"
+                        )
+            else:
+                selected[seed] = expected
             if paired is not None and not (single_round and selectors[seed].required):
                 paired.publish(selected[seed])
 
@@ -954,6 +1014,8 @@ def play(
             if use_wu and predict is infer
             else None
         )
+        if flow is not None and dispatch is not None:
+            dispatch.routes = flow.routes(int(model is not policy))
         obs = encode_batch(
             model,
             (tables[key].observation for key in keys),
@@ -1007,7 +1069,7 @@ def play(
             previous_bonus[key] = bonus
             counts["grp_boundaries"] += 1
             counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
-            if rare_prism:
+            if rare_prism and legacy_reviews:
                 credits.append(
                     (seed, t.for_review() if defer and not pipeline else t, delta)
                 )
@@ -1273,7 +1335,12 @@ def play(
                         ]
                         if record_grp and training and start == "normal":
                             boundaries[seed].append(boundary)
-                    if device_pay and rare_prism and t.phase == "end":
+                    if (
+                        device_pay
+                        and rare_prism
+                        and legacy_reviews
+                        and t.phase == "end"
+                    ):
                         rare_credits.append(
                             (seed, t.for_review() if defer else t, None)
                         )
@@ -1284,7 +1351,7 @@ def play(
                                 (key, t, tracked, [t.board.num_round, *boundary])
                             )
                         else:
-                            if rare_prism:
+                            if rare_prism and legacy_reviews:
                                 rare_credits.append(
                                     (seed, t.for_review() if defer else t, bonus_delta)
                                 )
@@ -1374,7 +1441,10 @@ def play(
                     flow.advance()
                 scheduled, pending_deals, finished = flow.read()
                 delta = flow.settle()
-                if device_pay and rare_prism and pending_deals:
+                report_special = None
+                if special is not None and (pending_deals or finished):
+                    report_special = special.close(flow, delta, pending_deals, finished)
+                if device_pay and rare_prism and pending_deals and legacy_reviews:
                     # Only a comparison bit per seat is needed by PRISM.
                     flat = delta.abs() <= FLAT * (max(rank_utility) - min(rank_utility))
                     packet = (
@@ -1406,7 +1476,15 @@ def play(
                 else:
                     apply_credit(pending_credit, bonuses.tolist(), rare_credits)
                 pending_credit.clear()
-            if rare_credits or completed_matches:
+            if special is not None:
+                if finished or (rare_credits and audit_special):
+                    queue.submit(
+                        finish_reviews,
+                        rare_credits,
+                        [key[0] for key in finished],
+                        report_special,
+                    )
+            elif rare_credits or completed_matches:
                 queue.submit(finish_reviews, rare_credits, completed_matches)
             if pending_deals:
                 if use_wu:

@@ -1,8 +1,8 @@
 """Persistent four-player WU tables. See native/wu_table.hpp for the row ABI.
 
 The two banks keep the pre-action state available for supervision and PRISM
-until commit. Python formats observations and training labels, but never
-drives the event queue or advances a wall cursor.
+until commit. The native input path reads the table directly. A scalar
+observation is reconstructed on demand for diagnostics and legacy callers.
 """
 
 import ctypes
@@ -234,6 +234,7 @@ class Lane:
         self.log = []
         self._wins = ()
         self._seats = _EMPTY
+        self._seat_start = 0
         self._state.history = ()
         self.phase = "play"
         self.result = None
@@ -271,33 +272,21 @@ class Lane:
         s = self.turn
         code = self._row[152 + 2 * action]
         event = {"seat": s, "kind": c.kind, "tiles": c.tiles}
-        seats = list(self._seats)
-        p = seats[s]
         if c.kind in ("discard", "riichi"):
-            drawn = self.observation.drawn and self.observation.hand[-1] == c.tiles[0]
+            drawn = self.drawn and self.hand[-1] == c.tiles[0]
             event["tsumogiri"] = drawn
-            seats[s] = replace(
-                p,
-                discards=p.discards + c.tiles,
-                called=p.called + (False,),
-                reach_discards=p.reach_discards + (c.kind == "riichi",),
-            )
             self._state.history += (PublicMove(s, c.kind, c.tiles, drawn),)
         elif 5 <= code & 15 <= 9:
             source, called = (code >> 4) & 3, (code >> 6) - 1
-            if c.kind in ("chi", "pon", "daiminkan"):
-                q = seats[source]
-                seats[source] = replace(q, called=q.called[:-1] + (True,))
-            seats[s] = replace(p, melds=p.melds + ((c.kind, source, called, c.tiles),))
             self._state.history += (
                 PublicMove(s, c.kind, c.tiles, False, called, source),
             )
         elif c.kind in ("ron", "tsumo"):
+            win = self.board.quote(self._row)
             if c.kind == "ron":
-                event["from"] = self.observation.win.source
-            self._wins += ((event, self.observation.win),)
+                event["from"] = win.source
+            self._wins += ((event, win),)
         self.log.append(event)
-        self._seats = tuple(seats)
 
     def _settle(self, r):
         self.turn = None
@@ -322,7 +311,7 @@ class Lane:
                 yakuman = r[i + 8]
                 paid = r[i + 12 : i + 16]
                 received = 100 * paid[s]
-                pot = 0 if j else self.observation.sticks * 1000
+                pot = 0 if j else self._win_sticks * 1000
                 honba = 0 if j else self.honba * 300
                 details.append(
                     dict(
@@ -366,6 +355,10 @@ class Lane:
             raise ValueError("Stale WU transition")
         if action >= 0:
             self._record(action)
+            if r[23]:
+                self._win_sticks = self._row[3]
+        self.__dict__.pop("observation", None)
+        self.__dict__.pop("seats", None)
         self.slot ^= 1
         self._row = r
         self.__dict__.pop("board", None)
@@ -376,8 +369,43 @@ class Lane:
         if r[23]:
             self._settle(r)
             return
-        self.turn = s = r[17]
+        self.turn = r[17]
+        self.choices = tuple(
+            Choice(_KINDS[r[i] & 15], _tiles(r[i], r[i + 1]))
+            for i in range(152, 152 + r[19] * 2, 2)
+        )
+
+    @property
+    def drawn(self):
+        return bool(self._row[57 + 28 * self.turn] & 1)
+
+    @property
+    def hand(self):
+        start = 40 + 28 * self.turn
+        return tuple(self._row[start + 1 : start + 1 + self._row[start]])
+
+    @cached_property
+    def seats(self):
+        # Scripted openings may start with a partial public history. Replay
+        # only moves made after import, from the imported public seats.
+        r = self._row
         seats = list(self._seats)
+        for m in self._state.history[self._seat_start :]:
+            p = seats[m.seat]
+            if m.kind in ("discard", "riichi"):
+                seats[m.seat] = replace(
+                    p,
+                    discards=p.discards + m.tiles,
+                    called=p.called + (False,),
+                    reach_discards=p.reach_discards + (m.kind == "riichi",),
+                )
+            else:
+                if m.kind in ("chi", "pon", "daiminkan"):
+                    q = seats[m.source]
+                    seats[m.source] = replace(q, called=q.called[:-1] + (True,))
+                seats[m.seat] = replace(
+                    p, melds=p.melds + ((m.kind, m.source, m.called, m.tiles),)
+                )
         for j, p in enumerate(seats):
             f = r[57 + 28 * j]
             if (f >> 2) & 7 != p.reached + 2 * p.double_riichi + 4 * p.ippatsu:
@@ -387,15 +415,15 @@ class Lane:
                     double_riichi=bool(f & 8),
                     ippatsu=bool(f & 16),
                 )
-        self._seats = tuple(seats)
-        self.choices = tuple(
-            Choice(_KINDS[r[i] & 15], _tiles(r[i], r[i + 1]))
-            for i in range(152, 152 + r[19] * 2, 2)
-        )
+        return tuple(seats)
+
+    @cached_property
+    def observation(self):
+        s, r = self.turn, self._row
         start = 40 + 28 * s
         f = r[start + 17]
         win = self.board.quote(r) if r[18] in (3, 4) else None
-        self.observation = Observation(
+        return Observation(
             s,
             r[25],
             r[0],
@@ -405,8 +433,8 @@ class Lane:
             tuple(r[4:8]),
             r[9],
             tuple(r[12 : 12 + r[11]]),
-            self._seats,
-            tuple(r[start + 1 : start + 1 + r[start]]),
+            self.seats,
+            self.hand,
             self.choices,
             bool(f & 1),
             self._state.history,
@@ -430,6 +458,7 @@ class Lane:
         lane._state.game.tile_index = g.tile_index
         lane._state.history = o.history
         lane._seats = o.seats
+        lane._seat_start = len(o.history)
         lane.log = t.log.copy()
         lane._wins = ()
         for key in (
@@ -492,6 +521,9 @@ def _import(x, t):
             np.int32
         )
         x[266] = any(37 <= k <= 51 for k in w.yaku)
+        x[267] = w.ends
+        if w.payments:
+            x[270:274] = w.payments
     for i, p in enumerate(b.players):
         pos = 40 + i * 28
         x[pos] = len(p.hand)
@@ -636,22 +668,12 @@ class Engine:
 
             device = self.states.device
             with torch.cuda.device(device):
-                result = self.launch(
-                    torch.from_numpy(jobs).to(device, non_blocking=True)
-                )
+                device_jobs = torch.from_numpy(jobs).to(device, non_blocking=True)
                 if deferred:
-                    ready, host = wu_review.stage_report(result)
-
-                    def commit():
-                        wu_review.wait_report(ready, "prism_report_wait_ns")
-                        rows = self.finish(
-                            tables, actions, host.numpy(), upload=jobs.nbytes
-                        )
-                        for t, action in zip(tables, actions, strict=True):
-                            t.commit(action, rows.pop(id(t)))
-
-                    return commit
-                rows = result.cpu().numpy()
+                    return self.defer_jobs(
+                        tables, actions, device_jobs, upload=jobs.nbytes
+                    )
+                rows = self.launch(device_jobs).cpu().numpy()
         else:
             if deferred:
                 raise ValueError("deferred table reports require CUDA")
@@ -667,6 +689,20 @@ class Engine:
                 n,
             )
         return self.finish(tables, jobs[:, 3], rows, upload=jobs.nbytes)
+
+    def defer_jobs(self, tables, actions, jobs, *, upload=0):
+        """Submit scheduling-device rows, keeping Python only as a log sink."""
+        if jobs.shape != (len(tables), 4) or jobs.device != self.states.device:
+            raise ValueError("invalid deferred WU routes")
+        ready, host = wu_review.stage_report(self.launch(jobs))
+
+        def commit():
+            wu_review.wait_report(ready, "prism_report_wait_ns")
+            rows = self.finish(tables, actions, host.numpy(), upload=upload)
+            for t, action in zip(tables, actions, strict=True):
+                t.commit(action, rows.pop(id(t)))
+
+        return commit
 
     def launch(self, jobs):
         import torch

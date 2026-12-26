@@ -37,6 +37,11 @@ NAMES = (
     "wu_resolve",
     "wu_prism",
     "wu_select_roots",
+    "wu_special_step",
+    "wu_special_close",
+    "wu_count_jobs",
+    "wu_expand_jobs",
+    "wu_price_jobs",
 )
 
 
@@ -136,6 +141,8 @@ using namespace cuda::std;
         .replace('#include "wu_resident.hpp"', (ROOT / "wu_resident.hpp").read_text())
         .replace('#include "wu_link.hpp"', (ROOT / "wu_link.hpp").read_text())
         .replace('#include "wu_select.hpp"', (ROOT / "wu_select.hpp").read_text())
+        .replace('#include "wu_special.hpp"', (ROOT / "wu_special.hpp").read_text())
+        .replace('#include "wu_jobs.hpp"', (ROOT / "wu_jobs.hpp").read_text())
         .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
     )
 

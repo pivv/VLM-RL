@@ -340,9 +340,11 @@ inline void routes(const Output& o,const long long* choices,const float* shape,
                    int played,Review& r) {
     int n=o.n;
     bool call=o.kind!=Cut;
-    if(played<0 || played>=n || n<2 || n>28 || (call && (o.kind<Chi || o.kind>Added))
+    if(played<0 || played>=n || n<2 || n>(call?53:28) || (call && (o.kind<Chi || o.kind>Added))
        || o.choices[played].kind()==Reach) return;
-    Route paths[28];
+    // Routes are indexed by physical option, including long chi lists.
+    // Only discard comparisons below use the narrower 28-bit masks.
+    Route paths[53];
     for(int i=0;i<n;++i) {
         for(int g=0;g<9;++g) paths[i].dist[g]=99;
         paths[i].first=paths[i].last=-1;

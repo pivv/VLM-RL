@@ -98,7 +98,7 @@ def infer(
             q_best = q.argmax(-1)
         risk = danger.sum(1)
     if dispatch is not None:
-        dispatch.submit(actions, inputs, risk, log_probs)
+        dispatch.submit(actions, inputs, risk, log_probs, policy_best, q_best)
     result = _host_results(
         obs,
         actions,

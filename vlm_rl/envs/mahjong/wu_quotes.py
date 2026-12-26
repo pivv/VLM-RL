@@ -186,8 +186,12 @@ class QuoteBank:
             len(self.contexts),
             packet.view_device,
             packet.event_device,
-            torch.from_numpy(self.contexts).to(hands.device, non_blocking=True),
-            torch.from_numpy(self.jobs).to(hands.device, non_blocking=True),
+            self.contexts
+            if isinstance(self.contexts, torch.Tensor)
+            else torch.from_numpy(self.contexts).to(hands.device, non_blocking=True),
+            self.jobs
+            if isinstance(self.jobs, torch.Tensor)
+            else torch.from_numpy(self.jobs).to(hands.device, non_blocking=True),
             hands,
             safety,
             tokens,

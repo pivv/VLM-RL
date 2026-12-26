@@ -90,3 +90,34 @@ def test_no_hidden_seat_or_wall_leaks_into_public_packets(monkeypatch):
             wu_resident.Layout(
                 [t], [replace(t.observation)], wt_batch.Prepared(), "cpu"
             )
+
+
+@torch.inference_mode()
+def test_ragged_device_plan_needs_no_python_public_observation(monkeypatch):
+    """Check every feature, including red variants and forced continuations."""
+    m = policy("WU").eval()
+    with wt_batch.feature_backend("cpu"):
+        tables = imported(list(fixtures()))
+        # Use nontrivial slots to catch confusion between a row and a lane id.
+        tables.reverse()
+        monkeypatch.setenv("WU_DEVICE_JOBS", "0")
+        expected = wt_batch.encode_batch(
+            m, [t.observation for t in tables], tables=tables
+        )
+        monkeypatch.setenv("WU_DEVICE_JOBS", "1")
+
+        def reject(*args, **kwargs):
+            pytest.fail("scalar public input requested in native mode")
+
+        monkeypatch.setattr(wu_table.Lane, "observation", property(reject))
+        monkeypatch.setattr(wu_table.Lane, "seats", property(reject))
+        monkeypatch.setattr(wu_resident, "Layout", reject)
+        dispatch = wu_resident.Dispatch(tables)
+        dispatch.routes = np.array(
+            [(t.slot, t.pool.walls.slot[t._state.game]) for t in tables], np.int32
+        )
+        actual = wt_batch.encode_batch(
+            m, (t.observation for t in tables), tables=tables, dispatch=dispatch
+        )
+        for i, (reference, row) in enumerate(zip(expected, actual, strict=True)):
+            wt_batch.compare(reference, row, i)

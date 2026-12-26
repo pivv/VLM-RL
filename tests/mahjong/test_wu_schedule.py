@@ -1,5 +1,6 @@
 """Check the WU device path against the scalar objectives without needing CUDA."""
 
+from random import Random
 from types import SimpleNamespace
 
 import numpy as np
@@ -88,6 +89,7 @@ def test_routing_redeal_no_decision_and_terminal_residual():
     delta = flow.settle()
     assert delta[0, 0] > 0 and flow.paid[0].sum() == 0
     assert flow.jobs().tolist() == [[3, 2, 1, -1]]
+    assert flow.routes(1).tolist() == [[2, 1]]
     # Another hand finishes on the historical opponent. Seat zero must
     # receive its final residual on its last decision of the preceding hand.
     r[2, 17] = 1
@@ -187,3 +189,29 @@ def test_branch_arms_final_and_continuation():
     assert sums == [[0, -3000]]
     assert gaps == [[grp.BONUS[-1] / 2 - grp.BONUS[0]]]
     assert list(counts.values()) == [1, 1]
+
+
+def test_trial_routes_keep_wall_indices_when_forced_and_sampled_arms_mix():
+    engine, tables = setup_rows(4)
+    root = SimpleNamespace(seed=3, table=tables[0, None], actions=(2, 1))
+    lanes = [
+        (0, i // 2, i % 2, t, [Random(i)] * 4) for i, t in enumerate(tables.values())
+    ]
+    for i, t in enumerate(tables.values()):
+        engine.walls.slot[t._state.game] = i // 2
+    schedule = TrialSchedule(engine, lanes, [root], lambda seed, seat: seat)
+    assert schedule.arm_jobs([root]).tolist() == [
+        [0, 1, 0, 2],
+        [2, 3, 0, 1],
+        [4, 5, 1, 2],
+        [6, 7, 1, 1],
+    ]
+    engine.states[3, 19] = 1
+    engine.states[5, 23] = 1
+    engine.states[7, 17] = 1
+    schedule.advance()
+    _, _, n = schedule.batches()
+    assert n == 3
+    assert schedule.routes[0].tolist() == [[1, 0]]
+    assert schedule.routes[1].tolist() == [[7, 1]]
+    assert schedule.forced.tolist() == [[3, 2, 0, 0]]

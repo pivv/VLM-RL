@@ -5,6 +5,7 @@ The default has no CUDA dependencies. Contexts are scoped to the caller, so a
 nested validation encode cannot read back its own proposed answers.
 """
 
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
@@ -193,12 +194,20 @@ def _prepare(
     from .wu_discard import Discards
 
     if wu and tables is not None:
-        from .wu_resident import Layout
+        if os.getenv("WU_DEVICE_JOBS", "1") != "0":
+            from . import wu_jobs
 
-        layout = Layout(tables, observations, cache, device)
-        discard = Discards(
-            observations, cache, layout.jobs, layout.n, utility, resident=layout
-        )
+            layout = wu_jobs.Layout(tables, device, getattr(dispatch, "routes", None))
+            discard = wu_jobs.Packet(
+                layout, observations, utility, backend_settings()[1]
+            )
+        else:
+            from .wu_resident import Layout
+
+            layout = Layout(tables, observations, cache, device)
+            discard = Discards(
+                observations, cache, layout.jobs, layout.n, utility, resident=layout
+            )
         if dispatch is not None:
             dispatch.bind(layout)
         wt_kernels.run(
@@ -218,6 +227,8 @@ def _prepare(
         timer = latency.current()
         if timer and timer.phase:
             timer.native["resident_retry"] += len(observations)
+        if observations and observations[0] is tables[0]:
+            observations[:] = [t.observation for t in tables]
         return _prepare(observations, device, wu, utility)
     after, before, public_rows = _requests(observations, cache)
     if not after:
@@ -402,7 +413,6 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
         return [model.encode(o) for o in observations]
     if not getattr(model, "draw_recovery", False):
         raise ValueError("WT feature kernel needs a draw recovery policy")
-    observations = list(observations)
     fast = (
         wu
         and model.whole_waits
@@ -410,6 +420,17 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
         and not model.opponent_history
         and model.match_format
     )
+    # Native tables are stable until dispatch commits. Only materialize
+    # scalar observations for the explicit reference check.
+    resident = (
+        fast
+        and device
+        and tables is not None
+        and not check
+        and os.getenv("WU_DEVICE_JOBS", "1") != "0"
+        and dispatch is not None
+    )
+    observations = list(tables if resident else observations)
     cache = (
         _prepare(
             observations,

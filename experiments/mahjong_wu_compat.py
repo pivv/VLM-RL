@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import time
 from collections import Counter
 from random import Random
@@ -553,8 +554,16 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
         counters = phase["native"]
         if native and not counters.get("reservoir_rows"):
             raise ValueError("PRISM reservoir not exercised")
+        if (
+            native
+            and os.getenv("WU_SPECIAL_PRISM", "1") != "0"
+            and counters.get("special_matches") != tables
+        ):
+            raise ValueError("PRISM special branch finalization not exercised")
         elapsed = phase["seconds"]
         rows[name] = {
+            "special_rows": counters.get("special_rows", 0),
+            "special_matches": counters.get("special_matches", 0),
             "collection_seconds": round(total, 3),
             "branch_steps": stats.get("branch_steps", 0),
             "branch_steps_during_play": stats.get("prism_live_steps", 0),
@@ -756,6 +765,7 @@ def main():
     if min(args.steps, args.tables) <= 0:
         parser.error("steps and tables must be positive")
     if compare_prism:
+        os.environ.setdefault("WU_CHECK_SPECIAL", "1")
         torch.set_num_threads(1)
         torch.manual_seed(args.seed)
         model = model_for(SimpleNamespace(experiment="WU", checkpoint=None)).to(

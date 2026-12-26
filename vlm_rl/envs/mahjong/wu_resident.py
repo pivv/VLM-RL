@@ -1,7 +1,7 @@
 """Connect resident table rows to WT kernels without uploading hand/event arrays.
 
-Only offsets and the correspondence between structural jobs and physical actions
-are scheduled on the host. The same native code builds CPU reference packets.
+The default layout and offsets come from wu_jobs. The historical Python
+layout is retained as a reference for migration checks.
 """
 
 import ctypes
@@ -225,7 +225,9 @@ class Targets:
             n,
             layout.view_specs,
             layout.form_specs,
-            upload(pool, np.asarray(layout.offsets, np.int32)),
+            layout.offsets
+            if hasattr(layout, "positions")
+            else upload(pool, np.asarray(layout.offsets, np.int32)),
             layout.rows,
             result,
             draws,
@@ -270,18 +272,13 @@ class Targets:
     def opened(self, i, t, o):
         from . import open_yaku
 
-        ob = t.observation
-        closed = all(k == "ankan" for k, *_ in ob.seats[ob.seat].melds)
-        requested = (
-            not closed
-            if ob.choices[0].kind == "discard"
-            else ob.choices[1].kind in open_yaku.CALLS
-        )
+        raw = self.read()[i, 820:].reshape(53, 2)[: len(t.choices)]
         row = None
-        if requested:
-            row = self.read()[i, 820:].reshape(53, 2)[: len(ob.choices)].astype(np.int8)
+        if (raw[:, 0] >= 0).any():
+            row = raw.astype(np.int8)
             row[o.choices[:, 0] == 0] = -1
         if self.check:
+            ob = t.observation
             np.testing.assert_array_equal(
                 row, open_yaku.targets(t.board, ob, o), err_msg=f"open targets lane {i}"
             )
@@ -299,6 +296,7 @@ class Reservoir:
         first = items[0][1]
         self.budget = first.budget
         self.flags = int(first.prism) + 2 * int(risk)
+        self.special = None
         if self.budget < 1:
             raise ValueError("empty PRISM budget")
         rng = np.zeros((len(items), 766), np.uint32)
@@ -317,7 +315,7 @@ class Reservoir:
             pool, np.zeros((len(items), self.budget + 1), np.float64)
         )
 
-    def advance(self, specs, reviews, choices, risk, actions, logp):
+    def advance(self, specs, reviews, choices, risk, actions, logp, *, details=None):
         n = len(actions)
         if (
             choices.shape != (n, choices.shape[1], 11)
@@ -343,11 +341,24 @@ class Reservoir:
             self.budget,
             self.flags,
         )
+        fields = (reviews, decisions)
+        if self.special is not None:
+            fields += (
+                self.special.step(
+                    specs,
+                    reviews,
+                    decisions,
+                    choices,
+                    *details,
+                    risk=risk,
+                    actions=actions,
+                ),
+            )
         if self.pool.cuda:
             import torch
 
-            return torch.cat((reviews, decisions), 1)
-        return np.concatenate((reviews, decisions), 1)
+            return torch.cat(fields, 1)
+        return np.concatenate(fields, 1)
 
 
 class Dispatch:
@@ -371,7 +382,15 @@ class Dispatch:
             raise ValueError("WU inference order differs from the table batch")
         self.specs = layout.view_specs[: len(self.tables)]
 
-    def submit(self, actions, inputs=None, risk=None, log_probs=None):
+    def submit(
+        self,
+        actions,
+        inputs=None,
+        risk=None,
+        log_probs=None,
+        policy_best=None,
+        q_best=None,
+    ):
         import torch
 
         # The explicit --features cpu diagnostic may run a CUDA model.
@@ -428,6 +447,8 @@ class Dispatch:
             ):
                 raise ValueError("invalid WU route layout")
             decision_rows = array(choices, torch.int64)
+            shape_rows = array(shape, torch.float32)
+            outcome_rows = array(outcomes, torch.int64)
             risks = array(risk, torch.float32) if risk is not None else None
             self.review = zeros(pool, n, 32)
             run(
@@ -436,13 +457,13 @@ class Dispatch:
                 n,
                 self.specs,
                 decision_rows,
-                array(shape, torch.float32),
+                shape_rows,
                 array(safety, torch.uint8),
                 risks if risks is not None else self.specs,
                 truth,
                 array(actions, torch.int64),
                 array(candidates, torch.int64),
-                array(outcomes, torch.int64),
+                outcome_rows,
                 self.review,
                 choices.shape[1],
                 outcomes.shape[1],
@@ -453,6 +474,19 @@ class Dispatch:
                     raise ValueError(
                         "PRISM state and action batch must share the same pool"
                     )
+                details = None
+                if self.reservoir.special is not None:
+                    best = (
+                        None
+                        if policy_best is None
+                        else array(torch.stack((policy_best, q_best), 1), torch.int64)
+                    )
+                    details = (
+                        outcome_rows,
+                        shape_rows,
+                        truth if labels else None,
+                        best,
+                    )
                 self.review = self.reservoir.advance(
                     self.specs,
                     self.review,
@@ -460,6 +494,7 @@ class Dispatch:
                     risks,
                     array(actions, torch.int64),
                     array(log_probs, torch.float64),
+                    details=details,
                 )
                 if timer and timer.phase:
                     timer.native["reservoir_rows"] += n

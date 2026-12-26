@@ -145,6 +145,15 @@ def timing(row):
             )
         if native.get("reservoir_rows"):
             text += f"  일반 PRISM 선별 {native['reservoir_rows']:,}건"
+        if native.get("special_rows"):
+            text += f"  특수 PRISM {native['special_rows']:,}행  최종 선별 {native.get('special_matches', 0):,}반장"
+        if native.get("planned_lanes"):
+            text += (
+                f"\n    관측 작업 {native['planned_lanes']:,}탁  후속 {native.get('planned_previews', 0):,}건"
+                f"  채점 {native.get('planned_prices', 0):,}건"
+                f"  크기 확인 대기 {native.get('layout_size_wait_ns', 0) / 1e6 / n:.2f}ms/배치"
+                f"  연결 정보 ↓{native.get('layout_handle_download', 0) / 1024 / n:.1f} KiB/배치"
+            )
         if native.get("async_review_tasks"):
             text += (
                 f"\n    비동기 정답·PRISM  {native['async_review_tasks']:,}묶음"
@@ -174,6 +183,7 @@ def timing(row):
         parts = "  ".join(
             f"{label} {elapsed * 1000 / n:.1f}ms"
             for key, label in (
+                ("resident_jobs", "관측 작업 구성"),
                 ("resident_projection", "탁→관측·손패"),
                 ("resident_labels", "학습 정답"),
                 ("resident_step", "샘플→탁 전이"),

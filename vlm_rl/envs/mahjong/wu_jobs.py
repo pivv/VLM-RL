@@ -1,0 +1,308 @@
+"""Device expansion of variable action sets, alternative hands and price jobs.
+
+Only batch sizes and handles for the existing rollout/preview ABI come back.
+The acting hand, visible counts, river, melds, legal follow-ups, job offsets
+and quote contexts are projected directly from the stable table bank.
+"""
+
+from time import perf_counter_ns
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from . import latency
+from . import wu_resident as wr
+from .env import Choice
+from .placement import BONUS
+from .wu_discard import EVENT, REPLY, ROW, VIEW, Discards
+from .wu_quotes import QuoteBank
+
+
+def stage(x):
+    buf = torch.empty_like(x, device="cpu", pin_memory=True)
+    buf.copy_(x, non_blocking=True)
+    timer = latency.current()
+    if timer and timer.phase:
+        timer.native["layout_handle_download"] += x.numel() * x.element_size()
+    return buf.numpy()
+
+
+class Layout:
+    @latency.timed("requests")
+    def __init__(self, tables, device, routes=None):
+        self.tables = tables
+        self.pool = pool = tables[0].pool
+        if (
+            pool is None
+            or pool.cuda != (device == "cuda")
+            or any(t.pool is not pool or t.phase != "play" for t in tables)
+        ):
+            raise ValueError("invalid resident WU table batch")
+        if pool.cuda and pool.states.device.index != torch.cuda.current_device():
+            raise ValueError(
+                "WU table and feature kernels must share the current CUDA device"
+            )
+        n = len(tables)
+        manual = routes is None
+        if manual:
+            routes = wr.upload(
+                pool,
+                np.asarray(
+                    [(t.slot, pool.walls.slot[t._state.game]) for t in tables], np.int32
+                ),
+            )
+        if routes.shape != (n, 2) or not torch.as_tensor(routes).is_contiguous():
+            raise ValueError("invalid WU table routes")
+        timer = latency.current()
+        tracing = bool(pool.cuda and timer and timer.phase)
+        if tracing:
+            timer.mark(pool.states)
+        sizes = wr.zeros(pool, n, 6)
+        wr.run(pool, "wu_count_jobs", n, routes, sizes)
+        x = torch.as_tensor(sizes)
+        offsets = torch.zeros((4, n + 1), device=x.device, dtype=torch.int32)
+        torch.cumsum(x[:, :4].T, 1, dtype=torch.int32, out=offsets[:, 1:])
+        if tracing:
+            wait_start = perf_counter_ns()
+        self.n, base, posts, replies, stride, self.width = torch.cat(
+            (offsets[:, -1], x[:, 4:].amax(0))
+        ).tolist()
+        if tracing:
+            timer.native["layout_size_wait_ns"] += perf_counter_ns() - wait_start
+        self.stride = max(stride, 1)
+        self.size = n + posts
+        self.positions = offsets if pool.cuda else offsets.numpy()
+        self.offsets = self.positions[0]
+        self.meta = wr.zeros(pool, self.size, 25)
+        self.view_specs = wr.zeros(pool, self.size, 21)
+        self.form_specs = wr.zeros(pool, self.n + base, 3)
+        self.work = wr.zeros(pool, max(1, replies), 10)
+        self.replies = replies
+        wr.run(
+            pool,
+            "wu_expand_jobs",
+            n,
+            routes,
+            self.positions,
+            self.view_specs,
+            self.form_specs,
+            self.work,
+            self.meta,
+        )
+        if timer and timer.phase:
+            timer.native["planned_lanes"] += n
+            timer.native["planned_previews"] += posts
+            timer.native["planned_replies"] += replies
+            timer.native["resident_views"] += self.size
+            timer.native["resident_forms"] += len(self.form_specs)
+            if pool.cuda:
+                timer.native["layout_upload"] += 8 * n if manual else 0
+                timer.native["layout_size_download"] += 24
+                timer.mark(pool.states, "resident_jobs")
+        self.views = wr.zeros(pool, self.size, VIEW)
+        self.events = wr.zeros(pool, self.size, self.stride, EVENT)
+        self.history = wr.zeros(pool, n, 5 + self.stride, dtype=np.int64)
+        visible = wr.zeros(pool, self.size, 34)
+        self.rows = wr.zeros(pool, len(self.form_specs), 115)
+        wr.run(
+            pool,
+            "wu_public",
+            self.size,
+            self.view_specs,
+            self.views,
+            self.events,
+            self.history,
+            visible,
+            self.stride,
+        )
+        wr.run(
+            pool,
+            "wu_forms",
+            len(self.rows),
+            self.view_specs,
+            self.form_specs,
+            visible,
+            self.rows,
+        )
+        if timer and timer.phase and pool.cuda:
+            timer.mark(self.rows, "resident_projection")
+
+
+class Packet(Discards):
+    def __init__(self, layout, observations, utility, check):
+        self.layout = layout
+        self.observations = observations
+        self.utility = utility or BONUS
+        self.size = layout.size
+        self.lanes = len(observations)
+        self.stride = layout.stride
+        self.width = layout.width
+        self.offset = self.size * (ROW + self.width * 12)
+        self.total = self.offset + layout.replies * REPLY
+        self.jobs = layout.work
+        self.device = self.remap = None
+        self.check = check
+        if layout.pool.cuda:
+            self.view_device, self.event_device = layout.views, layout.events
+        else:
+            self.views, self.events = layout.views, layout.events
+
+    def stage_layout(self, flags):
+        # Compact exceptional (scored) rows on device. The host copy of
+        # handles uses the validity event that the rollout archive already needs.
+        layout = self.layout
+        lane = torch.arange(self.size, device=flags.device, dtype=torch.int32)
+        self.price_ids = (lane + flags.int() * self.size).argsort().int()
+        sizes = layout.meta[:, 24].index_select(0, self.price_ids)
+        starts = torch.zeros((self.size + 1,), device=flags.device, dtype=torch.int32)
+        torch.cumsum(sizes, 0, out=starts[1:], dtype=torch.int32)
+        self.price_starts = starts
+        self.host_starts = stage(starts)
+        self.meta = stage(layout.meta)
+        self.host_jobs = (
+            stage(torch.stack((self.jobs[:, 0], self.jobs[:, 4]), 1))
+            if layout.replies
+            else ()
+        )
+        self.host_hands = (
+            stage(layout.views[self.lanes :, 59:73].contiguous())
+            if self.size > self.lanes
+            else ()
+        )
+
+    def price_bank(self, required):
+        # Reconstruct just the Python object identities needed for preview
+        # reuse and the rollout archive. No rules or action screening here.
+        from .call_preview import requests
+
+        layout = self.layout
+        self.planned = [[] for _ in self.observations]
+        self.posts = []
+        self.selection = {}
+        self.post_lanes = []
+        if layout.pool.cuda:
+            self.views = np.zeros((self.size, VIEW), np.int32)
+            work, hands = self.host_jobs, self.host_hands
+        else:
+            self.meta = layout.meta
+            work = self.jobs[:, [0, 4]]
+            hands = layout.views[self.lanes :, 59:73]
+        checks = {}
+        for i, m in enumerate(self.meta.tolist()):
+            lane, j, n = m[:3]
+            declaration, forced, drawn, size, last, begin, end, _ = m[17:]
+            original = self.observations[lane]
+            if layout.pool.cuda:
+                v = self.views[i]
+                v[9:12] = drawn, size, n
+                if drawn:
+                    v[59 + size - 1] = last
+                    v[78 : 78 + n] = m[3 : 3 + n]
+            if declaration:
+                self.planned[lane].append((None, original))
+            if forced or j >= 0:
+                a = 0 if forced else j
+                if self.check:
+                    if lane not in checks:
+                        checks[lane] = dict(requests(original))
+                    post = checks[lane][a]
+                else:
+                    tiles = (forced - 1,) if forced else m[3 : 3 + n]
+                    post = SimpleNamespace(
+                        choices=tuple(Choice("discard", (tile,)) for tile in tiles),
+                        drawn=bool(drawn),
+                        hand=tuple(hands[i - self.lanes, :size].tolist())
+                        if not forced
+                        else (),
+                        game_type=original.game_type,
+                    )
+                self.planned[lane].append((a, post))
+                if j >= 0:
+                    self.posts.append((post, None, None))
+                    self.post_lanes.append(lane)
+            if end > begin:
+                self.selection[id(original)] = {
+                    (int(work[k, 0]), int(work[k, 1])): k for k in range(begin, end)
+                }
+        return NativePrices(self, required)
+
+    def validated(self, flags):
+        valid = flags.copy()
+        for i in self.pricing.covered:
+            valid[i] = True
+        for j in np.flatnonzero(~valid[self.lanes :]):
+            valid[self.post_lanes[j]] = False
+        return valid[: self.lanes]
+
+
+class NativePrices(QuoteBank):
+    def __init__(self, packet, required):
+        layout = packet.layout
+        pool = layout.pool
+        self.device = None
+        self.mapping = {}
+        self.covered = set(required.tolist())
+        if not len(required):
+            return
+        ids = required.astype(np.int32)
+        if pool.cuda:
+            starts = packet.host_starts[: len(ids) + 1]
+            routes, offsets = packet.price_ids, packet.price_starts
+        else:
+            starts = np.zeros(len(ids) + 1, np.int32)
+            starts[1:] = np.cumsum(packet.meta[ids, 24])
+            routes, offsets = ids, starts
+        self.contexts = wr.zeros(pool, len(ids), 26)
+        self.jobs = wr.zeros(pool, int(starts[-1]), 13)
+        wr.run(
+            pool,
+            "wu_price_jobs",
+            len(ids),
+            layout.view_specs,
+            layout.meta,
+            layout.form_specs,
+            layout.positions,
+            routes,
+            offsets,
+            wr.upload(pool, np.asarray(packet.utility, np.int32)),
+            self.contexts,
+            self.jobs,
+            packet.lanes,
+        )
+        # Only action -> preview tile -> quote offsets are needed by the
+        # archive. All prices and shape calculations use the native jobs.
+        pairs = (
+            torch.stack((self.jobs[:, 0], self.jobs[:, 11]), 1)
+            if pool.cuda
+            else self.jobs[:, [0, 11]]
+        )
+        timer = latency.current()
+        if timer and timer.phase:
+            timer.native["planned_prices"] += len(self.jobs)
+        if pool.cuda:
+            self.pending = packet, ids, starts, stage(pairs)
+        else:
+            self.bind(packet, ids, starts, pairs)
+
+    def finish(self):
+        super().finish()
+        if self.covered:
+            self.bind(*self.pending)
+            del self.pending
+
+    def bind(self, packet, ids, starts, pairs):
+        for pos, i in enumerate(ids):
+            o = (
+                packet.observations[i]
+                if i < packet.lanes
+                else packet.posts[i - packet.lanes][0]
+            )
+            selection = [{} for _ in o.choices]
+            planned = packet.planned[i] if i < packet.lanes else ()
+            first, last = starts[pos : pos + 2]
+            for row, (a, tile) in enumerate(pairs[first:last].tolist(), first):
+                selection[a][
+                    tile if planned and any(j == a for j, _ in planned) else -1
+                ] = row
+            self.mapping[id(o)] = selection
