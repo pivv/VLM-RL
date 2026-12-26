@@ -469,7 +469,7 @@ def play(
         for model, keys in groups.items():
             obs = encode_batch(model, (tables[key].observation for key in keys))
             if compact:
-                obs = [narrow(o) for o in obs]
+                obs[:] = [narrow(o) for o in obs]
             batch = predict(
                 model,
                 obs,

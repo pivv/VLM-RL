@@ -6,6 +6,7 @@ import numpy as np
 
 from .calls import chi_forbidden
 from .env import Choice, PublicMove
+from .preview_reuse import Batch
 
 # One-based hand slot for an unchanged forced discard, otherwise zero.
 # The rest are the selected post-action, pre-discard estimates (3 rivals x 4).
@@ -109,8 +110,18 @@ def resolve(model, views, encode):
                 risk_row(b, i)[0] = obs.hand.index(cuts[b][i]) + 1
             else:
                 jobs.append((b, i, post, encoded))
+    previews = None
     if jobs:
-        selected = model.greedy_previews([job[3] for job in jobs])
+        # Declining our own draw offer changes only the actions. At a
+        # declaration even the discard quotes are identical. A chi or pon
+        # changes both the public board and the private hand.
+        links = [
+            (b, j, i is None)
+            for j, (b, i, _, _) in enumerate(jobs)
+            if i is None or i == 0
+        ]
+        previews = Batch((job[3] for job in jobs), links)
+        selected = model.greedy_previews(previews)
         for (b, i, post, encoded), (plain, reach, risk) in zip(
             jobs, selected, strict=True
         ):
@@ -130,4 +141,6 @@ def resolve(model, views, encode):
         results[b] = replace(results[b], draw_faces=reference)
     for b, features in risks.items():
         results[b] = replace(results[b], followup_risk=features)
+    if previews is not None and previews.links:
+        return Batch(results, previews.links, previews.predictions)
     return results

@@ -31,7 +31,8 @@ def speed_shard(view, seeds, *, steps, predict, rival, supervision, native=None)
     encoding = playing = 0.0
     for k in range(steps):
         start = perf_counter()
-        batch = [narrow(o) for o in encode_batch(view, (t.observation for t in tables))]
+        batch = encode_batch(view, (t.observation for t in tables))
+        batch[:] = [narrow(o) for o in batch]
         encoding += perf_counter() - start
         results = predict(view, batch, [s.random() for s in streams], view.has_forecast)
         start = perf_counter()

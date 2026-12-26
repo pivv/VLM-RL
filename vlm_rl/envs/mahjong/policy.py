@@ -19,6 +19,7 @@ from . import (
     draw_belief,
     overtake,
     placement,
+    preview_reuse,
     rank_risk,
     response_decoder,
     score_forecast,
@@ -1326,7 +1327,14 @@ class MahjongPolicy(DiscreteActorCritic):
         # Preview rows have no resolved declaration pair yet. Both conditional
         # logits come from this actor; the critic never proposes a discard.
         inputs = self._inputs(rows)
-        scores, _, risks = self(inputs, actor_only=True, return_discard_risks=True)
+        capture = None
+        if self.independent_hand and getattr(rows, "links", None):
+            capture = preview_reuse.Predictions(self, len(rows))
+        scores, _, risks = self(
+            inputs, actor_only=True, return_discard_risks=True, _capture=capture
+        )
+        if capture is not None:
+            rows.predictions = capture
         declared = inputs[2][..., 1] == 1
         plain = scores.masked_fill(declared, -torch.inf).argmax(1)
         reach = scores.masked_fill(~declared, -torch.inf).argmax(1)
@@ -1379,8 +1387,14 @@ class MahjongPolicy(DiscreteActorCritic):
             batch = list(observations)
             pending = [o for o in batch if not isinstance(o, Encoded)]
             if pending:
-                ready = iter(encode_batch(self, pending))
-                batch = [o if isinstance(o, Encoded) else next(ready) for o in batch]
+                encoded = encode_batch(self, pending)
+                if len(pending) == len(batch):
+                    observations = batch = encoded
+                else:
+                    ready = iter(encoded)
+                    batch = [
+                        o if isinstance(o, Encoded) else next(ready) for o in batch
+                    ]
         else:
             batch = [
                 o if isinstance(o, Encoded) else self.encode(o) for o in observations
@@ -1539,6 +1553,7 @@ class MahjongPolicy(DiscreteActorCritic):
             inputs += (torch.as_tensor(codes, device=device),)
         if self.decision_tokens:
             inputs += decisions.pack(batch, self.state.weight.device)
+            return preview_reuse.attach(inputs, observations)
         return inputs
 
     def action_logits(self, observations):
@@ -1814,6 +1829,7 @@ class MahjongPolicy(DiscreteActorCritic):
         action_values=False,
         observer_only=False,
         seat_memory=None,
+        _capture=None,
     ):
         if seat_memory is not None and not (self.table_context and self.public_players):
             raise ValueError("player histories require public table seats")
@@ -1947,6 +1963,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 else tc.summarize(hand, mask[:, 1:])
             )
         public_ready = river_fields = None
+        source = preview_reuse.consume(inputs, self, seat_memory)
         if self.opponents is not None:
             if self.table_details:
                 river_fields = river_features(
@@ -1955,7 +1972,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     KINDS.index("discard"),
                     KINDS.index("riichi"),
                 )
-            output, public, targets, rank_context = self._opponent_outputs(
+            observer_args = (
                 state,
                 t,
                 h,
@@ -1967,6 +1984,16 @@ class MahjongPolicy(DiscreteActorCritic):
                 actor_only,
                 river_fields,
             )
+            estimates = (
+                self._opponent_outputs(*observer_args)
+                if source is None
+                else preview_reuse.complete(
+                    self._opponent_outputs, observer_args, inputs.links, source
+                )
+            )
+            if _capture is not None:
+                _capture.opponents = estimates
+            output, public, targets, rank_context = estimates
             extra_logits, tile_bias, value_bias, *memory = output
             if self.public_players:
                 public_logits = memory.pop()
@@ -1997,13 +2024,22 @@ class MahjongPolicy(DiscreteActorCritic):
                         seat_wait.positions
                     )
             if self.actions is not None:
-                visibility = (
-                    self._visibility(
-                        state, t, c, previous, riichi_info, extra[1], seat_memory
+                visibility = None
+                if self.plans:
+                    args = state, t, c, previous, riichi_info, extra[1], seat_memory
+                    visibility = (
+                        self._visibility(*args)
+                        if source is None
+                        else preview_reuse.complete(
+                            self._visibility,
+                            args,
+                            inputs.links,
+                            source,
+                            quote_width=extra[1].size(1),
+                        )
                     )
-                    if self.plans
-                    else None
-                )
+                    if _capture is not None:
+                        _capture.visibility = visibility
             if self.turn_forecasts:
                 route_prob = turn_distribution(extra_logits.detach()).flatten(2)
                 visible = score_forecast.visible_fu(

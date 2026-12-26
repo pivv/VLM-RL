@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from experiments.mahjong_recipe import CALIBRATED_METRICS, FORECAST_METRICS
-from vlm_rl.envs.mahjong import hand_forecast, opponents
+from vlm_rl.envs.mahjong import hand_forecast, opponents, preview_reuse
 from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 
@@ -281,6 +281,7 @@ class ParallelTables:
                 )
             )
         results = {}
+        pending = {}
         while active:
             groups = defaultdict(list)
             previews = defaultdict(list)
@@ -297,17 +298,37 @@ class ParallelTables:
                     other, obs, u, forecast, actor_only = row
                     groups[other, forecast, actor_only].append((c, obs, u))
             active = [c for c in active if c not in results]
+            # Each worker sends its decision immediately after previewing.
+            # Only the owner holds tensors, for one round-trip on this pipe.
+            previous, pending = pending, {}
             for other, requests in previews.items():
                 owner = rival if other else policy
-                cuts = owner.greedy_previews([o for _, rows in requests for o in rows])
+                jobs = preview_reuse.Batch([], [])
+                for _, rows in requests:
+                    jobs.links.extend(getattr(rows, "links", ()))
+                    jobs.extend(rows)
+                cuts = owner.greedy_previews(jobs)
                 offset = 0
                 for c, rows in requests:
+                    if jobs.predictions is not None and getattr(rows, "links", None):
+                        pending[c] = (offset, jobs.predictions)
                     c.send(cuts[offset : offset + len(rows)])
                     offset += len(rows)
             for (other, forecast, actor_only), rows in groups.items():
+                combined, links, source = [], [], None
+                for c, obs, _ in rows:
+                    if c in previous and getattr(obs, "links", None):
+                        start, source = previous[c]
+                        links.extend(
+                            (len(combined) + i, start + j, same)
+                            for i, j, same in obs.links
+                        )
+                    combined.extend(obs)
+                if links:
+                    combined = preview_reuse.Batch(combined, links, source)
                 predictions = predict(
                     rival if other else policy,
-                    [o for _, obs, _ in rows for o in obs],
+                    combined,
                     [u for _, _, us in rows for u in us],
                     forecast,
                     actor_only=actor_only,

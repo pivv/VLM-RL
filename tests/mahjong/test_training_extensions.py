@@ -189,7 +189,8 @@ def test_recipes_and_frozen_history():
         configs.append(train.training_config(args))
     assert len({x["out"] for x in configs}) == len(configs)
     assert [x["width"] for x in configs] == [
-        {"A": 32, "WS": 128, "WT": 128}.get(name, 96) for name in recipe.EXPERIMENTS
+        {"A": 32, "WS": 128, "WT": 128, "WU": 128}.get(name, 96)
+        for name in recipe.EXPERIMENTS
     ]
     for a, b, keys in zip(
         configs[:-1],
@@ -236,8 +237,9 @@ def test_recipes_and_frozen_history():
             "score_routes face_memory hand_table compact_waits hand_melds table_details table_self table_reads draw_recovery",
             "width calculated_hand token_roles direct_yaku final_read hand_observer_width hand_table table_fusion table_reads table_self",
             "review_predictor_errors",
+            "decision_tokens",
             (
-                "width calculated_hand token_roles review_predictor_errors score_routes face_memory compact_waits hand_melds table_details table_fusion draw_recovery opponent_history final_read local_supervision river_context "
+                "decision_tokens width calculated_hand token_roles review_predictor_errors score_routes face_memory compact_waits hand_melds table_details table_fusion draw_recovery opponent_history final_read local_supervision river_context "
                 "whole_waits action_payments call_head action_critic q_weight situational_drills "
                 "mirror_towers rank_changes tile_heads pooled_value no_prediction_bias independent_hand "
                 "wait_profiles yaku_extra turn_forecasts review_contrasts rare_yaku_weight "
