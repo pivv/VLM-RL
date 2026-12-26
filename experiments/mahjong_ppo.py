@@ -1565,12 +1565,16 @@ def parse_args(argv=None):
         action="store_true",
         help="seat-specific public tile counts, structural call readiness and delayed yaku labels",
     )
+    ap.add_argument("--wu-lr", choices=("matches", "updates"))
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch", type=json.loads)
     args = ap.parse_args(argv)
     if args.wu_tables:
         wu.configure(args)
+        args.wu_lr = args.wu_lr or "matches"
+    elif args.wu_lr:
+        ap.error("--wu-lr requires --wu-tables")
     elif args.wu_drills != 1:
         ap.error("--wu-drills requires --wu-tables")
     if args.wu_arch is not None:
@@ -1584,7 +1588,14 @@ def parse_args(argv=None):
     if args.batch_features and (
         args.rollout_workers != 1
         or not args.draw_recovery
-        or args.device != args.batch_features
+        or (
+            args.device != args.batch_features
+            and not (
+                args.decision_tokens
+                and args.device == "cuda"
+                and args.batch_features == "cpu"
+            )
+        )
     ):
         ap.error(
             "--batch-features requires one collector with WT draw recovery on the training device"
@@ -2061,6 +2072,7 @@ def training_config(args):
         "draw_gate_layer": 1,
         "wu_arch": None,
         "wu_tables": 0,
+        "wu_lr": None,
         "wu_drills": 1,
         "calculated_hand": False,
         "hand_table": False,
@@ -2085,6 +2097,8 @@ def training_config(args):
     }.items():
         if config[k] == default:
             del config[k]
+    if args.wu_lr == "updates":
+        config.pop("wu_lr")
     if not args.branches_per_match:
         for k in ("branches_per_match", "branch_weight", "branch_repeats"):
             del config[k]
@@ -2114,6 +2128,15 @@ def training_config(args):
 def compatible_resume(previous, config, *, completed=None):
     """Allow a longer run only when every previously scheduled update is unchanged."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
+    if (
+        old.get("wu_tables")
+        and old.get("device") == "cuda"
+        and config.get("batch_features") in ("cpu", "cuda")
+    ):
+        # Both paths calculate the same exact features, checked before training.
+        old["batch_features"] = config["batch_features"]
+    if completed == 0 and old.get("wu_tables") and config.get("wu_lr") == "matches":
+        old.setdefault("wu_lr", "matches")
     if (
         completed is not None
         and config.get("situational_drills")
@@ -2443,7 +2466,11 @@ def main(argv=None, *, runtime=None):
                     with torch.random.fork_rng(devices=[]):
                         rival = load(path).to(args.device)
                     previous = path
-                lr = schedule(args.lr, args.final_lr, i, schedule_updates)
+                lr = (
+                    wu.learning_rate(args, i)
+                    if args.wu_lr == "matches"
+                    else schedule(args.lr, args.final_lr, i, schedule_updates)
+                )
                 entropy = schedule(
                     args.entropy_coef, args.final_entropy, i, schedule_updates
                 )

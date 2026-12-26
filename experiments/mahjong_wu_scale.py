@@ -79,6 +79,29 @@ def totals(rows):
     }
 
 
+@lru_cache(maxsize=8)
+def match_progress(tables, multiplier):
+    """Cumulative real games at each update. Drills never advance the LR clock."""
+    jobs = plan(tables, multiplier)
+    target = totals(jobs)["matches"]
+    seen = 0
+    progress = []
+    for job in jobs:
+        if job.task == "normal":
+            seen += job.size
+        # Start at the specified peak, then use the cumulative match count
+        # including the batch being optimized, through the final update.
+        progress.append(seen / target if seen > jobs[0].size else 0.0)
+    return tuple(progress)
+
+
+def learning_rate(args, i):
+    if args.final_lr is None:
+        return args.lr
+    t = match_progress(args.wu_tables, args.wu_drills)[i - 1]
+    return (1 - t) * args.lr + t * args.final_lr
+
+
 def configure(args):
     if not (
         args.decision_tokens

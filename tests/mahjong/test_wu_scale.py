@@ -1,6 +1,7 @@
 """Scaled WU uses real recipe arguments through export and comparison."""
 
 import argparse
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -158,3 +159,40 @@ def test_custom_arch_training_and_milestones(tmp_path):
         model = load(arena.resolve(folder, stage))
         assert source.name == arena.STAGES[stage]
         torch.testing.assert_close(model.action_logits([obs]), logits)
+
+
+def test_lr_clock_and_old_resume():
+    config = options.settings(cli(), 2)
+    args = build(config)
+    jobs = scale.plan(args.wu_tables, args.wu_drills)
+    rates = [scale.learning_rate(args, i) for i in range(1, len(jobs) + 1)]
+    assert rates[0] == args.lr
+    assert rates[-1] == args.final_lr
+    assert all(curr <= prev for prev, curr in itertools.pairwise(rates))
+    assert all(
+        rates[i] == rates[i - 1] for i, x in enumerate(jobs) if x.task != "normal"
+    )
+    cfg = ppo.training_config(args)
+    milestones = review.snapshots(cfg)
+    assert [rates[i - 1] for i in milestones] == pytest.approx(
+        [0.00022828125, 0.000165, 0.00003]
+    )
+    old = ppo.training_config(build(config | {"wu_lr": "updates"}))
+    assert "wu_lr" not in old
+    assert ppo.compatible_resume(old, cfg, completed=0)
+    assert not ppo.compatible_resume(old, cfg, completed=1)
+
+
+def test_feature_fallback_with_cuda_policy():
+    cmd = recipe.command(
+        "public_players_forecast_critic",
+        "train",
+        experiment="WU",
+        device="cuda",
+        workers=1,
+        batch_features="cpu",
+    )
+    args = ppo.parse_args(cmd[4:] + options.flags(options.settings(cli(), 2)))[1]
+    assert args.batch_features == "cpu" and args.device == "cuda"
+    cfg = ppo.training_config(args)
+    assert ppo.compatible_resume(cfg | {"batch_features": "cuda"}, cfg, completed=5)

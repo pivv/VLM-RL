@@ -118,3 +118,8 @@ def test_only_copy_relevant_preview_rows(active):
     np.testing.assert_array_equal(
         wt_kernels._future_to_host(draws, status), draws.numpy()
     )
+
+
+def test_kernel_error_names_operation():
+    with pytest.raises(RuntimeError, match=r"cuModuleLoadData.*code 222"):
+        wt_kernels._ok((222, None), "cuModuleLoadData(sm_90, cuda:0)")

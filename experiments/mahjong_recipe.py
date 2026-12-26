@@ -406,7 +406,12 @@ def command(
         if (
             experiment not in ("WT", "WU")
             or workers not in (None, 1)
-            or batch_features != device
+            or (
+                batch_features != device
+                and not (
+                    experiment == "WU" and device == "cuda" and batch_features == "cpu"
+                )
+            )
         ):
             raise ValueError(
                 "WT and WU feature kernels need one collector on the training device"

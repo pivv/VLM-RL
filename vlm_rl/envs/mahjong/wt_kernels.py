@@ -86,16 +86,18 @@ using namespace cuda::std;
     )
 
 
-def _ok(result):
+def _ok(result, operation="NVRTC"):
     status, *out = result
     if int(status):
-        raise RuntimeError(f"WT CUDA kernel failure {status!r}")
+        raise RuntimeError(
+            f"WT CUDA kernel failure in {operation}: {status!r} (code {int(status)})"
+        )
     return out[0] if out else None
 
 
 @cache
-def compile_ptx(arch):
-    """Also usable offline for sm_80, before allocating a GPU."""
+def compile_cubin(arch):
+    """Build native code for this GPU. Avoid a driver-side PTX JIT/version dependency."""
     from importlib.metadata import distribution
 
     from cuda.bindings import nvrtc
@@ -105,7 +107,7 @@ def compile_ptx(arch):
     options = [
         b"--std=c++17",
         b"--device-as-default-execution-space",
-        f"--gpu-architecture=compute_{arch}".encode(),
+        f"--gpu-architecture=sm_{arch}".encode(),
         f"-I{include}/cccl".encode(),
         f"-I{include}".encode(),
     ]
@@ -114,9 +116,14 @@ def compile_ptx(arch):
         if int(result):
             log = b" " * _ok(nvrtc.nvrtcGetProgramLogSize(prog))
             _ok(nvrtc.nvrtcGetProgramLog(prog, log))
-            raise RuntimeError(log.decode())
-        data = b" " * _ok(nvrtc.nvrtcGetPTXSize(prog))
-        _ok(nvrtc.nvrtcGetPTX(prog, data))
+            raise RuntimeError(
+                f"NVRTC sm_{arch} compilation failed ({result!r}): {log.decode(errors='replace')}"
+            )
+        size = _ok(nvrtc.nvrtcGetCUBINSize(prog), "nvrtcGetCUBINSize")
+        if not size:
+            raise RuntimeError(f"NVRTC produced an empty sm_{arch} image")
+        data = bytes(size)
+        _ok(nvrtc.nvrtcGetCUBIN(prog, data), "nvrtcGetCUBIN")
         return data
     finally:
         _ok(nvrtc.nvrtcDestroyProgram(prog))
@@ -129,9 +136,17 @@ def _gpu(device):
 
     tables = [torch.from_numpy(x).to(device) for x in targets()]
     major, minor = torch.cuda.get_device_capability(device)
-    module = _ok(driver.cuModuleLoadData(compile_ptx(major * 10 + minor)))
+    arch = major * 10 + minor
+    image = compile_cubin(arch)
+    module = _ok(
+        driver.cuModuleLoadData(image), f"cuModuleLoadData(sm_{arch}, cuda:{device})"
+    )
     functions = {
-        name: _ok(driver.cuModuleGetFunction(module, name.encode())) for name in NAMES
+        name: _ok(
+            driver.cuModuleGetFunction(module, name.encode()),
+            f"cuModuleGetFunction({name})",
+        )
+        for name in NAMES
     }
     return tables, functions
 
@@ -198,7 +213,8 @@ def run(rows, n, device):
         _ok(
             driver.cuLaunchKernel(
                 funcs[name], grid, 1, 1, 32, 1, 1, 0, stream, (values, types), 0
-            )
+            ),
+            f"cuLaunchKernel({name}, grid={grid}, cuda:{index})",
         )
 
     hands = torch.from_numpy(rows).to(device)

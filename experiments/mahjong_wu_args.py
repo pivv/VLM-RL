@@ -120,6 +120,8 @@ def flags(config):
             "--wu-drills",
             str(config["drill_multiplier"]),
         ]
+    if config.get("wu_lr"):
+        result += ["--wu-lr", config["wu_lr"]]
     if config["arch"] != architecture({}):
         result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]
     if config["jax_tables"]:

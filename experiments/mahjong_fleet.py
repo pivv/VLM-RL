@@ -323,7 +323,7 @@ def train(args):
             experiment=args.experiment,
             device=args.device,
             workers=1,
-            batch_features=args.device,
+            batch_features=args.features or args.device,
             jax_tables=args.jax_tables,
         )[4:]
         if args.wu_tables:
@@ -333,6 +333,8 @@ def train(args):
                 "--wu-drills",
                 str(args.wu_drills),
             ]
+        if args.wu_lr:
+            cmd += ["--wu-lr", args.wu_lr]
         if args.wu_arch:
             cmd += ["--wu-arch", args.wu_arch]
         cmd[cmd.index("--out") + 1] = str(out)
@@ -364,6 +366,8 @@ def main():
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")
+    ap.add_argument("--wu-lr", choices=["matches", "updates"])
+    ap.add_argument("--features", choices=["cpu", "cuda"])
     args = ap.parse_args()
     if args.until is not None and args.until < 0:
         ap.error("--until must be nonnegative")

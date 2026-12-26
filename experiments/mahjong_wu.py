@@ -53,6 +53,15 @@ def preflight(args):
             f"CUDA unavailable in {sys.executable} (torch {torch.__version__}). Check nvidia-smi and CUDA_VISIBLE_DEVICES."
         )
     config = options.settings(args, count, saved)
+    features = args.features or saved.get("features", device)
+    if device == "cpu" and features != "cpu":
+        raise SystemExit("--features cuda requires CUDA training")
+    config["features"] = features
+    if config["profile"] == "large":
+        # Preserve the schedule on a trained run. Step zero has no PPO data.
+        pointer = review.latest(args.out)
+        trained = pointer and review.read(pointer)["step"] > 0
+        config["wu_lr"] = saved.get("wu_lr", "updates") if trained else "matches"
     print(f"설정 {config}")
     gpus = []
     if device == "cuda":
@@ -70,7 +79,7 @@ def preflight(args):
         experiment="WU",
         device=device,
         workers=1,
-        batch_features=device,
+        batch_features=features,
     )
     plan = ppo.parse_args(command[4:] + options.flags(config))[1]
     schedule = [ppo.scheduled_start(plan, i)[0] for i in range(1, plan.updates + 1)]
@@ -80,6 +89,10 @@ def preflight(args):
         from experiments import mahjong_wu_scale as scale
 
         scale.describe(plan.wu_tables, plan.wu_drills)
+        if plan.wu_lr == "matches":
+            print(
+                f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
+            )
         print(
             f"일반 최대 {plan.batch}탁  연습 최대 {plan.drill_batch}탁  PPO 누적 {plan.minibatch}  GAE {scale.WINDOW}스텝"
         )
@@ -93,14 +106,27 @@ def preflight(args):
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
     model = policy_from_config(ppo.training_config(plan)).to(device).eval()
-    with torch.no_grad(), feature_backend(device, check=True):
+    with torch.no_grad(), feature_backend(features, check=True):
         views = [
             Table((), plan.seed, 169).observation,
             call_table(782, 169, 0)[0].observation,
         ]
-        outputs = model(model._inputs(views), action_values=True)
-        if any(torch.isnan(t).any() for t in outputs):
-            raise ValueError("NaN during model check")
+        for index in range(count):
+            target = f"cuda:{index}" if device == "cuda" else "cpu"
+            with torch.cuda.device(index if device == "cuda" else -1):
+                print(f"입력 계산 {features}  모델 {target}", flush=True)
+                model.to(target)
+                try:
+                    outputs = model(model._inputs(views), action_values=True)
+                    if any(torch.isnan(t).any() for t in outputs):
+                        raise ValueError("NaN during model check")
+                except RuntimeError:
+                    if features == "cuda":
+                        print(
+                            "피처 커널 문제라면 --features cpu 로 피처만 CPU에서 계산하고 모델은 GPU에서 실행할 수 있습니다.",
+                            file=sys.stderr,
+                        )
+                    raise
     print(f"입력 검증 통과  {sum(p.numel() for p in model.parameters()):,} parameters")
     return dict(
         revision=review.git("rev-parse", "HEAD"),
@@ -264,6 +290,8 @@ def watch(args, info):
         str(info["shards"]),
         "--timeout",
         "86400",
+        "--features",
+        info["features"],
         *options.flags(info),
     ]
     if args.until is not None:
@@ -361,6 +389,11 @@ def main():
         cmd.add_argument("--out", type=Path, default=DEFAULT)
         if action == "train":
             options.options(cmd)
+            cmd.add_argument(
+                "--features",
+                choices=("cpu", "cuda"),
+                help="WT feature backend, independent of CUDA model training",
+            )
             cmd.add_argument(
                 "--interval", type=int, default=30, help="seconds between status checks"
             )
