@@ -405,7 +405,9 @@ def evaluate(
 
 
 @torch.no_grad()
-def review_before(policy, paths, supervision, *, tempo_gain=None, scale=None):
+def review_before(
+    policy, paths, supervision, *, tempo_gain=None, scale=None, batch_size=None
+):
     """Re-evaluate only the measured observations. No more environment steps."""
     rows = [
         (s, comparison)
@@ -415,6 +417,22 @@ def review_before(policy, paths, supervision, *, tempo_gain=None, scale=None):
     ]
     if not rows:
         return None
+    if batch_size and len(rows) > batch_size:
+        # Keep TEMPO targets frozen before updating PPO, without materializing
+        # the feature tensors of an entire league generation on a single GPU.
+        from vlm_rl.rollout import Rollout
+
+        parts = []
+        for i in range(0, len(rows), batch_size):
+            subset = Rollout(
+                tuple(s for s, _ in rows[i : i + batch_size]), 0.0, True, False
+            )
+            parts.append(
+                review_before(
+                    policy, [subset], supervision, tempo_gain=tempo_gain, scale=scale
+                )
+            )
+        return tuple([x for part in parts for x in part[k]] for k in range(4))
     obs = [s.obs for s, _ in rows]
     if tempo_gain is None:
         logits = policy.action_logits(obs)
@@ -444,12 +462,19 @@ def review_before(policy, paths, supervision, *, tempo_gain=None, scale=None):
 
 
 @torch.no_grad()
-def review_after(policy, review):
+def review_after(policy, review, *, batch_size=None):
     """Separate sampled mistakes, changes in argmax, and pairwise outcomes."""
     if review is None:
         return {}
     rows, previous, entropy, legal = review
-    current = policy.action_logits([s.obs for s, _ in rows]).argmax(-1).tolist()
+    current = []
+    limit = batch_size or len(rows)
+    for i in range(0, len(rows), limit):
+        current.extend(
+            policy.action_logits([s.obs for s, _ in rows[i : i + limit]])
+            .argmax(-1)
+            .tolist()
+        )
     stats = defaultdict(float)
     records = []
     for (step, pair), old, new, h, count in zip(

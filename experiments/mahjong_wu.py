@@ -8,10 +8,11 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
+from experiments import mahjong_wu_args as options
 from experiments import mahjong_wu_review as review
 from experiments.run_storage import write_json
 
@@ -19,13 +20,15 @@ DEFAULT = Path("runs/wu-01")
 
 
 def now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def preflight(args):
-    import torch
     import numpy as np
-    from experiments import mahjong_ppo as ppo, mahjong_recipe as recipe
+    import torch
+
+    from experiments import mahjong_ppo as ppo
+    from experiments import mahjong_recipe as recipe
     from experiments.mahjong_call_drills import call_table
     from experiments.mahjong_mixed import policy_from_config
     from play.mahjong.table import Table
@@ -34,11 +37,23 @@ def preflight(args):
     if not shutil.which(os.environ.get("CXX", "c++")):
         raise SystemExit("C++17 compiler required. Install g++ or set CXX.")
     device = args.device
-    count = 1 if device == "cpu" else min(2, torch.cuda.device_count())
+    meta = args.out / "run.json"
+    saved = review.read(meta) if meta.exists() else {}
+    available = 1 if device == "cpu" else torch.cuda.device_count()
+    legacy = (
+        args.profile or saved.get("profile", "small" if saved else "large")
+    ) == "small"
+    count = args.gpus or min(saved.get("shards", 2 if legacy else 8), available)
+    if count > available:
+        raise SystemExit(f"requested {count} devices, only {available} available")
+    if device == "cpu" and args.gpus:
+        raise SystemExit("--gpus requires --device cuda")
     if count == 0:
         raise SystemExit(
             f"CUDA unavailable in {sys.executable} (torch {torch.__version__}). Check nvidia-smi and CUDA_VISIBLE_DEVICES."
         )
+    config = options.settings(args, count, saved)
+    print(f"설정 {config}")
     gpus = []
     if device == "cuda":
         for index in range(count):
@@ -57,20 +72,23 @@ def preflight(args):
         workers=1,
         batch_features=device,
     )
-    plan = ppo.parse_args(command[4:])[1]
+    plan = ppo.parse_args(command[4:] + options.flags(config))[1]
     schedule = [ppo.scheduled_start(plan, i)[0] for i in range(1, plan.updates + 1)]
-    normal = schedule.count("normal")
-    goals = dict(
-        matches=normal * plan.batch,
-        practice_rounds=(len(schedule) - normal) * plan.drill_batch
-        + schedule.count("yaku") * plan.yaku_extra,
-    )
+    matches, drills = recipe.planned_budget(ppo.training_config(plan), plan.updates, 0)
+    goals = {"matches": matches, "practice_rounds": drills}
+    if plan.wu_tables:
+        from experiments import mahjong_wu_scale as scale
+
+        scale.describe(plan.wu_tables, plan.wu_drills)
+        print(
+            f"일반 최대 {plan.batch}탁  연습 최대 {plan.drill_batch}탁  PPO 누적 {plan.minibatch}  GAE {scale.WINDOW}스텝"
+        )
     print(
         f"WU  {plan.updates}회 갱신  연습 {goals['practice_rounds']}국  일반 {goals['matches']}반장  "
         f"seed {plan.seed}  PPO {plan.epochs} epochs × minibatch {plan.minibatch}"
     )
     print(
-        f"수집 {count}개  학습 장치 {count}개  분할 2개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
+        f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
@@ -94,6 +112,7 @@ def preflight(args):
         cuda=torch.version.cuda,
         numpy=np.__version__,
         workers=count,
+        **config,
         schedule=schedule,
         goals=goals,
     )
@@ -217,7 +236,7 @@ def status(out, *, detail=True, record=False):
         print(gpu)
         if record:
             with (out / "devices.jsonl").open("a") as f:
-                print(json.dumps(dict(time=now(), step=step, gpu=gpu)), file=f)
+                print(json.dumps({"time": now(), "step": step, "gpu": gpu}), file=f)
     if detail:
         show_stats(review.committed(out / "metrics.jsonl", step), info)
     return step
@@ -242,7 +261,10 @@ def watch(args, info):
         "--learner-gpus",
         str(info["workers"]),
         "--shards",
-        "2",
+        str(info["shards"]),
+        "--timeout",
+        "86400",
+        *options.flags(info),
     ]
     if args.until is not None:
         cmd.extend(["--until", str(args.until)])
@@ -275,7 +297,7 @@ def watch(args, info):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
         if child.returncode:
-            subprocess.run(["tail", "-c", "3000", out / "train.log"])
+            subprocess.run(["tail", "-c", "3000", out / "train.log"], check=False)
             raise SystemExit(
                 f"학습 중단 ({child.returncode}). 같은 명령으로 재개할 수 있습니다."
             )
@@ -301,7 +323,7 @@ def train(args):
         elif (out / "config.json").exists():
             raise ValueError("choose a dedicated WU output folder")
         info.setdefault("sessions", []).append(
-            dict(start=now(), revision=info["revision"], gpus=info["gpus"])
+            {"start": now(), "revision": info["revision"], "gpus": info["gpus"]}
         )
         write_json(meta, info)
         failed = out / "failed.json"
@@ -327,11 +349,18 @@ def package(out):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    from experiments import mahjong_wu_compare as arena
+
     commands = p.add_subparsers(dest="action", required=True)
+    arena.options(commands.add_parser("compare"))
+    plan = commands.add_parser("plan")
+    options.options(plan)
+    plan.set_defaults(device="cuda")
     for action in ("train", "status", "pack"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--out", type=Path, default=DEFAULT)
         if action == "train":
+            options.options(cmd)
             cmd.add_argument(
                 "--interval", type=int, default=30, help="seconds between status checks"
             )
@@ -349,7 +378,20 @@ def main():
     commands.add_parser("pull").add_argument("id")
     commands.add_parser("list")
     args = p.parse_args()
-    if args.action == "train":
+    if args.action == "compare":
+        arena.compare(args)
+    elif args.action == "plan":
+        from experiments import mahjong_wu_scale as scale
+
+        config = options.settings(args, args.gpus or 2)
+        print(config)
+        if config["profile"] == "large":
+            scale.describe(
+                config["shards"] * config["tables_per_gpu"], config["drill_multiplier"]
+            )
+        else:
+            print("388회 갱신  연습 9,120국  일반 1,024반장")
+    elif args.action == "train":
         if args.interval < 1 or (args.until is not None and args.until < 0):
             p.error("positive interval and nonnegative --until required")
 

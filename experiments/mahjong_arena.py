@@ -186,7 +186,7 @@ def fingerprint(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "opponent", choices=("mahjax", "mortal", "epsilon", "miai", "web", "past")
@@ -212,7 +212,7 @@ def main():
         action="store_true",
         help="one hand against three fixed local seats, one direction",
     )
-    a = p.parse_args()
+    a = p.parse_args(argv)
     if min(a.games, a.workers) < 1:
         p.error("games and workers must be positive")
     if (a.opponent == "past") != (a.previous is not None):

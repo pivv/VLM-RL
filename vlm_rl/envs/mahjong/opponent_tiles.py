@@ -93,6 +93,7 @@ class TileReader(nn.Module):
         opponent_shanten=False,
         turn_forecasts=False,
         reader_width=32,
+        independent_width=False,
     ):
         super().__init__()
         self.discard, self.riichi, self.chi, self.daiminkan, self.chakan = (
@@ -115,7 +116,7 @@ class TileReader(nn.Module):
         # suit, rank, red, dora multiplier, unseen at -2..+2, discard number, called
         self.annotate = nn.Linear(14, width, bias=False)
         nn.init.zeros_(self.annotate.weight)
-        dim = min(width, reader_width)
+        dim = reader_width if independent_width else min(width, reader_width)
         self.face = nn.Linear(width, dim)
         self.player = nn.Linear(width, dim)
         self.local = nn.Linear(5 + 3 + 2, dim, bias=False)

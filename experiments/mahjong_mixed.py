@@ -70,6 +70,7 @@ def policy_from_config(cfg):
                 "token_roles",
                 "decision_tokens",
                 "draw_gate_layer",
+                "wu_arch",
                 "calculated_hand",
                 "hand_table",
                 "hand_table_mode",

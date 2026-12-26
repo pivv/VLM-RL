@@ -12,7 +12,7 @@ Transformer Actor-Critic을 무작위 초기화한 뒤 환경 보상만으로 �
 
 [서버 실행과 두 PC 간 결과 전달](docs/mahjong-wu-server.md) · [행동 후보, 다음 쯔모 게이트와 가치 토큰](docs/mahjong-wu.md)
 
-서버에서 `bash scripts/mahjong_wu.sh train`으로 학습을 시작하거나 재개한다. 완료 시 출력되는 `receive`와 `publish` 명령은 서버에 접속하는 PC에서 실행한다. 검토 PC에서는 `bash scripts/mahjong_wu.sh list`로 실험을 찾고 `bash scripts/mahjong_wu.sh pull wu-01-0388`처럼 받는다.
+서버에서 `bash scripts/mahjong_wu.sh train --gpus 2`으로 학습을 시작하거나 재개한다. 완료 시 출력되는 `receive`와 `publish` 명령은 서버에 접속하는 PC에서 실행한다. 검토 PC에서는 `bash scripts/mahjong_wu.sh list`로 실험을 찾고 `bash scripts/mahjong_wu.sh pull wu-01-1018`처럼 받는다. `bash scripts/mahjong_wu.sh compare runs/wu-01 runs/wu-02`로 두 설정을 128쌍, 총 256반장 비교한다.
 
 ## 마작 웹 대국
 

@@ -225,5 +225,6 @@ __marimo__/
 # Local experiment artifacts
 /runs/
 /.venv-cuda/
+/.venv-wu-eval/
 /model/
 /web/mahjong/node_modules/

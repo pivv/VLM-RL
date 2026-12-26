@@ -1,5 +1,6 @@
 """Transfer only committed WU results. Review PCs need Python 3.11 and Git."""
 
+import gzip
 import json
 import re
 import shutil
@@ -39,11 +40,15 @@ def latest(out):
     )
 
 
+def open_log(log):
+    return gzip.open(log, "rb") if log.suffix == ".gz" else log.open("rb")
+
+
 def committed(log, step):
     """Metrics are appended before the checkpoint transaction commits."""
     rows = []
     if step:
-        with log.open("rb") as stream:
+        with open_log(log) as stream:
             for line in stream:
                 row = json.loads(line)
                 if row["iteration"] != len(rows) + 1 or not line.endswith(b"\n"):
@@ -75,20 +80,20 @@ def totals(rows):
 
 def summary(rows, updates):
     normal = [r for r in rows if r["start"] == "normal"]
-    return dict(
-        step=len(rows),
-        updates=updates,
-        finished=len(rows) == updates,
-        seconds=rows[-1]["seconds"] if rows else 0,
-        all=totals(rows),
-        normal=totals(normal),
-        recent_normal=totals(normal[-10:]),
-        practice=totals([r for r in rows if r["start"] != "normal"]),
-        last_grp=next(
+    return {
+        "step": len(rows),
+        "updates": updates,
+        "finished": len(rows) == updates,
+        "seconds": rows[-1]["seconds"] if rows else 0,
+        "all": totals(rows),
+        "normal": totals(normal),
+        "recent_normal": totals(normal[-10:]),
+        "practice": totals([r for r in rows if r["start"] != "normal"]),
+        "last_grp": next(
             (r["grp_validation"] for r in reversed(rows) if r.get("grp_validation")),
             None,
         ),
-    )
+    }
 
 
 def verify(folder):
@@ -101,7 +106,17 @@ def verify(folder):
     files = manifest["files"]
     if (
         manifest["format"] != "wu-1"
-        or not REQUIRED <= set(files) <= REQUIRED | {"grp.pt", "devices.jsonl"}
+        or not REQUIRED - {"metrics.jsonl"}
+        <= set(files)
+        <= REQUIRED
+        | {
+            "grp.pt",
+            "devices.jsonl",
+            "curriculum.pt",
+            "hanchan-102400.pt",
+            "metrics.jsonl.gz",
+        }
+        or len({"metrics.jsonl", "metrics.jsonl.gz"} & set(files)) != 1
         or {p.name for p in folder.iterdir()} != set(files) | {MANIFEST}
     ):
         raise ValueError("unexpected review contents")
@@ -110,7 +125,12 @@ def verify(folder):
             raise ValueError(f"review size or SHA-256 mismatch: {f}")
     step = manifest["step"]
     config = read(folder / "config.json")
-    metrics = folder / "metrics.jsonl"
+    metrics = folder / (
+        "metrics.jsonl.gz" if "metrics.jsonl.gz" in files else "metrics.jsonl"
+    )
+    expected = {filename for i, filename in snapshots(config).items() if i <= step}
+    if not expected <= set(files):
+        raise ValueError("missing WU milestone")
     run = read(folder / "run.json")
     if (
         len(run["schedule"]) != config["updates"]
@@ -119,7 +139,7 @@ def verify(folder):
     ):
         raise ValueError("inconsistent source or run metadata")
     rows = committed(metrics, step)
-    with metrics.open("rb") as stream:
+    with open_log(metrics) as stream:
         if sum(1 for _ in stream) != step:
             raise ValueError("unexpected extra metrics")
     if (
@@ -131,8 +151,17 @@ def verify(folder):
     return manifest
 
 
+def snapshots(cfg):
+    if not cfg.get("wu_tables"):
+        return {}
+    from experiments.mahjong_wu_scale import milestones
+
+    return milestones(cfg["wu_tables"], cfg.get("wu_drills", 1))
+
+
 def pack(out):
     import torch
+
     from experiments.mahjong_weights import export
 
     pointer = latest(out)
@@ -164,6 +193,9 @@ def pack(out):
         stage = Path(tmp) / run_id
         stage.mkdir()
         params = export(checkpoint, stage / "model.pt")
+        for i, filename in snapshots(cfg).items():
+            if i <= step and filename != "model.pt":
+                shutil.copyfile(out / "models" / filename, stage / filename)
         if "grp_file" in saved:
             (stage / "grp.pt").write_bytes(saved["grp_file"])
             if digest(stage / "grp.pt") != saved["self_grp"]["active"]["sha256"]:
@@ -179,19 +211,24 @@ def pack(out):
                 for line in src:
                     if line.endswith(b"\n"):
                         dst.write(line)
-        with (stage / "metrics.jsonl").open("w") as stream:
+        metrics = stage / "metrics.jsonl"
+        with (
+            gzip.open(metrics.with_suffix(".jsonl.gz"), "wt", compresslevel=3)
+            if cfg.get("wu_tables")
+            else metrics.open("w")
+        ) as stream:
             for row in rows:
                 print(json.dumps(row, allow_nan=False), file=stream)
         write_json(
             stage / MANIFEST,
-            dict(
-                format="wu-1",
-                id=run_id,
-                step=step,
-                parameters=params,
-                checkpoint=info["sha256"],
-                files={p.name: digest(p) for p in stage.iterdir()},
-            ),
+            {
+                "format": "wu-1",
+                "id": run_id,
+                "step": step,
+                "parameters": params,
+                "checkpoint": info["sha256"],
+                "files": {p.name: digest(p) for p in stage.iterdir()},
+            },
         )
         verify(stage)
         stage.rename(target)

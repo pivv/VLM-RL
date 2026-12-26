@@ -17,6 +17,7 @@ import torch
 
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_grp, mahjong_tactics, mahjong_yaku_drills
+from experiments import mahjong_wu_scale as wu
 from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow
 from experiments.mahjong_changes import ChangeReview
 from experiments.mahjong_curriculum import (
@@ -117,6 +118,8 @@ def play(
     review_contrasts=False,
     yaku_focus=None,
     native=None,
+    window=0,
+    prism_batch=0,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -459,7 +462,14 @@ def play(
             )
         )
     rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
+    cuts = defaultdict(list)
+    tick = 0
     while tables:
+        if window and tick and tick % window == 0:
+            for key, path in paths.items():
+                if path and (not cuts[key] or len(path) != cuts[key][-1]):
+                    cuts[key].append(len(path))
+        tick += 1
         groups = defaultdict(list)
         for key, t in tables.items():
             model = policy if training or t.turn == key[1] else reference
@@ -858,18 +868,26 @@ def play(
                     extra[i] = changes[root.seed].replace_width(
                         root, used - {root.obs_id}, counts
                     )
-        cf.evaluate(
-            roots + extra + uncommon,
-            branch_repeats,
-            lambda seed, seat: policy if live(seed, seat) else rival,
-            predict,
-            supervision,
-            counts,
-            grp=grp if grp_branches else None,
-            paired_walls=paired_walls,
-            rank_only=rank_only,
-            rank_utility=rank_utility,
+        candidates = roots + extra + uncommon
+        # A single root expands into two arms on each paired wall.
+        limit = (
+            max(1, prism_batch // (2 * branch_repeats))
+            if prism_batch
+            else max(1, len(candidates))
         )
+        for offset in range(0, len(candidates), limit):
+            cf.evaluate(
+                candidates[offset : offset + limit],
+                branch_repeats,
+                lambda seed, seat: policy if live(seed, seat) else rival,
+                predict,
+                supervision,
+                counts,
+                grp=grp if grp_branches else None,
+                paired_walls=paired_walls,
+                rank_only=rank_only,
+                rank_utility=rank_utility,
+            )
         for root in roots:
             if root.kind == "defense_ron_error":
                 gap = supervision["branch", root.obs_id].gap
@@ -955,8 +973,21 @@ def play(
         stats["last_rate"] = sum(r["rank"] == 4 for r in results) / len(results)
         stats["results"] = results
     return [
-        Rollout(tuple(path), 0.0, True, False) for path in paths.values() if path
+        segment
+        for key, path in paths.items()
+        for segment in split_path(path, cuts.get(key, ()))
     ], stats
+
+
+def split_path(path, cuts):
+    """Settle the whole match first. Bootstrap only from this same seat."""
+    start = 0
+    for end in cuts:
+        if end < len(path):
+            yield Rollout(tuple(path[start:end]), path[end].value, False, True)
+            start = end
+    if start < len(path):
+        yield Rollout(tuple(path[start:]), 0.0, True, False)
 
 
 def update(policy, optimizer, paths, epochs):
@@ -982,6 +1013,13 @@ def update(policy, optimizer, paths, epochs):
     return {"ppo_steps": count, **metrics}
 
 
+def batches(n, size, microbatch):
+    for logical in torch.randperm(n).tensor_split((n + size - 1) // size):
+        pieces = (len(logical) + microbatch - 1) // microbatch if microbatch else 1
+        for i, ix in enumerate(logical.tensor_split(pieces)):
+            yield ix, len(logical), i == 0, i + 1 == pieces
+
+
 def minibatch_update(
     policy,
     optimizer,
@@ -1000,6 +1038,7 @@ def minibatch_update(
     q_weight=0.0,
     rare_yaku_weight=1.0,
     forward=None,
+    microbatch=0,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
     cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
@@ -1036,7 +1075,7 @@ def minibatch_update(
     for _ in range(epochs):
         metrics.clear()
         # Split into nearly equal batches so the tail isn't over-weighted.
-        for ix in torch.randperm(n).tensor_split((n + size - 1) // size):
+        for ix, logical, first, last in batches(n, size, microbatch):
             batch = [steps[i] for i in ix.tolist()]
             obs, actions = [s.obs for s in batch], [s.action for s in batch]
             auxiliary = {}
@@ -1126,7 +1165,8 @@ def minibatch_update(
                 terms = replace(
                     terms, critic=policy.critic.loss(value_logits, targets[ix])
                 )
-            optimizer.zero_grad(set_to_none=True)
+            if first:
+                optimizer.zero_grad(set_to_none=True)
             loss = terms.combine(1, cfg.value_coef, cfg.entropy_coef)
             if q_weight:
                 # Regress only the actual action to the same frozen lambda
@@ -1171,15 +1211,17 @@ def minibatch_update(
                         * term
                     )
                     metrics["aux_" + key] += len(batch) / n * term.detach()
-            loss.backward()
-            norm = torch.nn.utils.clip_grad_norm_(
-                policy.parameters(), 1.0, error_if_nonfinite=True
-            )
-            optimizer.step()
+            (loss * (len(batch) / logical)).backward()
+            if last:
+                norm = torch.nn.utils.clip_grad_norm_(
+                    policy.parameters(), 1.0, error_if_nonfinite=True
+                )
+                optimizer.step()
             with torch.no_grad():
                 diff = logp - old[ix]
                 metrics["approx_kl"] += len(batch) / n * (diff.expm1() - diff).mean()
-                metrics["grad_norm"] += len(batch) / n * norm
+                if last:
+                    metrics["grad_norm"] += logical / n * norm
                 for key in ("actor", "critic", "entropy"):
                     metrics[key] += len(batch) / n * getattr(terms, key)
     var = targets.var(unbiased=False)
@@ -1523,7 +1565,20 @@ def parse_args(argv=None):
         action="store_true",
         help="seat-specific public tile counts, structural call readiness and delayed yaku labels",
     )
+    ap.add_argument("--wu-tables", type=int, default=0)
+    ap.add_argument("--wu-drills", type=int, default=1)
+    ap.add_argument("--wu-arch", type=json.loads)
     args = ap.parse_args(argv)
+    if args.wu_tables:
+        wu.configure(args)
+    elif args.wu_drills != 1:
+        ap.error("--wu-drills requires --wu-tables")
+    if args.wu_arch is not None:
+        from experiments.mahjong_wu_args import architecture
+
+        args.wu_arch = architecture(args.wu_arch)
+        if not args.decision_tokens or args.draw_gate_layer != 1:
+            ap.error("--wu-arch requires WU and specifies its own gate layer")
     if args.check_features and not args.batch_features:
         ap.error("--check-features requires --batch-features")
     if args.batch_features and (
@@ -1737,7 +1792,10 @@ def parse_args(argv=None):
         args.situational_drills
         and args.generated_calls
         and args.drill_batch
-        and (args.schedule_updates or args.updates) == len(WC_SCHEDULE)
+        and (
+            args.wu_tables
+            or (args.schedule_updates or args.updates) == len(WC_SCHEDULE)
+        )
     ):
         ap.error("expanded drills require the full WC schedule and one-hand exercises")
     if not (
@@ -2001,6 +2059,9 @@ def training_config(args):
         "token_roles": False,
         "decision_tokens": False,
         "draw_gate_layer": 1,
+        "wu_arch": None,
+        "wu_tables": 0,
+        "wu_drills": 1,
         "calculated_hand": False,
         "hand_table": False,
         "hand_table_mode": "single",
@@ -2105,6 +2166,9 @@ def tempo_gain(update, start):
 
 def scheduled_start(args, i):
     """Derive the call index from the schedule, never a worker-local counter."""
+    if getattr(args, "wu_tables", 0):
+        job = wu.plan(args.wu_tables, args.wu_drills)[i - 1]
+        return job.task, job.offset if job.task == "call_drill" else None
     if not args.curriculum:
         return "normal", None
     stage = partial(
@@ -2217,6 +2281,7 @@ def main(argv=None, *, runtime=None):
         token_roles=args.token_roles,
         decision_tokens=args.decision_tokens,
         draw_gate_layer=args.draw_gate_layer,
+        wu_arch=args.wu_arch,
         calculated_hand=args.calculated_hand,
         hand_table=args.hand_table,
         hand_table_mode=args.hand_table_mode,
@@ -2336,12 +2401,26 @@ def main(argv=None, *, runtime=None):
                     else None
                 )
                 single_round = bool(args.drill_batch and start_mode != "normal")
-                size = args.drill_batch if single_round else args.batch
+                job = (
+                    wu.plan(args.wu_tables, args.wu_drills)[i - 1]
+                    if args.wu_tables
+                    else None
+                )
+                size = (
+                    job.size
+                    if job
+                    else args.drill_batch
+                    if single_round
+                    else args.batch
+                )
                 first = args.seed + (i - 1) * max(
                     args.batch, args.drill_batch + args.yaku_extra
                 )
                 coverage = None
-                if args.yaku_extra and start_mode == "yaku":
+                if job and job.extra:
+                    coverage = (first + size, job.offset // 2, args.seed)
+                    size += job.extra
+                elif args.yaku_extra and start_mode == "yaku":
                     previous_yaku = sum(
                         scheduled_start(args, j)[0] == "yaku" for j in range(1, i)
                     )
@@ -2379,6 +2458,11 @@ def main(argv=None, *, runtime=None):
                         else {}
                     ),
                     game_type=game_type,
+                    **(
+                        {"window": wu.WINDOW, "prism_batch": wu.PRISM_BATCH}
+                        if job
+                        else {}
+                    ),
                     start=start_mode,
                     round_rewards=args.round_rewards,
                     shuffle_opening=args.shuffle_opening,
@@ -2400,7 +2484,9 @@ def main(argv=None, *, runtime=None):
                     single_round=single_round,
                     focus_only=single_round and args.practice_from_matches,
                     contexts=practice_contexts(
-                        online.state["games"], first, args.drill_batch
+                        online.state["games"],
+                        first,
+                        job.size if job else args.drill_batch,
                     )
                     if args.practice_from_matches and start_mode in SHAPE_DRILLS
                     else None,
@@ -2418,7 +2504,10 @@ def main(argv=None, *, runtime=None):
                     and start_mode == "normal",
                 )
                 if focus is not None:
-                    watch.history.append(stats.pop("yaku_samples"))
+                    samples = stats.pop("yaku_samples")
+                    if job and len(samples) > 2048:
+                        samples = Random(first).sample(samples, 2048)
+                    watch.history.append(samples)
                     stats.update(diagnosis)
                 stats.update(
                     lr=lr,
@@ -2448,6 +2537,7 @@ def main(argv=None, *, runtime=None):
                         paths,
                         supervision,
                         tempo_gain=gain,
+                        batch_size=wu.MICRO_BATCH if job else None,
                         scale=1000 * POINT_SCALE,
                     )
                     if args.prism_selection
@@ -2477,6 +2567,7 @@ def main(argv=None, *, runtime=None):
                         entropy_coef=entropy,
                         q_weight=args.q_weight,
                         rare_yaku_weight=args.rare_yaku_weight,
+                        microbatch=wu.MICRO_BATCH if job else 0,
                         **({"forward": runtime.forward} if runtime is not None else {}),
                         branch_weight=args.branch_weight
                         if args.branches_per_match
@@ -2502,7 +2593,11 @@ def main(argv=None, *, runtime=None):
                         )
                     )
                 if review is not None:
-                    stats.update(cf.review_after(policy, review))
+                    stats.update(
+                        cf.review_after(
+                            policy, review, batch_size=wu.MICRO_BATCH if job else None
+                        )
+                    )
                     del review
                 finished = perf_counter()
                 stats.update(
@@ -2515,6 +2610,17 @@ def main(argv=None, *, runtime=None):
                     stats["cuda_peak_mib"] = (
                         torch.cuda.max_memory_allocated(args.device) / 2**20
                     )
+                if job:
+                    stats["wu_phase"] = job.phase + 1
+                    stats.pop("grp", None)
+                    stats.pop("results", None)
+                    if "branch_reviews" in stats:
+                        # Keep exact counts and a bounded audit sample per update.
+                        rows = stats.pop("branch_reviews")
+                        stats["branch_reviews"] = Random(first).sample(
+                            rows, min(len(rows), 8)
+                        )
+                        del rows
                 log(i, "self_play", stats | losses)
                 del paths, supervision
             league = i % args.save_every == 0 or i == args.updates

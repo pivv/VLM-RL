@@ -514,6 +514,7 @@ class MahjongPolicy(DiscreteActorCritic):
         token_roles=False,
         decision_tokens=False,
         draw_gate_layer=1,
+        wu_arch=None,
         calculated_hand=False,
         hand_table=False,
         hand_table_mode="single",
@@ -557,6 +558,8 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("compact waits require score routes")
         self.hand_melds = hand_melds
         self.decision_tokens = decision_tokens
+        if wu_arch and not decision_tokens:
+            raise ValueError("WU architecture requires decision tokens")
         if draw_gate_layer not in (1, 2) or (
             draw_gate_layer != 1 and not decision_tokens
         ):
@@ -807,7 +810,15 @@ class MahjongPolicy(DiscreteActorCritic):
         self.public_inputs = None
         if self.public_players:
             self.public_state = nn.Linear(20 + int(match_format), width)
-            self.public_encoder = _encoder(width, public_layers)
+            self.public_in = self.public_out = nn.Identity()
+            predictor_width = wu_arch["predictor_width"] if wu_arch else width
+            if predictor_width != width:
+                self.public_in = nn.Linear(width, predictor_width)
+                self.public_out = nn.Linear(predictor_width, width)
+            self.public_encoder = _encoder(
+                predictor_width,
+                wu_arch["predictor_layers"] if wu_arch else public_layers,
+            )
             if separate_public:
                 # Identical initial observations across the paired experiments.
                 # Separate storage keeps policy updates out of the public observer.
@@ -829,7 +840,10 @@ class MahjongPolicy(DiscreteActorCritic):
                             KINDS,
                             opponent_shanten=opponent_shanten,
                             turn_forecasts=turn_forecasts,
-                            reader_width=reader_width,
+                            reader_width=wu_arch["reader_width"]
+                            if wu_arch
+                            else reader_width,
+                            independent_width=bool(wu_arch),
                         )
                         tile_reader.seat_focus = seat_focus
                         if river_context:
@@ -1322,6 +1336,41 @@ class MahjongPolicy(DiscreteActorCritic):
             )
             self.actor_decoder.forecast.reach = self.critic_forecast.early.reach = None
 
+            if wu_arch:
+                # Keep local feature encoders and action heads fixed. Only change
+                # the joint Transformer between the input and readout adapters.
+                for tower, name, decoder, features, gate in (
+                    (
+                        "actor",
+                        "encoder",
+                        self.actor_decoder.decoder,
+                        self.actions,
+                        "draw_gate_layer",
+                    ),
+                    (
+                        "critic",
+                        "critic_encoder",
+                        self.critic_decoder,
+                        self.critic_features.actions,
+                        "critic_draw_gate_layer",
+                    ),
+                ):
+                    dim = wu_arch[tower + "_width"]
+                    depth = wu_arch[tower + "_layers"]
+                    if not 1 <= wu_arch[gate] < depth:
+                        raise ValueError("WU needs a joint layer after the draw gate")
+                    if width != dim:
+                        setattr(self, name, _encoder(dim, 1))
+                        decoder.alternatives.project_in = nn.Linear(width, dim)
+                        decoder.alternatives.project_out = nn.Linear(dim, width)
+                    if width != dim or len(decoder.layers) != depth - 1:
+                        decoder.layers = _encoder(dim, depth - 1).layers
+                    if width != dim or wu_arch["draw_width"] != 24:
+                        features.draw_encoder = decisions.DrawEncoder(
+                            dim, wu_arch["draw_width"], input_width=width
+                        )
+                    features.draw_encoder.layer = wu_arch[gate]
+
     @torch.no_grad()
     def greedy_previews(self, rows):
         # Preview rows have no resolved declaration pair yet. Both conditional
@@ -1625,8 +1674,9 @@ class MahjongPolicy(DiscreteActorCritic):
                 mask_events, self.public_encoder.layers[0].self_attn.num_heads
             )
         encoded = self.public_encoder(
-            x, mask=attention_mask, src_key_padding_mask=padding
+            self.public_in(x), mask=attention_mask, src_key_padding_mask=padding
         )[:, :history_size]
+        encoded = self.public_out(encoded)
         if seat_memory is not None:
             # Read each player's earlier hands from their contextualized public
             # seat, before private-hand correction or the 34 face queries.

@@ -2,8 +2,6 @@
 
 from random import Random
 
-from vlm_rl.envs.mahjong.hands import waits
-
 RUNS = [(t, t + 1, t + 2) for t in range(27) if t % 9 < 7]
 TRIPLETS = [(t, t, t) for t in range(34)]
 
@@ -163,6 +161,8 @@ def stage(update, updates, *, version="v1"):
 
 
 def _hand(rng, stock, one_away):
+    from vlm_rl.envs.mahjong.hands import waits
+
     # Removing a tile from a complete hand guarantees tenpai. Swapping
     # one more tile and rejecting tenpai guarantees exactly one shanten.
     for _ in range(1000):
@@ -567,6 +567,7 @@ def defense_table(seed, game_type, swap=False):
     """One legal preparation lap and a dealer riichi. Only subsequent play trains."""
     from experiments.mahjong_yaku_starts import starting_faces
     from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong.hands import waits
     from vlm_rl.envs.mahjong.shape import distance
 
     scenario = DEFENSE[seed % len(DEFENSE)]

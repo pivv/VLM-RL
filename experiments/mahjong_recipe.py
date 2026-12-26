@@ -456,6 +456,13 @@ def run_plan(out):
 
 def planned_budget(cfg, updates, practice):
     """Report complete matches and single-hand exercises in separate units."""
+    if cfg.get("wu_tables"):
+        from experiments import mahjong_wu_scale as scale
+
+        totals = scale.totals(
+            scale.plan(cfg["wu_tables"], cfg.get("wu_drills", 1))[:updates]
+        )
+        return totals["matches"], totals["practice_rounds"]
     if not cfg.get("drill_batch"):
         return updates * cfg["batch"], 0
     from experiments.mahjong_curriculum import training_stage

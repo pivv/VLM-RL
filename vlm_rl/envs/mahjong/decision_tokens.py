@@ -134,12 +134,12 @@ def pack(batch, device):
 class DrawEncoder(nn.Module):
     """Each contextual decision gates its own 34 possible draws."""
 
-    def __init__(self, width, dim=24, *, layer=1):
+    def __init__(self, width, dim=24, *, layer=1, input_width=None):
         super().__init__()
         self.layer = layer
         self.face = nn.Parameter(torch.randn(34, dim) * 0.1)
         self.project = nn.Linear(draw_recovery.FACE_FIELDS + 6, dim)
-        self.ippatsu = nn.Linear(2, width, bias=False)
+        self.ippatsu = nn.Linear(2, input_width or width, bias=False)
         self.mix = nn.Sequential(nn.GELU(), nn.Linear(dim, dim), nn.GELU())
         self.out = nn.Linear(dim, width, bias=False)
         # The last channel shifts all 34 logits for this action. A small
@@ -251,6 +251,7 @@ class Alternatives(nn.Module):
 
     def __init__(self, width, heads, channels):
         super().__init__()
+        self.project_in = self.project_out = nn.Identity()
         self.option = Adapter(width)
         self.board = Adapter(width)
         self.branch = nn.Embedding(3, width, padding_idx=0)
@@ -300,7 +301,7 @@ class Alternatives(nn.Module):
             priors = nn.functional.pad(priors, (0, 1))
         boundary = x.size(1)
         priors = torch.cat((priors, table.bias), 1)
-        x = torch.cat((x, self.board(table.memory)), 1)
+        x = self.project_in(torch.cat((x, self.board(table.memory)), 1))
         relation = None
         if k:
             linked = member_links(indices, choices[..., 2:6], n)
@@ -318,6 +319,7 @@ class Alternatives(nn.Module):
                 x = torch.cat((decisions, x[:, n + k :]), 1)
             keep = boundary if completed == len(decoder.layers) else x.size(1)
             x = table_context.read_prefix(layer, x, priors, keep)
+        x = self.project_out(x)
         # Row zero is the V query on the critic and an unused sentinel on
         # the actor. The fixed slot numbers are independent of option count.
         summary = x[:, -1:] if value is not None else torch.zeros_like(x[:, :1])

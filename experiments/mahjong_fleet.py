@@ -20,7 +20,7 @@ from experiments import mahjong_recovery as recovery
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
 from experiments.rollout_pool import Pool, lock
-from experiments.run_storage import digest
+from experiments.run_storage import atomic, digest
 from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
 
@@ -45,25 +45,47 @@ class ShardReader(pickle.Unpickler):
 
 
 def pack(job, seeds, paths, stats, supervision):
-    # Re-key labels after transport. IDs are meaningful only within the process.
-    labels = [
-        tuple(supervision.get(k) for k in keys(s.obs)) for p in paths for s in p.steps
-    ]
-    return zlib.compress(
-        pickle.dumps((job, seeds, paths, stats, labels), protocol=5), 1
-    )
+    # Limit the pickle memo and decompression buffer to a few trajectories.
+    # A thousand hanchans in one pickle can exceed the worker's host RAM.
+    data = io.BytesIO()
+
+    def write(block):
+        chunk = zlib.compress(pickle.dumps(block, protocol=5), 1)
+        data.write(len(chunk).to_bytes(8, "little"))
+        data.write(chunk)
+
+    write((job, seeds, stats, len(paths)))
+    for start in range(0, len(paths), 32):
+        group = paths[start : start + 32]
+        labels = [
+            tuple(supervision.get(k) for k in keys(s.obs))
+            for path in group
+            for s in path.steps
+        ]
+        write((group, labels))
+    return data.getvalue()
 
 
 def unpack(data, job, seeds, supervision):
-    generation, received, paths, stats, labels = ShardReader(
-        io.BytesIO(zlib.decompress(data))
-    ).load()
+    stream = io.BytesIO(data) if isinstance(data, bytes) else data
+
+    def read():
+        size = int.from_bytes(stream.read(8), "little")
+        return ShardReader(io.BytesIO(zlib.decompress(stream.read(size)))).load()
+
+    generation, received, stats, count = read()
     if generation != job or received != seeds:
         raise ValueError("stale policy or incorrect rollout seeds")
-    for s, row in zip((s for p in paths for s in p.steps), labels, strict=True):
-        for k, v in zip(keys(s.obs), row, strict=True):
-            if v is not None:
-                supervision[k] = v
+    paths = []
+    for _ in range(0, count, 32):
+        group, labels = read()
+        for s, row in zip((s for p in group for s in p.steps), labels, strict=True):
+            for k, v in zip(keys(s.obs), row, strict=True):
+                if v is not None:
+                    supervision[k] = v
+        paths.extend(group)
+    if len(paths) != count or stream.read(1):
+        raise ValueError("invalid rollout length")
     return paths, stats
 
 
@@ -95,6 +117,20 @@ class Runtime:
 
     def commit(self, out, state, league):
         state["rollout_shards"] = self.opts.shards
+        cfg = state["config"]
+        if cfg.get("wu_tables"):
+            from experiments.mahjong_wu_scale import milestones
+
+            name = milestones(cfg["wu_tables"], cfg.get("wu_drills", 1)).get(
+                state["iteration"]
+            )
+            if name:
+                # Only a committed manifest makes this file visible to pack.
+                folder = out / "models"
+                folder.mkdir(exist_ok=True)
+                with atomic(folder / name) as stream:
+                    torch.save({"config": cfg, "policy": state["policy"]}, stream)
+                print(f"학습 단계 모델 저장  {folder / name}", flush=True)
         recovery.commit(out, state, league)
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
@@ -117,9 +153,8 @@ class Runtime:
         try:
             files = self.pool.wait(meta, self.opts.timeout, self.poll)
             for file, group in zip(files, groups, strict=True):
-                rollouts, metrics = unpack(
-                    file.read_bytes(), meta["job"], group, supervision
-                )
+                with file.open("rb") as stream:
+                    rollouts, metrics = unpack(stream, meta["job"], group, supervision)
                 paths.extend(rollouts)
                 stats.append(metrics)
         finally:
@@ -291,6 +326,15 @@ def train(args):
             batch_features=args.device,
             jax_tables=args.jax_tables,
         )[4:]
+        if args.wu_tables:
+            cmd += [
+                "--wu-tables",
+                str(args.wu_tables),
+                "--wu-drills",
+                str(args.wu_drills),
+            ]
+        if args.wu_arch:
+            cmd += ["--wu-arch", args.wu_arch]
         cmd[cmd.index("--out") + 1] = str(out)
         with local_workers(args) as poll:
             ppo.main(cmd, runtime=Runtime(args, poll))
@@ -317,6 +361,9 @@ def main():
     ap.add_argument("--until", type=int, help="stop after this committed update")
     ap.add_argument("--check-features", action="store_true")
     ap.add_argument("--jax-tables", choices=("cpu", "gpu"))
+    ap.add_argument("--wu-tables", type=int, default=0)
+    ap.add_argument("--wu-drills", type=int, default=1)
+    ap.add_argument("--wu-arch")
     args = ap.parse_args()
     if args.until is not None and args.until < 0:
         ap.error("--until must be nonnegative")

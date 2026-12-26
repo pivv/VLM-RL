@@ -17,21 +17,64 @@ cd VLM-RL
 
 ## 1. 서버에서 시작 또는 재개
 
+새 CUDA 실행은 무작위 초기화로 시작한다. `--out`은 실험별로 다른 영속 경로를 쓴다. API 키와 기존 모델은 필요 없다. 첫 실행은 `.venv-cuda`를 만들고 PyTorch CUDA 13 및 `.[wt-cuda]`를 설치한다. Linux에서 `git`, Python 3.11 이상, `venv`, C++17 컴파일러, 호환 드라이버와 패키지 다운로드 경로를 준비한다. `PYTHON_BIN`을 지정하면 설치는 직접 관리한다. `plan`은 Python 표준 라이브러리만 필요하다.
+
 ```bash
 git pull --ff-only origin master
-bash scripts/mahjong_wu.sh train
+nvidia-smi -L
+bash scripts/mahjong_wu.sh plan --gpus 2
+bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01
 ```
 
-전용 경로는 `runs/wu-01`이다. 서버가 교체될 수 있다면 처음부터 영속 볼륨을 쓰고 아래처럼 지정한다. 별도 실험마다 마지막 폴더 이름을 바꾼다. 영문, 숫자, 하이픈과 밑줄을 쓸 수 있다. SSH를 끊어도 실행을 유지하려면 tmux 세션 안에서 시작한다.
+설치와 초기 저장만 먼저 확인하려면 위 학습 명령 끝에 `--until 0`을 추가한다. 이후 같은 명령에서 이 옵션을 빼면 계속된다. `--until 1`은 일반 대국 첫 묶음 전체를 수집하고 학습한다. 긴 실행은 tmux 안에서 시작하고 로그는 같은 폴더에서 확인한다.
+
+| 새 실행 | 장당 최대 일반 탁 | 장당 최대 연습 탁 | 단일 국 연습 | 일반 반장 |
+|---|---:|---:|---:|---:|
+| `--gpus 2` | 1,024 | 512 | 912,000 | 204,800 |
+| `--gpus 8` | 256 | 128 | 912,000 | 204,800 |
+| `--gpus 8 --tables-per-gpu 1024 --drill-multiplier 10` | 1,024 | 512 | 9,120,000 | 204,800 |
+
+장치 수를 생략하면 보이는 GPU 중 최대 8장을 사용한다. 위 첫 두 설정은 같은 갱신 일정으로 비교한다. `--tables-per-gpu`는 256, 512, 1,024 중 선택한다. 동시 탁을 늘리면 호스트 RAM과 디스크 요구량이 커지고 한 정책으로 수집하는 양과 갱신 간격도 달라진다. H100의 처리량과 메모리 상한은 실측이 필요하다. `--profile small`은 기존 388회 갱신 설정(연습 9,120국, 일반 1,024반장, 최대 두 장)이다.
+
+### 아키텍처 비교
 
 ```bash
-bash scripts/mahjong_wu.sh train --out /workspace/runs/wu-01 --interval 30
+bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-02 \
+  --actor-width 128 --actor-layers 4 --critic-width 128 --critic-layers 4 \
+  --predictor-width 128 --predictor-layers 2 --reader-width 32 \
+  --draw-width 24 --draw-gate-layer 2
 ```
 
-- 처음에는 `.venv-cuda`가 없으면 만들고 CUDA 13 PyTorch 및 `.[wt-cuda]` 의존성이 없으면 설치한다. 설치를 직접 관리한다면 `PYTHON_BIN=/path/to/python`을 지정한다. CUDA 오류가 나면 실행을 중단한다.
-- 보이는 GPU 중 최대 두 개를 쓴다. `CUDA_VISIBLE_DEVICES=0`으로 한 장만 쓸 수 있다. 모델과 배치 피처 계산에는 GPU를 쓰고 대국 진행은 CPU에서 처리한다. 기본 설정은 수집 분할 두 개로 고정하며 재개 시 장치 수도 한 장과 두 장 사이에서 바꿀 수 있다. [멀티노드와 복구 세부 사항](mahjong-wt-fleet.md)
-- 실행 전에 GPU별 행렬 연산, 일반 타패와 울기의 입력 일치, WU 순전파를 검사한다. WU는 무작위 초기화로 시작한다. 기본 일정은 388회 갱신, 연습 9,120국, 일반 1,024반장이다. 모델 또는 API 키를 따로 가져올 필요가 없다.
-- `--until 0`은 초기화와 저장, `--until 1`은 첫 갱신까지만 실행한다. 이후 같은 폴더에서 `--until`을 빼고 실행하면 재개된다. 중단 시 마지막 정상 저장본의 가중치, 옵티마이저, 리플레이, GRP, 난수 상태, 희귀 역 집계와 갱신 번호를 복원한다. 저장이 끝나지 않은 갱신은 다시 수집한다. 실험 중에는 코드와 레시피를 고정한다.
+이 예시는 기본값에서 다음 쯔모 게이트만 1층 뒤에서 2층 뒤로 옮긴다. `--critic-draw-gate-layer`는 Critic만 따로 지정한다. 각 게이트 뒤에는 최소 한 층이 남아야 한다. 폭은 4헤드에 맞게 4의 배수로 지정한다. Actor와 Critic은 각자 전체 Transformer 층수와 폭을 지정하고, 입출력 피처와 헤드는 128차원이다. 예측기는 공개 인코더의 폭과 깊이, 34패종 판독기의 폭(`--reader-width`)을 바꿀 수 있다. 다음 쯔모별 내부 표현 폭(`--draw-width`)은 별도다.
+
+재개할 때 `--out`만 지정하면 기존 설정을 읽는다. 수집 분할 수는 고정하며 GPU가 적어져도 이어서 수집할 수 있다. 저장이 끝나지 않은 갱신은 다시 수집한다. 저장한 가중치, 옵티마이저, 리그, 리플레이, GRP, 난수 상태와 희귀 역 통계가 복구된다. 코드와 레시피를 실행 중에 변경하지 않는다. [여러 노드와 복구](mahjong-wt-fleet.md)
+
+### 일정과 저장
+
+| 순서 | 1배 기준 연습 국 | 일반 반장 | 누적 일반 반장 |
+|---|---:|---:|---:|
+| 역과 텐파이 | 240,000 | 9,600 | 9,600 |
+| 조패와 다면대기 | 208,000 | 9,600 | 19,200 |
+| 울기와 구종구패 | 208,000 | 9,600 | 28,800 |
+| 점수와 연장 | 128,000 | 12,800 | 41,600 |
+| 공수와 도라 | 128,000 | 12,800 | 54,400 |
+| 일반 대국 전환 | 0 | 48,000 | 102,400 |
+| 추가 자기대국 | 0 | 102,400 | 204,800 |
+
+큰 단계 순서를 유지하고 단계 안에서 과제별 묶음을 교대로 배치한다. 역별 지정 연습 8만 국은 56개 항목에 1,428~1,429회씩 배정한다. 이는 제시 횟수이며 실제 선택이나 성공 횟수는 로그에서 따로 확인한다. 합성 연습은 한 국 정산으로 끝낸다. 상대 예측기와 GRP에는 일반 대국만 사용한다. `--drill-multiplier 10`은 연습량만 늘린다. 일반 대국 사이의 연습 갱신도 늘어나므로 기본 실험과 구분한다.
+
+GPU당 수집기 하나를 두고 단일 학습기가 PPO 순전파와 역전파를 여러 GPU로 분산한다. 256스텝마다 좌석별 GAE를 나누고 다음 같은 좌석 가치로 부트스트랩한다. 수집 정책은 반장과 PRISM 분기 평가가 끝날 때까지 고정한다. PPO는 최대 2,048개 단위로 섞고 최대 256개씩 기울기를 누적한다. PRISM은 수집기별 최대 1,024개 분기를 한 묶음으로 평가한다. 대국 진행과 PRISM 상태 복제는 기본 CPU이며, 피처와 모델은 CUDA를 사용한다. 선택 사항인 `--jax-tables gpu`는 별도 JAX 환경을 설치해 일반 대국을 MahJax와 함께 실행하고 규칙 일치를 검사한다. 합성 연습과 PRISM 환경은 여전히 로컬 엔진이다.
+
+세 시점의 독립 평가 모델을 `<out>/models/`와 최종 전송 폴더에 저장한다. 각각 `curriculum.pt`, `hanchan-102400.pt`, `model.pt`다.
+
+### 두 모델 바로 대결하기
+
+```bash
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02 --stage 102400
+```
+
+두 경로는 실험 폴더, 받은 검토 폴더 또는 개별 .pt 파일이다. `--stage curriculum`, `--stage 102400`, `--stage final` 중 기본은 final이다. CPU에서 각 모델의 설정을 읽고 최대 확률 행동으로 진행한다. 첫 모델 A 한 명 대 B 세 명, B 한 명 대 A 세 명을 같은 시드와 단독 좌석으로 묶는다. 기본 `--pairs 128`은 총 256반장이고 단독 좌석은 방향당 각 바람 32회다. `--workers` 기본값은 2다. 같은 명령을 다시 실행하면 끝난 대국의 행동 기록을 검증하고 이어서 진행한다. `--verify-only`는 재검증만 수행한다. 결과는 `runs/wu-arena/` 아래 또는 지정한 `--out`의 `comparison.json`에서 확인한다. 전체 좌석별 순위 비율과 국별 화료율·방총률을 집계하고, 평균 순위 차이의 신뢰구간은 시드 쌍 단위로 재표집한다.
 
 ### 진행 확인
 
@@ -44,8 +87,8 @@ bash scripts/mahjong_wu.sh train --out /workspace/runs/wu-01 --interval 30
 다른 터미널에서 확인할 때도 같은 `--out`을 쓴다. 원본 학습 로그는 서버에 남긴다.
 
 ```bash
-bash scripts/mahjong_wu.sh status
-tail -f runs/wu-01/train.log
+bash scripts/mahjong_wu.sh status --out /workspace/runs/wu-01
+tail -f /workspace/runs/wu-01/train.log
 ```
 
 ## 2. 서버 접속 PC에서 폴더를 받고 올리기
@@ -53,20 +96,20 @@ tail -f runs/wu-01/train.log
 마지막 갱신이 저장되면 서버가 자동으로 결과 폴더를 만들고 전송 명령을 출력한다. 예시는 기본 실험의 최종 결과다. `user@host`와 폴더 경로는 서버에 맞춰 바꾼다. SSH 포트가 다르면 `receive`에 `-P 2222` 등을 추가한다.
 
 ```bash
-bash scripts/mahjong_wu.sh receive user@host:/workspace/runs/wu-01/review/wu-01-0388
-bash scripts/mahjong_wu.sh publish runs/incoming/wu-01-0388
+bash scripts/mahjong_wu.sh receive user@host:/workspace/runs/wu-01/review/wu-01-1018
+bash scripts/mahjong_wu.sh publish runs/incoming/wu-01-1018
 ```
 
 서버 관리 화면으로 다운로드해도 된다. 이 경우 `publish` 뒤에 다운로드한 결과 폴더 경로를 지정한다. 폴더를 확인만 하려면 `verify`를 쓴다. 중간 저장본도 보내고 싶다면 서버에서 `bash scripts/mahjong_wu.sh pack`으로 해당 시점의 결과 폴더를 만든다.
 
-업로드 시 SHA-256, 파일 목록, 갱신 순서, 로그 행 수, 재계산한 요약을 확인한다. 업로드 PC의 Git 이름·이메일과 origin 쓰기 권한을 사용한다. 임시 저장소에서 결과만 커밋해서 `results/wu/wu-01-0388`에 푸시한다. master와 작업 중인 변경은 그대로 유지되며 기존 결과를 강제로 덮어쓰지 않는다. 저장소를 볼 수 있는 모든 사람에게 이 결과가 공개된다.
+업로드 시 SHA-256, 파일 목록, 갱신 순서, 로그 행 수, 재계산한 요약을 확인한다. 업로드 PC의 Git 이름·이메일과 origin 쓰기 권한을 사용한다. 임시 저장소에서 결과만 커밋해서 `results/wu/wu-01-1018`에 푸시한다. master와 작업 중인 변경은 그대로 유지되며 기존 결과를 강제로 덮어쓰지 않는다. 저장소를 볼 수 있는 모든 사람에게 이 결과가 공개된다.
 
 ## 3. 검토 PC에서 결과 받기
 
 ```bash
 bash scripts/mahjong_wu.sh list
-bash scripts/mahjong_wu.sh pull wu-01-0388
-bash scripts/mahjong_wu.sh verify runs/reviews/wu-01-0388
+bash scripts/mahjong_wu.sh pull wu-01-1018
+bash scripts/mahjong_wu.sh verify runs/reviews/wu-01-1018
 ```
 
 `pull`은 해당 결과 브랜치만 임시로 복제하고 검증을 거쳐 `runs/reviews/<ID>`에 둔다. 작업 사본의 브랜치와 인덱스를 유지한다. 이미 받은 결과는 다시 검증한다. `run.json`의 revision으로 학습 당시 코드 버전을 확인할 수 있다.
@@ -76,7 +119,7 @@ bash scripts/mahjong_wu.sh verify runs/reviews/wu-01-0388
 | `model.pt` | 설정과 추론 가중치. 내보낼 때 평가 로더로 다시 열어 모든 텐서가 일치하는지 확인한다. |
 | `grp.pt` | 검증에서 채택된 GRP가 있을 때만 포함한다. |
 | `config.json`, `run.json` | 레시피, 시드, 일정, 코드 커밋, 라이브러리 버전과 재개 이력 |
-| `summary.json`, `metrics.jsonl` | 단계별 요약과 저장이 끝난 갱신의 상세 로그. PRISM과 예측기 지표도 포함한다. |
+| `summary.json`, `metrics.jsonl` | 단계별 요약과 저장이 끝난 갱신의 상세 로그. 대규모 설정은 `metrics.jsonl.gz`로 압축하고 PRISM 개별 사례는 갱신당 최대 8건을 남긴다. PRISM과 예측기 지표도 포함한다. |
 | `devices.jsonl` | GPU에서 수집한 장치 측정값 |
 | `manifest.json` | ID, 갱신 번호, 파라미터 수, 원본 체크포인트 및 각 파일의 SHA-256 |
 
