@@ -11,6 +11,8 @@ from dataclasses import dataclass, field, fields
 
 import numpy as np
 
+from . import latency
+
 _active = ContextVar("wt_prepared_hands", default=None)
 _backend = ContextVar("wt_backend", default=(None, False))
 
@@ -41,6 +43,7 @@ def prepared():
     return _active.get()
 
 
+@latency.timed("requests")
 def _requests(observations):
     from . import extra_routes as er
     from . import yaku_distance as yd
@@ -91,6 +94,7 @@ def _requests(observations):
     return list(after), list(before)
 
 
+@latency.timed("restore")
 def _prepare(observations, device):
     from . import extra_routes as er
     from . import prospects, wt_kernels
@@ -178,6 +182,7 @@ def compare(expected, actual, lane):
         raise ValueError(f"WT feature mismatch on lane {lane} field {item.name}{where}")
 
 
+@latency.timed("encode")
 def encode_batch(model, observations):
     device, check = _backend.get()
     wu = getattr(model, "decision_tokens", False)

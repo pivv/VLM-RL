@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from . import latency
+
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
@@ -191,6 +193,7 @@ def _future_to_host(draws, results):
     return out
 
 
+@latency.timed("kernel")
 def run(rows, n, device):
     """The first n rows are 3k+1 continuations. Others need only Mikiri."""
     total = len(rows)

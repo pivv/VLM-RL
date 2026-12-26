@@ -22,6 +22,7 @@ from experiments.mahjong_parallel import keys, merge
 from experiments.mahjong_wu_progress import Progress
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
+from vlm_rl.envs.mahjong import latency
 from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
 
@@ -151,23 +152,46 @@ class Runtime:
             "check": self.opts.check_features,
         }
         meta = self.pool.publish(lambda f: torch.save(plan, f), count, self.opts.lease)
-        paths, stats = [], []
+        paths, stats, profiles = [], [], []
+        started = time.perf_counter()
         try:
             files = self.pool.wait(meta, self.opts.timeout, self.poll)
+            collected = time.perf_counter()
+
             for file, group in zip(files, groups, strict=True):
                 with file.open("rb") as stream:
                     rollouts, metrics = unpack(stream, meta["job"], group, supervision)
                 paths.extend(rollouts)
+                profiles.append(metrics.pop("collector_latency", {}))
                 stats.append(metrics)
         finally:
             self.pool.close(meta)
-        return paths, merge(stats)
+        result = merge(stats)
+        result["shard_wait_seconds"] = collected - started
+        result["shard_load_seconds"] = time.perf_counter() - collected
+        if any(profiles):
+            result["collector_latency"] = profiles
+        return paths, result
 
 
 def execute(ticket, device, models, native):
     # A renewed lease has a different token. A late worker can never overwrite
     # the replacement worker's progress record.
-    report = Progress(ticket.folder / f"{ticket.token}.progress")
+    def diagnostics():
+        fields = {}
+        if device == "cuda":
+            fields["cuda_mib"] = [
+                int(measure() / 2**20)
+                for measure in (
+                    torch.cuda.memory_allocated,
+                    torch.cuda.memory_reserved,
+                )
+            ]
+        if (timer := latency.current()) and timer.phase:
+            fields["latency"] = timer.snapshot()
+        return fields
+
+    report = Progress(ticket.folder / f"{ticket.token}.progress", diagnostics)
     report("정책과 대국 설정 로드")
     if models.get("job") != ticket.meta["job"]:
         path = ticket.folder / "plan"
@@ -198,22 +222,27 @@ def execute(ticket, device, models, native):
     group = models["groups"][ticket.index]
     supervision = {}
     report("탁 초기화", current=0, total=len(group))
-    with feature_backend(cfg.get("batch_features"), models["check"]):
+    with (
+        feature_backend(cfg.get("batch_features"), models["check"]),
+        latency.collect() as timer,
+    ):
         paths, stats = ppo.play(
             models["policy"],
             group,
             supervision=supervision,
             rival=models["rival"],
             progress=report,
+            timer=timer,
             **kw,
         )
+    stats["collector_latency"] = timer.completed
     report(
         "수집 결과 압축",
         tables=len(group),
         done=len(group),
         unit="국" if kw.get("single_round") else "반장",
         rounds=stats["rounds"],
-        steps=stats["env_steps"],
+        steps=stats["env_steps"] + stats.get("branch_steps", 0),
     )
     return pack(ticket.meta["job"], group, paths, stats, supervision)
 

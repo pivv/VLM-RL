@@ -296,6 +296,8 @@ def evaluate(
     rank_only=False,
     rank_utility=placement.BONUS,
     paired_walls=False,
+    timer=None,
+    notify=None,
 ):
     """Run both arms to settlement, batching by frozen model across tables.
 
@@ -326,7 +328,10 @@ def evaluate(
     totals = [[0, 0] for _ in roots]
     scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
     pending = []
+    previous_steps = 0
     while active:
+        if timer:
+            timer.switch("environment")
         groups = defaultdict(list)
         next_active = []
         for row in active:
@@ -367,6 +372,12 @@ def evaluate(
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 t.play(action)
         active = next_active
+        if timer:
+            timer.switch("other")
+            timer.batch(steps - previous_steps)
+        previous_steps = steps
+        if notify:
+            notify(pending_steps=steps)
 
     if pending:
         # Average the predictions, not the boards. Rank changes are nonlinear.

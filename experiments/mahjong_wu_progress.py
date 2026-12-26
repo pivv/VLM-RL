@@ -58,7 +58,8 @@ def preflight(out, interval):
 class Progress:
     """Publish phase transitions immediately, counters at most every five seconds."""
 
-    def __init__(self, path):
+    def __init__(self, path, diagnostics=None):
+        self.diagnostics = diagnostics
         self.path = path
         self.last = None
         self.since = time.monotonic()
@@ -69,11 +70,56 @@ class Progress:
             return
         self.last = phase
         self.since = now
+        if self.diagnostics:
+            counts.update(self.diagnostics())
         try:
             write_json(self.path, {"phase": phase, "time": time.time(), **counts})
         except FileNotFoundError:
             # A superseded generation can disappear under a late worker.
             pass
+
+
+STAGES = {
+    "requests": "계산 요청",
+    "kernel": "피처 커널·전송",
+    "restore": "복원",
+    "encode": "토큰화",
+    "preview": "후속 타패 추론",
+    "inputs": "텐서 준비",
+    "inference": "본 추론·샘플링",
+    "labels": "라벨·후보",
+    "environment": "환경",
+    "other": "정산·기타",
+}
+
+
+def timing(row):
+    n = row["batches"]
+    elapsed = row["seconds"]
+    if not n or elapsed <= 0:
+        return ""
+    parts = sorted(row["wall"].items(), key=lambda x: -x[1])
+    wall = "  ".join(
+        f"{STAGES[key]} {seconds * 1000 / n:.1f}ms({seconds / elapsed:.0%})"
+        for key, seconds in parts
+    )
+    text = (
+        f"{row['steps'] / elapsed:,.1f}스텝/s  {n:,}배치  배치 평균 {elapsed * 1000 / n:,.1f}ms  "
+        f"p50 {row['p50_ms']:,.1f}ms  p95 {row['p95_ms']:,.1f}ms"
+        f"\n    배치당  {wall}"
+    )
+    if row["towers"]:
+        towers = "  ".join(
+            f"{name} {row['towers'][key] * 1000 / n:.1f}ms"
+            for key, name in (
+                ("observer", "예측"),
+                ("actor", "Actor"),
+                ("critic", "Critic"),
+            )
+            if key in row["towers"]
+        )
+        text += f"\n    추론 내역(배치당)  {towers}"
+    return text
 
 
 def describe(row):
@@ -83,7 +129,13 @@ def describe(row):
         detail += f"  완료 {row['done']:,}/{row['tables']:,}{row['unit']}  정산 {row['rounds']:,}국  {row['steps']:,}스텝"
     if "total" in row:
         detail += f"  {row['current']:,}/{row['total']:,} ({100 * row['current'] / max(1, row['total']):.1f}%)"
-    return f"{detail}  최근 보고 {elapsed:.0f}초 전"
+    detail += f"  최근 보고 {elapsed:.0f}초 전"
+    if "cuda_mib" in row:
+        used, reserved = row["cuda_mib"]
+        detail += f"  PyTorch 할당 {used:,} / 예약 {reserved:,} MiB"
+    if "latency" in row and (line := timing(row["latency"])):
+        detail += "\n    " + line
+    return detail
 
 
 def details(out, step):

@@ -232,10 +232,18 @@ def show_stats(rows, info):
             "실행",
             "replay_size rollout_seconds ppo_seconds replay_seconds env_steps_per_second cuda_peak_mib",
         ),
+        (
+            "세부 시간(초)",
+            "shard_wait_seconds shard_load_seconds grp_prepare_seconds prism_before_seconds ppo_update_seconds predictor_replay_seconds prism_after_seconds",
+        ),
     ]:
         parts = [f"{k}={r[k]:.4g}" for k in fields.split() if r.get(k) is not None]
         if parts:
             print("  " + label + "  " + "  ".join(parts))
+    for i, phases in enumerate(r.get("collector_latency", []), 1):
+        for key, row in phases.items():
+            if line := progress.timing(row):
+                print(f"  수집 {i}  {key}  {row['seconds']:.1f}초  {line}")
     g = stats["last_grp"]
     if g:
         print(
@@ -445,6 +453,13 @@ def main():
     for action in ("train", "status", "pack"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--out", type=Path, default=DEFAULT)
+        if action == "status":
+            cmd.add_argument(
+                "--sample",
+                type=int,
+                metavar="SECONDS",
+                help="sample active collectors and node utilization without touching training",
+            )
         if action == "train":
             options.options(cmd)
             cmd.add_argument(
@@ -500,6 +515,12 @@ def main():
         signal.signal(signal.SIGHUP, stop)
         train(args)
     elif args.action == "status":
+        if args.sample is not None:
+            if args.sample < 1:
+                p.error("positive sampling interval required")
+            from experiments.mahjong_wu_sample import sample
+
+            sample(args.out, args.sample)
         status(args.out)
     elif args.action == "pack":
         package(args.out)

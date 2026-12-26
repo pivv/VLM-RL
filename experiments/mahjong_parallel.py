@@ -14,10 +14,11 @@ import numpy as np
 import torch
 
 from experiments.mahjong_recipe import CALIBRATED_METRICS, FORECAST_METRICS
-from vlm_rl.envs.mahjong import hand_forecast, opponents, preview_reuse
+from vlm_rl.envs.mahjong import hand_forecast, latency, opponents, preview_reuse
 from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 
+@latency.timed("inference")
 @torch.no_grad()
 def infer(model, obs, uniforms, forecast, *, actor_only=False):
     if actor_only:

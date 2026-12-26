@@ -121,6 +121,7 @@ def play(
     window=0,
     prism_batch=0,
     progress=None,
+    timer=None,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -469,7 +470,7 @@ def play(
     tick = 0
     table_count = len(tables)
 
-    def report(phase, **fields):
+    def report(phase, *, pending_steps=0, **fields):
         if progress:
             progress(
                 phase,
@@ -477,11 +478,16 @@ def play(
                 done=table_count - len(tables),
                 unit="국" if single_round else "반장",
                 rounds=counts.get("rounds", 0),
-                steps=counts.get("env_steps", 0) + counts.get("branch_steps", 0),
+                steps=counts.get("env_steps", 0)
+                + counts.get("branch_steps", 0)
+                + pending_steps,
                 **fields,
             )
 
+    if timer:
+        timer.start("practice" if single_round else "normal")
     while tables:
+        lanes = len(tables)
         report("연습" if single_round else "자기대국")
         if window and tick and tick % window == 0:
             for key, path in paths.items():
@@ -507,6 +513,8 @@ def play(
                 else False,
             )
             for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
+                if timer:
+                    timer.switch("labels")
                 risk = None
                 signal = None
                 if defense_prism and forecast is not None:
@@ -635,10 +643,14 @@ def play(
                     later[key, seat].observe(c, a, labels)
                 if defense_prism and model is policy:
                     defense[seed].observe(t, o, a, signal, supervision, counts)
+                if timer:
+                    timer.switch("environment")
                 if native is None:
                     t.play(a)
                 else:
                     native.play(seed, t, a)
+                if timer:
+                    timer.switch("other")
                 if turns and track_forecast and c.kind in ("discard", "riichi"):
                     # Also record league players and forced tsumogiri. Read the
                     # real post-discard waits before dealing the next hand.
@@ -841,8 +853,16 @@ def play(
         if native is not None:
             # Advance all live lanes together, including historical seats.
             # New deals and settlement checks precede the next policy call.
+            if timer:
+                timer.switch("environment")
             native.advance()
+            if timer:
+                timer.switch("other")
+        if timer:
+            timer.batch(lanes)
     report("대국 정산 완료")
+    if timer:
+        timer.finish()
     if native is not None:
         counts.update(native.stats)
     if selectors:
@@ -894,8 +914,13 @@ def play(
             if prism_batch
             else max(1, len(candidates))
         )
+        if candidates and timer:
+            timer.start("prism")
         for offset in range(0, len(candidates), limit):
-            report("PRISM 후보 평가", current=offset, total=len(candidates))
+            notify = partial(
+                report, "PRISM 후보 평가", current=offset, total=len(candidates)
+            )
+            notify()
             cf.evaluate(
                 candidates[offset : offset + limit],
                 branch_repeats,
@@ -907,8 +932,12 @@ def play(
                 paired_walls=paired_walls,
                 rank_only=rank_only,
                 rank_utility=rank_utility,
+                timer=timer,
+                notify=notify if progress else None,
             )
         report("PRISM 정산", current=len(candidates), total=len(candidates))
+        if candidates and timer:
+            timer.finish()
         for root in roots:
             if root.kind == "defense_ron_error":
                 gap = supervision["branch", root.obs_id].gap
@@ -2596,6 +2625,7 @@ def main(argv=None, *, runtime=None):
                 gain = tempo_gain(i, args.tempo_from)
                 if gain is not None:
                     stats["tempo_gain"] = gain
+                before_review = perf_counter()
                 review = (
                     cf.review_before(
                         policy,
@@ -2608,6 +2638,7 @@ def main(argv=None, *, runtime=None):
                     if args.prism_selection
                     else None
                 )
+                before_update = perf_counter()
                 # Synthetic hidden hands are useful for decisions, not supervision.
                 # Keep both predictions in the forward pass. Omit the loss graphs
                 # so Adam sees no gradients (including zeros) for the predictors.
@@ -2660,6 +2691,7 @@ def main(argv=None, *, runtime=None):
                             call_weight=args.call_aux,
                         )
                     )
+                after_replay = perf_counter()
                 if review is not None:
                     stats.update(
                         cf.review_after(
@@ -2672,6 +2704,11 @@ def main(argv=None, *, runtime=None):
                     rollout_seconds=collected - started,
                     ppo_seconds=optimized - collected,
                     replay_seconds=finished - optimized,
+                    grp_prepare_seconds=before_review - collected,
+                    prism_before_seconds=before_update - before_review,
+                    ppo_update_seconds=optimized - before_update,
+                    predictor_replay_seconds=after_replay - optimized,
+                    prism_after_seconds=finished - after_replay,
                     env_steps_per_second=stats["env_steps"] / (finished - started),
                 )
                 if torch.device(args.device).type == "cuda":

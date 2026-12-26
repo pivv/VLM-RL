@@ -17,6 +17,7 @@ from . import (
     call_heads,
     decision_risk,
     draw_belief,
+    latency,
     overtake,
     placement,
     preview_reuse,
@@ -1371,6 +1372,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         )
                     features.draw_encoder.layer = wu_arch[gate]
 
+    @latency.timed("preview")
     @torch.no_grad()
     def greedy_previews(self, rows):
         # Preview rows have no resolved declaration pair yet. Both conditional
@@ -1429,6 +1431,7 @@ class MahjongPolicy(DiscreteActorCritic):
             whole_waits=self.whole_waits,
         )
 
+    @latency.timed("inputs")
     def _inputs(self, observations):
         if self.decision_tokens:
             from .wt_batch import encode_batch
@@ -2013,6 +2016,9 @@ class MahjongPolicy(DiscreteActorCritic):
                 else tc.summarize(hand, mask[:, 1:])
             )
         public_ready = river_fields = None
+        timer = latency.current()
+        if timer:
+            timer.mark(state)
         source = preview_reuse.consume(inputs, self, seat_memory)
         if self.opponents is not None:
             if self.table_details:
@@ -2090,6 +2096,8 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
                     if _capture is not None:
                         _capture.visibility = visibility
+            if timer:
+                timer.mark(state, "observer")
             if self.turn_forecasts:
                 route_prob = turn_distribution(extra_logits.detach()).flatten(2)
                 visible = score_forecast.visible_fu(
@@ -2662,6 +2670,8 @@ class MahjongPolicy(DiscreteActorCritic):
                         action_inputs[2] if self.call_head == "followup" else None,
                     )
         value = None
+        if timer:
+            timer.mark(state, "actor")
         if not actor_only:
             b = h
             aligned = self.critic_features
@@ -2782,6 +2792,8 @@ class MahjongPolicy(DiscreteActorCritic):
                 if self.opponents is not None and value_bias is not None:
                     value = value + value_bias
                 value = value.squeeze(-1)
+            if timer:
+                timer.mark(state, "critic")
         ids = c[..., 2:6]
         kind = c[..., 0]
         if self.tile_heads:
