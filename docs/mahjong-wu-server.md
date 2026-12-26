@@ -77,6 +77,27 @@ GPU당 수집기 하나를 두고 단일 학습기가 PPO 순전파와 역전파
 
 세 시점의 독립 평가 모델을 `<out>/models/`와 최종 전송 폴더에 저장한다. 각각 `curriculum.pt`, `hanchan-102400.pt`, `model.pt`다.
 
+### 인터넷이 되는 CPU 노드에서 미리 준비하기
+
+CPU 노드와 GPU 노드에서 동일한 공유 볼륨의 저장소를 사용한다. 같은 Linux x86_64 환경과 Python 주·부 버전을 권장한다. 두 노드에서 같은 가상환경을 쓰려면 `PYTHON_BIN="$PWD/.venv-cuda/bin/python"`을 명령 앞에 붙인다. 아레나 준비와 대결에는 GPU가 필요 없다.
+
+CPU 노드에서 한 번 실행한다. curl, tar와 C++ 컴파일러가 필요하다.
+
+```bash
+git pull --ff-only origin master
+bash scripts/mahjong_wu.sh prepare-arena
+```
+
+WH와 WT는 Git에서 받은 파일을 사용한다. MahJax, Epsilon, Miai의 가중치와 CPU 의존성은 `runs/refs/players`와 `runs/mahjax-weights`에 준비한다. 다섯 모델이 각자 합법적인 첫 수를 실행하면 `runs/refs/players/.wu-ready`를 기록한다. 이후 WU 대결에서 파일이 누락되면 CPU 노드에서 다시 준비하라는 안내를 출력한다.
+
+GPU 노드에서는 다음 명령으로 설치나 다운로드 없이 같은 검사를 실행할 수 있다.
+
+```bash
+bash scripts/mahjong_wu.sh prepare-arena --check-only
+```
+
+이미 학습 중이면 그대로 둔다. 학습 종료 후 대결을 CPU 노드에서 수행하려면 공유 볼륨에서 학습 출력 폴더도 보이고 노드 간 파일 잠금이 작동해야 한다. 아래의 `train-arena --wait-only`를 CPU 노드에서 한 번 실행한다. 이미 `train-arena`를 시작했다면 추가 대기 프로세스는 필요 없다.
+
 ### 학습 완료 후 자동 대결
 
 새 실험은 아래 한 줄로 시작하거나 재개한다. `train-arena`는 먼저 `train`을 실행하고 정상 종료된 최종 저장본으로 `compare ... all`을 실행한다. 학습 프로세스가 끝난 후 CPU에서 대결한다. 두 단계가 끝날 때까지 터미널을 유지하거나 tmux에서 실행한다.

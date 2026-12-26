@@ -103,6 +103,53 @@ def compare(args):
         match(args, a, args.b, args.out)
 
 
+def setup_opponent(opponent, env):
+    from experiments.rollout_pool import lock
+
+    refs = ROOT / "runs/refs"
+    refs.mkdir(parents=True, exist_ok=True)
+    with lock(refs / f"{opponent}.lock"):
+        subprocess.run(
+            ["bash", "scripts/mahjong_opponents.sh", opponent], env=env, check=True
+        )
+
+
+def prepare(check_only):
+    """Prepare a shared checkout from a network-enabled CPU node."""
+    import torch
+
+    from experiments.mahjong_mixed import load
+    from experiments.mahjong_vs_sl import choose_greedy
+    from play.mahjong.table import Table
+
+    torch.set_num_threads(1)
+    print(f"CPU  {sys.executable}  {ROOT}", flush=True)
+    for name in REFERENCES:
+        model = load(resolve(Path(name), "final"))
+        t = Table((), 1000570000, 169)
+        t.play(choose_greedy(t.choices, model.action_logits([t.observation])[0], model))
+        print(f"{name}  추론 통과", flush=True)
+    env = dict(
+        os.environ,
+        PYTHON_BIN=sys.executable,
+        CUDA_VISIBLE_DEVICES="",
+        WU_ARENA_OFFLINE="1" if check_only else "0",
+    )
+    # Use the JDK in the shared checkout even if the CPU node has a system JDK.
+    env.pop("JAVA_HOME", None)
+    for name in EXTERNAL:
+        print(f"{name}  {'오프라인 검사' if check_only else '준비'}", flush=True)
+        setup_opponent(name, env)
+        subprocess.run(
+            ["bash", "scripts/mahjong_arena.sh", name, "--check-only"],
+            env=env,
+            check=True,
+        )
+    if not check_only:
+        (ROOT / "runs/refs/players/.wu-ready").touch()
+    print("WU 대결 준비 완료  WH, WT, MahJax, Epsilon, Miai")
+
+
 def match(args, a, reference, out):
     from experiments import mahjong_arena as arena
     from experiments.rollout_pool import lock
@@ -140,13 +187,7 @@ def match(args, a, reference, out):
         if external and not args.verify_only:
             env = dict(os.environ, PYTHON_BIN=sys.executable)
             # Keep JAX, Java and the opponents' Python extensions out of PPO.
-            (ROOT / "runs/refs").mkdir(parents=True, exist_ok=True)
-            with lock(ROOT / "runs/refs" / f"{opponent}.lock", wait=True):
-                subprocess.run(
-                    ["bash", "scripts/mahjong_opponents.sh", opponent],
-                    env=env,
-                    check=True,
-                )
+            setup_opponent(opponent, env)
             subprocess.run(
                 ["bash", "scripts/mahjong_arena.sh", *cmd], env=env, check=True
             )

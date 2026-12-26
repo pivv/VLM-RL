@@ -197,7 +197,12 @@ def main(argv=None):
         help="PPO candidate, default is the supervised web AI",
     )
     p.add_argument("--previous", type=Path, help="frozen reference for opponent=past")
-    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--out", type=Path)
+    p.add_argument(
+        "--check-only",
+        action="store_true",
+        help="run one move with a prepared external player",
+    )
     p.add_argument("--start", type=int, default=1000190000)
     p.add_argument(
         "--games",
@@ -213,6 +218,26 @@ def main(argv=None):
         help="one hand against three fixed local seats, one direction",
     )
     a = p.parse_args(argv)
+    if a.check_only:
+        if a.opponent == "mahjax":
+            from experiments.mahjong_mahjax import choose, official
+
+            t = Table((), 1000570000, 169)
+            t.play(choose(t, official(Path("runs/mahjax-weights"))))
+        elif a.opponent in ("epsilon", "miai", "mortal"):
+            from contextlib import closing
+
+            from experiments.mahjong_external import ArenaTable, External
+
+            t = ArenaTable((), 1000570000, 169)
+            with closing(External(a.opponent)) as player:
+                t.play(player.choose(t))
+        else:
+            p.error("--check-only requires an external opponent")
+        print(f"{a.opponent}  추론 통과")
+        return
+    if a.out is None:
+        p.error("--out is required for games")
     if min(a.games, a.workers) < 1:
         p.error("games and workers must be positive")
     if (a.opponent == "past") != (a.previous is not None):

@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
 py="${PYTHON_BIN:-python3}"
-if [[ "${1:-}" == compare && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    export CUDA_VISIBLE_DEVICES=""
     for candidate in .venv/bin/python .venv-cuda/bin/python .venv-wu-eval/bin/python python3; do
         if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
             py="$candidate"
@@ -12,6 +13,10 @@ if [[ "${1:-}" == compare && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && "
         fi
     done
     if ! "$py" -c 'import torch, numpy' 2>/dev/null; then
+        if [[ " $* " == *" --check-only "* || "${WU_ARENA_OFFLINE:-0}" == 1 || ( "$1" == compare && -f runs/refs/players/.wu-ready ) ]]; then
+            echo "No Python with torch and numpy. Set PYTHON_BIN to the shared environment." >&2
+            exit 1
+        fi
         python3 -m venv .venv-wu-eval
         py=.venv-wu-eval/bin/python
         "$py" -m pip install torch --index-url https://download.pytorch.org/whl/cpu

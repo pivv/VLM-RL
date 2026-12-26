@@ -9,12 +9,23 @@ if [[ ! -x "$py" && -z "${PYTHON_BIN:-}" ]]; then py="$PWD/.venv-cuda/bin/python
 py=$("$py" -c 'import sys; print(sys.executable)')
 dir="$PWD/runs/refs/players"
 mkdir -p "$dir"
+offline=${WU_ARENA_OFFLINE:-0}
+if [[ -z "${WU_ARENA_OFFLINE:-}" && -f "$dir/.wu-ready" && "$target" =~ ^(epsilon|mahjax|miai)$ ]]; then
+    offline=1
+fi
+require_online() {
+    if [[ "$offline" == 1 ]]; then
+        echo "Missing or invalid $1. Run bash scripts/mahjong_wu.sh prepare-arena on the online CPU node." >&2
+        exit 1
+    fi
+}
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 fetch() {
     local url=$1 file=$2 hash=$3
     if [[ ! -f "$file" ]] || ! echo "$hash  $file" | sha256sum -c --status; then
+        require_online "$file"
         curl -fsSL --retry 3 "$url" -o "$file.part"
         echo "$hash  $file.part" | sha256sum -c -
         mv "$file.part" "$file"
@@ -30,12 +41,18 @@ if [[ $target == miai || $target == all ]]; then
     fetch "$base/Mikiri-2613-linux-x64.tar.gz" "$root/Mikiri-2613-linux-x64.tar.gz" bbd58d94ea675232cae944ce02168373617f325cd076e45f50e37cdbdc224d81
     fetch "$base/riichi-4p-2613.safetensors" "$root/riichi-4p-2613.safetensors" 18fcb4e40aab77cb4d652614c27719f87ad446c97b5a6a218fa3cb1c30ef6a69
     fetch https://codeload.github.com/nanomena/mikiri/tar.gz/refs/tags/v2613 "$root/mikiri-source.tgz" 29e9ea6789db2b8b80991b2f61c1d04360c276ae384d56805c8016784ab6429a
-    tar -xzf "$root/Mikiri-2613-linux-x64.tar.gz" -C "$tmp" --strip-components=1
-    tar -xzf "$root/mikiri-source.tgz" -C "$tmp" --strip-components=1 mikiri-2613/bindings/python
-    mkdir -p "$root/bindings"
-    cp -r "$tmp/bindings/python" "$root/bindings/"
-    cp "$tmp"/{LICENSE,README.md,mikiri.json} "$root/"
-    mv "$tmp/libmikiri_c.so" "$root/"
+    if [[ $offline == 1 ]]; then
+        if [[ ! -f "$root/libmikiri_c.so" || ! -d "$root/bindings/python/mikiri" ]]; then
+            require_online "Miai runtime"
+        fi
+    else
+        tar -xzf "$root/Mikiri-2613-linux-x64.tar.gz" -C "$tmp" --strip-components=1
+        tar -xzf "$root/mikiri-source.tgz" -C "$tmp" --strip-components=1 mikiri-2613/bindings/python
+        mkdir -p "$root/bindings"
+        cp -r "$tmp/bindings/python" "$root/bindings/"
+        cp "$tmp"/{LICENSE,README.md,mikiri.json} "$root/"
+        mv "$tmp/libmikiri_c.so" "$root/"
+    fi
 fi
 
 if [[ $target == mahjax || $target == all ]]; then
@@ -44,6 +61,7 @@ if [[ $target == mahjax || $target == all ]]; then
     fetch https://huggingface.co/nissymorimori/mahjax-baselines/resolve/f633cf152e5e1ef46620153973006f9e435f5765/red_4p_ppo_v0.msgpack \
         "$cache/red_4p_ppo_v0.msgpack" f6b032d86c7120c735aaaa0c465fbdc8b23ab1a506d2f37d1946af9e60cdc47b
     if [[ ! -d "$dir/mahjax-deps/mahjax" ]]; then
+        require_online "MahJax Python dependencies"
         "$py" -m pip install --target "$dir/mahjax-deps" mahjax==0.4.1 flax==0.10.7 jax==0.6.2
     fi
 fi
@@ -59,6 +77,7 @@ if [[ $target == mortal || $target == all ]]; then
     done < "$root/SHA256SUMS.txt"
     (cd "$root" && sha256sum --quiet -c SHA256SUMS.txt)
     if [[ ! -f "$root/runtime/mortal/libriichi.so" ]]; then
+        require_online "Mortal runtime"
         # The release omits this workspace member. Only the Python encoder is needed.
         cp -a "$root/runtime" "$tmp/runtime"
         sed -i '/"exe-wrapper",/d' "$tmp/runtime/Cargo.toml"
@@ -74,6 +93,7 @@ if [[ $target == epsilon || $target == all ]]; then
     fetch "$base/$jar" "$dir/$jar" d2e67af6946631890db3b088feb48cc5bf85f0ca8d29c1f680cdb6986893a34b
     fetch "$base/epsilon-prism-v760.zip" "$dir/epsilon-prism-v760.zip" d1c269fbbd4153ec4840fe3950cbd62fd14874bbdd263ebd377c7ae38cc48239
     if [[ ! -f "$dir/epsilon-prism-v760/m0/weights.bin" ]]; then
+        require_online "Epsilon weights"
         "$py" -m zipfile -e "$dir/epsilon-prism-v760.zip" "$dir"
     fi
     echo "0b8a5af40a0b0bc3e546f6303293023d82f8258df0b4cf11670e2edfd54f2310  $dir/epsilon-prism-v760/m0/weights.bin" | sha256sum -c -
@@ -86,6 +106,7 @@ if [[ $target == epsilon || $target == all ]]; then
         cp -a "$tmp/jdk/." "$dir/jdk/"
     fi
     if [[ ! -f "$dir/prism-cpu/libdjl_torch.so" ]]; then
+        require_online "Epsilon JNI"
         if [[ -x "$dir/jdk/bin/javac" ]]; then export JAVA_HOME="$dir/jdk"; fi
         export PATH="$JAVA_HOME/bin:$PATH"
         if ! command -v ninja >/dev/null || ! command -v cmake >/dev/null || cmake --version | grep -q '^cmake version 4'; then

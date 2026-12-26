@@ -275,3 +275,36 @@ def test_suite_resolves_candidate_once(tmp_path, monkeypatch):
         (tmp_path / "model.pt", b, tmp_path / b)
         for b in ("wh", "wt", "mahjax", "epsilon", "miai")
     ]
+
+
+@pytest.mark.parametrize("opponent", arena.EXTERNAL)
+def test_arena_missing_files_never_download_offline(tmp_path, opponent):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    setup = scripts / "mahjong_opponents.sh"
+    shutil.copyfile(arena.ROOT / "scripts" / setup.name, setup)
+    players = tmp_path / "runs/refs/players"
+    players.mkdir(parents=True)
+    (players / ".wu-ready").touch()
+    curl = scripts / "curl"
+    curl.write_text("#!/bin/sh\ntouch network_attempt\nexit 1\n")
+    curl.chmod(0o755)
+    env = dict(
+        os.environ, PYTHON_BIN=sys.executable, PATH=f"{scripts}:{os.environ['PATH']}"
+    )
+    env.pop("WU_ARENA_OFFLINE", None)
+    process = subprocess.run(
+        ["bash", str(setup), opponent],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert process.returncode != 0
+    assert "prepare-arena" in process.stderr
+    assert not (tmp_path / "network_attempt").exists()

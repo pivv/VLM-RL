@@ -381,6 +381,14 @@ def main():
 
     commands = p.add_subparsers(dest="action", required=True)
     arena.options(commands.add_parser("compare"))
+    setup = commands.add_parser(
+        "prepare-arena", help="prepare and test all five WU opponents on CPU"
+    )
+    setup.add_argument(
+        "--check-only",
+        action="store_true",
+        help="test local files and inference without installing or downloading",
+    )
     chain = commands.add_parser(
         "train-arena",
         allow_abbrev=False,
@@ -430,6 +438,8 @@ def main():
     args = p.parse_args()
     if args.action == "compare":
         arena.compare(args)
+    elif args.action == "prepare-arena":
+        arena.prepare(args.check_only)
     elif args.action == "plan":
         from experiments import mahjong_wu_scale as scale
 
