@@ -1,0 +1,149 @@
+"""Batched WU deals and paired draws. Private wall data never enters policy inputs."""
+
+import ctypes
+
+import numpy as np
+
+from . import latency, wt_kernels
+from .wt_batch import backend_settings
+
+
+def _shuffle(rows, device, *, private=False, pool=None):
+    n = len(rows)
+    if device == "cpu":
+        func = wt_kernels._module().wu_walls
+        func.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        func.restype = None
+        func(rows.ctypes.data, n)
+        if pool is not None:
+            pool.data = rows[:, :136].astype(np.int32)
+        return rows
+    if device != "cuda":
+        raise ValueError(device)
+    import torch
+
+    _, launch = wt_kernels._launcher()
+    walls = torch.from_numpy(rows.view(np.int32)).to(device, non_blocking=True)
+    launch("wu_walls", (n + 31) // 32, walls, n)
+    if private:
+        walls = walls[:, :136].contiguous()
+    if pool is not None:
+        pool.data = walls
+    return walls.cpu().numpy().view(np.uint32)
+
+
+@latency.timed("wall")
+def deal(tables):
+    """Advance the shared game/board RNG, including curriculum transforms."""
+    if not tables:
+        return
+    device, check = backend_settings()
+    if not device:
+        for t in tables:
+            t.deal()
+        return
+    states = [t._state.game.rng.get_state() for t in tables]
+    rows = np.zeros((len(tables), 766), np.uint32)
+    for row, t, state in zip(rows, tables, states, strict=True):
+        row[:136] = t._state.game.mahjong_tiles
+        row[136:760] = state[1]
+        row[760] = state[2]
+    rows[:, 762] = 136
+    walls = _shuffle(rows, device)
+    for t, row, state in zip(tables, walls, states, strict=True):
+        game = t._state.game
+        if check:
+            expected = game.mahjong_tiles.copy()
+            game.rng.shuffle(expected)
+            ref = game.rng.get_state()
+            if not (
+                np.array_equal(expected, row[:136])
+                and np.array_equal(ref[1], row[136:760])
+                and ref[2] == row[760]
+            ):
+                raise ValueError("WU shuffled wall or random state mismatch")
+        game.rng.set_state((state[0], row[136:760], int(row[760]), *state[3:]))
+        game._shuffled = row[:136]
+        t.deal()
+    timer = latency.current()
+    if timer and timer.phase:
+        timer.native["deals"] += len(tables)
+
+
+@latency.timed("wall")
+def pairs(specs, *, pool=None):
+    """Shuffle the unread range once per pair, retaining the immutable prefix."""
+    from random import Random
+
+    device, check = backend_settings()
+    if not device or not specs:
+        return None
+    rows = np.zeros((len(specs), 766), np.uint32)
+    for row, (wall, start, stop, seed) in zip(rows, specs, strict=True):
+        if not 0 <= start <= stop <= 136 or len(wall) != 136:
+            raise ValueError("invalid WU branch wall bounds")
+        row[:136] = wall
+        row[761:] = start, stop, 1, seed & 0xFFFFFFFF, seed >> 32
+    result = _shuffle(rows, device, private=True, pool=pool)[:, :136]
+    if check:
+        for row, (wall, start, stop, seed) in zip(result, specs, strict=True):
+            expected = wall.copy()
+            Random(seed).shuffle(expected[start:stop])
+            if not np.array_equal(row, expected):
+                raise ValueError("WU paired wall mismatch")
+    timer = latency.current()
+    if timer and timer.phase:
+        timer.native["paired_walls"] += len(specs)
+    return result
+
+
+class WallPool:
+    """Private wall rows live for one rollout or PRISM batch, outside snapshots.
+
+    For a paired trial both arms use the same read-only row. Their cursors
+    advance independently and no row is ever copied into policy observations.
+    """
+
+    def __init__(self):
+        self.slot = {}
+        self.data = None
+
+    @property
+    def bound(self):
+        return bool(self.slot)
+
+    @latency.timed("wall")
+    def reset(self, tables, device=None):
+        device = device or backend_settings()[0]
+        if not device:
+            return
+        self.slot = {t._state.game: i for i, t in enumerate(tables)}
+        if not self.slot:
+            self.data = None
+            return
+        # Install after the optional synthetic opening or suit transform.
+        data = np.asarray([g.mahjong_tiles for g in self.slot], np.int32)
+        if device == "cuda":
+            import torch
+
+            data = torch.from_numpy(data).to(device, non_blocking=True)
+        self.data = data
+
+    @latency.timed("wall")
+    def refresh(self, tables):
+        if not self.slot or not tables:
+            return
+        games = [t._state.game for t in tables]
+        slots = np.asarray([self.slot[g] for g in games], np.int64)
+        data = np.asarray([g.mahjong_tiles for g in games], np.int32)
+        if isinstance(self.data, np.ndarray):
+            self.data[slots] = data
+        else:
+            import torch
+
+            d = self.data.device
+            self.data.index_copy_(
+                0,
+                torch.from_numpy(slots).to(d, non_blocking=True),
+                torch.from_numpy(data).to(d, non_blocking=True),
+            )

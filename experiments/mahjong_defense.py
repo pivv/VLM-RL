@@ -5,11 +5,10 @@ actor still sees the same observation. Only fresh paired returns label a pair.
 """
 
 from collections import Counter, defaultdict, deque
-from copy import deepcopy
 from dataclasses import dataclass
 from random import Random
 
-from experiments.mahjong_counterfactual import Root
+from experiments.mahjong_counterfactual import Root, fork_table
 from vlm_rl.envs.mahjong import opponents, placement
 
 # Sampling hypotheses. Balance categories first so frequent Q disagreements
@@ -105,7 +104,7 @@ class DefenseReview:
             key=lambda i: (shape(i), danger(i)),
             default=None,
         )
-        row = Decision(deepcopy(table), id(obs), played, safer, push, attack)
+        row = Decision(fork_table(table), id(obs), played, safer, push, attack)
         history[-1] = row
         if self.risk_errors and supervision.get(("risk_error", id(obs))):
             legal = [

@@ -89,6 +89,10 @@ STAGES = {
     "inference": "본 추론·샘플링",
     "labels": "라벨·후보",
     "environment": "환경",
+    "wall": "패산·배패",
+    "fork": "PRISM 복제",
+    "events": "이벤트 반영",
+    "turn": "규칙 전이",
     "other": "정산·기타",
 }
 
@@ -112,7 +116,8 @@ def timing(row):
     if views := native.get("views"):
         text += (
             f"\n    자체 커널  타패 입력·응답 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"
-            f"  응답 {native.get('replies', 0):,}건"
+            f"  응답 {native.get('replies', 0):,}건  정밀 계산 {native.get('priced', 0):,}건"
+            f"  패산 {native.get('deals', 0):,}건  분기 패산 {native.get('paired_walls', 0):,}건  반복 분기 복제 {native.get('fork_rows', 0):,}건"
             f"  GPU 직접 입력 {native.get('direct', 0):,}건  타패 전이 {native.get('turns', 0):,}건"
         )
         text += (

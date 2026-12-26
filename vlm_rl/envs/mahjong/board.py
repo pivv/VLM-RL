@@ -962,7 +962,9 @@ class MahjongBoard(Calls, Features, Scoring):
                 )
 
         next_processes = []
-        if self.play_mode in [
+        if transition is not None and not transition.check:
+            next_processes = transition.events()
+        elif self.play_mode in [
             "self_play",
             "blind_play",
             "virtual_play",
@@ -1098,6 +1100,9 @@ class MahjongBoard(Calls, Features, Scoring):
 
         self.players[iplayer].is_first = False
         self.players[iplayer].is_ippatsu = False
+        if transition is not None and not transition.check:
+            transition.apply_flags()
+            return next_processes
         player = self.players[iplayer]
         if (
             not (player.is_reached and not player.is_ready_to_reach)
@@ -1134,6 +1139,8 @@ class MahjongBoard(Calls, Features, Scoring):
                 else:
                     self.players[jplayer].is_temp_furiten = True
 
+        if transition is not None:
+            transition.check_events(next_processes)
         return next_processes
 
     def win_payments(self, seat, source, basic, types, values, *, first):

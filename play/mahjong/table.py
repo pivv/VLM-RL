@@ -23,6 +23,7 @@ class Table(LocalDecisions):
         rules="tenhou",
         previous=EMPTY,
         player_history=None,
+        defer_deal=False,
     ):
         self.game_type = game_type
         self.player_history = player_history
@@ -35,7 +36,8 @@ class Table(LocalDecisions):
         self.board = self._state.board
         self.models = models
         self.log = []
-        self.deal()
+        if not defer_deal:
+            self.deal()
 
     @property
     def previous(self):

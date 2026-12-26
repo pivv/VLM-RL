@@ -523,3 +523,5 @@ extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bi
 
 #include "wu_discard.hpp"
 #include "wu_turn.hpp"
+#include "wu_quotes.hpp"
+#include "wu_wall.hpp"

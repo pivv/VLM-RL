@@ -34,6 +34,69 @@ class Transition:
     meld: object = None
     settlement: object = None
     exhaustive: object = None
+    queue: tuple = ()
+    permanent: int = 0
+    temporary: int = 0
+    clear_safe: bool = False
+    check: bool = False
+
+    def events(self):
+        """Materialize the private kernel's queue, preserving every ron offer."""
+        b, seat = self.board, self.seat
+        out = []
+        for event in self.queue:
+            if event <= 3:
+                target = (seat + event) % 4
+                wins = b.compute_agari_availables(target, seat, self.tile, "ron")
+                if wins:
+                    out.append(("agari", target, wins[0]))
+            elif event == 4:
+                out.append(("reach", seat, 2))
+            elif event <= 7:
+                out.append(("ryuukyoku", ("reach4", "kaze4", "kan4")[event - 5]))
+            elif event == 8:
+                nagashi, scores, _ = self.exhaustive
+                out.append(("ryuukyoku", "nm" if nagashi else "", scores))
+            elif event == 9:
+                out.extend(self.claims)
+            elif event == 10:
+                out.append(("tuvw", (seat + 1) % 4))
+            else:
+                raise ValueError("unknown native discard event")
+        return out
+
+    def apply_flags(self):
+        players = self.board.players
+        if self.clear_safe:
+            players[self.seat].safe_tile_types.clear()
+        for i in range(4):
+            player = players[(self.seat + i) % 4]
+            if i:
+                player.safe_tile_types.append(self.tile // 4)
+            player.is_furiten = bool(self.permanent & (1 << i))
+            player.is_temp_furiten = bool(self.temporary & (1 << i))
+
+    def check_events(self, reference):
+        offers = self.events()
+
+        def equal(x, y):
+            if x[0] == y[0] == "ryuukyoku" and len(x) == len(y) == 3:
+                return x[1] == y[1] and np.array_equal(x[2], y[2])
+            return x == y
+
+        if len(offers) != len(reference) or not all(
+            equal(x, y) for x, y in zip(offers, reference, strict=True)
+        ):
+            raise ValueError(
+                f"WU discard event queue mismatch {offers!r} != {reference!r}"
+            )
+        for i in range(4):
+            p = self.board.players[(self.seat + i) % 4]
+            if (p.is_furiten, p.is_temp_furiten) != (
+                bool(self.permanent & (1 << i)),
+                bool(self.temporary & (1 << i)),
+            ):
+                raise ValueError(f"WU furiten mismatch for relative seat {i}")
 
     def validate(self):
         """Test/preflight only. Compare all physical candidates, including order."""
@@ -228,14 +291,12 @@ def _intent(table, index):
 def _packet(t, a, intent, x):
     b = t.board
     p = b.players[t.turn]
-    game = t._state.game
     kind, nxt, offset = intent
     if kind == 10:
         wins = offset
         n = len(b.dora_indicators)
         x[76] = 10
         x[95:101] = t.turn, b.oya, b.combo, b.reach_stick, len(wins), n
-        x[101 : 101 + n] = game.mahjong_tiles[game.tile_index : game.tile_index + n]
         for j, (_, seat, (source, _, fu, style, types, values)) in enumerate(wins):
             q = b.players[seat]
             liable = q.pao_who
@@ -273,7 +334,6 @@ def _packet(t, a, intent, x):
     if kind == 1 and b.remain_tile_num == 0:
         from .hands import ORPHANS
 
-        x[95:97] = t.turn, b.oya
         x[106] = sum(
             1 << i
             for i, q in enumerate(b.players)
@@ -287,11 +347,25 @@ def _packet(t, a, intent, x):
         b.num_kan,
     )
     x[6:8] = _mask(k // 4 for k in p.thrown)
+    if kind == 1:
+        x[95:97] = t.turn, b.oya
+        x[187:189] = p.is_ready_to_reach or t.choices[a].kind == "riichi", p.is_first
     reached = blocked = 0
     for i in range(4):
         other = b.players[(t.turn + i) % 4]
         if other.is_reached:
             reached |= 1 << i
+        if kind == 1:
+            if other.is_furiten:
+                x[185] |= 1 << i
+            if other.is_temp_furiten:
+                x[186] |= 1 << i
+            if i and p.is_first:
+                x[188 + i] = other.thrown[0] // 4 if other.thrown else -1
+            if b.num_kan == 4:
+                x[192 + i] = (
+                    len(other.daiminkans) + len(other.chakans) + len(other.ankans)
+                )
         if other.is_furiten or other.is_temp_furiten:
             blocked |= 1 << i
         if kind != 1 and i != nxt and i != 0:
@@ -311,10 +385,6 @@ def _packet(t, a, intent, x):
     x[82:84] = nxt, offset
     if nxt < 0:
         return
-    wall = game.mahjong_tiles[game.tile_index : game.tile_index + 3]
-    if len(wall) <= offset:
-        raise ValueError("exhausted wall in WU draw")
-    x[84 : 84 + len(wall)] = wall
     seat = (t.turn + nxt) % 4
     q = b.players[seat]
     closed = b.check_player_is_menzen(seat) and kind not in (7, 9)
@@ -329,6 +399,12 @@ def _decode(t, a, intent, row, check):
         raise ValueError("invalid WU transition")
     if kind == 1:
         turn = _unpack(t, t.choices[a].tiles[0], row)
+        turn.queue = tuple(e for e in row[448:458].tolist() if e)
+        if not turn.queue or turn.queue[-1] != 10:
+            raise ValueError("incomplete WU event queue")
+        turn.permanent, turn.temporary, clear = row[458:461].tolist()
+        turn.clear_safe = bool(clear)
+        turn.check = check
         if check:
             turn.validate()
     else:
@@ -350,7 +426,7 @@ def _decode(t, a, intent, row, check):
     if kind == 1 and not t.board.remain_tile_num:
         turn.exhaustive = (bool(row[422]), row[423:427].astype(np.int64), check)
     if kind == 10:
-        turn.settlement = (row[427:].reshape(3, 7).astype(np.int64), check)
+        turn.settlement = (row[427:448].reshape(3, 7).astype(np.int64), check)
     elif kind >= 5:
         banned = [(f - 1) * 4 + i for f in row[399:401].tolist() if f for i in range(4)]
         turn.meld = Meld(
@@ -365,7 +441,8 @@ def _decode(t, a, intent, row, check):
 
 
 @latency.timed("environment")
-def prepare(tables, actions, *, backend=None):
+@latency.timed("turn")
+def prepare(tables, actions, *, backend=None, walls=None, roots=None):
     """Compile actions and any subsequent automatic draws as one private batch."""
     from .wt_batch import backend_settings
     from .wt_kernels import turn_batch
@@ -380,16 +457,39 @@ def prepare(tables, actions, *, backend=None):
     ]
     if not jobs:
         return {}
-    inputs = np.zeros((len(jobs), 185), np.int32)
-    for x, (t, a, intent) in zip(inputs, jobs, strict=True):
+    if walls is None:
+        from .wu_wall import WallPool
+
+        walls = WallPool()
+    if not walls.bound:
+        walls.reset([t for t, _, _ in jobs], device)
+    # Only the first PRISM decision repeats the same private state across
+    # trials. Clone those packets on device and bind each to its own wall.
+    repeat = None
+    sources = jobs
+    if roots is not None:
+        sources = []
+        slots = {}
+        repeat = np.empty((len(jobs), 2), np.int64)
+        for j, (t, a, intent) in enumerate(jobs):
+            key = (roots[id(t)], a)
+            if key not in slots:
+                slots[key] = len(sources)
+                sources.append((t, a, intent))
+            repeat[j] = slots[key], walls.slot[t._state.game]
+    inputs = np.zeros((len(sources), 198), np.int32)
+    for x, (t, a, intent) in zip(inputs, sources, strict=True):
         _packet(t, a, intent, x)
-    rows = turn_batch(inputs, device)
+        game = t._state.game
+        x[196:] = walls.slot[game], game.tile_index
+    rows = turn_batch(inputs, device, walls.data, repeat=repeat)
     result = {
         id(t): _decode(t, a, intent, row, check)
         for (t, a, intent), row in zip(jobs, rows, strict=True)
     }
     timer = latency.current()
     if timer and timer.phase:
+        timer.native["fork_rows"] += len(jobs) - len(sources)
         timer.native["turns"] += sum(v.tile >= 0 for v in result.values())
         timer.native["payments"] += sum(
             v.settlement is not None for v in result.values()
@@ -401,6 +501,7 @@ def prepare(tables, actions, *, backend=None):
     return result
 
 
+@latency.timed("events")
 def play(table, action, turns):
     turn = turns.pop(id(table), None)
     if turn is None:
@@ -409,10 +510,10 @@ def play(table, action, turns):
         table.play(action, transition=turn)
 
 
-def play_batch(pairs):
+def play_batch(pairs, *, walls=None, roots=None):
     if not pairs:
         return
     tables, actions = zip(*pairs, strict=True)
-    prepared = prepare(tables, actions)
+    prepared = prepare(tables, actions, walls=walls, roots=roots)
     for table, action in pairs:
         play(table, action, prepared)

@@ -27,6 +27,8 @@ NAMES = (
     "wt_tokens",
     "wu_discard",
     "wu_turns",
+    "wu_quotes",
+    "wu_walls",
 )
 
 
@@ -121,6 +123,8 @@ using namespace cuda::std;
         .replace('#include "wt_preview.hpp"', (ROOT / "wt_preview.hpp").read_text())
         .replace('#include "wu_discard.hpp"', (ROOT / "wu_discard.hpp").read_text())
         .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
+        .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
+        .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
     )
 
 
@@ -248,31 +252,74 @@ def _launcher():
     return tables, launch
 
 
-def turn_batch(before, device):
+def turn_batch(before, device, walls, *, repeat=None):
     """Rule-only batch. The WU feature cache never sees the hidden hands."""
     if (
         before.ndim != 2
-        or before.shape[1] != 185
+        or before.shape[1] != 198
         or before.dtype != np.int32
         or not before.flags.c_contiguous
     ):
         raise ValueError("invalid WU turn batch")
     n = len(before)
+    if walls.ndim != 2 or walls.shape[1] != 136 or getattr(walls, "itemsize", 0) != 4:
+        raise ValueError("invalid private wall storage")
+    if (
+        np.any(before[:, 196:] < 0)
+        or np.any(before[:, 196] >= len(walls))
+        or np.any(before[:, 197] > 136)
+        or np.any(before[:, 100] > 5)
+        or np.any(before[:, 83] > 2)
+        or np.any(
+            before[:, 197]
+            + np.where(
+                before[:, 76] == 10,
+                before[:, 100],
+                np.where(before[:, 82] >= 0, before[:, 83] + 1, 0),
+            )
+            > 136
+        )
+    ):
+        raise ValueError("invalid private wall access")
+    if repeat is not None:
+        if (
+            repeat.ndim != 2
+            or repeat.shape[1] != 2
+            or repeat.dtype != np.int64
+            or np.any(repeat < 0)
+            or np.any(repeat[:, 0] >= n)
+            or np.any(repeat[:, 1] >= len(walls))
+        ):
+            raise ValueError("invalid WU trial row")
+        n = len(repeat)
     if device == "cpu":
-        after = np.zeros((n, 448), np.int32)
+        if repeat is not None:
+            before = before[repeat[:, 0]]
+            before[:, 196] = repeat[:, 1]
+        after = np.zeros((n, 461), np.int32)
         fn = _module().wu_turns
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int]
         fn.restype = None
-        fn(before.ctypes.data, after.ctypes.data, n)
+        fn(before.ctypes.data, after.ctypes.data, walls.ctypes.data, n)
         return after
     if device != "cuda" or not n:
         raise ValueError("expected a nonempty CUDA batch")
     import torch
 
     _, launch = _launcher()
-    after = torch.zeros((n, 448), dtype=torch.int32, device=device)
+    packed = torch.from_numpy(before).to(device, non_blocking=True)
+    if repeat is not None:
+        ids = torch.from_numpy(repeat).to(device, non_blocking=True)
+        packed = packed.index_select(0, ids[:, 0])
+        packed[:, 196].copy_(ids[:, 1])
+    after = torch.zeros((n, 461), dtype=torch.int32, device=device)
     launch(
-        "wu_turns", n, torch.from_numpy(before).to(device, non_blocking=True), after, n
+        "wu_turns",
+        n,
+        packed,
+        after,
+        walls,
+        n,
     )
     return after.cpu().numpy()
 
@@ -356,6 +403,7 @@ def run(rows, n, device, history, discard=None):
     sizes = n, total, lanes
     if discard is not None:
         valid = discard.start_archive()
+        discard.pricing.cuda(launch, discard, hands, safety, tokens, extra)
         if valid.all():
             discard.finish_archive()
             if profile:

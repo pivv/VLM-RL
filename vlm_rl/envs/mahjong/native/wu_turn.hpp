@@ -18,6 +18,8 @@ struct Board {
     int closed, first, points, npon, pon[4];
     int seat, dealer, honba, sticks, wins, nura, ura[5], nagashi;
     Winner winners[3];
+    int permanent, temporary, declaring, first_cut, river_first[3], quads[4];
+    int wall_slot, cursor;
 };
 struct Claim {
     int kind, seat, called, tiles[4];
@@ -29,9 +31,10 @@ struct After {
     int ready[14];
     int nagashi, transfer[4];
     Payment winners[3];
+    int events[10], permanent, temporary, clear_safe;
 };
-static_assert(sizeof(Board)==185*sizeof(int));
-static_assert(sizeof(After)==448*sizeof(int));
+static_assert(sizeof(Board)==198*sizeof(int));
+static_assert(sizeof(After)==461*sizeof(int));
 
 inline Bits bits(const int* limbs) {
     return Bits(limbs[0]) | (Bits(limbs[1])<<17);
@@ -237,10 +240,43 @@ inline void exhaustive(const Board& b, After& o) {
         for(int s=0;s<4;++s) o.transfer[s]=(ready>>s)&1 ? 30/n : -30/(4-n);
 }
 
+// A queue consists of ron checks in seat order (1..3), riichi deposit,
+// abortive draws, settlement, call groups and finally a conditional draw.
+// Eligibility for ron uses the flags BEFORE updating furiten for this cut.
+inline void discard_events(const Board& v, After& o) {
+    const int f=v.tile/4;
+    int n=0;
+    o.permanent=v.permanent & ~1;
+    o.temporary=v.temporary & ~1;
+    if (o.drawn ? ((v.permanent&1) || (bits(v.waits[0]) & (one<<f))) : o.furiten)
+        o.permanent|=1;
+    o.clear_safe=!o.drawn && (!(v.reached&1) || v.declaring);
+    for(int j=1;j<4;++j) {
+        if(o.ron&(1<<j)) o.events[n++]=j;
+        if(bits(v.waits[j]) & (one<<f)) {
+            if(v.reached&(1<<j)) o.permanent |= 1<<j;
+            else o.temporary |= 1<<j;
+        }
+    }
+    if(v.declaring) {
+        o.events[n++]=4;
+        if((v.reached|1)==15) o.events[n++]=5;
+    }
+    if(v.first_cut && (v.seat+1)%4==v.dealer && f>=27 && f<=30 &&
+       v.river_first[0]==f && v.river_first[1]==f && v.river_first[2]==f)
+        o.events[n++]=6;
+    if(v.kans==4 && v.quads[0]!=4 && v.quads[1]!=4 && v.quads[2]!=4 && v.quads[3]!=4)
+        o.events[n++]=7;
+    if(!v.live) o.events[n++]=8;
+    if(o.count) o.events[n++]=9;
+    o.events[n]=10;
+}
+
 inline void advance(const Board& v, After& o) {
     if (v.kind==10) { settle(v,o); return; }
     if (v.kind==1) {
         discard(v,o);
+        if (o.valid) discard_events(v,o);
         if (o.valid && !v.live) exhaustive(v,o);
         if (!o.valid || o.count || !v.live) return;
     } else if (v.kind==2) o.valid=1;
@@ -330,18 +366,32 @@ inline void ready_cut(After& o, int j) {
     for (int i=0; i<o.nheld; ++i) if (i!=j) ++h[o.held[i]/4];
     o.ready[j]=waiting(h,o.nheld-1,true)!=0;
 }
+// The two arms of a PRISM trial address one immutable wall. Their cursors
+// are independent. A pending ron can cancel the draw, so a read is speculative.
+inline void read_wall(Board& v, const int* walls) {
+    const int* src = walls+v.wall_slot*136+v.cursor;
+    if(v.kind==10) {
+        for (int j=0;j<v.nura;++j) v.ura[j]=src[j];
+    } else if(v.next>=0) {
+        for (int j=0;j<=v.offset;++j) v.wall[j]=src[j];
+    }
+}
 } // namespace wu_turn
 #ifdef __CUDACC_RTC__
-extern "C" __global__ void wu_turns(const wu_turn::Board* before, wu_turn::After* after,int n) {
+extern "C" __global__ void wu_turns(wu_turn::Board* before, wu_turn::After* after,const int* walls,int n) {
     int i=blockIdx.x;
     if (i>=n) return;
-    if (!threadIdx.x) wu_turn::advance(before[i],after[i]);
+    if (!threadIdx.x) {
+        wu_turn::read_wall(before[i],walls);
+        wu_turn::advance(before[i],after[i]);
+    }
     __syncwarp();
     wu_turn::ready_cut(after[i],threadIdx.x);
 }
 #else
-extern "C" void wu_turns(const wu_turn::Board* before, wu_turn::After* after,int n) {
+extern "C" void wu_turns(wu_turn::Board* before, wu_turn::After* after,const int* walls,int n) {
     for (int i=0; i<n; ++i) {
+        wu_turn::read_wall(before[i],walls);
         wu_turn::advance(before[i],after[i]);
         for(int j=0;j<14;++j) wu_turn::ready_cut(after[i],j);
     }

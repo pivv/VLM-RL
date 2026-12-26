@@ -1,12 +1,11 @@
 """Rare decisions in natural WG games. Retrospective signals are for selection only."""
 
 from collections import Counter, defaultdict
-from copy import deepcopy
 from random import Random
 
 import numpy as np
 
-from experiments.mahjong_counterfactual import Root
+from experiments.mahjong_counterfactual import Root, fork_table
 from vlm_rl.envs.mahjong import extra_routes, hand_forecast, opponents, placement
 from vlm_rl.envs.mahjong import yaku_distance as yd
 from vlm_rl.envs.mahjong.constants import YAKUS
@@ -149,7 +148,7 @@ class RareReview:
             obs_id,
             "rare_" + kind,
             actions,
-            deepcopy(t),
+            fork_table(t),
             self.rng.getrandbits(64),
         )
         if i == len(pool):
@@ -163,7 +162,7 @@ class RareReview:
             self.offer(kind, t, id(obs), (played, 1 - played))
             return
         if kind == "ron" and played:
-            self.pending[t.turn] = (deepcopy(t), id(obs), (played, 0))
+            self.pending[t.turn] = (fork_table(t), id(obs), (played, 0))
             return
         if kind == "discard" and labels is not None:
             slot = obs.choices[played, 2] - 1
@@ -184,7 +183,7 @@ class RareReview:
                             -obs.shape[obs.choices[i, 2] - 1, 4],
                         ),
                     )
-                    self.source = (deepcopy(t), id(obs), (played, alt))
+                    self.source = (fork_table(t), id(obs), (played, alt))
         if result := contrast(t, obs, played):
             tag, alt = result
             self.offer(tag, t, id(obs), (played, alt))

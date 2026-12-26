@@ -1,10 +1,9 @@
 """One retrospective riichi/dama or ukeire contrast per normal match."""
 
 from collections import Counter, defaultdict
-from copy import deepcopy
 from random import Random
 
-from experiments.mahjong_counterfactual import Root
+from experiments.mahjong_counterfactual import Root, fork_table
 from vlm_rl.envs.mahjong import placement
 from vlm_rl.envs.mahjong import yaku_distance as yd
 
@@ -59,7 +58,7 @@ class TacticsReview:
         if index >= self.capacity:
             return
         if kind == "width":
-            table = deepcopy(table)
+            table = fork_table(table)
         root = Root(
             self.seed,
             obs_id,
@@ -96,7 +95,7 @@ class TacticsReview:
             }
             # One latest decision per seat per hand. A delayed declaration
             # replaces a previous dama decision on the same turn sequence.
-            self.pending[table.turn] = deepcopy(table), id(obs), (played, alt), waits
+            self.pending[table.turn] = fork_table(table), id(obs), (played, alt), waits
         elif pair := width_pair(table, obs, played):
             alt, tag = pair
             self.offer("width", tag, table, id(obs), (played, alt))

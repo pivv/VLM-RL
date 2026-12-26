@@ -47,6 +47,7 @@ from vlm_rl.envs.mahjong import (
     opponents,
     placement,
     wu_turn,
+    wu_wall,
 )
 from vlm_rl.envs.mahjong.constants import YAKUS
 from vlm_rl.envs.mahjong.hand_observer import JOINT_MODES, TABLE_MODES
@@ -59,7 +60,7 @@ from vlm_rl.envs.mahjong.policy import (
     PUBLIC_ARCHITECTURES,
     MahjongPolicy,
 )
-from vlm_rl.envs.mahjong.wt_batch import encode_batch, feature_backend
+from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch, feature_backend
 from vlm_rl.rollout import PolicyStep, Rollout
 
 POINT_SCALE = 50.0
@@ -153,9 +154,17 @@ def play(
         raise ValueError(
             "rank-only training needs round rewards and consistent branches"
         )
+    use_wu = (
+        native is None
+        and getattr(policy, "decision_tokens", False)
+        and bool(backend_settings()[0])
+    )
+    grp_device = backend_settings()[0] if use_wu else "cpu"
+    if grp_device == "cuda":
+        grp_device = torch.device("cuda", torch.cuda.current_device())
     grp = grp_checkpoint
     if grp_checkpoint and grp_checkpoint != mahjong_grp.PROGRESS:
-        grp = mahjong_grp.frozen(*grp_checkpoint)
+        grp = mahjong_grp.frozen(*grp_checkpoint, device=grp_device)
     if branches_per_match and (
         not training or supervision is None or branch_repeats < 1
     ):
@@ -209,6 +218,8 @@ def play(
         native.reset(seeds, mirror)
 
     tables = {}
+    pending_deals = []
+    pending_credit = []
     scenarios = {}
     endgame_offers = {}
     exercises = {}
@@ -447,10 +458,20 @@ def play(
                     wall_transform=transform_wall(
                         scenarios.get((seed, focus)) or transform(0), mirror(seed)
                     ),
+                    defer_deal=use_wu,
                 )
+                if use_wu:
+                    pending_deals.append(tables[seed, focus])
             if single_round and start == "yaku":
                 # This seat was sampled from the current league's live seats.
                 drill_seats[seed] = scenarios[seed, focus].seat
+    if timer:
+        timer.start("practice" if single_round else "normal")
+    wu_wall.deal(pending_deals)
+    pending_deals.clear()
+    walls = wu_wall.WallPool()
+    if use_wu:
+        walls.reset(tables.values())
     # Index by absolute seat in initial East order, including past-policy seats.
     # A synthetic South 4 start can already have a large score disparity.
     previous_bonus = {}
@@ -462,7 +483,9 @@ def play(
         previous_bonus = dict(
             zip(
                 tables,
-                mahjong_grp.placement(grp, initial, rank_utility).tolist(),
+                mahjong_grp.placement(
+                    grp, torch.as_tensor(initial, device=grp_device), rank_utility
+                ).tolist(),
                 strict=True,
             )
         )
@@ -485,8 +508,6 @@ def play(
                 **fields,
             )
 
-    if timer:
-        timer.start("practice" if single_round else "normal")
     while tables:
         lanes = len(tables)
         report("연습" if single_round else "자기대국")
@@ -516,7 +537,9 @@ def play(
             transitions = {}
             if native is None and getattr(model, "decision_tokens", False):
                 transitions = wu_turn.prepare(
-                    (tables[key] for key in keys), (row[0] for row in batch)
+                    (tables[key] for key in keys),
+                    (row[0] for row in batch),
+                    walls=walls if walls.bound else None,
                 )
             for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
                 if timer:
@@ -779,34 +802,27 @@ def play(
                 if training and round_rewards:
                     bonus_delta = [0.0] * 4
                     if grp is not None and t.phase == "round":
-                        # Score the settled board before dealing any new tiles.
-                        board = [t.board.num_round, *boundary]
-                        bonus = mahjong_grp.placement(grp, [board], rank_utility)[
-                            0
-                        ].tolist()
-                        bonus_delta = [
-                            new - old
-                            for new, old in zip(bonus, previous_bonus[key], strict=True)
-                        ]
-                        previous_bonus[key] = bonus
-                        counts["grp_boundaries"] += 1
-                        counts["grp_abs_bonus_delta"] += sum(
-                            abs(bonus_delta[s]) for s in tracked
+                        pending_credit.append(
+                            (key, t, tracked, [t.board.num_round, *boundary])
                         )
-                    if rare_prism:
-                        rare[seed].settle(t, bonus_delta, rank_utility, counts)
-                    for s in tracked:
-                        final = (
-                            None if result["points"] is None else result["points"][s]
-                        )
-                        if rank_only and final is not None:
-                            final = rank_utility[placement.index(t.scores(), s)] / 1000
-                        credit_round(
-                            paths[seed, s],
-                            0 if rank_only else result["delta"][s],
-                            final,
-                            bonus_delta=bonus_delta[s],
-                        )
+                    else:
+                        if rare_prism:
+                            rare[seed].settle(t, bonus_delta, rank_utility, counts)
+                        for s in tracked:
+                            final = (
+                                None
+                                if result["points"] is None
+                                else result["points"][s]
+                            )
+                            if rank_only and final is not None:
+                                final = (
+                                    rank_utility[placement.index(t.scores(), s)] / 1000
+                                )
+                            credit_round(
+                                paths[seed, s],
+                                0 if rank_only else result["delta"][s],
+                                final,
+                            )
                 if t.phase == "round":
                     if start in ("defense", "endgame"):
                         t._state.game.wall_transform = transform_wall(
@@ -817,7 +833,7 @@ def play(
                             transform(t.board.oya), mirror(seed)
                         )
                     if native is None:
-                        t.deal()
+                        pending_deals.append(t)
                     continue
                 points = result["points"]
                 scores = t.scores()
@@ -856,6 +872,42 @@ def play(
                             }
                         )
                 del tables[key]
+        # No table can advance or receive another action until all boards
+        # settled in this wave have their pre-deal placement credit.
+        if pending_credit:
+            boards = torch.as_tensor(
+                [row[-1] for row in pending_credit], device=grp_device
+            )
+            bonuses = mahjong_grp.placement(grp, boards, rank_utility).tolist()
+            for (key, t, tracked, _), bonus in zip(
+                pending_credit, bonuses, strict=True
+            ):
+                seed = key[0]
+                delta = [
+                    new - old
+                    for new, old in zip(bonus, previous_bonus[key], strict=True)
+                ]
+                previous_bonus[key] = bonus
+                counts["grp_boundaries"] += 1
+                counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
+                if rare_prism:
+                    rare[seed].settle(t, delta, rank_utility, counts)
+                for s in tracked:
+                    credit_round(
+                        paths[seed, s],
+                        0 if rank_only else t.result["delta"][s],
+                        None,
+                        bonus_delta=delta[s],
+                    )
+            pending_credit.clear()
+        if pending_deals:
+            if use_wu:
+                wu_wall.deal(pending_deals)
+                walls.refresh(pending_deals)
+            else:
+                for t in pending_deals:
+                    t.deal()
+            pending_deals.clear()
         if native is not None:
             # Advance all live lanes together, including historical seats.
             # New deals and settlement checks precede the next policy call.

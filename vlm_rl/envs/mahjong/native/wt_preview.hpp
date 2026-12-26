@@ -139,7 +139,10 @@ inline void consider(const Hand& h, const int* tiles, const Parts& p, int win, i
         if ((candidate >> 52) >= (scores[t] >> 52)) scores[t] = candidate;
     }
 }
-inline void preview(const Hand& h, const int* prior, int win, Bits* scores) {
+// Return the union of wait shapes over all decompositions. The best
+// scoring decomposition can differ between ron and tsumo.
+inline int preview(const Hand& h, const int* prior, int win, Bits* scores) {
+    int shapes=0;
     int a[34], tiles[34], pairs = 0, terminals = 0;
     for (int i = 0; i < 34; ++i) {
         a[i] = prior[i] + (i == win);
@@ -152,7 +155,8 @@ inline void preview(const Hand& h, const int* prior, int win, Bits* scores) {
         p.kokushi = terminals == 13;
         p.seven = pairs == 7;
         consider(h, tiles, p, win, 4, scores);
-        if (p.kokushi) return;
+        if (p.kokushi) return 64;
+        shapes |= 16 | 32;
     }
     for (int eye = 0; eye < 34; ++eye) if (a[eye] >= 2) {
         a[eye] -= 2;
@@ -179,17 +183,19 @@ inline void preview(const Hand& h, const int* prior, int win, Bits* scores) {
                 }
             }
             if (!valid) continue;
-            if (eye == win) consider(h, tiles, p, win, 4, scores);
+            if (eye == win) { shapes |= 16; consider(h, tiles, p, win, 4, scores); }
             for (int i = 0; i < p.ns; ++i)
-                if (p.sets[i] == win) consider(h, tiles, p, win, 1, scores);
+                if (p.sets[i] == win) { shapes |= 2; consider(h, tiles, p, win, 1, scores); }
             for (int i = 0; i < p.nr; ++i) {
                 int f = p.runs[i];
                 if (win < f || win > f + 2) continue;
                 int wait = win == f + 1 ? 3 : ((win == f && f % 9 == 6) ||
                            (win == f + 2 && f % 9 == 0) ? 2 : 0);
+                shapes |= 1 << wait;
                 consider(h, tiles, p, win, wait, scores);
             }
         }
         a[eye] += 2;
     }
+    return shapes;
 }

@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 import torch
 
+from experiments import mahjong_counterfactual as cf
 from experiments.mahjong_arena_speed import model_for
 from experiments.mahjong_call_drills import call_table
 from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_yaku_drills import exercise
 from play.mahjong.table import Table
-from vlm_rl.envs.mahjong import latency, wt_batch, wt_kernels, wu_turn
+from vlm_rl.envs.mahjong import latency, wt_batch, wt_kernels, wu_turn, wu_wall
 
 
 def _compare(a, b, where):
@@ -38,6 +39,9 @@ def _compare(a, b, where):
             "waiting_type",
             "waiting_score",
             "waiting_limit",
+            "safe_tile_types",
+            "is_first",
+            "is_ready_to_reach",
             "is_furiten",
             "is_temp_furiten",
             "is_ippatsu",
@@ -70,6 +74,37 @@ def response_views():
             if table.choices[0].kind == "pass":
                 yield table.observation
             table.play(rng.randrange(len(table.choices)))
+
+
+def paired_turns(device):
+    """Restore the same public position under two different unseen futures."""
+    t = Table((), 1222, 169)
+    actions = tuple(i for i, c in enumerate(t.choices) if c.kind == "discard")[:2]
+    if len(actions) != 2:
+        raise ValueError("paired fixture has no two discards")
+    root = cf.Root(1222, 0, "discard", actions, t, 1322)
+    pool = wu_wall.WallPool()
+    original = t._state.game.mahjong_tiles.copy()
+    reference, actual = [], []
+    with wt_batch.feature_backend(device, check=True):
+        trials = cf._paired([root], 2, pool)
+        for j, (wall, seed) in enumerate(trials):
+            expected, key = cf.trial_wall(root, j)
+            if key != seed or not (wall == expected).all():
+                raise ValueError("PRISM trial wall mismatch")
+            for action in actions:
+                a, b = cf.fork_table(t), cf.fork_table(t)
+                a._state.game.mahjong_tiles[:] = expected
+                b._state.game.mahjong_tiles[:] = wall
+                pool.slot[b._state.game] = j
+                a.play(action)
+                reference.append(a)
+                actual.append((b, action))
+        wu_turn.play_batch(actual, walls=pool, roots={id(b): 0 for b, _ in actual})
+        for i, (a, (b, _)) in enumerate(zip(reference, actual, strict=True)):
+            _compare(a, b, f"PRISM fork {i}")
+    if not (t._state.game.mahjong_tiles == original).all() or t.log:
+        raise ValueError("PRISM mutated the root table")
 
 
 @torch.inference_mode()
@@ -105,10 +140,12 @@ def run(device, seed, tables, steps):
             torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-6)
         counts["checked_inputs"] += len(views)
 
+    walls = wu_wall.WallPool()
+
     def advance(pairs, actions, stage):
         with wt_batch.feature_backend(device, check=True):
             wu_turn.play_batch(
-                [(b, i) for (_, b), i in zip(pairs, actions, strict=True)]
+                [(b, i) for (_, b), i in zip(pairs, actions, strict=True)], walls=walls
             )
         for lane, ((a, b), i) in enumerate(zip(pairs, actions, strict=True)):
             counts[a.choices[i].kind] += 1
@@ -121,6 +158,7 @@ def run(device, seed, tables, steps):
 
     with latency.collect() as timer, wt_kernels.trace(report):
         timer.start("compat")
+        paired_turns(device)
         print("특수 행동과 후속 타패 대조", flush=True)
         pairs = list(zip(fixtures(), fixtures(), strict=True))
         inputs([a.observation for a, _ in pairs])
@@ -155,21 +193,43 @@ def run(device, seed, tables, steps):
             "drill",
         )
 
-        def games():
+        def games(defer=False):
             return [
-                Table((), seed + i, 169, rules="majsoul" if i % 2 else "tenhou")
+                Table(
+                    (),
+                    seed + i,
+                    169,
+                    rules="majsoul" if i % 2 else "tenhou",
+                    defer_deal=defer,
+                )
                 for i in range(tables)
             ]
 
-        pairs = list(zip(games(), games(), strict=True))
+        pairs = list(zip(games(), games(True), strict=True))
         for step in range(steps):
             pairs = [(a, b) for a, b in pairs if a.phase != "end"]
             if not pairs:
                 break
-            for a, b in pairs:
-                if a.phase == "round":
-                    a.deal()
-                    b.deal()
+            starts = [(a, b) for a, b in pairs if step == 0 or a.phase == "round"]
+            if starts:
+                with wt_batch.feature_backend(device, check=True):
+                    wu_wall.deal([b for _, b in starts])
+                    if step:
+                        walls.refresh([b for _, b in starts])
+                    else:
+                        walls.reset(b for _, b in starts)
+                    # Include a protected tail and a seed larger than uint32.
+                    wu_wall.pairs(
+                        [
+                            (g.mahjong_tiles, g.tile_index, 130, (1 << 48) + i)
+                            for i, (_, b) in enumerate(starts)
+                            for g in [b._state.game]
+                        ]
+                    )
+                for a, b in starts:
+                    if step:
+                        a.deal()
+                    _compare(a, b, f"deal {step}")
             if step in (0, steps // 2, steps - 1):
                 inputs([b.observation for _, b in pairs])
             actions = [

@@ -178,7 +178,7 @@ def _requests(observations, cache):
 
 
 @latency.timed("restore")
-def _prepare(observations, device, wu=False):
+def _prepare(observations, device, wu=False, utility=None):
     from . import wt_kernels
 
     cache = Prepared()
@@ -213,7 +213,7 @@ def _prepare(observations, device, wu=False):
         history[i, : len(row)] = row
     from .wu_discard import Discards
 
-    discard = Discards(observations, cache, jobs, len(after)) if wu else None
+    discard = Discards(observations, cache, jobs, len(after), utility) if wu else None
     results, draws, (extra, tokens, safety) = wt_kernels.run(
         rows, len(after), device, history, *([discard] if wu else [])
     )
@@ -374,7 +374,11 @@ def encode_batch(model, observations):
         and not model.opponent_history
         and model.match_format
     )
-    cache = _prepare(observations, device, fast) if device else None
+    cache = (
+        _prepare(observations, device, fast, getattr(model, "rank_utility", None))
+        if device
+        else None
+    )
     active = _active.set(cache)
     checks = []
     try:
@@ -385,6 +389,8 @@ def encode_batch(model, observations):
                 row = cache.assembled.get(id(obs)) if cache else None
                 if row is None:
                     row = model.encode(obs, followups=cuts)
+                elif id(obs) in cache.packed.pricing.mapping:
+                    row = cache.packed.pricing.select(obs, row, cuts)
                 elif row.offer != 3:
                     row = cache.packed.resolve(obs, row, cuts)
                 if check:

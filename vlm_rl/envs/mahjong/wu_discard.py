@@ -199,9 +199,13 @@ def _replies(obs, lane, after, before, plan):
 
 
 class Discards:
-    def __init__(self, observations, cache, jobs, n):
+    def __init__(self, observations, cache, jobs, n, utility=None):
         from . import call_preview, extra_routes
+        from .placement import BONUS
 
+        self.observations = observations
+        self.utility = utility or BONUS
+        self.jobs_in = jobs
         self.lanes = len(observations)
         self.planned = [tuple(call_preview.requests(o)) for o in observations]
         self.posts = []
@@ -236,6 +240,10 @@ class Discards:
                 cuts = by_meld.get(key, {})
                 if key in before and all(c.tiles[0] // 4 in cuts for c in post.choices):
                     self.posts.append((post, cuts, before[key]))
+        for i, obs in enumerate(observations):
+            if cuts := cache.discard_rows.get(id(obs)):
+                by_meld[i, jobs[next(iter(cuts.values()))][1]] = cuts
+        self.structural = by_meld, before
         self.size = self.lanes + len(self.posts)
         self.views = np.zeros((self.size, VIEW), np.int32)
         packets = {}
@@ -298,16 +306,24 @@ class Discards:
         )
         fn(*(a.ctypes.data for a in args), self.stride, self.width, self.size)
 
+        from .wu_quotes import QuoteBank
+
+        flags = self.raw[: self.size * ROW].reshape(self.size, ROW)[:, 374]
+        self.pricing = QuoteBank(self, np.flatnonzero(flags == 0))
+        self.pricing.cpu(module, self, hands, safety, tokens, extra)
+
     def cuda(self, launch, hands, safety, tokens, extra):
         import torch
 
         device = hands.device
         self.device = torch.zeros(self.total, device=device, dtype=torch.int16)
+        self.view_device = torch.from_numpy(self.views).to(device, non_blocking=True)
+        self.event_device = torch.from_numpy(self.events).to(device, non_blocking=True)
         launch(
             "wu_discard",
             (self.size + 31) // 32,
-            torch.from_numpy(self.views).to(device, non_blocking=True),
-            torch.from_numpy(self.events).to(device, non_blocking=True),
+            self.view_device,
+            self.event_device,
             hands,
             safety,
             tokens,
@@ -332,7 +348,7 @@ class Discards:
 
         src = self.device
         stream = torch.cuda.current_stream(src.device)
-        flags = src[: self.size * ROW].view(self.size, ROW)[: self.lanes, 374].ne(0)
+        flags = src[: self.size * ROW].view(self.size, ROW)[:, 374].ne(0)
         mask = torch.empty_like(flags, device="cpu", pin_memory=True)
         mask.copy_(flags, non_blocking=True)
         ready = stream.record_event()
@@ -344,20 +360,33 @@ class Discards:
             src.record_stream(copy_stream)
             self._transfer = (staging, copy_stream.record_event())
         ready.synchronize()
-        return mask.numpy()
+        from .wu_quotes import QuoteBank
+
+        valid = mask.numpy()
+        self.pricing = QuoteBank(self, np.flatnonzero(~valid))
+        return self.validated(valid)
+
+    def validated(self, flags):
+        valid = flags.copy()
+        for i in self.pricing.covered:
+            valid[i] = True
+        for j in np.flatnonzero(~valid[self.lanes :]):
+            valid[self.jobs_in[self.posts[j][2]][-2]] = False
+        return valid[: self.lanes]
 
     def finish_archive(self):
         staging, done = self._transfer
         done.synchronize()
         self.raw = staging.numpy()
         self._transfer = None
+        self.pricing.finish()
 
     def archive(self):
         # The collector also needs a CPU archive for replay, checkpointing
         # and the rule engine. Don't hold a device allocation per trajectory.
         self.raw = self.device.cpu().numpy()
-        return (
-            self.raw[: self.size * ROW].reshape(self.size, ROW)[: self.lanes, 374] != 0
+        return self.validated(
+            self.raw[: self.size * ROW].reshape(self.size, ROW)[:, 374] != 0
         )
 
     def compact(self, rows, n, outputs, valid):
@@ -392,7 +421,7 @@ class Discards:
             self.size, self.width, 12
         )
         valid = rows[:, 374] != 0
-        self.valid = valid[: self.lanes]
+        self.valid = self.validated(valid)
         self.replies = self.raw.reshape(-1)[self.offset :].reshape(-1, REPLY)
         self.common = {}
         self.partial = {}
@@ -403,9 +432,14 @@ class Discards:
             if self.device is not None and self.device.is_cuda:
                 timer.native["archive_bytes"] += self.raw.nbytes
             timer.native["views"] += self.size
-            timer.native["assembled"] += int(valid.sum())
+            timer.native["assembled"] += int(valid.sum()) + len(self.pricing.covered)
+            timer.native["priced"] += len(self.pricing.covered)
+            if self.pricing.device is not None:
+                timer.native["archive_bytes"] += self.pricing.host.nbytes
             timer.native["replies"] += int((rows[:, 374] < 0).sum())
-            timer.native["partial"] += int(((~valid) & (rows[:, 375] > 0)).sum())
+            timer.native["partial"] += int(((~valid) & (rows[:, 375] > 0)).sum()) - len(
+                self.pricing.covered
+            )
         out = {}
         for i in np.flatnonzero(rows[:, 375] > 0):
             obs = observations[i] if i < self.lanes else self.posts[i - self.lanes][0]
@@ -421,7 +455,7 @@ class Discards:
             situation[14:] = x[6820:].view(np.float32)
             waits = np.zeros((4 + a, 34), np.int16)
             waits[:4] = x[1382:1518].reshape(4, 34)
-            if k == 0 and self.views[i, 11] > 0:
+            if k == 0 and self.views[i, 11] > 0 and i not in self.pricing.covered:
                 # Only a subset of the cuts produces scoring quotes.
                 lines = x[1654:4902].reshape(14, 232)
                 plans = x[4902:6820].reshape(14, 137)
@@ -430,7 +464,7 @@ class Discards:
                     for r, p in zip(lines, plans, strict=True)
                     if r[0]
                 }
-            dest = out if k else self.common
+            dest = out if k or i in self.pricing.covered else self.common
             response = k < 0
             k = max(0, k)
             dest[id(obs)] = Encoded(

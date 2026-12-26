@@ -95,7 +95,11 @@ class MahjongGame:
         if not self.is_post_processing_event(event):
             raise ValueError(f"{kind} is not automatic in {self.play_mode}")
         if kind == "init":
-            self.rng.shuffle(self.mahjong_tiles)
+            shuffled = self.__dict__.pop("_shuffled", None)
+            if shuffled is None:
+                self.rng.shuffle(self.mahjong_tiles)
+            else:
+                self.mahjong_tiles[:] = shuffled
             if self.wall_transform is not None:
                 self.wall_transform(self.mahjong_tiles, self.rng)
             self.tile_index = 1 + 4 * NUM_STARTING_HAND_TILE

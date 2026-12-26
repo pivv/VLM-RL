@@ -87,8 +87,8 @@ class GlobalReward(nn.Module):
 
 
 @lru_cache(maxsize=1)
-def frozen(path, digest):
-    """Load the same fixed evaluator once per CPU worker, outside PPO's RNG."""
+def frozen(path, digest, *, device="cpu"):
+    """Load the same fixed evaluator once per worker, outside PPO's RNG."""
     data = Path(path).read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("GRP checkpoint changed during training")
@@ -96,7 +96,7 @@ def frozen(path, digest):
     with torch.random.fork_rng(devices=[]):
         model = GlobalReward()
     model.load_state_dict(state["model"])
-    return model.eval().requires_grad_(False)
+    return model.eval().requires_grad_(False).to(device)
 
 
 @torch.no_grad()

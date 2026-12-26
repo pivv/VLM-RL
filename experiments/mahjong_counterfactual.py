@@ -11,9 +11,9 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import placement, wu_turn
+from vlm_rl.envs.mahjong import latency, placement, wu_turn, wu_wall
 from vlm_rl.envs.mahjong.safety import tile_safety
-from vlm_rl.envs.mahjong.wt_batch import encode_batch
+from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch
 
 
 @dataclass(frozen=True)
@@ -164,7 +164,7 @@ class Selector:
                         id(encoded),
                         kind,
                         actions,
-                        deepcopy(table),
+                        fork_table(table),
                         self.rng.getrandbits(64),
                     ),
                 )
@@ -185,7 +185,7 @@ class Selector:
                         id(encoded),
                         "final_" + kind,
                         (played, 1 - played),
-                        deepcopy(table),
+                        fork_table(table),
                         self.rng.getrandbits(64),
                     )
                 )
@@ -218,7 +218,7 @@ class Selector:
                                 id(encoded),
                                 "belief",
                                 (played, alt),
-                                deepcopy(table),
+                                fork_table(table),
                                 self.rng.getrandbits(64),
                             ),
                         )
@@ -257,11 +257,64 @@ class Selector:
             id(encoded),
             kind,
             (played, alternative),
-            deepcopy(table),
+            fork_table(table),
             self.rng.getrandbits(64),
         )
         self.saved.append((priority, root))
         self.saved.sort(key=lambda item: item[0])
+
+
+def _wall_spec(root, trial):
+    table = root.table
+    game = table._state.game
+    start, stop = getattr(
+        table, "branch_wall_bounds", (game.tile_index, len(game.mahjong_tiles))
+    )
+    key = getattr(table, "branch_pair_seed", root.nonce)
+    seed = Random(f"wc-wall-v1:{key}:{trial}").getrandbits(53)
+    # If a protected curriculum suffix starts before the cursor, the
+    # shufflable interval is empty, just like an empty Python slice.
+    first = max(start, game.tile_index)
+    return game.mahjong_tiles, first, max(first, stop), seed
+
+
+def _paired(roots, repeats, pool):
+    if not backend_settings()[0] or any(
+        hasattr(r.table._state.game, "shuffle_future") for r in roots
+    ):
+        return None
+    specs = [_wall_spec(r, j) for r in roots for j in range(repeats)]
+    walls = wu_wall.pairs(specs, pool=pool)
+    return (
+        [(wall, spec[-1]) for wall, spec in zip(walls, specs, strict=True)]
+        if specs
+        else []
+    )
+
+
+@latency.timed("fork")
+def fork_table(table):
+    # Public observations and past actions are immutable. The rule engine
+    # replaces history tuples on append and log entries are append-only.
+    from play.mahjong.table import Table
+
+    if (
+        type(table) is not Table
+        or not backend_settings()[0]
+        or table.player_history is not None
+    ):
+        return deepcopy(table)
+    memo = {
+        id(x): x
+        for x in (
+            table.observation,
+            table.choices,
+            table._state.history,
+            table._state.previous,
+        )
+    }
+    memo[id(table.log)] = table.log.copy()
+    return deepcopy(table, memo)
 
 
 def trial_wall(root, trial):
@@ -310,23 +363,36 @@ def evaluate(
     active = []
     steps = 0
     initial = []
+    source_ids = {} if repeats > 1 and backend_settings()[0] else None
+    walls = wu_wall.WallPool()
+    paired = _paired(roots, repeats, walls) if paired_walls else None
     wall_seeds = [[] for _ in roots]
     for index, root in enumerate(roots):
         for trial in range(repeats):
             if paired_walls:
-                wall, seed = trial_wall(root, trial)
+                wall, seed = (
+                    trial_wall(root, trial)
+                    if paired is None
+                    else paired[index * repeats + trial]
+                )
                 wall_seeds[index].append(seed)
             for arm, action in enumerate(root.actions):
-                t = deepcopy(root.table)
+                t = fork_table(root.table)
                 if paired_walls:
                     # Install before play: ron may read ura immediately.
                     t._state.game.mahjong_tiles[:] = wall
+                if paired is not None:
+                    walls.slot[t._state.game] = index * repeats + trial
+                if source_ids is not None:
+                    source_ids[id(t)] = index
                 initial.append((t, action))
                 steps += 1
                 streams = [Random(f"{root.nonce}:{trial}:{s}") for s in range(4)]
                 active.append((index, trial, arm, t, streams))
 
-    wu_turn.play_batch(initial)
+    if paired is None:
+        walls.reset(t for t, _ in initial)
+    wu_turn.play_batch(initial, walls=walls, roots=source_ids)
     initial.clear()
     totals = [[0, 0] for _ in roots]
     scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
@@ -375,7 +441,7 @@ def evaluate(
             batch = predict(model, obs, draws, False, actor_only=True)
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 moves.append((t, action))
-        wu_turn.play_batch(moves)
+        wu_turn.play_batch(moves, walls=walls)
         active = next_active
         if timer:
             timer.switch("other")
@@ -384,24 +450,30 @@ def evaluate(
         if notify:
             notify(pending_steps=steps)
 
+    if not roots:
+        return
+    device = backend_settings()[0] or "cpu"
+    # Retain float64 subtraction for paired point gaps, including mixed
+    # terminal / unfinished trials. Only copy the final trial gaps to labels.
+    rewards = torch.as_tensor(scores, dtype=torch.float64, device=device)
     if pending:
         # Average the predictions, not the boards. Rank changes are nonlinear.
-        boards = torch.tensor([row[-1] for row in pending])
+        boards = torch.tensor([row[-1] for row in pending], device=device)
         values = mahjong_grp.placement(grp, boards, rank_utility)
         if not rank_only:
             values = boards[:, 3:] - 25000 + values
-        for (index, trial, arm, seat, _), value in zip(
-            pending, values.tolist(), strict=True
-        ):
-            scores[index][trial][arm] = value[seat]
+        indices = torch.tensor([row[:4] for row in pending], device=device)
+        i, j, a, seat = indices.unbind(1)
+        rewards[i, j, a] = values.gather(1, seat[:, None]).flatten().double()
         counts["branch_grp_predicted"] += len(pending)
+    trials_by_root = (rewards[..., 1] - rewards[..., 0]).tolist()
 
     counts["branch_steps"] += steps
     counts["branch_rollouts"] += len(roots) * repeats * 2
     counts["branch_pairs"] += len(roots)
     for i, root in enumerate(roots):
         played, alt = totals[i]
-        trials = tuple(float(b - a) for a, b in scores[i])
+        trials = tuple(trials_by_root[i])
         gap = sum(trials) / repeats
         if grp is not None:
             # Both arms share their pre-action board, so its value cancels.
