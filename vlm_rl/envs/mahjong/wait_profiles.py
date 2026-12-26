@@ -184,6 +184,56 @@ def current_codes(obs):
     return result
 
 
+def current_batch(batch, tokens, choices, host_rows, rows):
+    """Reuse the exact standing shape when a discard returns to it.
+
+    Only discarding the actual draw, or passing a reaction without a
+    subsequent cut, is equivalent to the pre-draw hand. Use the original
+    decomposition for tenpai, unresolved decisions and legacy records.
+    """
+    n = len(batch)
+    lanes = np.arange(n)
+    drawn = tokens[:, :PAD_HAND, 7] == 1
+    kinds = choices[:, :, 0]
+    equivalent = np.where(
+        drawn.any(1, keepdims=True),
+        (kinds == 1) & (choices[:, :, 2] == drawn.argmax(1)[:, None] + 1),
+        kinds == 2,
+    )
+    parents = host_rows[:, :, yd.PARENT]
+    match = (parents == equivalent.argmax(1)[:, None] + 1) & equivalent.any(
+        1, keepdims=True
+    )
+    match &= host_rows[:, :, yd.FOLLOWUP] == 0
+    match &= host_rows[:, :, yd.KNOWN] == 1
+    match &= host_rows[:, :, yd.SHANTEN] > 0
+    use = match.any(1)
+    # Determine the small fallback set on the host, with no device sync.
+    fallback = np.zeros((n, 3, FACES), np.int16)
+    for i in np.flatnonzero(~use):
+        fallback[i] = current_codes(batch[i])
+    result = torch.as_tensor(fallback, device=rows.device)
+    if not use.any():
+        return result
+    indices = torch.as_tensor(
+        lanes * rows.size(1) + match.argmax(1), device=rows.device
+    )
+    ref = rows.flatten(0, 1).index_select(0, indices)
+    faces = torch.arange(FACES, device=rows.device)
+    return torch.where(
+        torch.as_tensor(use, device=rows.device)[:, None, None],
+        torch.stack(
+            (
+                ref[:, yd.SHANTEN, None].expand(-1, FACES),
+                (ref[:, yd.EXTENDED_END + faces // 12] >> (faces % 12)) & 1,
+                ref.new_zeros((n, FACES)),
+            ),
+            1,
+        ).short(),
+        result,
+    )
+
+
 @torch.no_grad()
 def current_and_change(reference, state, rows):
     """Same visible pool on both sides. A drawn tile is already visible."""

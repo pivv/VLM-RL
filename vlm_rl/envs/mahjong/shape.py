@@ -123,13 +123,31 @@ def hand_features(obs, state):
     if obs.choices[0].kind != "discard":
         return result
     by_face = {}
-    for choice in obs.choices:
-        face = choice.tiles[0] // 4
-        if face not in by_face:
-            counts[face] -= 1
-            shanten, mask = distance(counts)
-            counts[face] += 1
-            by_face[face] = shanten, *_available(mask, seen)
+    batch = prepared()
+    if (
+        batch is not None
+        and id(obs) in batch.discard_rows
+        and batch.visible[id(obs)] == tuple(seen)
+    ):
+        # Synthetic views can omit public events. Only reuse the reduction
+        # when the hand token and the structural preview see identical copies.
+        from .yaku_distance import IMPROVING, SHANTEN
+
+        for face, i in batch.discard_rows[id(obs)].items():
+            row = batch.outcomes[i]
+            by_face[face] = (
+                int(row[SHANTEN]),
+                int(row[IMPROVING]),
+                int(row[IMPROVING + 1]),
+            )
+    else:
+        for choice in obs.choices:
+            face = choice.tiles[0] // 4
+            if face not in by_face:
+                counts[face] -= 1
+                shanten, mask = distance(counts)
+                counts[face] += 1
+                by_face[face] = shanten, *_available(mask, seen)
     best = min(s for s, _, _ in by_face.values())
     most = max(c for s, _, c in by_face.values() if s == best)
     for i, tile in enumerate(obs.hand):

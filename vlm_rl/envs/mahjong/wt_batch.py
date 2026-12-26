@@ -40,6 +40,7 @@ class Prepared:
     calls: dict = field(default_factory=dict)
     tokens: dict = field(default_factory=dict)
     discard_rows: dict = field(default_factory=dict)
+    visible: dict = field(default_factory=dict)
     safety: dict = field(default_factory=dict)
     outcomes: np.ndarray | None = None
     widths: np.ndarray | None = None
@@ -123,6 +124,7 @@ def _requests(observations, cache):
         winds = (obs.seat - obs.dealer) % 4, obs.round_index // 4
         melds = [(kind, tiles) for kind, _, _, tiles in me.melds]
         visible = yd._counts(prospects.visible_tiles(obs))
+        cache.visible[id(obs)] = visible
         public_rows.append(_public_history(obs))
         double = rules_for(obs.rules).double_yakuman
 

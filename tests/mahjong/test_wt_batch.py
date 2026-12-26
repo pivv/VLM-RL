@@ -133,11 +133,11 @@ def test_kernel_error_names_operation():
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_wu_tokens_match_oracle_with_calls_and_table_history(backend):
+def test_wu_tokens_match_oracle_with_calls_and_table_history(backend, monkeypatch):
     from random import Random
 
     from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import safety
+    from vlm_rl.envs.mahjong import safety, wait_profiles
 
     if backend == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires a CUDA device")
@@ -154,9 +154,22 @@ def test_wu_tokens_match_oracle_with_calls_and_table_history(backend):
         views.append(table.observation)
     # All fields, including previews for discarded call alternatives, are
     # compared with the unbatched encoder by check=True.
+    original = wait_profiles.current_batch
+    checked = []
+
+    def check_standing(obs, *args):
+        actual = original(obs, *args)
+        reference = np.stack([wait_profiles.current_codes(o) for o in obs])
+        np.testing.assert_array_equal(actual.cpu().numpy(), reference)
+        checked.append(len(obs))
+        return actual
+
+    monkeypatch.setattr(wait_profiles, "current_batch", check_standing)
     with torch.no_grad(), wt_batch.feature_backend(backend, check=True):
-        wt_batch.encode_batch(model, views)
+        encoded = wt_batch.encode_batch(model, views)
+        model._inputs(encoded)
         batch = wt_batch._prepare(views, backend)
+    assert len(views) in checked
     for obs in views:
         codes = batch.safety[id(obs)]
         np.testing.assert_array_equal(
