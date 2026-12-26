@@ -1,0 +1,301 @@
+{
+  "variant": "wn",
+  "matches": 559,
+  "roster": 379,
+  "rounds": 5843,
+  "decisions": 4172,
+  "window": 16,
+  "scores": {
+    "correct": {
+      "tenpai_no_riichi": {
+        "rows": 11360,
+        "positive": 1146,
+        "brier": 0.076291,
+        "constant_brier": 0.090703,
+        "auc": 0.8522
+      },
+      "wait": {
+        "rows": 53186,
+        "positive": 3939,
+        "brier": 0.069221,
+        "constant_brier": 0.068576,
+        "auc": 0.584
+      },
+      "ron_ready": {
+        "rows": 18862,
+        "positive": 1565,
+        "brier": 0.077219,
+        "constant_brier": 0.076087,
+        "auc": 0.5735
+      },
+      "called": {
+        "rows": 11360,
+        "positive": 186,
+        "brier": 0.015941,
+        "constant_brier": 0.016105,
+        "auc": 0.7592
+      },
+      "held": {
+        "rows": 425544,
+        "positive": 120997,
+        "brier": 0.175928,
+        "constant_brier": 0.203489,
+        "auc": 0.7363
+      },
+      "shape.ryanmen": {
+        "rows": 2302,
+        "positive": 1133,
+        "brier": 0.251863,
+        "constant_brier": 0.249939,
+        "auc": 0.5389
+      },
+      "shape.shanpon": {
+        "rows": 2302,
+        "positive": 367,
+        "brier": 0.133882,
+        "constant_brier": 0.13401,
+        "auc": 0.5543
+      },
+      "shape.penchan": {
+        "rows": 2302,
+        "positive": 152,
+        "brier": 0.06177,
+        "constant_brier": 0.06167,
+        "auc": 0.5616
+      },
+      "shape.kanchan": {
+        "rows": 2302,
+        "positive": 623,
+        "brier": 0.19952,
+        "constant_brier": 0.197391,
+        "auc": 0.5373
+      },
+      "shape.tanki": {
+        "rows": 2302,
+        "positive": 355,
+        "brier": 0.132213,
+        "constant_brier": 0.130432,
+        "auc": 0.5049
+      },
+      "shape.chiitoitsu": {
+        "rows": 2302,
+        "positive": 103,
+        "brier": 0.042487,
+        "constant_brier": 0.042742,
+        "auc": 0.6693
+      },
+      "shape.kokushi": {
+        "rows": 2302,
+        "positive": 0,
+        "brier": 0.000179,
+        "constant_brier": 0.0
+      },
+      "full_suji_possible": {
+        "rows": 1945,
+        "positive": 177,
+        "brier": 0.082994,
+        "constant_brier": 0.082721,
+        "auc": 0.5077
+      },
+      "ron_payment_mae": {
+        "rows": 1565,
+        "mean": 2602.324,
+        "median_mae": 2843.5784
+      }
+    },
+    "clear": {
+      "tenpai_no_riichi": {
+        "rows": 11360,
+        "positive": 1146,
+        "brier": 0.084059,
+        "constant_brier": 0.090703,
+        "auc": 0.8522
+      },
+      "wait": {
+        "rows": 53186,
+        "positive": 3939,
+        "brier": 0.068962,
+        "constant_brier": 0.068576,
+        "auc": 0.5799
+      },
+      "ron_ready": {
+        "rows": 18862,
+        "positive": 1565,
+        "brier": 0.076615,
+        "constant_brier": 0.076087,
+        "auc": 0.5747
+      },
+      "called": {
+        "rows": 11360,
+        "positive": 186,
+        "brier": 0.015934,
+        "constant_brier": 0.016105,
+        "auc": 0.7635
+      },
+      "held": {
+        "rows": 425544,
+        "positive": 120997,
+        "brier": 0.175894,
+        "constant_brier": 0.203489,
+        "auc": 0.7365
+      },
+      "shape.ryanmen": {
+        "rows": 2302,
+        "positive": 1133,
+        "brier": 0.255992,
+        "constant_brier": 0.249939,
+        "auc": 0.5437
+      },
+      "shape.shanpon": {
+        "rows": 2302,
+        "positive": 367,
+        "brier": 0.134803,
+        "constant_brier": 0.13401,
+        "auc": 0.5505
+      },
+      "shape.penchan": {
+        "rows": 2302,
+        "positive": 152,
+        "brier": 0.061597,
+        "constant_brier": 0.06167,
+        "auc": 0.565
+      },
+      "shape.kanchan": {
+        "rows": 2302,
+        "positive": 623,
+        "brier": 0.204151,
+        "constant_brier": 0.197391,
+        "auc": 0.5325
+      },
+      "shape.tanki": {
+        "rows": 2302,
+        "positive": 355,
+        "brier": 0.132063,
+        "constant_brier": 0.130432,
+        "auc": 0.4947
+      },
+      "shape.chiitoitsu": {
+        "rows": 2302,
+        "positive": 103,
+        "brier": 0.042535,
+        "constant_brier": 0.042742,
+        "auc": 0.6428
+      },
+      "shape.kokushi": {
+        "rows": 2302,
+        "positive": 0,
+        "brier": 0.000302,
+        "constant_brier": 0.0
+      },
+      "full_suji_possible": {
+        "rows": 1945,
+        "positive": 177,
+        "brier": 0.082636,
+        "constant_brier": 0.082721,
+        "auc": 0.5296
+      },
+      "ron_payment_mae": {
+        "rows": 1565,
+        "mean": 2584.2913,
+        "median_mae": 2843.5784
+      }
+    },
+    "rotate": {
+      "tenpai_no_riichi": {
+        "rows": 11360,
+        "positive": 1146,
+        "brier": 0.076453,
+        "constant_brier": 0.090703,
+        "auc": 0.8513
+      },
+      "wait": {
+        "rows": 53186,
+        "positive": 3939,
+        "brier": 0.069211,
+        "constant_brier": 0.068576,
+        "auc": 0.5845
+      },
+      "ron_ready": {
+        "rows": 18862,
+        "positive": 1565,
+        "brier": 0.077209,
+        "constant_brier": 0.076087,
+        "auc": 0.5737
+      },
+      "called": {
+        "rows": 11360,
+        "positive": 186,
+        "brier": 0.015931,
+        "constant_brier": 0.016105,
+        "auc": 0.7604
+      },
+      "held": {
+        "rows": 425544,
+        "positive": 120997,
+        "brier": 0.175927,
+        "constant_brier": 0.203489,
+        "auc": 0.7363
+      },
+      "shape.ryanmen": {
+        "rows": 2302,
+        "positive": 1133,
+        "brier": 0.251863,
+        "constant_brier": 0.249939,
+        "auc": 0.5381
+      },
+      "shape.shanpon": {
+        "rows": 2302,
+        "positive": 367,
+        "brier": 0.133906,
+        "constant_brier": 0.13401,
+        "auc": 0.553
+      },
+      "shape.penchan": {
+        "rows": 2302,
+        "positive": 152,
+        "brier": 0.061786,
+        "constant_brier": 0.06167,
+        "auc": 0.5591
+      },
+      "shape.kanchan": {
+        "rows": 2302,
+        "positive": 623,
+        "brier": 0.199416,
+        "constant_brier": 0.197391,
+        "auc": 0.5397
+      },
+      "shape.tanki": {
+        "rows": 2302,
+        "positive": 355,
+        "brier": 0.132234,
+        "constant_brier": 0.130432,
+        "auc": 0.5035
+      },
+      "shape.chiitoitsu": {
+        "rows": 2302,
+        "positive": 103,
+        "brier": 0.042506,
+        "constant_brier": 0.042742,
+        "auc": 0.6683
+      },
+      "shape.kokushi": {
+        "rows": 2302,
+        "positive": 0,
+        "brier": 0.000179,
+        "constant_brier": 0.0
+      },
+      "full_suji_possible": {
+        "rows": 1945,
+        "positive": 177,
+        "brier": 0.082993,
+        "constant_brier": 0.082721,
+        "auc": 0.5061
+      },
+      "ron_payment_mae": {
+        "rows": 1565,
+        "mean": 2600.9753,
+        "median_mae": 2843.5784
+      }
+    }
+  }
+}

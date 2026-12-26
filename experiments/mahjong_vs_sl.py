@@ -20,14 +20,16 @@ from play.mahjong.table import Table
 from vlm_rl.envs.mahjong.policy import encode
 
 
-def choose_greedy(choices, logits):
-    """Pick a physical discard by marginal mass, then choose its riichi flag."""
+def choose_greedy(choices, logits, policy=None):
+    """Marginalize over the second decision in the checkpoint's own order."""
     if choices[0].kind != "discard":
         return int(logits.argmax())
     groups = defaultdict(list)
+    declare_first = getattr(policy, "decision_tokens", False)
     for i, choice in enumerate(choices):
-        groups[choice.tiles[0]].append(i)
-    probabilities = logits.softmax(-1).tolist()
+        key = choice.kind if declare_first else choice.tiles[0]
+        groups[key].append(i)
+    probabilities = logits[: len(choices)].softmax(-1).tolist()
     group = max(
         groups.values(), key=lambda indices: sum(probabilities[i] for i in indices)
     )
@@ -54,7 +56,7 @@ def _match(job):
             return torch.multinomial(
                 logits[0].softmax(-1), 1, generator=streams[t.turn]
             ).item(), []
-        original = choose_greedy(t.choices, logits[0])
+        original = choose_greedy(t.choices, logits[0], _policy)
         if _call_models is not None:
             chosen = choose_call(t, logits[0], original, _call_models)
             if chosen != original:
@@ -153,6 +155,17 @@ def summarize(out, *, verify_moves=True):
     }
 
 
+def training_counts(saved):
+    """Return matches seen and the exclusive end of the reserved training seeds."""
+    train = saved["config"]
+    updates = saved["iteration"]
+    stride = max(
+        train["batch"], train.get("drill_batch", 0) + train.get("yaku_extra", 0)
+    )
+    matches = saved.get("self_grp", {}).get("seen", updates * train["batch"])
+    return matches, train["seed"] + updates * stride
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--checkpoint", type=Path, required=True)
@@ -173,13 +186,13 @@ def main():
         ap.error("positive pair and worker counts required")
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     train = saved["config"]
-    end = train["seed"] + saved["iteration"] * train["batch"]
+    training_games, end = training_counts(saved)
     if max(train["seed"], args.start) < min(end, args.start + args.pairs):
         ap.error("evaluation and training wall seeds must be disjoint")
     cfg = {
         "checkpoint": str(args.checkpoint),
         "sha256": hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
-        "training_games": saved["iteration"] * train["batch"],
+        "training_games": training_games,
         "web": list(CHECKPOINTS[:3]),
         "start": args.start,
         "pairs": args.pairs,

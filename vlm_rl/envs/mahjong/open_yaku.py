@@ -179,9 +179,15 @@ class OpenHandHeads(nn.Module):
         if self.structured:
             features = torch.cat((features, choices[..., 7:].to(features.dtype)), -1)
         logits = self.predict(features)
+        if self.bias is None:
+            return logits, None
+        return logits, self.bias(self.evidence(logits, choices))
+
+    def evidence(self, logits, choices):
+        """Detached call prospects for independently learned score adjustments."""
         ready, yaku, *later = logits.detach().sigmoid().unbind(-1)
         if self.structured:
             call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
             ready = torch.where(call, choices[..., 6].to(ready.dtype), ready)
             later = [later[0] * call * (1 - ready * yaku)]
-        return logits, self.bias(torch.stack((ready, ready * yaku, *later), -1))
+        return torch.stack((ready, ready * yaku, *later), -1)

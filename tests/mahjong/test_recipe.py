@@ -148,3 +148,43 @@ def test_width_comparison_isolated_from_default_run():
     cfg = training_config(parse_args(larger[4:])[1])
     assert cfg == original | {"width": 96, "out": str(recipe.directory(name, width=96))}
     assert cfg["out"] != original["out"]
+
+
+def test_extension_preserves_existing_curriculum_and_optimizer(tmp_path, monkeypatch):
+    from experiments.mahjong_curriculum import training_stage
+    from experiments.mahjong_ppo import compatible_resume, schedule
+
+    monkeypatch.chdir(tmp_path)
+    name = "public_players_forecast_critic"
+    cmd = recipe.command(name, "train", experiment="L")
+    original = training_config(parse_args(cmd[4:])[1])
+    path = recipe.directory(name, "v3", "cpu", 96, "L")
+    path.mkdir(parents=True)
+    (path / "config.json").write_text(json.dumps(original))
+    assert recipe.run_plan(path) == (128, 0)
+    (path / "extension.json").write_text('{"updates": 1280, "practice_updates": 384}')
+    assert recipe.run_plan(path) == (1280, 384)
+    cmd = recipe.command(
+        name, "extend", experiment="L", updates=1280, practice_updates=384
+    )
+    args = parse_args(cmd[4:])[1]
+    assert args.resume
+    larger = training_config(args)
+    assert compatible_resume(original, larger)
+    assert not compatible_resume(original, larger | {"schedule_updates": 127})
+    assert not compatible_resume(original, larger | {"lr": 0.1})
+    assert not compatible_resume(
+        larger, larger | {"updates": 1408, "practice_updates": 16}
+    )
+    for i in range(1, 129):
+        assert training_stage(i, 128, "v3", 384) == stage(i, 128, version="v3")
+    extra = Counter(training_stage(i, 128, "v3", 384) for i in range(129, 513))
+    assert extra == {
+        "normal": 288,
+        "defense": 24,
+        "yaku": 24,
+        "one_away": 24,
+        "mixed": 24,
+    }
+    assert training_stage(516, 128, "v3", 384) == "normal"
+    assert schedule(0.0003, 0.00003, 1280, 128) == pytest.approx(0.00003)

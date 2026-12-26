@@ -1,0 +1,130 @@
+{
+  "archive": {
+    "read": 3984,
+    "four_player": 2656,
+    "three_player": 1328,
+    "matches": 2400,
+    "hands": 14432,
+    "seats_with_past": 9565,
+    "east_matches": 2236,
+    "south_matches": 164,
+    "unique_names": 112,
+    "repeat_names": 110,
+    "bytes": 2015414
+  },
+  "variant": "wn",
+  "matches": 2400,
+  "sampled": 2365,
+  "seats_with_128": 8212,
+  "decisions": 1682,
+  "behavior": {
+    "open": {
+      "seats": 56888,
+      "frequency": 0.34209,
+      "past_auc": 0.51597,
+      "other_auc": 0.50195,
+      "past_128_auc": 0.53802,
+      "other_128_auc": 0.49909
+    },
+    "riichi": {
+      "seats": 56888,
+      "frequency": 0.17508,
+      "past_auc": 0.50384,
+      "other_auc": 0.50401,
+      "past_128_auc": 0.5166,
+      "other_128_auc": 0.50158
+    }
+  },
+  "scores": {
+    "correct": {
+      "tenpai_no_riichi": {
+        "rows": 4546,
+        "positive": 440,
+        "brier": 0.068814,
+        "constant_brier": 0.08742,
+        "auc": 0.8784
+      },
+      "wait": {
+        "rows": 21612,
+        "positive": 1608,
+        "brier": 0.069431,
+        "constant_brier": 0.068867,
+        "auc": 0.5944
+      },
+      "ron_ready": {
+        "rows": 7698,
+        "positive": 617,
+        "brier": 0.074471,
+        "constant_brier": 0.073727,
+        "auc": 0.5722
+      },
+      "called": {
+        "rows": 4546,
+        "positive": 79,
+        "brier": 0.016778,
+        "constant_brier": 0.017076,
+        "auc": 0.799
+      }
+    },
+    "clear": {
+      "tenpai_no_riichi": {
+        "rows": 4546,
+        "positive": 440,
+        "brier": 0.080666,
+        "constant_brier": 0.08742,
+        "auc": 0.8786
+      },
+      "wait": {
+        "rows": 21612,
+        "positive": 1608,
+        "brier": 0.069013,
+        "constant_brier": 0.068867,
+        "auc": 0.5929
+      },
+      "ron_ready": {
+        "rows": 7698,
+        "positive": 617,
+        "brier": 0.073897,
+        "constant_brier": 0.073727,
+        "auc": 0.5768
+      },
+      "called": {
+        "rows": 4546,
+        "positive": 79,
+        "brier": 0.016815,
+        "constant_brier": 0.017076,
+        "auc": 0.8001
+      }
+    },
+    "rotate": {
+      "tenpai_no_riichi": {
+        "rows": 4546,
+        "positive": 440,
+        "brier": 0.068732,
+        "constant_brier": 0.08742,
+        "auc": 0.8797
+      },
+      "wait": {
+        "rows": 21612,
+        "positive": 1608,
+        "brier": 0.069425,
+        "constant_brier": 0.068867,
+        "auc": 0.5945
+      },
+      "ron_ready": {
+        "rows": 7698,
+        "positive": 617,
+        "brier": 0.074469,
+        "constant_brier": 0.073727,
+        "auc": 0.5721
+      },
+      "called": {
+        "rows": 4546,
+        "positive": 79,
+        "brier": 0.016783,
+        "constant_brier": 0.017076,
+        "auc": 0.8011
+      }
+    }
+  }
+}

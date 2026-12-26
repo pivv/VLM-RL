@@ -1,0 +1,481 @@
+{
+  "start": 1000060040,
+  "games": 20,
+  "stride": 1,
+  "decisions": 4888,
+  "web": {
+    "candidates": 14094,
+    "positive": 1974,
+    "brier": 0.10870403796434402,
+    "called_positive": 3540,
+    "precision": 0.47344632768361583,
+    "recall": 0.8490374873353597,
+    "auc": 0.9242990769441687,
+    "constant_brier": 0.12044290832525495,
+    "waiting_faces": 1.5233029381965553,
+    "wait_auc": 0.7798229204778196,
+    "wait_top1_any": 0.1585612968591692,
+    "wait_top5_any": 0.5415400202634245
+  },
+  "unseen_proportional": {
+    "seats": 14664,
+    "mean_tiles": 11.424918166939444,
+    "predicted_tiles": 11.424918166939444,
+    "total_mae": 4.891788891353182e-16,
+    "rmse": 0.575790317193736,
+    "mae": 0.4437716227651227,
+    "top5_precision": 0.4486088379705401,
+    "presence_auc": 0.713721314740227
+  },
+  "checkpoints": {
+    "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0000.pt": {
+      "next_discard": {
+        "no_discard": 689,
+        "actual": {
+          "n": 13975,
+          "top1": 0.025760286225402506
+        },
+        "tsumogiri": {
+          "n": 5488,
+          "top1": 0.021683673469387755
+        },
+        "from_hand": {
+          "n": 8487,
+          "top1": 0.02839637092023094
+        },
+        "held_now": {
+          "n": 8481,
+          "top1": 0.02841646032307511
+        }
+      },
+      "public": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.2853547930717468,
+        "called_positive": 7339,
+        "precision": 0.1289003951492029,
+        "recall": 0.47922998986828774,
+        "auc": 0.4704604996973862,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.5270094249348141,
+        "wait_top1_any": 0.0734549138804458,
+        "wait_top5_any": 0.26595744680851063
+      },
+      "corrected": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.2608511745929718,
+        "called_positive": 5650,
+        "precision": 0.13398230088495575,
+        "recall": 0.3834853090172239,
+        "auc": 0.48229119644487245,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.5171728434554296,
+        "wait_top1_any": 0.07193515704154002,
+        "wait_top5_any": 0.26038500506585616
+      },
+      "self_public": {
+        "candidates": 4040,
+        "positive": 738,
+        "brier": 0.25499284267425537,
+        "called_positive": 1121,
+        "precision": 0.15254237288135594,
+        "recall": 0.23170731707317074,
+        "auc": 0.45944725952407917,
+        "constant_brier": 0.14930374473090874,
+        "waiting_faces": 1.4403794037940378,
+        "wait_auc": 0.5194803417804928,
+        "wait_top1_any": 0.044715447154471545,
+        "wait_top5_any": 0.23848238482384823
+      }
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0032.pt": {
+      "next_discard": {
+        "no_discard": 689,
+        "actual": {
+          "n": 13975,
+          "top1": 0.040572450805008944
+        },
+        "tsumogiri": {
+          "n": 5488,
+          "top1": 0.043002915451895045
+        },
+        "from_hand": {
+          "n": 8487,
+          "top1": 0.039000824790856606
+        },
+        "held_now": {
+          "n": 8481,
+          "top1": 0.038910505836575876
+        }
+      },
+      "public": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.12081266194581985,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.7033359205981388,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.5907533069911906,
+        "wait_top1_any": 0.05319148936170213,
+        "wait_top5_any": 0.24822695035460993
+      },
+      "corrected": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.1182207241654396,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.7010674034728701,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.6577415854917404,
+        "wait_top1_any": 0.0734549138804458,
+        "wait_top5_any": 0.315096251266464
+      },
+      "self_public": {
+        "candidates": 4040,
+        "positive": 738,
+        "brier": 0.16090093553066254,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.7290473540713602,
+        "constant_brier": 0.14930374473090874,
+        "waiting_faces": 1.4403794037940378,
+        "wait_auc": 0.6305885797214223,
+        "wait_top1_any": 0.06775067750677506,
+        "wait_top5_any": 0.2994579945799458
+      }
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0064.pt": {
+      "next_discard": {
+        "no_discard": 689,
+        "actual": {
+          "n": 13975,
+          "top1": 0.047942754919499106
+        },
+        "tsumogiri": {
+          "n": 5488,
+          "top1": 0.05393586005830904
+        },
+        "from_hand": {
+          "n": 8487,
+          "top1": 0.04406739719571109
+        },
+        "held_now": {
+          "n": 8481,
+          "top1": 0.043980662657705456
+        }
+      },
+      "public": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.11267649382352829,
+        "called_positive": 29,
+        "precision": 0.9310344827586207,
+        "recall": 0.013677811550151976,
+        "auc": 0.8395031657421061,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.6102979786935144,
+        "wait_top1_any": 0.05217831813576494,
+        "wait_top5_any": 0.27760891590678827
+      },
+      "corrected": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.11401201039552689,
+        "called_positive": 12,
+        "precision": 0.9166666666666666,
+        "recall": 0.005572441742654508,
+        "auc": 0.8397655077057857,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.6789973047597275,
+        "wait_top1_any": 0.09827760891590678,
+        "wait_top5_any": 0.4579533941236069
+      },
+      "self_public": {
+        "candidates": 4040,
+        "positive": 738,
+        "brier": 0.14222919940948486,
+        "called_positive": 9,
+        "precision": 0.4444444444444444,
+        "recall": 0.005420054200542005,
+        "auc": 0.8452276603323272,
+        "constant_brier": 0.14930374473090874,
+        "waiting_faces": 1.4403794037940378,
+        "wait_auc": 0.6483324653140391,
+        "wait_top1_any": 0.07181571815718157,
+        "wait_top5_any": 0.3333333333333333
+      }
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0112.pt": {
+      "next_discard": {
+        "no_discard": 689,
+        "actual": {
+          "n": 13975,
+          "top1": 0.048801431127012525
+        },
+        "tsumogiri": {
+          "n": 5488,
+          "top1": 0.04610058309037901
+        },
+        "from_hand": {
+          "n": 8487,
+          "top1": 0.05054789678331566
+        },
+        "held_now": {
+          "n": 8481,
+          "top1": 0.05046574696380144
+        }
+      },
+      "public": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.08021891862154007,
+        "called_positive": 1160,
+        "precision": 0.6818965517241379,
+        "recall": 0.40070921985815605,
+        "auc": 0.9019659868722435,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.6756588300988854,
+        "wait_top1_any": 0.12158054711246201,
+        "wait_top5_any": 0.4072948328267477
+      },
+      "corrected": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.07985852658748627,
+        "called_positive": 1150,
+        "precision": 0.6860869565217391,
+        "recall": 0.39969604863221886,
+        "auc": 0.9016573750840129,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.7221918296855607,
+        "wait_top1_any": 0.14336372847011145,
+        "wait_top5_any": 0.4949341438703141
+      },
+      "self_public": {
+        "candidates": 4040,
+        "positive": 738,
+        "brier": 0.09126902371644974,
+        "called_positive": 583,
+        "precision": 0.6809605488850772,
+        "recall": 0.537940379403794,
+        "auc": 0.9075217614683718,
+        "constant_brier": 0.14930374473090874,
+        "waiting_faces": 1.4403794037940378,
+        "wait_auc": 0.7070104847830665,
+        "wait_top1_any": 0.12466124661246612,
+        "wait_top5_any": 0.44715447154471544
+      }
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0120.pt": {
+      "next_discard": {
+        "no_discard": 689,
+        "actual": {
+          "n": 13975,
+          "top1": 0.04400715563506261
+        },
+        "tsumogiri": {
+          "n": 5488,
+          "top1": 0.046465014577259475
+        },
+        "from_hand": {
+          "n": 8487,
+          "top1": 0.042417815482502653
+        },
+        "held_now": {
+          "n": 8481,
+          "top1": 0.04232991392524466
+        }
+      },
+      "public": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.08274868130683899,
+        "called_positive": 1163,
+        "precision": 0.6861564918314703,
+        "recall": 0.40425531914893614,
+        "auc": 0.9022994472699549,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.6757158652771096,
+        "wait_top1_any": 0.10536980749746708,
+        "wait_top5_any": 0.42907801418439717
+      },
+      "corrected": {
+        "candidates": 14094,
+        "positive": 1974,
+        "brier": 0.0822262316942215,
+        "called_positive": 1141,
+        "precision": 0.6914986853637161,
+        "recall": 0.39969604863221886,
+        "auc": 0.9021876807741565,
+        "constant_brier": 0.12044290832525495,
+        "waiting_faces": 1.5233029381965553,
+        "wait_auc": 0.725782932058736,
+        "wait_top1_any": 0.1453900709219858,
+        "wait_top5_any": 0.4817629179331307
+      },
+      "self_public": {
+        "candidates": 4040,
+        "positive": 738,
+        "brier": 0.09559014439582825,
+        "called_positive": 720,
+        "precision": 0.6333333333333333,
+        "recall": 0.6178861788617886,
+        "auc": 0.9076834438847113,
+        "constant_brier": 0.14930374473090874,
+        "waiting_faces": 1.4403794037940378,
+        "wait_auc": 0.7096765953118659,
+        "wait_top1_any": 0.11382113821138211,
+        "wait_top5_any": 0.47696476964769646
+      }
+    }
+  },
+  "web_hand_stride10": {
+    "seat_samples": 1494,
+    "mean_tiles": 11.471887550200803,
+    "web": {
+      "top5_precision": 0.4987951807228916,
+      "mean_tiles": 11.486394058534946,
+      "MAE": 0.39978184426105173,
+      "RMSE": 0.5599036263688124,
+      "presence_auc": 0.7628044995183076
+    },
+    "unseen_proportional": {
+      "top5_precision": 0.4436412315930388,
+      "mean_tiles": 11.471887550200803,
+      "MAE": 0.44564792256963076,
+      "RMSE": 0.5763875230186791,
+      "presence_auc": 0.7087784085164869
+    }
+  },
+  "selfplay_L896": {
+    "start": 1000695000,
+    "games": 8,
+    "unannounced": {
+      "opp_public": {
+        "candidates": 15007,
+        "positive": 2902,
+        "brier": 0.08498161286115646,
+        "called_positive": 2554,
+        "precision": 0.7083007047768207,
+        "recall": 0.6233631977946243,
+        "auc": 0.9210490507621829,
+        "brier_constant": 0.15598198284660025,
+        "wait_auc": 0.6872772813624384,
+        "mean_waits": 1.3414886285320469,
+        "wait_brier": 0.03728829696774483,
+        "wait_hit1": 0.0864920744314266,
+        "wait_hit5": 0.3818056512749828
+      },
+      "opp_hand": {
+        "candidates": 15007,
+        "positive": 2902,
+        "brier": 0.08512575179338455,
+        "called_positive": 2530,
+        "precision": 0.7122529644268775,
+        "recall": 0.6209510682288077,
+        "auc": 0.9207441007654422,
+        "brier_constant": 0.15598198284660025,
+        "wait_auc": 0.7102798650500736,
+        "mean_waits": 1.3414886285320469,
+        "wait_brier": 0.037133000791072845,
+        "wait_hit1": 0.09648518263266713,
+        "wait_hit5": 0.425223983459683
+      },
+      "self_public": {
+        "candidates": 4273,
+        "positive": 796,
+        "brier": 0.08661668747663498,
+        "called_positive": 602,
+        "precision": 0.7192691029900332,
+        "recall": 0.5439698492462312,
+        "auc": 0.9172169446600271,
+        "brier_constant": 0.15158351475083237,
+        "wait_auc": 0.6857303458388021,
+        "mean_waits": 1.3329145728643217,
+        "wait_brier": 0.03710213303565979,
+        "wait_hit1": 0.06281407035175879,
+        "wait_hit5": 0.34296482412060303
+      }
+    },
+    "all": {
+      "opp_public": {
+        "candidates": 15156,
+        "positive": 3051,
+        "brier": 0.08420805633068085,
+        "called_positive": 2703,
+        "precision": 0.7243803181650018,
+        "recall": 0.6417568010488365,
+        "auc": 0.9248568903878456,
+        "brier_constant": 0.16078214126528287,
+        "wait_auc": 0.687070544862938,
+        "mean_waits": 1.3310390036053752,
+        "wait_brier": 0.037021372467279434,
+        "wait_hit1": 0.08652900688298919,
+        "wait_hit5": 0.3805309734513274
+      },
+      "opp_hand": {
+        "candidates": 15156,
+        "positive": 3051,
+        "brier": 0.08437017351388931,
+        "called_positive": 2679,
+        "precision": 0.7282568122433744,
+        "recall": 0.6394624713208784,
+        "auc": 0.9245595224025114,
+        "brier_constant": 0.16078214126528287,
+        "wait_auc": 0.71092832340379,
+        "mean_waits": 1.3310390036053752,
+        "wait_brier": 0.03687520697712898,
+        "wait_hit1": 0.09472304162569649,
+        "wait_hit5": 0.42608980662078005
+      },
+      "self_public": {
+        "candidates": 4273,
+        "positive": 796,
+        "brier": 0.08661668747663498,
+        "called_positive": 602,
+        "precision": 0.7192691029900332,
+        "recall": 0.5439698492462312,
+        "auc": 0.9172169446600271,
+        "brier_constant": 0.15158351475083237,
+        "wait_auc": 0.6857303458388021,
+        "mean_waits": 1.3329145728643217,
+        "wait_brier": 0.03710213303565979,
+        "wait_hit1": 0.06281407035175879,
+        "wait_hit5": 0.34296482412060303
+      }
+    },
+    "forecast": {
+      "forecast_win_rate": 0.16644628099173553,
+      "forecast_win_brier": 0.12869569659233093,
+      "forecast_han_mae": 1.134794566340101,
+      "forecast_points_mae": 2726.544022167096,
+      "forecast_ready_samples": 2828.0,
+      "forecast_delay_mae": 8.904512328882156,
+      "forecast_wait_hit": 0.1036067892503536,
+      "forecast_discard_samples": 17550.0,
+      "forecast_discard_hit": 0.046210826210826214
+    },
+    "8s": {
+      "positions": 65,
+      "public_delta": 5.960464477539063e-08,
+      "8m_9s": 0.10674851387739182,
+      "8s_9s": 0.09710720926523209,
+      "lower_rate": 0.9897435897435898
+    }
+  }
+}

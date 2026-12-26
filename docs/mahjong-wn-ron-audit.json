@@ -1,0 +1,268 @@
+{
+  "variant": "wn",
+  "games": 20,
+  "all": {
+    "ready": {
+      "rows": 6390,
+      "positive": 418,
+      "brier": 0.042456,
+      "constant_brier": 0.061136,
+      "auc": 0.9322
+    },
+    "wait_all_faces": {
+      "rows": 19909,
+      "positive": 1353,
+      "brier": 0.063588,
+      "constant_brier": 0.063341,
+      "auc": 0.5985
+    },
+    "same_tiles.wait": {
+      "rows": 7262,
+      "positive": 600,
+      "brier": 0.076937,
+      "constant_brier": 0.075796,
+      "auc": 0.5338
+    },
+    "legal.wait": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.070843,
+      "constant_brier": 0.069767,
+      "auc": 0.5234
+    },
+    "legal.ron": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.06939,
+      "constant_brier": 0.069767,
+      "auc": 0.5823
+    },
+    "legal.ready_wait": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.071149,
+      "constant_brier": 0.069767,
+      "auc": 0.5717
+    },
+    "legal.ready_ron": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.07026,
+      "constant_brier": 0.069767,
+      "auc": 0.5788
+    },
+    "win": {
+      "rows": 2289,
+      "positive": 448,
+      "brier": 0.145273,
+      "constant_brier": 0.157413,
+      "auc": 0.7075
+    },
+    "pair.wait": {
+      "rows": 3968,
+      "mean": 0.5237
+    },
+    "pair.ron": {
+      "rows": 3968,
+      "mean": 0.5413
+    },
+    "pair.ready_wait": {
+      "rows": 3968,
+      "mean": 0.5237
+    },
+    "pair.ready_ron": {
+      "rows": 3968,
+      "mean": 0.5413
+    },
+    "payments": {
+      "rows": 2289,
+      "wins": 448,
+      "conditional_mae": 2824.82,
+      "conditional_rmse": 3447.05,
+      "conditional_constant_rmse": 3601.27,
+      "gross_observed": 967.89,
+      "gross_estimated": 1169.38,
+      "gross_rmse": 2482.3,
+      "gross_win_only_rmse": 2488.74,
+      "gross_constant_rmse": 2527.45
+    }
+  },
+  "first": {
+    "ready": {
+      "rows": 555,
+      "positive": 38,
+      "brier": 0.034356,
+      "constant_brier": 0.063781,
+      "auc": 0.9573
+    },
+    "wait_all_faces": {
+      "rows": 1818,
+      "positive": 113,
+      "brier": 0.058943,
+      "constant_brier": 0.058293,
+      "auc": 0.5757
+    },
+    "same_tiles.wait": {
+      "rows": 615,
+      "positive": 46,
+      "brier": 0.07002,
+      "constant_brier": 0.069202,
+      "auc": 0.5331
+    },
+    "legal.wait": {
+      "rows": 615,
+      "positive": 41,
+      "brier": 0.063077,
+      "constant_brier": 0.062222,
+      "auc": 0.5329
+    },
+    "legal.ron": {
+      "rows": 615,
+      "positive": 41,
+      "brier": 0.061952,
+      "constant_brier": 0.062222,
+      "auc": 0.6126
+    },
+    "legal.ready_wait": {
+      "rows": 615,
+      "positive": 41,
+      "brier": 0.063329,
+      "constant_brier": 0.062222,
+      "auc": 0.537
+    },
+    "legal.ready_ron": {
+      "rows": 615,
+      "positive": 41,
+      "brier": 0.062342,
+      "constant_brier": 0.062222,
+      "auc": 0.5831
+    },
+    "win": {
+      "rows": 198,
+      "positive": 47,
+      "brier": 0.16235,
+      "constant_brier": 0.181027,
+      "auc": 0.7226
+    },
+    "pair.wait": {
+      "rows": 305,
+      "mean": 0.5639
+    },
+    "pair.ron": {
+      "rows": 305,
+      "mean": 0.5967
+    },
+    "pair.ready_wait": {
+      "rows": 305,
+      "mean": 0.5639
+    },
+    "pair.ready_ron": {
+      "rows": 305,
+      "mean": 0.5967
+    },
+    "payments": {
+      "rows": 198,
+      "wins": 47,
+      "conditional_mae": 2963.14,
+      "conditional_rmse": 4173.83,
+      "conditional_constant_rmse": 4133.39,
+      "gross_observed": 1472.22,
+      "gross_estimated": 1079.01,
+      "gross_rmse": 3186.72,
+      "gross_win_only_rmse": 3183.34,
+      "gross_constant_rmse": 3319.48
+    }
+  },
+  "no_past": {
+    "ready": {
+      "rows": 6390,
+      "positive": 418,
+      "brier": 0.041229,
+      "constant_brier": 0.061136,
+      "auc": 0.9338
+    },
+    "wait_all_faces": {
+      "rows": 19909,
+      "positive": 1353,
+      "brier": 0.063592,
+      "constant_brier": 0.063341,
+      "auc": 0.5908
+    },
+    "same_tiles.wait": {
+      "rows": 7262,
+      "positive": 600,
+      "brier": 0.076845,
+      "constant_brier": 0.075796,
+      "auc": 0.5184
+    },
+    "legal.wait": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.070929,
+      "constant_brier": 0.069767,
+      "auc": 0.5082
+    },
+    "legal.ron": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.069397,
+      "constant_brier": 0.069767,
+      "auc": 0.5829
+    },
+    "legal.ready_wait": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.070692,
+      "constant_brier": 0.069767,
+      "auc": 0.5575
+    },
+    "legal.ready_ron": {
+      "rows": 7262,
+      "positive": 548,
+      "brier": 0.069819,
+      "constant_brier": 0.069767,
+      "auc": 0.5807
+    },
+    "win": {
+      "rows": 2289,
+      "positive": 448,
+      "brier": 0.143811,
+      "constant_brier": 0.157413,
+      "auc": 0.712
+    },
+    "pair.wait": {
+      "rows": 3968,
+      "mean": 0.506
+    },
+    "pair.ron": {
+      "rows": 3968,
+      "mean": 0.5449
+    },
+    "pair.ready_wait": {
+      "rows": 3968,
+      "mean": 0.506
+    },
+    "pair.ready_ron": {
+      "rows": 3968,
+      "mean": 0.5449
+    },
+    "payments": {
+      "rows": 2289,
+      "wins": 448,
+      "conditional_mae": 2824.61,
+      "conditional_rmse": 3446.19,
+      "conditional_constant_rmse": 3601.27,
+      "gross_observed": 967.89,
+      "gross_estimated": 1123.9,
+      "gross_rmse": 2469.64,
+      "gross_win_only_rmse": 2478.11,
+      "gross_constant_rmse": 2527.45
+    }
+  },
+  "reasons": {
+    "candidates": 7262,
+    "legal": 548,
+    "no_yaku_after_furiten_check": 41,
+    "furiten_first": 11
+  }
+}

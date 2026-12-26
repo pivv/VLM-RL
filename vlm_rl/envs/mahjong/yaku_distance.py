@@ -4,11 +4,13 @@ from functools import lru_cache
 
 import numpy as np
 
+from . import extra_routes
 from .board import MahjongBoard
 from .constants import YAKUS
 from .hands import ORPHANS, waits
 from .open_yaku import CALLS, after_call
 from .shape import SPLITS, _available, _targets, distance
+from .wt_batch import prepared, preview_scores, score_with_bonuses
 
 YAKU = ("tanyao", "yakuhai", "toitoi", "chiitoitsu", "kokushi")
 INF = 99
@@ -66,6 +68,10 @@ def _pairs(counts):
 
 def distances(counts, fixed, valuable, *, chi, open_simple):
     """Minimum missing tiles minus one. -1 means incompatible with existing calls."""
+    batch = prepared()
+    if batch is not None:
+        paths = batch.routes[counts, fixed, valuable, chi, open_simple]
+        return tuple(p.shanten for p in paths[: len(YAKU)])
     n = sum(counts)
     if n not in (1, 4, 7, 10, 13):
         raise ValueError("expected a concealed hand after discarding")
@@ -143,10 +149,25 @@ ROUTE_SCALE = (13, 8) * (3 * len(ROUTES)) + (34, 136, 34, 136, 34, 136)
 IMPROVING = WIDTH + 3 * len(ROUTES) * 2
 RON_WIDTH, TSUMO_WIDTH = IMPROVING + 2, IMPROVING + 4
 IMMEDIATE = WIDTH + len(ROUTE_SCALE)
+WAIT_END = IMMEDIATE + 34
+# Active, tracked path, extra steps, aligned and shortest path widths.
+CALL_SCALE = (1, 1, 13, 34, 136, 34, 136)
+CALL_END = WAIT_END + len(CALL_SCALE)
+STANDARD = CALL_END
+MORE_YAKU = STANDARD + 1
+NAGASHI = MORE_YAKU + len(extra_routes.FAMILIES)
+EXTENDED_END = NAGASHI + 1
+
+
+def suit_routes(counts, fixed, valuable, opened):
+    batch = prepared()
+    if batch is not None:
+        return batch.suits[counts, fixed, valuable, opened]
+    return _suit_routes(counts, fixed, valuable, opened)
 
 
 @lru_cache(maxsize=32768)
-def suit_routes(counts, fixed, valuable, opened):
+def _suit_routes(counts, fixed, valuable, opened):
     """Structural routes after one candidate. These are not probabilities or EVs."""
     n = sum(counts)
     needed = 2 * (n // 3) + 1
@@ -209,7 +230,9 @@ def _preview(obs, melds, reached):
     return board
 
 
-def _quotes(base, board, obs, hand, waiting, seen, faces):
+def _quotes(
+    base, board, obs, hand, waiting, seen, faces, scores=None, *, rinshan=False
+):
     """Keep the winning tile, form of win, yaku, fu and points together."""
     seat = obs.seat
     player = board.players[seat]
@@ -221,11 +244,20 @@ def _quotes(base, board, obs, hand, waiting, seen, faces):
         for token, tiles in copies.items():
             tile = tiles[0]
             player.hand = [*hand, tile]
-            for mode, kind in ((RON, "ron"), (TSUMO, "tsumo")):
+            modes = (
+                ((TSUMO, "rinshan_tsumo"),)
+                if rinshan
+                else ((RON, "ron"), (TSUMO, "tsumo"))
+            )
+            for mode, kind in modes:
                 if mode == RON and (base[FURITEN] or base[TEMP]):
                     continue
-                value, fu, _, _, values, kinds = board.compute_best_agari(
-                    seat, tile, kind
+                value, fu, _, _, values, kinds = (
+                    board.compute_best_agari(seat, tile, kind)
+                    if scores is None
+                    else score_with_bonuses(
+                        board, seat, scores[face, 103 + (mode == TSUMO)]
+                    )
                 )
                 if value <= 0:
                     continue
@@ -256,11 +288,58 @@ def _continuations(obs, choice, faces):
                 yield [t for t in obs.hand if t != tile]
 
 
-def features(obs, choices, faces, *, plans=False, immediate=False):
+def features(
+    obs,
+    choices,
+    faces,
+    *,
+    plans=False,
+    immediate=False,
+    call_routes=False,
+    extended=False,
+    draw_masks=False,
+    draw_recovery=False,
+    draw_faces=None,
+    choice_draws=None,
+    followups=None,
+    ippatsu_quotes=None,
+):
     """Independent post-action descriptions. No comparisons, rewards or wall reads."""
+    if draw_recovery and not draw_masks:
+        raise ValueError("draw recovery needs draw masks")
+    if draw_masks:
+        from . import draw_belief, safety
+
+        if draw_recovery:
+            from .draw_recovery import BASIC, FIELDS, Recovery
+
+            offset = EXTENDED_END + draw_belief.PACKED
+            recovery = None
+
+        reserves = safety.reserve_faces(obs)
+
+        if not extended:
+            raise ValueError("draw opportunities need extended outcome rows")
+        call_cache = {}
+    if extended and not call_routes:
+        raise ValueError("extended plans require call routes")
+    if call_routes:
+        from .prospects import call_support
+
+        if not immediate:
+            raise ValueError("call routes require the immediate wait layout")
     if immediate and not plans:
         raise ValueError("immediate waits require hand plans")
     rows = []
+
+    def record(faces=None):
+        if choice_draws is not None:
+            packed = np.zeros(137, np.int16)
+            packed[0] = len(rows)
+            if faces is not None:
+                packed[1:] = faces.reshape(-1)
+            choice_draws.append(packed)
+
     me = obs.seats[obs.seat]
     winds = (27 + (obs.seat - obs.dealer) % 4, 27 + obs.round_index // 4)
     valuable = tuple(sorted({*winds, 31, 32, 33}))
@@ -272,11 +351,22 @@ def features(obs, choices, faces, *, plans=False, immediate=False):
         seen.update(t for *_, tiles in seat.melds for t in tiles)
     visible = _counts(seen) if plans else None
     cache = {}
+    extended_cache = {}
+    nagashi = (
+        extended and not any(me.called) and all(t // 4 in ORPHANS for t in me.discards)
+    )
     for i, choice in enumerate(obs.choices):
         if not choices[i, 0]:
             continue
         width = IMMEDIATE if plans else WIDTH
-        base = np.zeros(width + 34 * immediate, dtype=np.int16)
+        size = (
+            EXTENDED_END
+            + (draw_belief.FIELDS if draw_masks else 0)
+            + (FIELDS if draw_recovery else 0)
+            if extended
+            else width + 34 * immediate + len(CALL_SCALE) * call_routes
+        )
+        base = np.zeros(size, dtype=np.int16)
         base[PARENT] = i + 1
         if choice.kind in ("ron", "tsumo", "yao9"):
             if choice.kind == "yao9":
@@ -288,6 +378,9 @@ def features(obs, choices, faces, *, plans=False, immediate=False):
                 base[POINTS:TYPES] = (win.points // 100, sum(win.values), win.fu)
                 base[TYPES + np.asarray(win.yaku, dtype=int)] = 1
             rows.append(base)
+            record()
+            if ippatsu_quotes is not None:
+                ippatsu_quotes.append((0, 0))
             continue
         melds = [(kind, tiles) for kind, _, _, tiles in me.melds]
         if choice.kind in MELDS:
@@ -302,8 +395,26 @@ def features(obs, choices, faces, *, plans=False, immediate=False):
         base[KAN] = choice.kind in KANS
         if choice.kind == "pass" and obs.choices[1].kind == "ron":
             base[FURITEN if me.reached else TEMP] = 1
+        elif extended and choice.kind == "pass" and len(obs.hand) % 3 == 1:
+            base[FURITEN], base[TEMP] = obs.furiten, obs.temp_furiten
+        if extended and me.reached and obs.furiten:
+            base[FURITEN] = 1
+        if extended:
+            # One DP per distinct post-meld hand covers all follow-up discards.
+            if fixed not in extended_cache:
+                before = _counts(t for t in obs.hand if t not in public)
+                extended_cache[fixed] = extra_routes.routes(
+                    before, extra_routes.pack_melds(melds), winds[0] - 27, winds[1] - 27
+                )
+            edits = extended_cache[fixed]
         board = None
-        for hand in _continuations(obs, choice, faces):
+        hands = _continuations(obs, choice, faces)
+        resolved = followups is not None and i in followups
+        if resolved:
+            hands = [
+                [t for t in obs.hand if t not in choice.tiles and t != followups[i]]
+            ]
+        for hand in hands:
             row = base.copy()
             counts = _counts(hand)
             key = (counts, fixed, chi, opened)
@@ -320,6 +431,24 @@ def features(obs, choices, faces, *, plans=False, immediate=False):
                 )
             (s, improving), values = cache[key]
             row[KNOWN], row[SHANTEN] = 1, s
+            if draw_masks:
+                masks = ()
+                if (
+                    s == 1
+                    and choice.kind == "discard"
+                    and obs.remaining > 1
+                    and not me.reached
+                ):
+                    if counts not in call_cache:
+                        call_cache[counts] = draw_belief.call_masks(counts, improving)
+                    masks = call_cache[counts]
+                cut = EXTENDED_END + draw_belief.PACKED
+                row[EXTENDED_END:cut] = draw_belief.pack(improving, *masks)
+                # Preserve each distinct post-call discard. A kan counts only
+                # what remains before the still unknown replacement draw.
+                row[-draw_belief.RESERVES :] = safety.remaining_reserves(
+                    reserves, counts
+                )
             if plans:
                 row[WIDTH:IMPROVING] = suit_routes(counts, fixed, valuable, opened)
                 row[IMPROVING : IMPROVING + 2] = _available(improving, visible)
@@ -327,30 +456,167 @@ def features(obs, choices, faces, *, plans=False, immediate=False):
                 if v >= 0:
                     row[DIST + j], row[POSSIBLE + j] = v, 1
             thrown = set(obs.hand) - set(hand) - public
+            if extended:
+                face = next(iter(thrown)) // 4 if thrown else 34
+                row[STANDARD] = distance(counts, standard_only=True)[0]
+                row[MORE_YAKU:NAGASHI] = edits[face]
+                row[NAGASHI] = nagashi and face in ORPHANS
             if thrown and choice.kind not in ("discard", "riichi"):
                 row[FOLLOWUP] = faces[next(iter(thrown))]
+            if call_routes and s > 0 and (opened or choice.kind == "pass"):
+                row[WAIT_END:CALL_END] = call_support(
+                    counts,
+                    fixed,
+                    valuable,
+                    chi,
+                    opened,
+                    not (obs.game_type & 4),
+                    s,
+                    improving,
+                    visible,
+                )
+            quotes = []
+            rinshan = choice_draws is not None and choice.kind in KANS
             if s == 0:
                 waiting = waits(counts)
                 # A chi/pon or passing on a draw still requires another choice.
                 # Structural waits include exhausted, furiten and no-yaku faces.
-                if immediate and not row[FOLLOWUP]:
-                    row[IMMEDIATE:][waiting] = 1
+                if immediate and (resolved or not row[FOLLOWUP]):
+                    row[IMMEDIATE:WAIT_END][waiting] = 1
                 if any(t // 4 in waiting for t in (*me.discards, *thrown)):
                     row[FURITEN] = 1
                 if board is None:
                     board = _preview(obs, melds, bool(base[REACHED]))
-                quotes = list(_quotes(row, board, obs, hand, waiting, seen, faces))
-                if quotes:
-                    if plans:
-                        # Count a red and a normal five once as a wait type, but
-                        # retain their distinct payments and physical copy counts.
-                        for mode, col in ((RON, RON_WIDTH), (TSUMO, TSUMO_WIDTH)):
-                            same = [q for q in quotes if q[MODE] == mode]
-                            kinds = len({(q[WAIT] - 1) % 34 for q in same})
-                            copies = sum(int(q[UNSEEN]) for q in same)
-                            for q in quotes:
-                                q[col : col + 2] = kinds, copies
-                    rows.extend(quotes)
-                    continue
-            rows.append(row)
+                # The structural kernel quotes ordinary wins. A replacement
+                # draw can create the only yaku; use the engine in that case.
+                if choice_draws is not None and base[REACHED]:
+                    board.players[obs.seat].is_double_reached = me.double_riichi or (
+                        choice.kind == "riichi"
+                        and not me.discards
+                        and not any(p.melds for p in obs.seats)
+                    )
+                scores = (
+                    preview_scores(obs, counts, extra_routes.pack_melds(melds))
+                    if prepared() is not None
+                    and not rinshan
+                    and not board.players[obs.seat].is_double_reached
+                    else None
+                )
+                quotes = list(
+                    _quotes(
+                        row,
+                        board,
+                        obs,
+                        hand,
+                        waiting,
+                        seen,
+                        faces,
+                        scores,
+                        rinshan=rinshan,
+                    )
+                )
+                if quotes and plans:
+                    # Count a red and a normal five once as a wait type, but
+                    # retain their distinct payments and physical copy counts.
+                    for mode, col in ((RON, RON_WIDTH), (TSUMO, TSUMO_WIDTH)):
+                        same = [q for q in quotes if q[MODE] == mode]
+                        kinds = len({(q[WAIT] - 1) % 34 for q in same})
+                        copies = sum(int(q[UNSEEN]) for q in same)
+                        for q in quotes:
+                            q[col : col + 2] = kinds, copies
+            if ippatsu_quotes is not None:
+                for q in quotes or [row]:
+                    # Only the new declaration opens an uninterrupted one-turn
+                    # window. Gross quote, before honba, deposits and ura.
+                    if (
+                        choice.kind == "riichi"
+                        and q[MODE] in (RON, TSUMO)
+                        and not q[TYPES + 37 : TYPES + 52].any()
+                    ):
+                        han = int(q[HAN]) + 1
+                        basic = board.compute_basic_score(min(han, 13), int(q[FU]))[0]
+                        source = obs.seat if q[MODE] == TSUMO else (obs.seat + 1) % 4
+                        gross = board.compute_score(obs.seat, source, basic, False)[
+                            obs.seat
+                        ]
+                        ippatsu_quotes.append((han, gross))
+                    else:
+                        ippatsu_quotes.append((0, 0))
+            plan = None
+            if rinshan:
+                # A kan has no pre-draw cut. Share red/plain weighted quotes
+                # per face, preserving their exact separate outcome rows.
+                from .draw_recovery import replacement
+
+                plan = replacement(improving, quotes)
+            elif (
+                draw_recovery
+                and not base[REACHED]
+                and obs.remaining >= 5
+                and choice.kind not in KANS
+            ):
+                if recovery is None:
+                    recovery = Recovery(obs, seen, visible)
+                basic = None
+                # The standing 13 tiles are either the hand before the incoming
+                # draw or the unchanged hand at an offer. No such reference
+                # exists at a compulsory post-chi/pon discard.
+                standing = draw_faces is not None and (
+                    (
+                        obs.drawn
+                        and obs.hand[-1] in thrown
+                        and choice.kind in ("discard", "pass")
+                    )
+                    or (not obs.drawn and choice.kind == "pass" and not thrown)
+                )
+                if choice_draws is not None or choice.kind != "discard" or standing:
+                    basic = {
+                        "fixed": fixed,
+                        "valuable": valuable,
+                        "chi": chi,
+                        "open_simple": not opened or not (obs.game_type & 4),
+                    }
+                check_open = opened and not quotes and not base[YAKUHAI]
+                # Do not put an unplayed tsumogiri into the reference river.
+                separate = standing and check_open and s <= 1 and thrown
+                if separate:
+                    recovery.describe(
+                        hand,
+                        counts,
+                        melds,
+                        (),
+                        s,
+                        improving,
+                        check_open,
+                        basic,
+                        draw_faces,
+                    )
+                if choice_draws is not None:
+                    plan = np.zeros((34, 4), np.int16)
+                target = draw_faces if standing and not separate else None
+                forecast = recovery.describe(
+                    hand,
+                    counts,
+                    melds,
+                    thrown,
+                    s,
+                    improving,
+                    check_open,
+                    basic,
+                    plan if plan is not None else target,
+                )
+                if plan is not None:
+                    if target is not None:
+                        target[:] = plan
+                    # Bit 5 is specific to this continuation. Keep the standing
+                    # table unchanged even when the same draw was discarded.
+                    plan[:, 3] |= (((improving >> np.arange(34)) & 1) * 32).astype(
+                        np.int16
+                    )
+                if choice.kind == "discard":
+                    forecast[:BASIC] = 0
+                for outcome in quotes or [row]:
+                    outcome[offset : offset + FIELDS] = forecast
+            rows.extend(quotes or [row])
+            record(plan)
     return np.stack(rows)

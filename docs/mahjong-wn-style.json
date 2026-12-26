@@ -1,0 +1,279 @@
+{
+  "WH-web": {
+    "all_valid": 2289,
+    "decisions": {
+      "WH": {
+        "no_contrast": 37,
+        "no_cost": 99,
+        "progress": 47
+      },
+      "rival": {
+        "safe": 29,
+        "no_cost": 110,
+        "no_contrast": 23,
+        "progress": 25,
+        "unclear": 2
+      }
+    },
+    "prior_safety": {
+      "rows": 101,
+      "safe": 29,
+      "auc": 0.6954
+    },
+    "prior_safety_rival": {
+      "rows": 54,
+      "safe": 29,
+      "auc": 0.551
+    },
+    "with_past": 2091,
+    "intact": {
+      "other.ready_no_riichi": {
+        "rows": 5835,
+        "positive": 380,
+        "brier": 0.043226,
+        "constant_brier": 0.060883,
+        "auc": 0.9315
+      },
+      "other.wait_unknown": {
+        "rows": 18091,
+        "positive": 1240,
+        "brier": 0.064055,
+        "constant_brier": 0.063844,
+        "auc": 0.6013
+      },
+      "other.held": {
+        "rows": 213282,
+        "positive": 62670,
+        "brier": 0.182291,
+        "constant_brier": 0.207497,
+        "auc": 0.7188
+      },
+      "pair.held": {
+        "rows": 69785,
+        "mean": 0.5077
+      },
+      "pair.wait": {
+        "rows": 188,
+        "mean": 0.4734
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 6647,
+        "positive": 507,
+        "brier": 0.070993,
+        "constant_brier": 0.070457,
+        "auc": 0.5804
+      },
+      "other.ron_pair": {
+        "rows": 3663,
+        "mean": 0.5367
+      },
+      "called.any": {
+        "rows": 1842,
+        "positive": 62,
+        "brier": 0.032223,
+        "constant_brier": 0.032526,
+        "auc": 0.7263
+      },
+      "called.later_offered": {
+        "rows": 34244,
+        "positive": 487,
+        "brier": 0.014026,
+        "constant_brier": 0.014019,
+        "auc": 0.5909
+      },
+      "other.released": {
+        "rows": 205251,
+        "positive": 38021,
+        "brier": 0.143121,
+        "constant_brier": 0.150927,
+        "auc": 0.6695
+      },
+      "other.win": {
+        "rows": 6273,
+        "positive": 1324,
+        "brier": 0.161136,
+        "constant_brier": 0.166516,
+        "auc": 0.6019
+      },
+      "own.win": {
+        "rows": 2091,
+        "positive": 401,
+        "brier": 0.143656,
+        "constant_brier": 0.154997,
+        "auc": 0.7068
+      }
+    },
+    "rotate": {
+      "other.ready_no_riichi": {
+        "rows": 5835,
+        "positive": 380,
+        "brier": 0.042086,
+        "constant_brier": 0.060883,
+        "auc": 0.9308
+      },
+      "other.wait_unknown": {
+        "rows": 18091,
+        "positive": 1240,
+        "brier": 0.064098,
+        "constant_brier": 0.063844,
+        "auc": 0.5999
+      },
+      "other.held": {
+        "rows": 213282,
+        "positive": 62670,
+        "brier": 0.182285,
+        "constant_brier": 0.207497,
+        "auc": 0.7188
+      },
+      "pair.held": {
+        "rows": 69785,
+        "mean": 0.506
+      },
+      "pair.wait": {
+        "rows": 188,
+        "mean": 0.4894
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 6647,
+        "positive": 507,
+        "brier": 0.070992,
+        "constant_brier": 0.070457,
+        "auc": 0.5795
+      },
+      "other.ron_pair": {
+        "rows": 3663,
+        "mean": 0.5367
+      },
+      "called.any": {
+        "rows": 1842,
+        "positive": 62,
+        "brier": 0.032239,
+        "constant_brier": 0.032526,
+        "auc": 0.7241
+      },
+      "called.later_offered": {
+        "rows": 34244,
+        "positive": 487,
+        "brier": 0.014025,
+        "constant_brier": 0.014019,
+        "auc": 0.5911
+      },
+      "other.released": {
+        "rows": 205251,
+        "positive": 38021,
+        "brier": 0.143119,
+        "constant_brier": 0.150927,
+        "auc": 0.6696
+      },
+      "other.win": {
+        "rows": 6273,
+        "positive": 1324,
+        "brier": 0.161444,
+        "constant_brier": 0.166516,
+        "auc": 0.6049
+      },
+      "own.win": {
+        "rows": 2091,
+        "positive": 401,
+        "brier": 0.143644,
+        "constant_brier": 0.154997,
+        "auc": 0.7072
+      }
+    },
+    "clear": {
+      "other.ready_no_riichi": {
+        "rows": 5835,
+        "positive": 380,
+        "brier": 0.041882,
+        "constant_brier": 0.060883,
+        "auc": 0.9316
+      },
+      "other.wait_unknown": {
+        "rows": 18091,
+        "positive": 1240,
+        "brier": 0.064059,
+        "constant_brier": 0.063844,
+        "auc": 0.5921
+      },
+      "other.held": {
+        "rows": 213282,
+        "positive": 62670,
+        "brier": 0.182266,
+        "constant_brier": 0.207497,
+        "auc": 0.7189
+      },
+      "pair.held": {
+        "rows": 69785,
+        "mean": 0.5059
+      },
+      "pair.wait": {
+        "rows": 188,
+        "mean": 0.4947
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 6647,
+        "positive": 507,
+        "brier": 0.070511,
+        "constant_brier": 0.070457,
+        "auc": 0.5811
+      },
+      "other.ron_pair": {
+        "rows": 3663,
+        "mean": 0.5405
+      },
+      "called.any": {
+        "rows": 1842,
+        "positive": 62,
+        "brier": 0.032263,
+        "constant_brier": 0.032526,
+        "auc": 0.72
+      },
+      "called.later_offered": {
+        "rows": 34244,
+        "positive": 487,
+        "brier": 0.014042,
+        "constant_brier": 0.014019,
+        "auc": 0.5971
+      },
+      "other.released": {
+        "rows": 205251,
+        "positive": 38021,
+        "brier": 0.143212,
+        "constant_brier": 0.150927,
+        "auc": 0.6682
+      },
+      "other.win": {
+        "rows": 6273,
+        "positive": 1324,
+        "brier": 0.162954,
+        "constant_brier": 0.166516,
+        "auc": 0.5989
+      },
+      "own.win": {
+        "rows": 2091,
+        "positive": 401,
+        "brier": 0.142181,
+        "constant_brier": 0.154997,
+        "auc": 0.7107
+      }
+    },
+    "arena": {
+      "WH": {
+        "hands": 2144,
+        "open": 631,
+        "riichi": 570,
+        "dealt_in": 401,
+        "win": 425,
+        "base_points": 2143500
+      },
+      "rival": {
+        "hands": 2144,
+        "open": 662,
+        "riichi": 363,
+        "dealt_in": 222,
+        "win": 532,
+        "base_points": 2878100
+      }
+    }
+  }
+}

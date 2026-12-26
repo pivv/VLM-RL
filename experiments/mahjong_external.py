@@ -12,6 +12,8 @@ from vlm_rl.envs.mahjong.constants import AKADORAS
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "runs/refs/players"
+MIAI_VERSION = "2613"
+MIAI_BOT = "B"  # Equal steps between successive placement bonuses.
 FACES = tuple(str(n) + s for s in "mps" for n in range(1, 10)) + tuple("ESWNPFC")
 
 
@@ -53,6 +55,10 @@ def events(move):
 
 class ArenaTable(Table):
     def deal(self):
+        # Separate caches for each seat, hand and table, including parallel games.
+        for session, _, _ in getattr(self, "_mikiri", {}).values():
+            session.close()
+        self._mikiri = {}
         super().deal()
         self._dealt = [list(map(pai, p.hand[:13])) for p in self.board.players]
         self._start = {
@@ -158,6 +164,30 @@ def mortal_key(response):
     return {"none": "pass", "ryukyoku": "yao9", "daiminkan": "daiminkan"}[kind]
 
 
+def miai_key(engine, table, seat, history):
+    # The local table may ask for ron, pon and chi in separate phases of
+    # the same MJAI event. Reuse the same decision across all these offers.
+    if seat not in table._mikiri:
+        session = engine.new_mjai_session(seat=seat, bot=MIAI_BOT, top_k=1)
+        result = session.feed([{"type": "start_game"}, *history])
+    else:
+        session, consumed, key = table._mikiri[seat]
+        if consumed == len(history):
+            return key
+        result = session.feed(history[consumed:])
+    key = "pass"
+    if result["acted"]:
+        # Live 'reply' splits reach into two events. The ranked candidate
+        # carries the exact discard, including red five and tsumogiri flags.
+        event = result["top_k"][0]["mjai"]
+        if event["type"] == "reach_dahai":
+            key = mortal_key(event | {"type": "dahai"}).replace("discard", "riichi")
+        else:
+            key = mortal_key(event)
+    table._mikiri[seat] = session, len(history), key
+    return key
+
+
 def prism_events(history):
     # Our table can reveal an open-kan indicator before the actor discards.
     # Prism v760 assigns that marker to the next discard/kan in its timeline.
@@ -189,6 +219,15 @@ class External:
 
             self.engine = load_engine()
             self.session = Session
+        elif name == "miai":
+            root = ARTIFACTS / f"mikiri-{MIAI_VERSION}"
+            sys.path.insert(0, str(root / "bindings/python"))
+            from mikiri import MikiriLibrary
+
+            self.lib = MikiriLibrary(root / "libmikiri_c.so")
+            self.engine = self.lib.load_file(
+                root / f"riichi-4p-{MIAI_VERSION}.safetensors"
+            )
         elif name == "epsilon":
             jar = "epsilon-prism-1.0-SNAPSHOT-all.jar"
             self.java = subprocess.Popen(
@@ -224,6 +263,8 @@ class External:
             raise ValueError(name)
 
     def close(self):
+        if self.name == "miai":
+            self.engine.close()
         if self.name == "epsilon":
             self.java.stdin.close()
             self.java.wait(timeout=30)
@@ -242,6 +283,8 @@ class External:
                 key = mortal_key(session.react(result)).replace("discard", "riichi")
             else:
                 key = mortal_key(result)
+        elif self.name == "miai":
+            key = miai_key(self.engine, t, o.seat, history)
         else:
             req = {
                 "seat": o.seat,

@@ -1,5 +1,6 @@
 """Hand pointers and optional opponent and candidate tokens for Mahjong PPO."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
@@ -10,14 +11,64 @@ from torch.nn import functional as F
 from ...hl_gauss import HistogramValue
 from ...strategy_towers import OneHotGate
 from ...transformer import DiscreteActorCritic
-from . import yaku_distance
-from .action_tokens import ActionTokens, describe, selected_tiles
+from . import action_payments as payments
+from . import calculated_hand as calc
+from . import (
+    call_heads,
+    decision_risk,
+    draw_belief,
+    overtake,
+    placement,
+    rank_risk,
+    response_decoder,
+    score_forecast,
+    yaku_distance,
+)
+from . import decision_tokens as decisions
+from . import draw_recovery as recovery
+from . import hand_forecast as hf
+from . import table_context as tc
+from . import turn_forecast as tf
+from . import wait_profiles as wp
+from .action_tokens import (
+    FIXED_FIELDS,
+    PRIVATE_FIELDS,
+    RESERVE_FIELDS,
+    ROUTE_FIELDS,
+    SEAT_FIELDS,
+    ActionTokens,
+    describe,
+    discard_reserves,
+    fixed_yaku,
+    selected_tiles,
+    table_facts,
+    unseen_window,
+)
 from .constants import AKADORAS, PAD_HAND
 from .env import Observation
-from .hand_forecast import CriticForecast, HandForecast, PlayerForecast
+from .hand_forecast import (
+    WAIT,
+    CriticForecast,
+    HandForecast,
+    PlayerForecast,
+    hand_prediction,
+    possible_yaku,
+)
+from .hand_observer import JOINT_MODES, ForecastInput, HandObserver
 from .history import relative_history
 from .open_yaku import CALL_FEATURES, CALLS, OpenHandHeads, public_features
-from .opponents import OpponentHeads
+from .opponent_tiles import ROUTE_LOGITS, SHANTEN_BINS, TileReader
+from .opponents import (
+    RISK_COLUMNS,
+    SCORE_START,
+    OpponentHeads,
+    route_distribution,
+    shanten_distribution,
+    turn_distribution,
+)
+from .safety import NEAR_SAFETY, RIVER_CONTEXT, SAFETY_WIDTH, WAIT_SAFETY, durable_reads
+from .safety import discard_context as river_features
+from .safety import tile_safety as public_safety
 from .shape import FEATURES, hand_features
 
 FORECAST_ARCHITECTURES = ("public_players_forecast", "public_players_forecast_critic")
@@ -49,6 +100,14 @@ class Encoded:
     candidates: np.ndarray | None = None
     outcomes: np.ndarray | None = None
     riichi: np.ndarray | None = None
+    safety: np.ndarray | None = None
+    rank_quotes: np.ndarray | None = None
+    situation: np.ndarray | None = None
+    wait_codes: np.ndarray | None = None
+    draw_faces: np.ndarray | None = None
+    choice_draws: np.ndarray | None = None
+    declaration_cuts: np.ndarray | None = None
+    ippatsu_quotes: np.ndarray | None = None
 
 
 def riichi_features(obs):
@@ -77,8 +136,23 @@ def encode(
     action_tokens=False,
     yaku_features=False,
     plans=False,
+    yaku_widths=False,
+    discard_context=False,
+    call_routes=False,
     immediate=False,
     match_format=True,
+    tile_safety=False,
+    rank_forecast=False,
+    rank_utility=placement.BONUS,
+    extended_plans=False,
+    grouped_responses=False,
+    marked_offer=False,
+    wait_profiles=False,
+    draw_masks=False,
+    draw_recovery=False,
+    decision_tokens=False,
+    followups=None,
+    whole_waits=False,
 ) -> Encoded:
     """No copy numbers or hidden wall. Indices still point into obs.choices."""
     if not obs.choices:
@@ -159,6 +233,63 @@ def encode(
         if obs.choices[0].kind == "pass"
         else KINDS.index("discard")
     )
+    safety = public_safety(obs) if tile_safety or discard_context else None
+    draw_faces = np.zeros((34, 4), np.int16) if draw_recovery else None
+    choice_draws = [] if decision_tokens else None
+    ippatsu_quotes = [] if decision_tokens else None
+    outcomes = (
+        yaku_distance.features(
+            obs,
+            choices,
+            faces,
+            plans=plans,
+            immediate=immediate,
+            call_routes=call_routes,
+            extended=extended_plans,
+            draw_masks=draw_masks,
+            draw_recovery=draw_recovery,
+            draw_faces=draw_faces,
+            choice_draws=choice_draws,
+            ippatsu_quotes=ippatsu_quotes,
+            followups=followups,
+        )
+        if yaku_features
+        else None
+    )
+    quotes = placement.quotes(obs, rank_utility) if rank_forecast else None
+    if extended_plans:
+        delta = placement.riichi_deltas(obs, choices, outcomes, rank_utility)
+        quotes = np.concatenate((quotes, delta), axis=1)
+    if grouped_responses:
+        tokens = response_decoder.expand_events(tokens, obs.history)
+        quotes = np.concatenate(
+            (quotes, response_decoder.option_facts(obs, faces)), axis=1
+        )
+    candidates = (
+        describe(
+            obs,
+            choices,
+            faces,
+            yaku_widths=yaku_widths,
+            reserves=discard_reserves(obs, safety, include_safe=not draw_masks)
+            if discard_context
+            else None,
+        )
+        if action_tokens
+        else None
+    )
+    if marked_offer and obs.choices[0].kind == "pass":
+        kind = obs.choices[1].kind
+        if kind in CALLS or kind == "ron":
+            # One actor-only reference to the public tile, even for three
+            # possible chi. It owns no physical pointer, reserve or discard.
+            if len(obs.hand) >= PAD_HAND or candidates is None:
+                raise ValueError(
+                    "incoming tile requires a free hand slot and action metadata"
+                )
+            flag = call_heads.RON_FLAG if kind == "ron" else call_heads.CALL_FLAG
+            face, source = candidates[1, :2]
+            tokens[len(obs.hand), [0, 1, 7, 8]] = (1, face, flag, source)
     return Encoded(
         state,
         tokens,
@@ -168,11 +299,28 @@ def encode(
         relative_history(obs, include_self=public_players)
         if opponent_history
         else None,
-        describe(obs, choices, faces) if action_tokens else None,
-        yaku_distance.features(obs, choices, faces, plans=plans, immediate=immediate)
-        if yaku_features
-        else None,
+        candidates,
+        outcomes,
         riichi_features(obs) if riichi_context else None,
+        safety if tile_safety else None,
+        quotes,
+        (
+            np.concatenate(
+                (table_facts(obs), decision_risk.pao(obs, state[54:88]).reshape(-1))
+            )
+            if whole_waits
+            else table_facts(obs)
+        )
+        if extended_plans
+        else None,
+        wp.encode(obs, outcomes, faces, freeze=whole_waits, followups=followups)
+        if wait_profiles
+        else None,
+        draw_faces,
+        np.stack(choice_draws) if choice_draws is not None else None,
+        ippatsu_quotes=np.asarray(ippatsu_quotes, np.int16)
+        if decision_tokens
+        else None,
     )
 
 
@@ -192,7 +340,7 @@ def _embeddings(width, match_format):
 
 def _tile_embeddings(module, t):
     # Only public history has temporal positions. No hand sorting order.
-    return (
+    x = (
         module.role(t[..., 0])
         + module.face(t[..., 1:5]).sum(-2)
         + module.seat(t[..., 5])
@@ -200,6 +348,12 @@ def _tile_embeddings(module, t):
         + module.flag(t[..., 7])
         + module.source(t[..., 8])
     )
+    if t.size(-1) > response_decoder.GROUP:
+        x = x + module.meld_group(t[..., response_decoder.GROUP])
+        x = x + module.meld_relative(t[..., response_decoder.OFFSET])
+        if hasattr(module, "token_roles"):
+            x = x + module.token_roles.claim(response_decoder.claim_links(t))
+    return x
 
 
 def _embed(module, state, t, offer, shape):
@@ -230,7 +384,16 @@ def _encoder(width, layers):
 class ActorDecoder(nn.Module):
     """Self-attention over A, then cross-attention to the player tokens."""
 
-    def __init__(self, width, depth, slots, *, forecast=False):
+    def __init__(
+        self,
+        width,
+        depth,
+        slots,
+        *,
+        forecast=False,
+        rank_forecast=False,
+        rank_utility=placement.BONUS,
+    ):
         super().__init__()
         self.decoder = nn.TransformerDecoder(
             nn.TransformerDecoderLayer(
@@ -249,7 +412,9 @@ class ActorDecoder(nn.Module):
         self.forecast = None
         if forecast:
             with torch.random.fork_rng(devices=[]):
-                self.forecast = HandForecast(width)
+                self.forecast = HandForecast(
+                    width, rank_forecast=rank_forecast, rank_utility=rank_utility
+                )
         if slots:
             self.slots = nn.Parameter(torch.randn(slots, width))
             self.query_norm = nn.LayerNorm(width)
@@ -303,14 +468,286 @@ class MahjongPolicy(DiscreteActorCritic):
         yaku_features=False,
         match_format=True,
         value_head="mse",
+        tile_safety=False,
+        tile_context=False,
+        yaku_widths=False,
+        discard_context=False,
+        call_routes=False,
+        opponent_tiles=False,
+        public_layers=1,
+        critic_layers=None,
+        separate_public=False,
+        opponent_yaku=False,
+        rank_forecast=False,
+        rank_utility=None,
+        rank_targets=False,
+        defense_targets=False,
+        extended_plans=False,
+        grouped_responses=False,
+        call_head=None,
+        action_critic=False,
+        mirror_towers=False,
+        rank_changes=False,
+        table_context=False,
+        tile_heads=False,
+        pooled_value=False,
+        no_prediction_bias=False,
+        independent_hand=False,
+        wait_profiles=False,
+        opponent_shanten=False,
+        turn_forecasts=False,
+        hand_observer_layers=2,
+        hand_observer_width=None,
+        reader_width=32,
+        seat_focus=False,
+        final_read=None,
+        local_supervision=False,
+        direct_yaku=False,
+        river_counts=False,
+        river_context=False,
+        whole_waits=False,
+        action_payments=False,
+        score_routes=False,
+        face_memory=False,
+        token_roles=False,
+        decision_tokens=False,
+        draw_gate_layer=1,
+        calculated_hand=False,
+        hand_table=False,
+        hand_table_mode="single",
+        observer_face_self=False,
+        hand_late_context=False,
+        compact_waits=False,
+        hand_melds=False,
+        draw_recovery=False,
+        table_details=False,
+        table_reads=1,
+        table_fusion="cross",
+        table_self=False,
     ):
         super().__init__()
+        hand_width = width if hand_observer_width is None else hand_observer_width
+        if hand_width != width and not independent_hand:
+            raise ValueError("a separate width requires an independent hand observer")
+        if independent_hand and (
+            hand_width < 4 or hand_width % 4 or hand_observer_layers < 1
+        ):
+            raise ValueError(
+                "hand observer needs positive depth and four equal attention heads"
+            )
         if architecture not in ARCHITECTURES:
             raise ValueError("unknown Mahjong architecture")
         attention = architecture in ATTENTION_ARCHITECTURES
         self.public_players = architecture in PUBLIC_ARCHITECTURES
         self.plans = architecture in PLAN_ARCHITECTURES
+        self.yaku_widths = yaku_widths
+        self.discard_context = discard_context
+        if (tile_context or yaku_widths or discard_context) and not self.plans:
+            raise ValueError("tile context requires hand plans")
         self.has_forecast = architecture in FORECAST_ARCHITECTURES
+        self.call_routes = call_routes
+        self.opponent_shanten = opponent_shanten
+        self.whole_waits = whole_waits
+        self.action_payments = action_payments
+        self.score_routes = score_routes
+        self.compact_waits = compact_waits
+        if compact_waits and not score_routes:
+            raise ValueError("compact waits require score routes")
+        self.hand_melds = hand_melds
+        self.decision_tokens = decision_tokens
+        if draw_gate_layer not in (1, 2) or (
+            draw_gate_layer != 1 and not decision_tokens
+        ):
+            raise ValueError("draw gate layer 2 requires WU decision tokens")
+        if decision_tokens and not (
+            calculated_hand
+            and tile_heads
+            and token_roles
+            and draw_recovery
+            and table_fusion == "joint_readout"
+            and final_read == "unified"
+            and no_prediction_bias
+        ):
+            raise ValueError("decision tokens require the WT joint towers and observer")
+        self.draw_recovery = draw_recovery
+        if draw_recovery and not (score_routes and yaku_widths):
+            raise ValueError("draw recovery requires score routes and yaku widths")
+        self.table_details = table_details
+        if table_fusion != "cross" and (
+            table_fusion not in JOINT_MODES or not face_memory
+        ):
+            raise ValueError("joint decision encoding requires face memory")
+        self.table_reads = table_reads if table_fusion == "cross" else 0
+        if table_self not in (0, 1, 2):
+            raise ValueError("table self-attention depth must be 0, 1 or 2")
+        if table_self and not face_memory:
+            raise ValueError("table self-attention requires face memory")
+        if hand_melds and not score_routes:
+            raise ValueError("hand melds require score routes")
+        if table_details and not face_memory:
+            raise ValueError("table details require face memory")
+        if table_reads not in (1, 2) or (
+            table_reads == 2 and (layers < 4 or not face_memory)
+        ):
+            raise ValueError(
+                "two table reads require face memory and at least four layers"
+            )
+        if observer_face_self and not (opponent_tiles and final_read):
+            raise ValueError("per-seat attention requires final opponent queries")
+        if hand_late_context and not hand_table:
+            raise ValueError("late context requires the hand table")
+        if hand_table_mode != "single" and not hand_table:
+            raise ValueError("forecast table mode requires the hand table")
+        if hand_table_mode == "split" and not hand_late_context:
+            raise ValueError("split reads require late hand context")
+        if hand_table_mode in JOINT_MODES and hand_late_context:
+            raise ValueError("joint encoding requires early hand context")
+        if token_roles and not (hand_melds and face_memory and grouped_responses):
+            raise ValueError(
+                "token roles require face memory, physical hand melds and grouped responses"
+            )
+        self.calculated_hand = calculated_hand
+        if calculated_hand and (
+            not compact_waits or hand_table or direct_yaku or not rank_forecast
+        ):
+            raise ValueError(
+                "calculated hand requires compact waits, ranks and no private forecaster"
+            )
+        self.hand_table = hand_table
+        if hand_table and not score_routes:
+            raise ValueError("hand table requires score routes")
+        self.face_memory = face_memory
+        if face_memory and not score_routes:
+            raise ValueError("face memory requires score routes")
+        if score_routes and not (
+            action_payments and defense_targets and turn_forecasts
+        ):
+            raise ValueError(
+                "score routes require payments, defense targets and turn forecasts"
+            )
+        goals = hf.SINGLE_GOALS if score_routes else hf.GOALS
+        self.seat_fields = SEAT_FIELDS + (FIXED_FIELDS if score_routes else 0)
+        if action_payments and not (whole_waits and wait_profiles and independent_hand):
+            raise ValueError("action payments require the WN hand and wait observers")
+        self.turn_forecasts = turn_forecasts
+        if final_read not in (None, "private", "joint", "split", "unified"):
+            raise ValueError("invalid final opponent read")
+        if local_supervision and final_read is None:
+            raise ValueError(
+                "local supervision requires early counts and focused reads"
+            )
+        seat_focus = seat_focus or final_read is not None
+        self.final_read = final_read
+        if (
+            seat_focus or direct_yaku or river_counts or river_context or whole_waits
+        ) and not turn_forecasts:
+            raise ValueError("forecast ablations require WK")
+        self.seat_focus = seat_focus
+        if turn_forecasts and (opponent_shanten or not table_context):
+            raise ValueError(
+                "turn forecasts replace opponent shanten on the table model"
+            )
+        if (opponent_shanten or turn_forecasts) and not (
+            wait_profiles and rank_changes and opponent_yaku and grouped_responses
+        ):
+            raise ValueError(
+                "opponent shanten requires wait profiles, rank risks, yaku and grouped responses"
+            )
+        self.opponent_tiles = opponent_tiles
+        if call_routes and not self.has_forecast:
+            raise ValueError("call routes require a forecast model")
+        if opponent_tiles and not separate_public:
+            raise ValueError("opponent tiles require a separate public observer")
+        self.rank_forecast = rank_forecast
+        self.rank_utility = tuple(rank_utility or placement.BONUS)
+        self.rank_targets = rank_targets
+        self.extended_plans = extended_plans
+        self.grouped_responses = grouped_responses
+        self.call_head = call_head
+        self.rank_changes = rank_changes
+        self.table_context = table_context
+        self.tile_heads = tile_heads
+        if independent_hand and not (
+            pooled_value
+            and no_prediction_bias
+            and separate_public
+            and call_aux
+            and structured_aux
+            and opponent_points
+            and hand_shape
+        ):
+            raise ValueError(
+                "independent hand requires WF and supervised public/call heads"
+            )
+        if (pooled_value or no_prediction_bias) and not tile_heads:
+            raise ValueError(
+                "pooled V and prediction bias ablations require tile heads"
+            )
+        if tile_heads and not table_context:
+            raise ValueError("tile heads require the paired table-context towers")
+        if table_context and not (rank_changes and match_format):
+            raise ValueError("table context requires rank risks and match format")
+        if mirror_towers and not (
+            action_critic and critic_layers in (None, layers - 1)
+        ):
+            raise ValueError(
+                "mirrored critic requires the same seat layer count as the actor"
+            )
+        if rank_changes and not (mirror_towers and defense_targets and tile_safety):
+            raise ValueError(
+                "rank risks require matched towers, safety and defense thresholds"
+            )
+        if action_critic and call_head != "incoming":
+            raise ValueError(
+                "the aligned action critic requires the incoming hand actor"
+            )
+        if call_head and not grouped_responses:
+            raise ValueError("call heads require grouped responses")
+        if grouped_responses and not (extended_plans and opponent_tiles):
+            raise ValueError(
+                "grouped responses require extended plans and opponent tiles"
+            )
+        if extended_plans and not (rank_targets and call_routes):
+            raise ValueError("extended plans require rank targets and call routes")
+        if defense_targets and not rank_targets:
+            raise ValueError("defense targets require rank targets")
+        if rank_targets and not (
+            rank_forecast and architecture == "public_players_forecast_critic"
+        ):
+            raise ValueError("rank targets require independent forecast towers")
+        if rank_targets:
+            self.register_buffer(
+                "defense_ladder",
+                placement.defense_ladder() if defense_targets else None,
+                persistent=False,
+            )
+            target_width = 6 if defense_targets else 4
+            with torch.random.fork_rng(devices=[]):
+                if extended_plans:
+                    self.actor_situation = nn.Linear(PRIVATE_FIELDS, width, bias=False)
+                    self.critic_situation = nn.Linear(PRIVATE_FIELDS, width, bias=False)
+                    self.actor_seats = nn.Linear(self.seat_fields, width, bias=False)
+                    self.critic_seats = nn.Linear(self.seat_fields, width, bias=False)
+                    nn.init.zeros_(self.actor_situation.weight)
+                    nn.init.zeros_(self.critic_situation.weight)
+                    nn.init.zeros_(self.actor_seats.weight)
+                    nn.init.zeros_(self.critic_seats.weight)
+                self.actor_targets = nn.Linear(target_width, width, bias=False)
+                self.critic_targets = nn.Linear(target_width, width, bias=False)
+                nn.init.zeros_(self.actor_targets.weight)
+                nn.init.zeros_(self.critic_targets.weight)
+        if rank_forecast and not self.has_forecast:
+            raise ValueError("placement forecasts require a hand forecast model")
+        if separate_public and not self.has_forecast:
+            raise ValueError("independent public predictor requires a forecast model")
+        if opponent_yaku and not separate_public:
+            raise ValueError("opponent yaku requires the independent public predictor")
+        if public_layers < 1 or (public_layers != 1 and not self.public_players):
+            raise ValueError("public depth requires a public encoder")
+        if critic_layers is not None and (
+            critic_layers < 1 or architecture == "shared"
+        ):
+            raise ValueError("critic depth requires a separate critic")
         if architecture in DIRECT_ARCHITECTURES and (strategy_slots or layers < 3):
             raise ValueError(
                 "direct actors require no strategy slots and at least three layers"
@@ -365,13 +802,40 @@ class MahjongPolicy(DiscreteActorCritic):
         )
 
         self.structured_aux = structured_aux
+        self.public_inputs = None
         if self.public_players:
             self.public_state = nn.Linear(20 + int(match_format), width)
-            self.public_encoder = _encoder(width, 1)
+            self.public_encoder = _encoder(width, public_layers)
+            if separate_public:
+                # Identical initial observations across the paired experiments.
+                # Separate storage keeps policy updates out of the public observer.
+                self.public_inputs = nn.ModuleDict(
+                    {
+                        name: deepcopy(getattr(self, name))
+                        for name in ("role", "face", "seat", "age", "flag", "source")
+                    }
+                )
         self.opponents = None
         if opponent_aux:
             # Preserve the base model's PPO minibatch shuffling stream.
             with torch.random.fork_rng(devices=[]):
+                tile_reader = None
+                if opponent_tiles:
+                    with torch.random.fork_rng(devices=[]):
+                        tile_reader = TileReader(
+                            width,
+                            KINDS,
+                            opponent_shanten=opponent_shanten,
+                            turn_forecasts=turn_forecasts,
+                            reader_width=reader_width,
+                        )
+                        tile_reader.seat_focus = seat_focus
+                        if river_context:
+                            tile_reader.context = nn.Linear(
+                                RIVER_CONTEXT, width, bias=False
+                            )
+                            # Begin with exactly the same predictions as the control.
+                            nn.init.zeros_(tile_reader.context.weight)
                 self.opponents = OpponentHeads(
                     width,
                     structured_aux,
@@ -381,26 +845,69 @@ class MahjongPolicy(DiscreteActorCritic):
                     public_players=self.public_players,
                     riichi_context=self.riichi_context,
                     calls=architecture in ("public_players_calls", *PLAN_ARCHITECTURES),
+                    tile_reader=tile_reader,
+                    rank_changes=rank_changes,
                 )
+        self.self_visibility = self.tile_beliefs = None
+        if opponent_tiles:
+            with torch.random.fork_rng(devices=[]):
+                self.self_visibility = nn.Linear(5, width, bias=False)
+                nn.init.zeros_(self.self_visibility.weight)
+                self.tile_beliefs = nn.Linear(5 * 23 - 5, width, bias=False)
+                nn.init.zeros_(self.tile_beliefs.weight)
+                route_width = (
+                    tf.WIDTH
+                    if turn_forecasts
+                    else SHANTEN_BINS + 1
+                    if opponent_shanten
+                    else ROUTE_LOGITS
+                )
+                self.actor_routes = nn.Linear(route_width, width, bias=False)
+                self.critic_routes = nn.Linear(route_width, width, bias=False)
+                nn.init.zeros_(self.actor_routes.weight)
+                nn.init.zeros_(self.critic_routes.weight)
         self.open_hand = None
         self.player_forecast = None
         if self.has_forecast:
             with torch.random.fork_rng(devices=[]):
-                self.player_forecast = PlayerForecast(width)
+                self.player_forecast = PlayerForecast(
+                    width,
+                    goals=goals,
+                    separate_public=separate_public,
+                    opponent_yaku=opponent_yaku,
+                    rank_changes=rank_changes,
+                )
         if call_aux:
             with torch.random.fork_rng(devices=[]):
-                self.open_hand = OpenHandHeads(width, structured_aux)
+                self.open_hand = OpenHandHeads(hand_width, structured_aux)
 
         self.actor_decoder = (
-            ActorDecoder(width, layers - 1, strategy_slots, forecast=self.has_forecast)
+            ActorDecoder(
+                width,
+                layers - 1,
+                strategy_slots,
+                forecast=self.has_forecast,
+                rank_forecast=rank_forecast,
+                rank_utility=self.rank_utility,
+            )
             if attention
             else None
         )
-        self.actions = (
-            ActionTokens(width, 3 + len(RESPONSES), yaku_features, self.plans)
-            if action_tokens
-            else None
-        )
+
+        def action_encoder(dim):
+            return ActionTokens(
+                dim,
+                3 + len(RESPONSES),
+                yaku_features,
+                self.plans,
+                tile_context,
+                yaku_widths,
+                discard_context,
+                call_routes,
+                extended_plans,
+            )
+
+        self.actions = action_encoder(width) if action_tokens else None
         self.critic_encoder = None
         if architecture != "shared":
             self.critic_inputs = _embeddings(width, match_format)
@@ -408,13 +915,19 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.critic_inputs.shape_projection = nn.Linear(
                     FEATURES, width, bias=False
                 )
-            self.critic_encoder = _encoder(width, layers)
+            self.critic_encoder = _encoder(width, critic_layers or layers)
             if attention:
                 self.critic_opponents = nn.Linear(width, width)
         self.critic_forecast = None
         if architecture == "public_players_forecast_critic":
             with torch.random.fork_rng(devices=[]):
-                self.critic_forecast = CriticForecast(width, self.actions.riichi)
+                self.critic_forecast = CriticForecast(
+                    width,
+                    self.actions.riichi,
+                    goals=goals,
+                    opponent_yaku=opponent_yaku,
+                    rank_forecast=rank_forecast,
+                )
 
         self.value_head = value_head
         if value_head == "hlgauss":
@@ -424,8 +937,405 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.critic = HistogramValue(width, limit=1.92, bins=193)
         elif value_head != "mse":
             raise ValueError("unknown value head")
+        self.neighborhood = None
+        if tile_context:
+            with torch.random.fork_rng(devices=[]):
+                self.neighborhood = nn.Linear(5, width, bias=False)
+                nn.init.zeros_(self.neighborhood.weight)
+        self.tile_safety = tile_safety
+        if tile_safety:
+            if self.opponents is None:
+                raise ValueError("tile safety requires opponent heads")
+            # Independent projections preserve the separation of A and B.
+            with torch.random.fork_rng(devices=[]):
+                self.actor_safety = nn.Linear(SAFETY_WIDTH, width, bias=False)
+                nn.init.zeros_(self.actor_safety.weight)
+                if self.critic_encoder is not None:
+                    self.critic_safety = nn.Linear(SAFETY_WIDTH, width, bias=False)
+                    nn.init.zeros_(self.critic_safety.weight)
+        self.response_decoder = None
+        if grouped_responses:
+            with torch.random.fork_rng(devices=[]):
+                for tower in (self, self.public_inputs, self.critic_inputs):
+                    tower.meld_group = nn.Embedding(17, width, padding_idx=0)
+                    tower.meld_relative = nn.Embedding(6, width, padding_idx=0)
+                self.response_decoder = (
+                    call_heads.CallHead(width, call_head)
+                    if call_head
+                    else response_decoder.ResponseDecoder(width)
+                )
 
-    def encode(self, observation):
+        self.critic_features = None
+        if action_critic:
+            # One observation schema. No shared trainable projections, policy
+            # logits or chosen-action inputs on the value/auxiliary Q path.
+            with torch.random.fork_rng(devices=[]):
+                if tile_heads:
+                    q_head = nn.ModuleDict(
+                        {
+                            "discard": deepcopy(self.discard),
+                            "response": deepcopy(self.response_decoder.output),
+                            "readout": deepcopy(self.actions.readout),
+                            "risk": deepcopy(self.opponents.actor),
+                        }
+                    )
+                    if self.open_hand is not None:
+                        q_head["open_bias"] = deepcopy(self.open_hand.bias)
+                else:
+                    q_head = nn.Sequential(
+                        nn.Linear(width * 2, width), nn.GELU(), nn.Linear(width, 1)
+                    )
+                self.critic_features = nn.ModuleDict(
+                    {
+                        "self_visibility": deepcopy(self.self_visibility),
+                        "tile_beliefs": deepcopy(self.tile_beliefs),
+                        "neighborhood": deepcopy(self.neighborhood),
+                        "actions": deepcopy(self.actions),
+                        "change": deepcopy(self.response_decoder.change),
+                        "q": q_head,
+                    }
+                )
+                self.critic_features.actions.readout = None
+        self.critic_decoder = None
+        if mirror_towers:
+            # Separate parameters. Reuse the actor's exact block definition,
+            # masks and forecast injection order, including the initial layer.
+            self.critic_encoder = deepcopy(self.encoder)
+            self.critic_decoder = deepcopy(self.actor_decoder.decoder)
+            self.critic_opponents = nn.Identity()
+            self.critic_forecast.kind = None
+        if rank_changes:
+            with torch.random.fork_rng(devices=[]):
+                self.actor_rank_risk = rank_risk.Projection(width)
+                self.critic_rank_risk = rank_risk.Projection(width)
+        if table_context:
+            with torch.random.fork_rng(devices=[]):
+                self.actor_table = tc.TableContext(width, KINDS)
+                self.critic_table = deepcopy(self.actor_table)
+                self.state = nn.Linear(5, width)
+                self.critic_inputs.state = deepcopy(self.state)
+                self.actor_decoder.decoder = tc.HandDecoder(
+                    self.actor_decoder.decoder,
+                    width,
+                    tile_heads=tile_heads,
+                    reads=table_reads,
+                    fusion=table_fusion,
+                    table_self=table_self,
+                )
+                self.critic_decoder = deepcopy(self.actor_decoder.decoder)
+                self.public_state = nn.Linear(5, width)
+                self.opponents.use_table_seats(width)
+            if final_read is not None:
+                reader = self.opponents.tiles
+                reader.final_read = final_read
+                reader.local_supervision = local_supervision
+                if final_read == "split":
+                    reader.table_read = deepcopy(reader.private_read)
+        # Remove the unused readouts after initialization so every retained
+        # projection starts with exactly the same weights across WD/WE/WF.
+        if pooled_value:
+            self.critic_forecast.read = None
+            self.critic_forecast.norm = None
+        if no_prediction_bias:
+            self.opponents.actor = self.opponents.value = None
+            del self.critic_features.q["risk"]
+            if self.open_hand is not None:
+                self.open_hand.bias = None
+                del self.critic_features.q["open_bias"]
+
+        self.wait_profiles = wait_profiles
+        if wait_profiles and not (
+            independent_hand and opponent_tiles and table_context
+        ):
+            raise ValueError(
+                "wait profiles require independent hand and four table queries"
+            )
+        self.independent_hand = independent_hand
+        self.hand_observer = None
+        if independent_hand:
+            with torch.random.fork_rng(devices=[]):
+                original = self.actor_decoder.forecast
+                # Only forecast readouts cross into the policy. Keep the public
+                # seat input at its native width when widening this tower.
+                same = hand_width == width
+                private = (
+                    original
+                    if same
+                    else HandForecast(
+                        hand_width,
+                        rank_forecast=rank_forecast,
+                        rank_utility=self.rank_utility,
+                    )
+                )
+                if not calculated_hand:
+                    self.hand_observer = HandObserver(
+                        hand_width,
+                        GLOBAL,
+                        _encoder(hand_width, hand_observer_layers),
+                        self.actions if same else action_encoder(hand_width),
+                        private.predict,
+                        future_deal=not turn_forecasts,
+                        seat_width=width,
+                        goals=goals,
+                        seat_fields=self.seat_fields,
+                    )
+                self.placement_head = private.ranks
+                self.placement_state = nn.Linear(20, hand_width)
+                if calculated_hand:
+                    self.calibration = nn.Linear(len(calc.SCALES), 1)
+                    nn.init.zeros_(self.calibration.weight)
+                    nn.init.zeros_(self.calibration.bias)
+                    self.placement_option = nn.Linear(
+                        calc.INPUTS, hand_width, bias=False
+                    )
+                    self.actor_decoder.forecast = calc.CalculatedInput(width)
+                    # Retain the separate supervised call task with a linear readout.
+                    self.open_hand.predict = nn.Linear(
+                        calc.INPUTS + CALL_FEATURES - 1, 3
+                    )
+                else:
+                    self.actor_decoder.forecast = ForecastInput(
+                        width, original, future_deal=not turn_forecasts
+                    )
+                    if score_routes:
+                        self.hand_observer.predict[-1] = nn.Linear(
+                            hand_width, hf.WAIT_LOGITS.stop - hf.COMPOSITES
+                        )
+                        self.actor_decoder.forecast.compact_waits = compact_waits
+                        forecast_fields = hf.GROSS + 1 - hf.COMPOSITES
+                        if compact_waits:
+                            forecast_fields += wp.WIDTH - hf.FACES
+                        self.actor_decoder.forecast.project = nn.Linear(
+                            forecast_fields, width, bias=False
+                        )
+                        self.actor_decoder.forecast.overtake = nn.Linear(
+                            overtake.FIELDS, width, bias=False
+                        )
+                if score_routes:
+                    self.public_inputs["locked_yaku"] = nn.Linear(
+                        FIXED_FIELDS, width, bias=False
+                    )
+                    # Retain the old serialized rows while omitting the
+                    # composite suit routes in all three outcome encoders.
+                    self.actions.outcomes.only_single_routes()
+                    if not calculated_hand:
+                        self.hand_observer.actions.outcomes.only_single_routes()
+                    self.critic_features.actions.outcomes = deepcopy(
+                        self.actions.outcomes
+                    )
+                    nn.init.xavier_uniform_(
+                        self.actor_decoder.forecast.project.weight, gain=0.2
+                    )
+                    nn.init.xavier_uniform_(self.actor_targets.weight, gain=0.2)
+                    nn.init.xavier_uniform_(self.actor_seats.weight, gain=0.2)
+                    self.critic_targets = deepcopy(self.actor_targets)
+                    self.critic_seats = deepcopy(self.actor_seats)
+                self.critic_forecast.early = deepcopy(self.actor_decoder.forecast)
+                self.critic_forecast.prospects = None
+                self.critic_forecast.rank_project = None
+                # Equal initial features and operations, separate parameter storage.
+                for name in self.critic_inputs:
+                    self.critic_inputs[name] = deepcopy(getattr(self, name))
+                self.critic_forecast.risk = deepcopy(self.opponents.advice)
+                self.critic_forecast.call_risk = deepcopy(self.opponents.calls.project)
+
+        if wait_profiles:
+            with torch.random.fork_rng(devices=[]):
+                self.opponents.wait_head = wp.SeatHead(
+                    self.opponents.tiles.count.in_features, whole=whole_waits
+                )
+                if not calculated_hand:
+                    self.hand_observer.enable_wait_profiles(
+                        hand_width, compact=compact_waits
+                    )
+                if whole_waits:
+                    if not compact_waits:
+                        self.hand_observer.whole = nn.Linear(hand_width, wp.S)
+                    if not calculated_hand:
+                        self.hand_observer.decision_projection = nn.Linear(
+                            decision_risk.FIELDS, hand_width, bias=False
+                        )
+                    self.actor_decision = nn.Linear(
+                        decision_risk.FIELDS, width, bias=False
+                    )
+                    self.critic_decision = deepcopy(self.actor_decision)
+                if river_counts:
+                    self.opponents.wait_head.count_weight = nn.Parameter(
+                        torch.zeros(wp.P)
+                    )
+                if direct_yaku:
+                    self.hand_observer.enable_yaku_distances()
+                if not compact_waits:
+                    self.actor_decoder.forecast.wait_project = nn.Linear(
+                        wp.FACES * wp.WIDTH, width, bias=False
+                    )
+                    self.critic_forecast.early.wait_project = deepcopy(
+                        self.actor_decoder.forecast.wait_project
+                    )
+                self.actor_wait = nn.Linear(4 * wp.WIDTH, width, bias=False)
+                self.critic_wait = deepcopy(self.actor_wait)
+                self.actor_wait_position = nn.Linear(wp.P, width, bias=False)
+                self.critic_wait_position = deepcopy(self.actor_wait_position)
+
+        if turn_forecasts:
+            with torch.random.fork_rng(devices=[]):
+                self.draw_belief = draw_belief.DrawBelief()
+                self.opponent_scores = score_forecast.ScoreHead(width)
+                self.actor_scores = nn.Linear(
+                    score_forecast.FEATURES, width, bias=False
+                )
+                self.critic_scores = deepcopy(self.actor_scores)
+                if not calculated_hand:
+                    self.hand_observer.turn_head = nn.Linear(hand_width, tf.HORIZON)
+                    self.actor_decoder.forecast.turn_project = nn.Linear(
+                        tf.HORIZON, width, bias=False
+                    )
+                signals = draw_belief.FEATURES + (
+                    overtake.SCENARIOS if score_routes else 0
+                )
+                if compact_waits:
+                    signals += wp.CHANGE_FIELDS
+                if draw_recovery:
+                    signals += recovery.FIELDS
+                self.actions.outcomes.belief = nn.Linear(signals, width, bias=False)
+                self.critic_features.actions.outcomes.belief = deepcopy(
+                    self.actions.outcomes.belief
+                )
+                if not calculated_hand:
+                    self.hand_observer.actions.outcomes.belief = (
+                        deepcopy(self.actions.outcomes.belief)
+                        if hand_width == width
+                        else nn.Linear(signals, hand_width, bias=False)
+                    )
+                    self.critic_forecast.early.turn_project = deepcopy(
+                        self.actor_decoder.forecast.turn_project
+                    )
+                self.actor_frontier = nn.Linear(7, width, bias=False)
+                self.critic_frontier = deepcopy(self.actor_frontier)
+                if action_payments and not calculated_hand:
+                    self.hand_observer.score_head = score_forecast.ScoreHead(hand_width)
+                    self.hand_observer.payment_head = payments.PaymentHead(hand_width)
+                    self.actor_decoder.forecast.settlement = nn.Linear(
+                        score_forecast.FEATURES + payments.FEATURES, width, bias=False
+                    )
+                    self.critic_forecast.early.settlement = deepcopy(
+                        self.actor_decoder.forecast.settlement
+                    )
+        if score_routes:
+            # Policy-only projections. Preserve the fitted observers and start
+            # with zero effect on both decisions and values.
+            with torch.random.fork_rng(devices=[]):
+                self.actor_near_safe = nn.Linear(NEAR_SAFETY, width, bias=False)
+                self.actions.outcomes.wait_safety = nn.Linear(
+                    WAIT_SAFETY, width, bias=False
+                )
+                nn.init.zeros_(self.actor_near_safe.weight)
+                nn.init.zeros_(self.actions.outcomes.wait_safety.weight)
+                self.critic_near_safe = deepcopy(self.actor_near_safe)
+                self.critic_features.actions.outcomes.wait_safety = deepcopy(
+                    self.actions.outcomes.wait_safety
+                )
+                if compact_waits and not calculated_hand:
+                    self.actor_decoder.forecast.reset_joint_projections()
+                    self.critic_forecast.early = deepcopy(self.actor_decoder.forecast)
+                if face_memory or hand_table:
+                    fields = tc.FACE_FIELDS + (
+                        wp.CURRENT_FIELDS if compact_waits else 0
+                    )
+                    if draw_recovery:
+                        fields += recovery.FACE_FIELDS
+                if face_memory:
+                    self.actor_table.inventory = self.critic_table.inventory = None
+                    self.actor_table.faces = nn.Linear(fields, width)
+                    self.critic_table.faces = deepcopy(self.actor_table.faces)
+                    self.player_forecast.face_memory = True
+                    self.critic_forecast.face_memory = True
+                    self.player_forecast.project = nn.Linear(
+                        1 + len(hf.TIMES), width, bias=False
+                    )
+                    if table_details:
+                        self.actor_table.enable_details(width)
+                        self.critic_table = deepcopy(self.actor_table)
+                        nn.init.xavier_uniform_(self.player_forecast.project.weight)
+                    else:
+                        nn.init.zeros_(self.player_forecast.project.weight)
+                    self.critic_forecast.players = deepcopy(
+                        self.player_forecast.project
+                    )
+
+        if token_roles:
+            with torch.random.fork_rng(devices=[]):
+                self.token_roles = tc.TokenRoles(width)
+                self.critic_inputs.token_roles = deepcopy(self.token_roles)
+                self.public_inputs.token_roles = deepcopy(self.token_roles)
+        if hand_melds and not calculated_hand:
+            with torch.random.fork_rng(devices=[]):
+                self.hand_observer.enable_melds(KINDS)
+        if hand_table:
+            with torch.random.fork_rng(devices=[]):
+                self.hand_observer.enable_table(fields, hand_table_mode)
+                self.hand_observer.hand_only = hand_late_context
+        if observer_face_self:
+            with torch.random.fork_rng(devices=[]):
+                self.opponents.tiles.enable_face_mix()
+
+        if decision_tokens:
+            self.hand_input = decisions.HandInput(width)
+            self.critic_inputs.hand_input = deepcopy(self.hand_input)
+            self.public_inputs.token_input = decisions.Adapter(width)
+            self.public_inputs.announcements = decisions.Announcements(width)
+            self.actions.joint_options = self.critic_features.actions.joint_options = (
+                True
+            )
+            self.actions.outcomes.pending = nn.Linear(2, width, bias=False)
+            self.critic_features.actions.outcomes.pending = deepcopy(
+                self.actions.outcomes.pending
+            )
+            reader = self.opponents.tiles
+            reader.token_input = decisions.Adapter(reader.read.embed_dim)
+            reader.seat_summary = nn.Parameter(torch.randn(reader.read.embed_dim) * 0.1)
+            if draw_gate_layer > min(
+                len(self.actor_decoder.decoder.layers), len(self.critic_decoder.layers)
+            ):
+                raise ValueError("WU needs a joint layer after the draw gate")
+            self.actions.draw_encoder = decisions.DrawEncoder(
+                width, layer=draw_gate_layer
+            )
+            self.critic_features.actions.draw_encoder = deepcopy(
+                self.actions.draw_encoder
+            )
+            self.actor_table.keep_own_calls = self.critic_table.keep_own_calls = True
+            self.critic_value_token = nn.Parameter(torch.randn(1, 1, width) * 0.1)
+            self.actor_decoder.decoder.alternatives = decisions.Alternatives(
+                width,
+                self.encoder.layers[0].self_attn.num_heads,
+                len(call_heads.INCOMING_ACTIONS),
+            )
+            self.critic_decoder.alternatives = deepcopy(
+                self.actor_decoder.decoder.alternatives
+            )
+            # WU reads declarations separately, so remove WT's early scatter.
+            self.actor_decoder.decoder.declaration = self.critic_decoder.declaration = (
+                None
+            )
+            self.actor_decoder.forecast.reach = self.critic_forecast.early.reach = None
+
+    @torch.no_grad()
+    def greedy_previews(self, rows):
+        # Preview rows have no resolved declaration pair yet. Both conditional
+        # logits come from this actor; the critic never proposes a discard.
+        inputs = self._inputs(rows)
+        scores = self(inputs, actor_only=True)[0]
+        declared = inputs[2][..., 1] == 1
+        plain = scores.masked_fill(declared, -torch.inf).argmax(1)
+        reach = scores.masked_fill(~declared, -torch.inf).argmax(1)
+        return torch.stack((plain, reach), 1).tolist()
+
+    def encode(self, observation, *, followups=None):
+        if self.decision_tokens and followups is None:
+            from .wt_batch import encode_batch
+
+            return encode_batch(self, [observation])[0]
         return encode(
             observation,
             hand_shape=self.shape_projection is not None,
@@ -436,21 +1346,51 @@ class MahjongPolicy(DiscreteActorCritic):
             action_tokens=self.actions is not None,
             yaku_features=self.yaku_features,
             plans=self.plans,
+            yaku_widths=self.yaku_widths,
+            discard_context=self.discard_context,
+            call_routes=self.call_routes,
             immediate=self.has_forecast,
             match_format=self.match_format,
+            tile_safety=self.tile_safety,
+            rank_forecast=self.rank_forecast,
+            rank_utility=self.rank_utility,
+            extended_plans=self.extended_plans,
+            grouped_responses=self.grouped_responses,
+            marked_offer=self.call_head == "incoming" and not self.decision_tokens,
+            wait_profiles=self.wait_profiles,
+            draw_masks=self.turn_forecasts,
+            draw_recovery=self.draw_recovery,
+            decision_tokens=self.decision_tokens,
+            followups=followups,
+            whole_waits=self.whole_waits,
         )
 
     def _inputs(self, observations):
-        batch = [o if isinstance(o, Encoded) else self.encode(o) for o in observations]
+        if self.decision_tokens:
+            from .wt_batch import encode_batch
 
-        def pad(rows):
-            a = np.zeros((len(rows), max(map(len, rows)), rows[0].shape[1]), np.int64)
+            batch = list(observations)
+            pending = [o for o in batch if not isinstance(o, Encoded)]
+            if pending:
+                ready = iter(encode_batch(self, pending))
+                batch = [o if isinstance(o, Encoded) else next(ready) for o in batch]
+        else:
+            batch = [
+                o if isinstance(o, Encoded) else self.encode(o) for o in observations
+            ]
+
+        def pad(rows, dtype=np.int64):
+            a = np.zeros((len(rows), max(map(len, rows)), rows[0].shape[1]), dtype)
             for i, row in enumerate(rows):
                 a[i, : len(row)] = row
             return a
 
         choices = []
         for o in batch:
+            if o.tokens.shape[1] != (
+                response_decoder.OFFSET + 1 if self.grouped_responses else 9
+            ):
+                raise ValueError("observation has incompatible meld encoding")
             row = o.choices
             if self.structured_aux and row.shape[1] == 6:
                 # The fixed opponent probe shares encoded discard rows across
@@ -497,6 +1437,16 @@ class MahjongPolicy(DiscreteActorCritic):
         if self.actions is not None:
             if any(o.candidates is None for o in batch):
                 raise ValueError("encode observations with action tokens enabled")
+            if self.discard_context and any(
+                o.candidates.shape[1]
+                not in (2 + RESERVE_FIELDS, 2 + ROUTE_FIELDS + RESERVE_FIELDS)
+                for o in batch
+            ):
+                raise ValueError("encode observations with discard context enabled")
+            if self.yaku_widths and any(
+                o.candidates.shape[1] < 2 + ROUTE_FIELDS for o in batch
+            ):
+                raise ValueError("encode observations with yaku widths enabled")
             inputs += (
                 torch.as_tensor(
                     pad([o.candidates for o in batch]), device=self.state.weight.device
@@ -510,40 +1460,180 @@ class MahjongPolicy(DiscreteActorCritic):
             ):
                 raise ValueError("encode observations with hand plans enabled")
             if self.has_forecast and any(
-                o.outcomes.shape[1] != yaku_distance.IMMEDIATE + 34 for o in batch
+                o.outcomes.shape[1] < yaku_distance.WAIT_END for o in batch
             ):
                 raise ValueError("encode observations with immediate waits enabled")
+            outcome_width = (
+                yaku_distance.EXTENDED_END
+                + (draw_belief.FIELDS if self.turn_forecasts else 0)
+                + (recovery.FIELDS if self.draw_recovery else 0)
+                if self.extended_plans
+                else yaku_distance.CALL_END
+            )
+            if self.call_routes and any(
+                o.outcomes.shape[1] != outcome_width for o in batch
+            ):
+                raise ValueError("encode observations with call routes enabled")
             inputs += (
                 torch.as_tensor(
                     pad([o.outcomes for o in batch]), device=self.state.weight.device
                 ),
             )
+        if self.tile_safety:
+            inputs += (
+                torch.as_tensor(
+                    np.stack([o.safety for o in batch]), device=self.state.weight.device
+                ),
+            )
+        if self.rank_forecast:
+            if any(o.rank_quotes is None for o in batch):
+                raise ValueError("missing placement quotes")
+            inputs += (
+                torch.as_tensor(
+                    pad([o.rank_quotes for o in batch], np.float32),
+                    device=self.state.weight.device,
+                ),
+            )
+        if self.extended_plans:
+            if any(o.situation is None for o in batch):
+                raise ValueError("missing extended situation")
+            inputs += (
+                torch.as_tensor(
+                    np.stack([o.situation for o in batch]),
+                    device=self.state.weight.device,
+                ),
+            )
+        if self.draw_recovery and (self.face_memory or self.hand_table):
+            if any(o.draw_faces is None for o in batch):
+                raise ValueError("missing current-hand draw recovery")
+            inputs += (
+                torch.as_tensor(
+                    np.stack([o.draw_faces for o in batch]),
+                    device=self.state.weight.device,
+                ),
+            )
+        if self.wait_profiles:
+            if any(o.wait_codes is None for o in batch):
+                raise ValueError("missing WI river and wait data")
+            codes = pad([o.wait_codes for o in batch], np.int16)
+            device = self.state.weight.device
+            if self.compact_waits:
+                # Collapse options before transfer. Keep each seat's public
+                # river per face, including our actual pre-action river.
+                inputs += (
+                    torch.as_tensor(
+                        np.bitwise_or.reduce(codes[:, 4:], axis=-1), device=device
+                    ),
+                    torch.as_tensor(
+                        np.stack([wp.current_codes(o) for o in batch]), device=device
+                    ),
+                )
+                codes = codes[:, :4]
+            inputs += (torch.as_tensor(codes, device=device),)
+        if self.decision_tokens:
+            inputs += decisions.pack(batch, self.state.weight.device)
         return inputs
 
     def action_logits(self, observations):
         return self(self._inputs(observations), actor_only=True)[0]
 
-    def _public_memory(self, state, t):
+    def _public_memory(
+        self,
+        state,
+        t,
+        *,
+        details=False,
+        previous=None,
+        flags=None,
+        seat_memory=None,
+        river_fields=None,
+        pending=None,
+    ):
         # Slice before self-attention. The full CLS and contextualized events
         # already contain private tiles, shape features and the legal offer.
         visible = t[:, PAD_HAND:]
-        cls = self.public_state(torch.cat((state[:, :20], state[:, 88:]), -1))
-        x = torch.cat((cls[:, None], _tile_embeddings(self, visible)), 1)
-        padding = F.pad(visible[..., 0] == 0, (1, 0), value=False)
-        return self.public_encoder(x, src_key_padding_mask=padding)
+        board = (
+            tc.round_fields(state)
+            if self.table_context
+            else torch.cat((state[:, :20], state[:, 88:]), -1)
+        )
+        cls = self.public_state(board)
+        inputs = self if self.public_inputs is None else self.public_inputs
+        events = _tile_embeddings(inputs, visible)
+        facts = None
+        if self.opponent_tiles:
+            extra, facts = self.opponents.tiles.public(visible)
+            events = events + extra
+            reader = self.opponents.tiles
+            if reader.context is not None:
+                fields = (
+                    river_fields
+                    if river_fields is not None
+                    else river_features(
+                        visible, state[:, 8:12], reader.discard, reader.riichi
+                    )
+                )
+                events = events + reader.context(fields)
+        prefix = cls[:, None]
+        if self.table_context:
+            seats = self.opponents.player(state, previous, flags)
+            if self.score_routes:
+                seats = seats + self.public_inputs.locked_yaku(
+                    fixed_yaku(visible, state, KINDS)
+                )
+            if hasattr(inputs, "token_roles"):
+                prefix, seats = inputs.token_roles(state, prefix, seats)
+            prefix = torch.cat((prefix, seats), 1)
+        x = torch.cat((prefix, events), 1)
+        padding = F.pad(visible[..., 0] == 0, (prefix.size(1), 0), value=False)
+        mask_events = visible
+        history_size = x.size(1)
+        if self.decision_tokens:
+            announcements, absent, owners = inputs.announcements(
+                inputs, visible, KINDS.index("riichi"), pending
+            )
+            x = inputs.token_input(torch.cat((x, announcements), 1))
+            padding = torch.cat((padding, absent), 1)
+            mask_events = torch.cat((visible, owners), 1)
+        attention_mask = None
+        if self.seat_focus:
+            from .opponent_tiles import seat_history_mask
+
+            attention_mask = seat_history_mask(
+                mask_events, self.public_encoder.layers[0].self_attn.num_heads
+            )
+        encoded = self.public_encoder(
+            x, mask=attention_mask, src_key_padding_mask=padding
+        )[:, :history_size]
+        if seat_memory is not None:
+            # Read each player's earlier hands from their contextualized public
+            # seat, before private-hand correction or the 34 face queries.
+            if not self.table_context:
+                raise ValueError("player histories require public table seats")
+            seats = encoded[:, 1:5]
+            encoded = torch.cat(
+                (encoded[:, :1], seats + seat_memory(seats), encoded[:, 5:]), 1
+            )
+        return (encoded, facts) if details else encoded
 
     @torch.no_grad()
-    def _visibility(self, state, t, c, previous, riichi_info, rows):
+    def _visibility(self, state, t, c, previous, riichi_info, rows, seat_memory=None):
         """Public estimates after each tenpai discard, assuming it stands.
 
-        No simulated responses or draws. Candidate waits are only lookup keys.
+        WU also reads one pending announcement per declaring seat view. All
+        legal declaration cuts share this public prior. Private waits are
+        lookup keys only, applied after the predictor has produced 34 logits.
         """
         yd = yaku_distance
         parent = (rows[..., yd.PARENT] - 1).clamp_min(0)
         quote = (rows[..., yd.MODE] == yd.RON) | (rows[..., yd.MODE] == yd.TSUMO)
         eligible = quote & (c[..., 0].gather(1, parent) == 1)
         bi, ri = eligible.nonzero(as_tuple=True)
-        result = state.new_zeros((*parent.shape, 3))
+        result = state.new_zeros((*parent.shape, 5 if self.decision_tokens else 3))
+        if self.decision_tokens:
+            result[..., 3] = (c[..., 1].gather(1, parent) == 1) & (
+                rows[..., yd.PARENT] > 0
+            )
         if not len(bi):
             return result
         keys, inverse = (bi * c.size(1) + parent[bi, ri]).unique(return_inverse=True)
@@ -575,18 +1665,130 @@ class MahjongPolicy(DiscreteActorCritic):
         flags[declarations, 0, 0] = first[declarations].to(flags.dtype)
         flags[:, 0, 1] = declarations.to(flags.dtype)
         flags[:, 0, 2] += state[b, 4].to(flags.dtype)
-        memory = self._public_memory(s, public)
-        q = self.opponents.public_queries(
-            s, public, memory, previous[b] if previous is not None else None, flags
+        pending = None
+        post = len(b)
+        if self.decision_tokens:
+            # Read the same history with the declaration alone. The stick,
+            # ippatsu and river change only in the post-discard alternatives.
+            pre = (c[..., 1] == 1).any(1).nonzero(as_tuple=True)[0]
+            b = torch.cat((b, pre))
+            pending = torch.arange(len(b), device=t.device) >= post
+            before = F.pad(t[pre], (0, 0, 0, 1))
+            before[:, :PAD_HAND] = 0
+            public = torch.cat((public, before))
+            baseline = state[pre]
+            baseline[:, 20:88] = 0
+            s = torch.cat((s, baseline))
+            flags = torch.cat((flags, riichi_info[pre]))
+        past = previous[b] if previous is not None else None
+        memory = self._public_memory(
+            s,
+            public,
+            previous=past,
+            flags=flags,
+            seat_memory=seat_memory.select(b) if seat_memory is not None else None,
+            pending=pending,
         )
+        q = self.opponents.public_queries(s, public, memory, past, flags)
         pred = self.opponents.ready_wait(q[:, 0]).sigmoid()
         wait = (rows[bi, ri, yd.WAIT] - 1) % 34
         ready = pred[inverse, 0]
         waiting = pred[inverse, 1 + wait]
-        result[bi, ri] = torch.stack((torch.ones_like(ready), ready, waiting), -1).to(
-            result.dtype
-        )
+        result[bi, ri, :3] = torch.stack(
+            (torch.ones_like(ready), ready, waiting), -1
+        ).to(result.dtype)
+        if self.decision_tokens:
+            prior = state.new_zeros((len(state), 34))
+            prior[pre] = pred[post:, 1:].to(state.dtype)
+            result[bi, ri, 4] = prior[bi, wait] * result[bi, ri, 3]
         return result
+
+    def _opponent_outputs(
+        self,
+        state,
+        t,
+        h,
+        previous,
+        riichi_info,
+        wait_codes,
+        safety,
+        seat_memory,
+        actor_only,
+        river_fields=None,
+    ):
+        public = tile_inputs = None
+        rank_context = targets = None
+        if self.rank_targets:
+            targets = placement.overtake_thresholds(state, self.defense_ladder)
+            if self.rank_changes:
+                rank_context = rank_risk.context(state, targets)
+        if self.public_players:
+            public_h, facts = self._public_memory(
+                state,
+                t,
+                details=True,
+                previous=previous,
+                flags=riichi_info,
+                seat_memory=seat_memory,
+                river_fields=river_fields,
+            )
+            if self.opponent_tiles:
+                tile_inputs = public_h, facts, self.public_inputs.face
+                if hasattr(self.public_inputs, "token_roles"):
+                    tile_inputs += (
+                        (
+                            self.public_inputs.token_roles.face,
+                            self.public_inputs.role.weight[1],
+                        ),
+                    )
+            public = self.opponents.public_queries(
+                state, t, public_h, previous, riichi_info
+            )
+        output = self.opponents(
+            state,
+            t,
+            h if self.public_inputs is None else h.detach(),
+            KINDS.index("discard"),
+            KINDS.index("riichi"),
+            previous,
+            public=public,
+            tile_inputs=tile_inputs,
+            wait_codes=wait_codes[:, :4] if self.wait_profiles else None,
+            rank_context=rank_context,
+            safety=safety,
+            return_tile_estimates=self.critic_forecast is not None
+            and (not actor_only or self.independent_hand),
+        )
+        return output, public, targets, rank_context
+
+    def discard_observers(
+        self, state, tokens, previous, riichi_info, wait_codes, safety, seat_memory=None
+    ):
+        """WN opponent path for discard snapshots, without generating candidate plans."""
+        if not (
+            self.table_context
+            and self.whole_waits
+            and self.public_players
+            and self.independent_hand
+            and self.opponent_tiles
+        ):
+            raise ValueError("requires WN public seats, tile counts and wait profiles")
+        hand = tokens[:, :PAD_HAND]
+        h = tc.summarize(_tile_embeddings(self.public_inputs, hand), hand[..., 0] == 0)
+        output, *_ = self._opponent_outputs(
+            state,
+            tokens,
+            h,
+            previous,
+            riichi_info,
+            wait_codes,
+            safety,
+            seat_memory,
+            False,
+        )
+        # Public logits, concealed counts and wait profiles are the final outputs
+        # in the same order used by forward(observer_only=True).
+        return output[0], output[-1], output[-3], output[-2]
 
     def forward(
         self,
@@ -594,14 +1796,29 @@ class MahjongPolicy(DiscreteActorCritic):
         *,
         predictions=False,
         public_predictions=False,
+        count_predictions=False,
+        wait_predictions=False,
         call_predictions=False,
         forecast_predictions=False,
         actor_only=False,
         return_gate=False,
         value_logits=False,
+        action_values=False,
+        observer_only=False,
+        seat_memory=None,
     ):
+        if seat_memory is not None and not (self.table_context and self.public_players):
+            raise ValueError("player histories require public table seats")
+        if observer_only and not self.turn_forecasts:
+            raise ValueError("observer-only mode needs the WK forecast heads")
+        if action_values and (actor_only or self.critic_features is None):
+            raise ValueError("action values require the aligned critic")
         if value_logits and (actor_only or self.value_head != "hlgauss"):
             raise ValueError("value logits require the histogram critic")
+        if wait_predictions and not self.wait_profiles:
+            raise ValueError("model has no wait profiles")
+        if count_predictions and not self.opponent_tiles:
+            raise ValueError("no concealed count predictor")
         if forecast_predictions and not self.has_forecast:
             raise ValueError("no hand forecast head")
         if return_gate and (
@@ -609,115 +1826,923 @@ class MahjongPolicy(DiscreteActorCritic):
         ):
             raise ValueError("no strategy gate")
         state, t, c, offer, *extra = inputs
+        if self.decision_tokens:
+            indices, plans, draw_slots, branches, ippatsu_quotes = extra[-5:]
+            del extra[-5:]
         shape = extra.pop(0) if self.shape_projection is not None else None
         previous = extra.pop(0) if self.opponent_history else None
         riichi_info = extra.pop(0) if self.riichi_context else None
-        mask = F.pad(t[..., 0] == 0, (1, 0), value=False)
-        h = self.encoder(
-            _embed(self, state, t, offer, shape), src_key_padding_mask=mask
+        actor_t = t
+        inventory = actor_t[:, :PAD_HAND] if self.table_context else actor_t
+        actor_mask = F.pad(inventory[..., 0] == 0, (1, 0), value=False)
+        token_mask = mask = actor_mask
+        if self.call_head == "incoming" and not self.decision_tokens:
+            # Inventory and belief lookups see only owned tiles. W uses the
+            # marked actor_t and the same attention mask on both backbones.
+            marker = call_heads.marked(actor_t)
+            t = actor_t.masked_fill(marker[..., None], 0)
+            mask = actor_mask | F.pad(marker[:, : inventory.size(1)], (1, 0))
+        wait_codes = extra.pop() if self.wait_profiles else None
+        if self.compact_waits:
+            reference = extra.pop()
+            summary_codes = extra.pop()
+        seat_wait = tile_wait = None
+        draw_faces = (
+            extra.pop()
+            if self.draw_recovery and (self.face_memory or self.hand_table)
+            else None
         )
+        situation = extra.pop() if self.extended_plans else None
+        decision_tiles = None
+        if self.whole_waits:
+            situation, pao = situation.split(
+                (PRIVATE_FIELDS + 4 * SEAT_FIELDS, PAD_HAND * 3 * 2), -1
+            )
+        if self.score_routes:
+            seats = situation[:, PRIVATE_FIELDS:].unflatten(-1, (4, SEAT_FIELDS))
+            seats = torch.cat((seats, fixed_yaku(t[:, PAD_HAND:], state, KINDS)), -1)
+            situation = torch.cat((situation[:, :PRIVATE_FIELDS], seats.flatten(1)), -1)
+        quotes = extra.pop() if self.rank_forecast else None
+        safety = extra.pop() if self.tile_safety else None
+        unseen = riichi_delta = None
+        if self.grouped_responses:
+            quotes, option_facts = (
+                quotes[..., : -response_decoder.OPTION],
+                quotes[..., -response_decoder.OPTION :],
+            )
+        if self.extended_plans:
+            own = situation[:, None, :PRIVATE_FIELDS]
+            # Private status never enters the public predictor or its seat tokens.
+            unseen = 136 - 4 * state[:, 54:88].sum(1, keepdim=True)
+            quotes, riichi_delta = quotes.split(
+                (placement.WIDTH, placement.RIICHI_DELTA), -1
+            )
+        if safety is not None:
+            # Unknown and padding have no active bits. Never pass these
+            # private-hand lookups into the four-seat public predictor.
+            codes = torch.arange(1, 4, device=t.device)
+            evidence = (safety[..., None] == codes).flatten(2).to(state.dtype)
+            pad = (0, 0, 1, inventory.size(1) - PAD_HAND)
+
+        layout = (
+            tc.full_hand(actor_t, self.opponents.tiles) if self.hand_melds else None
+        )
+        actor_fixed = critic_fixed = None
+
+        def encode_hand(tower, encoder, inputs, padding, private, safe, early=None):
+            if self.table_context:
+                tiles = _tile_embeddings(tower, inputs) + tower.shape_projection(shape)
+                tiles = tiles + safe(evidence)
+                if early is not None:
+                    tiles = tiles + early[0]
+                hand_padding = padding[:, 1:]
+                if layout is not None:
+                    # Only the original, actionable rows receive after-action facts.
+                    tiles = layout.merge(tiles, _tile_embeddings(tower, layout.tokens))
+                    hand_padding = layout.tokens[..., 0] == 0
+                if self.decision_tokens:
+                    # Preserve one-based hand indices only. The first encoder
+                    # runs once the candidate rows have been assembled.
+                    return F.pad(tiles, (0, 0, 1, 0))
+                tiles = encoder(tiles, src_key_padding_mask=hand_padding)
+                return tc.summarize(tiles, hand_padding)
+            x = _embed(tower, state, inputs, offer, shape)
+            if self.extended_plans:
+                x = x + F.pad(private(own), (0, 0, 0, x.size(1) - 1))
+            if safety is not None:
+                x = x + F.pad(safe(evidence), pad)
+            return (
+                encoder(x, src_key_padding_mask=padding) if encoder is not None else x
+            )
+
+        actor_early = critic_early = None
+        if not self.independent_hand:
+            h = encode_hand(
+                self,
+                self.encoder,
+                inventory,
+                actor_mask,
+                getattr(self, "actor_situation", None),
+                getattr(self, "actor_safety", None),
+            )
+        else:
+            # Ron and call predictors need a tile key before the policy runs.
+            # Use the observer's embeddings, with no offer in the private hand.
+            hand = _tile_embeddings(self.public_inputs, t[:, :PAD_HAND])
+            h = (
+                F.pad(hand, (0, 0, 1, 0))
+                if self.decision_tokens
+                else tc.summarize(hand, mask[:, 1:])
+            )
+        public_ready = river_fields = None
         if self.opponents is not None:
-            extra_logits, tile_bias, value_bias, *memory = self.opponents(
+            if self.table_details:
+                river_fields = river_features(
+                    t[:, PAD_HAND:],
+                    state[:, 8:12],
+                    KINDS.index("discard"),
+                    KINDS.index("riichi"),
+                )
+            output, public, targets, rank_context = self._opponent_outputs(
                 state,
                 t,
                 h,
-                KINDS.index("discard"),
-                KINDS.index("riichi"),
                 previous,
-                public_h=self._public_memory(state, t) if self.public_players else None,
-                riichi_info=riichi_info,
-                return_tile_estimates=self.critic_forecast is not None
-                and not actor_only,
+                riichi_info,
+                wait_codes,
+                safety,
+                seat_memory,
+                actor_only,
+                river_fields,
             )
+            extra_logits, tile_bias, value_bias, *memory = output
             if self.public_players:
                 public_logits = memory.pop()
+                if self.table_details:
+                    public_ready = public_logits[:, :1, :1].detach().sigmoid()
+                if self.wait_profiles:
+                    seat_wait = memory.pop()
+                    tile_wait = seat_wait.tiles(inventory[..., 1])
+                if self.opponent_tiles:
+                    counts = memory.pop()
         if self.actor_decoder is not None:
-            actor_mask = mask
-            if self.opponents.points is not None:
-                h = h + F.pad(memory[1], (0, 0, 1, h.size(1) - 1 - PAD_HAND))
-            if self.actions is not None:
-                visibility = (
-                    self._visibility(state, t, c, previous, riichi_info, extra[1])
-                    if self.plans
-                    else None
-                )
-                h, actor_mask = self.actions(
-                    h,
-                    mask,
-                    c,
-                    extra[0],
-                    self.face,
-                    self.source,
-                    *extra[1:],
-                    visibility=visibility,
-                )
             if self.has_forecast:
                 remaining = (state[:, 19] * 70).round()
                 actor_memory, players = self.player_forecast(
-                    memory[0], extra_logits[..., :1], state[:, 54:88], remaining
+                    memory[0],
+                    extra_logits[..., :1],
+                    state[:, 54:88],
+                    remaining,
+                    public=public,
+                    rank_context=rank_context,
+                    public_ready=public_ready,
+                    yaku_mask=possible_yaku(t[:, PAD_HAND:])
+                    if self.opponent_shanten or self.turn_forecasts
+                    else None,
                 )
-                h, forecast = self.actor_decoder(
-                    h,
+                if self.wait_profiles:
+                    actor_memory = actor_memory + self.actor_wait_position(
+                        seat_wait.positions
+                    )
+            if self.actions is not None:
+                visibility = (
+                    self._visibility(
+                        state, t, c, previous, riichi_info, extra[1], seat_memory
+                    )
+                    if self.plans
+                    else None
+                )
+            if self.turn_forecasts:
+                route_prob = turn_distribution(extra_logits.detach()).flatten(2)
+                visible = score_forecast.visible_fu(
+                    t[:, PAD_HAND:], KINDS, include_self=True
+                )
+                scores = self.opponent_scores(
+                    memory[0][:, 1:],
+                    tuple(x[:, 1:] for x in visible),
+                    state[:, 9:12],
+                    state[:, 5:8],
+                )
+                players = players._replace(scores=scores)
+                if self.whole_waits:
+                    # New learned heads are measured before any policy injection.
+                    players = players._replace(later_calls=seat_wait.later_calls)
+                    decision_tiles = decision_risk.tiles(
+                        self.opponents.tiles.window(state[:, 54:88]),
+                        inventory[..., 1],
+                        pao.unflatten(-1, (PAD_HAND, 3, 2)),
+                        memory[2][..., -9:],
+                    )
+                score_features = scores.features()
+                actor_memory = actor_memory + F.pad(
+                    self.actor_scores(score_features), (0, 0, 1, 0)
+                )
+                frontier = tf.hand_summary(shape, c, unseen)
+                opportunities = self.draw_belief(
+                    state,
+                    t[:, PAD_HAND:],
+                    counts,
+                    self.opponents.tiles,
+                    extra[1][..., yaku_distance.EXTENDED_END :],
+                    players.discards,
+                )
+                if self.draw_recovery:
+                    start = yaku_distance.EXTENDED_END + draw_belief.PACKED
+                    packed = extra[1][..., start : start + recovery.FIELDS]
+                    opportunities = torch.cat(
+                        (opportunities, recovery.normalized(packed, unseen)), -1
+                    )
+                if self.score_routes:
+                    row_evidence = overtake.waits(extra[1], targets)
+                    opportunities = torch.cat(
+                        (opportunities, row_evidence[0].flatten(2)), -1
+                    )
+                if self.compact_waits:
+                    current_faces, change = wp.current_and_change(
+                        reference, state, extra[1]
+                    )
+                    opportunities = torch.cat((opportunities, change), -1)
+            wait_safety = board_faces = None
+            if self.score_routes:
+                near_safe, wait_safety, durable = durable_reads(
+                    t[:, PAD_HAND:],
+                    inventory[..., 1],
+                    extra[1][..., yaku_distance.WAIT],
+                    self.opponents.tiles.indices,
+                    KINDS.index("discard"),
+                    KINDS.index("riichi"),
+                )
+                near_safe = near_safe.to(state.dtype)
+                wait_safety = wait_safety.to(state.dtype)
+                if self.face_memory or self.hand_table:
+                    board_faces = tc.face_fields(
+                        state,
+                        t[:, PAD_HAND:],
+                        self.opponents.tiles,
+                        durable,
+                        counts,
+                        public_logits,
+                        extra_logits,
+                        players.discards,
+                    )
+                    if draw_faces is not None:
+                        board_faces = torch.cat(
+                            (board_faces, recovery.unpack(draw_faces, state.dtype)), -1
+                        )
+                    if self.compact_waits:
+                        board_faces = torch.cat((board_faces, current_faces), -1)
+            if self.independent_hand and not self.calculated_hand:
+                raw, options, summary, details = self.hand_observer(
+                    state,
+                    inventory,
+                    token_mask,
+                    shape,
+                    evidence,
+                    situation,
+                    memory[0],
+                    memory[2].masked_fill(mask[:, 1:, None], 0),
+                    players,
+                    counts,
+                    c,
+                    extra[0],
+                    extra[1],
+                    option_facts[..., 4:],
+                    visibility,
+                    unseen,
+                    riichi_delta,
+                    full_hand=layout,
+                    board_faces=board_faces if self.hand_table else None,
+                    wait_safety=wait_safety if self.hand_table else None,
+                    wait_tiles=tile_wait,
+                    decision_tiles=decision_tiles,
+                    wait_seats=seat_wait.positions if self.wait_profiles else None,
+                    opportunities=opportunities if self.turn_forecasts else None,
+                )
+                if self.action_payments:
+                    own_scores = self.hand_observer.score_head(
+                        options,
+                        score_forecast.after_action(visible, c, extra[0][..., 0]),
+                        state[:, 8:9].expand_as(c[..., 0]),
+                        state[:, 4:5].bool() | (c[..., 1] == 1),
+                    )
+                    bills = self.hand_observer.payment_head(
+                        options,
+                        own_scores,
+                        raw[..., 0],
+                        players,
+                        c,
+                        memory[2],
+                        pao.unflatten(-1, (PAD_HAND, 3, 2)),
+                    )
+                    details = details._replace(scores=own_scores, payments=bills)
+                # Match placement is a separate task. Its labels cannot update
+                # the hand observer, even when its input uses these prospects.
+                rank_logits, ranks = self.placement_head(
+                    options.detach() + self.placement_state(state[:, :20])[:, None],
+                    quotes,
+                    c[..., 0] != 0,
+                )
+                forecast = hand_prediction(
+                    raw,
+                    c,
+                    extra[1],
+                    remaining,
+                    players,
+                    rank_logits,
+                    ranks,
+                    scores=details.scores,
+                )._replace(details=details)
+                if self.score_routes:
+                    forecast = forecast._replace(
+                        overtake=overtake.candidate_features(
+                            extra[1],
+                            targets,
+                            details.scores,
+                            forecast.active,
+                            c,
+                            option_facts,
+                            row_evidence=row_evidence,
+                        )
+                    )
+                if self.compact_waits:
+                    forecast = forecast._replace(
+                        wait_profile=wp.compact_prospects(
+                            details.wait_logits,
+                            1 - forecast.features[..., hf.TIME.stop - 1],
+                            summary_codes,
+                            forecast.active,
+                        )
+                    )
+                elif self.wait_profiles:
+                    forecast = forecast._replace(
+                        wait_profile=wp.prospects(
+                            details.wait_logits,
+                            forecast.features[..., WAIT],
+                            wait_codes[:, 4:],
+                            forecast.active,
+                        )
+                    )
+                if observer_only:
+                    return extra_logits, public_logits, counts, seat_wait, forecast
+                face = extra[0][..., 0].long()
+                # Pass uses the same offered face as the corresponding response.
+                anchor = call_heads.marked(inventory) | (inventory[..., 7] == 1)
+                offered = (inventory[..., 1] * anchor).amax(1, keepdim=True)
+                face = torch.where(c[..., 0] == 2, offered, face)
+                local = ForecastInput.local(
+                    forecast, face, self.opponents.tiles.indices
+                )
+                open_logits, adjust = self.open_hand(
+                    torch.cat((summary.expand_as(options), options), -1), c
+                )
+                opened = self.open_hand.evidence(open_logits, c)
+                actor_early = self.actor_decoder.forecast(
+                    forecast, opened, c, inventory, local
+                )
+                if not actor_only:
+                    critic_early = self.critic_forecast.early(
+                        forecast, opened, c, inventory, local
+                    )
+            elif self.calculated_hand:
+                fields, active, cut, possible, han, points = calc.calculate(
+                    state,
+                    c,
+                    extra[0],
+                    extra[1],
+                    summary_codes,
+                    players,
+                    memory[2],
+                    pao.unflatten(-1, (PAD_HAND, 3, 2)),
+                    targets,
+                    option_facts,
+                    row_evidence,
+                    resolved=self.decision_tokens,
+                )
+                raw = self.calibration(fields[..., : len(calc.SCALES)])
+                prob = raw.detach().sigmoid() * cut[..., None]
+                values = torch.cat((fields, prob), -1)
+                rank_logits, ranks = self.placement_head(
+                    self.placement_option(values)
+                    + self.placement_state(state[:, :20])[:, None],
+                    quotes,
+                    c[..., 0] != 0,
+                )
+                # Keep the legacy probe offsets for win, han and quoted points.
+                # WS never reports a learned time to win or a future yaku mix.
+                summary = torch.stack(
+                    (prob.squeeze(-1), han, torch.zeros_like(han), points), -1
+                )
+                forecast = hf.Prediction(
+                    raw,
+                    summary,
+                    possible,
+                    active,
+                    remaining,
+                    players,
+                    rank_logits,
+                    ranks,
+                    calibration_mask=cut,
+                )
+                if observer_only:
+                    return extra_logits, public_logits, counts, seat_wait, forecast
+                open_logits, adjust = self.open_hand(values, c)
+                opened = self.open_hand.evidence(open_logits, c)
+                actor_early = self.actor_decoder.forecast(
+                    values, ranks, opened, c, inventory
+                )
+                if not actor_only:
+                    critic_early = self.critic_forecast.early(
+                        values, ranks, opened, c, inventory
+                    )
+            if self.independent_hand:
+                if self.wait_profiles:
+
+                    def attach_wait(early, wait, decision):
+                        delta = wait(tile_wait)
+                        hand = early[0] + delta
+                        if self.whole_waits:
+                            hand = hand + decision(decision_tiles)
+                        return hand, early[1]
+
+                    actor_early = attach_wait(
+                        actor_early,
+                        self.actor_wait,
+                        getattr(self, "actor_decision", None),
+                    )
+                    if not actor_only:
+                        critic_early = attach_wait(
+                            critic_early,
+                            self.critic_wait,
+                            getattr(self, "critic_decision", None),
+                        )
+                h = encode_hand(
+                    self,
+                    self.encoder,
+                    inventory,
                     actor_mask,
-                    actor_memory,
-                    forecast_inputs=(c, extra[1], remaining, players),
+                    self.actor_situation,
+                    self.actor_safety,
+                    actor_early,
                 )
+                if layout is not None:
+                    h, actor_fixed = layout.split(h)
+            if self.self_visibility is not None:
+                # Compute all local features once, using frozen public predictions.
+                ids = t[:, :PAD_HAND, 1]
+                fields = self.opponents.tiles.actor_fields(counts, extra_logits, ids)
+                visibility_fields = fields[:, :, 2, :5]
+                # Central opponents first. Keep four neighbor blocks contiguous
+                # for diagnostics without duplicating the current hand estimate.
+                context = torch.cat(
+                    (
+                        fields[:, :, 2, 5:],
+                        fields[:, :, :2].flatten(2),
+                        fields[:, :, 3:].flatten(2),
+                    ),
+                    -1,
+                )
+            if self.neighborhood is not None:
+                neighbors = unseen_window(state, t)
+
+            def add_local(hand, projections, safety_projection):
+                pad = (0, 0, 1, hand.size(1) - PAD_HAND - 1)
+                if self.score_routes:
+                    hand = hand + F.pad(safety_projection(near_safe), pad)
+                if self.self_visibility is not None:
+                    delta = projections.self_visibility(
+                        visibility_fields
+                    ) + projections.tile_beliefs(context)
+                    hand = hand + F.pad(delta, pad)
+                if projections.neighborhood is not None:
+                    hand = hand + F.pad(projections.neighborhood(neighbors), pad)
+                return hand
+
+            h = add_local(h, self, getattr(self, "actor_near_safe", None))
+            if self.opponents.points is not None:
+                advice = memory[1]
+                if self.rank_changes:
+                    change = extra_logits[..., RISK_COLUMNS].unflatten(
+                        -1, (PAD_HAND, 2)
+                    )
+                    possible = (safety == 0) & (t[:, :PAD_HAND, 0, None] != 0)
+                    raw_ron = extra_logits[..., SCORE_START - PAD_HAND : SCORE_START]
+                    ron = raw_ron.sigmoid() * extra_logits[..., :1].sigmoid()
+                    hand_risk = rank_risk.evidence(change, ron[..., None]).transpose(
+                        1, 2
+                    )
+                    hand_risk = hand_risk.masked_fill(~possible[..., None], 0).flatten(
+                        2
+                    )
+                    advice = advice + self.actor_rank_risk.hand(hand_risk)
+                if self.call_head == "incoming":
+                    advice = advice.masked_fill(mask[:, 1 : PAD_HAND + 1, None], 0)
+                h = h + F.pad(advice, (0, 0, 1, h.size(1) - 1 - PAD_HAND))
+            if self.actions is not None:
+                # Both towers project the very same candidate tables and masks.
+                def encode_actions(tower, projection, features, early, **kwargs):
+                    if self.decision_tokens:
+                        # Ippatsu is a quote-specific rule calculation. The 34
+                        # future draw rows are read inside the joint tower.
+                        kwargs["ippatsu_embedding"] = projection.draw_encoder.ippatsu(
+                            ippatsu_quotes / state.new_tensor([13, 80])
+                        )
+                    return projection(
+                        features,
+                        token_mask,
+                        c,
+                        extra[0],
+                        tower.face,
+                        tower.source,
+                        *extra[1:],
+                        visibility=visibility,
+                        unseen=unseen,
+                        riichi_delta=riichi_delta,
+                        option_input=early[1] if early is not None else None,
+                        opportunities=opportunities if self.turn_forecasts else None,
+                        wait_safety=wait_safety,
+                        **kwargs,
+                    )
+
+                action_inputs = encode_actions(
+                    self,
+                    self.actions,
+                    h,
+                    actor_early,
+                    return_memory=self.call_head == "followup",
+                )
+                h, actor_mask = action_inputs[:2]
+            if self.has_forecast:
+                if self.rank_changes:
+                    raw = players.tsumo_logits
+                    chance = raw[..., :1].detach().sigmoid()
+                    seat_risk = torch.cat(
+                        (chance, rank_risk.evidence(raw[..., 1:], chance)), -1
+                    )
+                    actor_memory = actor_memory + F.pad(
+                        self.actor_rank_risk.seats(seat_risk), (0, 0, 1, 0)
+                    )
+                if self.opponent_tiles:
+                    distribution = (
+                        shanten_distribution
+                        if self.opponent_shanten
+                        else route_distribution
+                    )
+                    if not self.turn_forecasts:
+                        route_prob = distribution(extra_logits.detach()).flatten(2)
+                    actor_memory = actor_memory + F.pad(
+                        self.actor_routes(route_prob), (0, 0, 1, 0)
+                    )
+                if self.rank_targets:
+                    if self.extended_plans:
+                        seats = situation[:, PRIVATE_FIELDS:].unflatten(
+                            -1, (4, self.seat_fields)
+                        )
+                    if self.table_context:
+                        events = t[:, PAD_HAND:]
+                        board_details = None
+                        table_targets = targets
+                        if self.table_details:
+                            board_details = tc.detail_fields(
+                                state, events, self.opponents.tiles, river_fields
+                            )
+                            table_targets = tc.decision_targets(state, targets)
+
+                        if self.decision_tokens:
+                            tags = 1 + call_heads.incoming_columns(
+                                c, option_facts[..., :4].long()
+                            )
+                            tags = tags.masked_fill(c[..., 0] <= 1, 0)
+
+                        def read_table(hand, padding, estimates, fixed, *, critic):
+                            # The sole table-to-decision path on both towers.
+                            # Resolve modules from the active replica to avoid
+                            # duplicate registration or aliases in checkpoints.
+                            if critic:
+                                embed, table = self.critic_inputs, self.critic_table
+                                seat, target = self.critic_seats, self.critic_targets
+                                private = self.critic_situation(own)
+                                if self.turn_forecasts:
+                                    private = (
+                                        private
+                                        + self.critic_frontier(frontier)[:, None]
+                                    )
+                                decoder = self.critic_decoder
+                                change = self.critic_features.change
+                            else:
+                                embed, table = self, self.actor_table
+                                seat, target = self.actor_seats, self.actor_targets
+                                private = self.actor_situation(own)
+                                if self.turn_forecasts:
+                                    private = (
+                                        private + self.actor_frontier(frontier)[:, None]
+                                    )
+                                decoder = self.actor_decoder.decoder
+                                change = self.response_decoder.change
+                            board = table(
+                                embed,
+                                state,
+                                offer,
+                                riichi_info,
+                                events,
+                                _tile_embeddings(embed, events),
+                                private,
+                                seat(seats)
+                                + F.pad(target(table_targets), (0, 0, 1, 0)),
+                                estimates,
+                                faces=board_faces,
+                                details=board_details,
+                                hand=layout,
+                            )
+                            if not self.independent_hand and not critic:
+                                # Older heads supply their forecasting callback later.
+                                return board
+                            inject = None
+                            if not self.independent_hand:
+
+                                def inject(rows):
+                                    return self.critic_forecast.inject(
+                                        rows,
+                                        c,
+                                        forecast,
+                                        self.actor_decoder.forecast.scale,
+                                    )
+
+                            selection = None
+                            if self.decision_tokens:
+                                selection = decisions.Selection(
+                                    indices,
+                                    branches,
+                                    c,
+                                    tags,
+                                    self.critic_encoder if critic else self.encoder,
+                                    self.critic_value_token if critic else None,
+                                    embed.hand_input,
+                                    (
+                                        self.critic_features.actions
+                                        if critic
+                                        else self.actions
+                                    ).draw_encoder,
+                                    plans,
+                                    draw_slots,
+                                    state,
+                                )
+                            return call_heads.read_with_players(
+                                decoder,
+                                hand,
+                                padding,
+                                board,
+                                c,
+                                change(option_facts[..., 4:]),
+                                inject,
+                                fixed=fixed,
+                                option_ids=selection,
+                            )[0]
+
+                        if self.independent_hand:
+                            h = read_table(
+                                h, actor_mask, actor_memory, actor_fixed, critic=False
+                            )
+                        else:
+                            actor_memory = read_table(
+                                h, actor_mask, actor_memory, actor_fixed, critic=False
+                            )
+                    else:
+                        if self.extended_plans:
+                            actor_memory = actor_memory + self.actor_seats(seats)
+                        actor_memory = actor_memory + F.pad(
+                            self.actor_targets(targets), (0, 0, 1, 0)
+                        )
+                inputs = (c, extra[1], remaining, players, quotes)
+                if actor_early is not None:
+                    # The joint table already produced the final action rows.
+                    if not self.table_context:
+                        h, _ = call_heads.read_with_players(
+                            self.actor_decoder.decoder,
+                            h,
+                            actor_mask,
+                            actor_memory,
+                            c,
+                            self.response_decoder.change(option_facts[..., 4:]),
+                            None,
+                            fixed=actor_fixed,
+                        )
+                elif self.response_decoder is None:
+                    h, forecast = self.actor_decoder(
+                        h, actor_mask, actor_memory, forecast_inputs=inputs
+                    )
+                else:
+                    h, forecast = self.response_decoder(
+                        h,
+                        actor_mask,
+                        actor_memory,
+                        self.actor_decoder,
+                        inputs,
+                        option_facts,
+                        self,
+                    )
             else:
                 h = self.actor_decoder(
                     h, actor_mask, memory[0], return_gate=return_gate
                 )
                 if return_gate:
                     h, scores = h
-            if self.actions is not None:
-                response, declaration = self.actions.scores(h[:, mask.size(1) :], c)
+            if self.actions is not None and not self.tile_heads:
+                special = h[:, mask.size(1) :]
+                if self.call_head == "incoming":
+                    response = self.actions.readout(special).squeeze(-1)
+                    declaration = call_heads.declaration_logits(
+                        h, actor_t, c, self.actor_decoder, self.discard
+                    )
+                else:
+                    response, declaration = self.actions.scores(special, c)
+                if self.call_head:
+                    response = self.response_decoder.score(
+                        response,
+                        self,
+                        h,
+                        actor_t,
+                        c,
+                        option_facts,
+                        extra[1],
+                        action_inputs[2] if self.call_head == "followup" else None,
+                    )
         value = None
         if not actor_only:
             b = h
+            aligned = self.critic_features
+            details = None
             if self.critic_encoder is not None:
-                b = _embed(self.critic_inputs, state, t, offer, shape)
+                if aligned is not None:
+                    mask = token_mask
+                b = encode_hand(
+                    self.critic_inputs,
+                    self.critic_encoder if self.critic_decoder is not None else None,
+                    inventory if aligned is not None else t,
+                    mask,
+                    getattr(self, "critic_situation", None),
+                    getattr(self, "critic_safety", None),
+                    critic_early,
+                )
                 if self.actor_decoder is not None:
                     # Pass public evidence before strategy selection. No value
                     # gradients into A, including its input embeddings.
-                    u = self.critic_opponents(memory[0].detach())
+                    if layout is not None:
+                        b, critic_fixed = layout.split(b)
+                    base_seats = public if self.table_details else memory[0]
+                    u = self.critic_opponents(base_seats.detach())
                     if self.critic_forecast is not None:
-                        b, u = self.critic_forecast.condition(b, u, players, memory[2])
-                    b = torch.cat((b, u), 1)
-                    mask = F.pad(mask, (0, u.size(1)), value=False)
-                b = self.critic_encoder(b, src_key_padding_mask=mask)
+                        risk = memory[2]
+                        if aligned is not None:
+                            risk = risk.masked_fill(
+                                (t[:, :PAD_HAND, 0] == 0)[..., None], 0
+                            )
+                        b, u = self.critic_forecast.condition(
+                            b, u, players, risk, public_ready=public_ready
+                        )
+                        if self.turn_forecasts:
+                            u = u + F.pad(
+                                self.critic_scores(score_features), (0, 0, 1, 0)
+                            )
+                        if self.wait_profiles:
+                            u = u + self.critic_wait_position(seat_wait.positions)
+                        if self.rank_changes:
+                            b = b + F.pad(
+                                self.critic_rank_risk.hand(hand_risk),
+                                (0, 0, 1, b.size(1) - PAD_HAND - 1),
+                            )
+                            u = u + F.pad(
+                                self.critic_rank_risk.seats(seat_risk), (0, 0, 1, 0)
+                            )
+                    if aligned is not None:
+                        b = add_local(
+                            b, aligned, getattr(self, "critic_near_safe", None)
+                        )
+                        candidates, candidate_pad = encode_actions(
+                            self.critic_inputs, aligned.actions, b, critic_early
+                        )
+                        if self.critic_decoder is None:
+                            b = candidates[:, : mask.size(1)]
+                            special = candidates[:, mask.size(1) :]
+                            discard = (c[..., 0] == 1) & (c[..., 1] != 1)
+                            details = special.masked_fill(
+                                discard[..., None], 0
+                            ) + aligned.change(option_facts[..., 4:])
+                    if self.opponent_tiles:
+                        u = u + F.pad(self.critic_routes(route_prob), (0, 0, 1, 0))
+                    if self.table_context:
+                        b = read_table(
+                            candidates, candidate_pad, u, critic_fixed, critic=True
+                        )
+                    else:
+                        if self.rank_targets:
+                            u = u + F.pad(self.critic_targets(targets), (0, 0, 1, 0))
+                        if self.extended_plans:
+                            u = u + self.critic_seats(seats)
+                    if self.critic_decoder is None:
+                        b = torch.cat((b, u), 1)
+                        mask = F.pad(mask, (0, u.size(1)), value=False)
+                    elif not self.table_context:
+                        b, _ = call_heads.read_with_players(
+                            self.critic_decoder,
+                            candidates,
+                            candidate_pad,
+                            u,
+                            c,
+                            aligned.change(option_facts[..., 4:]),
+                            lambda rows: self.critic_forecast.inject(
+                                rows, c, forecast, self.actor_decoder.forecast.scale
+                            ),
+                            fixed=critic_fixed,
+                        )
+                if self.critic_decoder is None:
+                    b = self.critic_encoder(b, src_key_padding_mask=mask)
+            # WU owns a critic-only query at row zero. WE/WF used the masked
+            # mean here. Q always reads the individual action rows.
             summary = b[:, 0]
-            if self.critic_forecast is not None:
+            if (
+                self.critic_forecast is not None
+                and self.critic_forecast.read is not None
+            ):
                 summary = self.critic_forecast(
-                    b, c, forecast.features, self.actor_decoder.forecast.scale
+                    b,
+                    c,
+                    forecast.features,
+                    self.actor_decoder.forecast.scale,
+                    forecast.placement_features,
+                    details=details,
+                    return_options=action_values and not self.tile_heads,
                 )
+                if action_values and not self.tile_heads:
+                    summary, options = summary
+                    joint = torch.cat(
+                        (summary[:, None].expand_as(options), options), -1
+                    )
+                    q = aligned.q(joint).squeeze(-1).masked_fill(c[..., 0] == 0, 0)
             if self.value_head == "hlgauss":
                 value, histogram = self.critic(
                     summary, value_bias if self.opponents is not None else None
                 )
             else:
                 value = self.critic(summary)
-                if self.opponents is not None:
+                if self.opponents is not None and value_bias is not None:
                     value = value + value_bias
                 value = value.squeeze(-1)
-        context = h[:, 0]
         ids = c[..., 2:6]
-        selected = selected_tiles(h, ids)
-        discards = self.discard(selected)
-        if self.opponents is not None:
+        kind = c[..., 0]
+        if self.tile_heads:
+            discards, response = call_heads.tile_scores(
+                h,
+                actor_t,
+                c,
+                option_facts,
+                self.discard,
+                self.response_decoder.output,
+                self.actions.readout,
+                tile_bias,
+                decisions=self.decision_tokens,
+            )
+            # Center actual response offers on pass. A declaration uses its
+            # own decline token, which can be any legal discard index.
+            baseline = response[:, :1]
+            if self.decision_tokens:
+                baseline = baseline * (kind[:, :1] == 2)
+            response = response - baseline
+            if action_values:
+                heads = self.critic_features.q
+                # Same nine detached opponent features as the actor shortcut.
+                bias = (
+                    heads.risk(memory[2][..., : heads.risk.in_features].detach())
+                    if "risk" in heads
+                    else None
+                )
+                throws, answers = call_heads.tile_scores(
+                    b,
+                    actor_t,
+                    c,
+                    option_facts,
+                    heads.discard,
+                    heads.response,
+                    heads.readout,
+                    bias,
+                    decisions=self.decision_tokens,
+                )
+                # Absolute returns for both choices. Neither pass nor dama is
+                # a fixed zero. No policy normalization enters the Q loss.
+                q = torch.where(
+                    kind == 1,
+                    torch.where(c[..., 1] == 1, throws[..., 1], throws[..., 0]),
+                    answers,
+                )
+        else:
+            selected = selected_tiles(h, ids)
+            discards = self.discard(selected)
+            if self.call_head == "incoming":
+                # Legacy conditional read over the remaining tiles.
+                discards = torch.stack((discards[..., 0], declaration), -1)
+        if self.opponents is not None and not self.tile_heads:
+            # TODO(discard_bias): ablate only this learned 9 -> 2 shortcut.
+            # Compare matched replays and games before changing the default.
             bias = F.pad(tile_bias, (0, 0, 1, 0))
             discards = (
                 discards
                 + bias[torch.arange(len(h), device=h.device)[:, None], ids[..., 0]]
             )
         throw, reach = discards.unbind(-1)
-        if self.actions is not None:
+        if self.actions is not None and self.call_head != "incoming":
             reach = reach + declaration
-        # Splitting the probability of a discard into riichi and non-riichi
-        # must not double that tile's marginal mass.
-        throw = throw + torch.where(
-            c[..., 1] != 0, F.logsigmoid(c[..., 1] * reach), 0.0
-        )
-        features = torch.cat((context[:, None].expand_as(selected), selected), -1)
-        kind = c[..., 0]
+        if self.decision_tokens:
+            # No declaration pair during the one-step actor preview.
+            throw = torch.where(c[..., 1] == 1, reach, throw)
+        else:
+            # Legacy discard-first factorization.
+            throw = throw + torch.where(
+                c[..., 1] != 0, F.logsigmoid(c[..., 1] * reach), 0.0
+            )
+        if self.actions is None or (
+            self.open_hand is not None and not self.independent_hand
+        ):
+            selected = selected_tiles(h, ids) if self.tile_heads else selected
+            features = torch.cat((h[:, :1].expand_as(selected), selected), -1)
         if self.actions is None:
             responses = self.response(features)
             response = responses.gather(
@@ -725,8 +2750,9 @@ class MahjongPolicy(DiscreteActorCritic):
             ).squeeze(-1)
             response = torch.where(kind == 2, 0.0, response)
         logits = torch.where(kind == 1, throw, response)
-        if self.open_hand is not None:
+        if self.open_hand is not None and not self.independent_hand:
             open_logits, adjust = self.open_hand(features, c)
+        if self.open_hand is not None and adjust is not None:
             # The three open response kinds occupy indices 3..5. A prior
             # chi, pon or open kan makes our subsequent discards open too.
             already_open = (
@@ -734,11 +2760,18 @@ class MahjongPolicy(DiscreteActorCritic):
                 & (t[..., 0] >= KINDS.index("chi"))
                 & (t[..., 0] <= KINDS.index("daiminkan"))
             ).any(1)
-            logits = (
-                logits
-                + adjust[..., 0] * ((kind >= 3) & (kind <= 5))
-                + adjust[..., 1] * ((kind == 1) & already_open[:, None])
-            )
+            call = (kind >= 3) & (kind <= 5)
+            opened = (kind == 1) & already_open[:, None]
+            logits = logits + adjust[..., 0] * call + adjust[..., 1] * opened
+            if self.tile_heads and action_values:
+                correction = heads.open_bias(self.open_hand.evidence(open_logits, c))
+                q = q + correction[..., 0] * call + correction[..., 1] * opened
+        if self.decision_tokens:
+            logits = decisions.declare_first(logits, response, c, branches)
+        if self.tile_heads and action_values:
+            q = q.masked_fill(kind == 0, 0)
+        if self.grouped_responses:
+            logits = response_decoder.adjust_call_mass(logits, kind)
         result = logits.masked_fill(kind == 0, -torch.inf), value
         if predictions:
             if self.opponents is None:
@@ -750,6 +2783,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     "public predictions require a four-player public encoder"
                 )
             result = (*result, public_logits)
+        if count_predictions:
+            result = (*result, counts)
+        if wait_predictions:
+            result = (*result, seat_wait)
         if call_predictions:
             if self.open_hand is None:
                 raise ValueError("this policy has no open hand heads")
@@ -758,4 +2795,6 @@ class MahjongPolicy(DiscreteActorCritic):
             result = (*result, forecast)
         if return_gate:
             result = (*result, scores)
+        if action_values:
+            result = (*result, q)
         return (*result, histogram) if value_logits else result

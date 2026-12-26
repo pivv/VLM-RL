@@ -1,0 +1,2420 @@
+{
+  "wh_web": {
+    "explicit": {
+      "all": [
+        {
+          "candidates": 5424,
+          "positive": 129,
+          "brier": 0.022895584581979957,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.729418568050889,
+          "observed": 0.023783185840707963,
+          "predicted": 0.023430680385169454,
+          "constant_brier": 0.023217545911974308
+        },
+        {
+          "candidates": 5424,
+          "positive": 271,
+          "brier": 0.04640170624838464,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7204043358112603,
+          "observed": 0.049963126843657814,
+          "predicted": 0.046629841478879525,
+          "constant_brier": 0.047466812799662375
+        },
+        {
+          "candidates": 5424,
+          "positive": 401,
+          "brier": 0.06700383548852555,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6904424187391367,
+          "observed": 0.07393067846607669,
+          "predicted": 0.0700167173966227,
+          "constant_brier": 0.06846493324762229
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1756,
+          "positive": 38,
+          "brier": 0.02096077044936321,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7097144782795173,
+          "observed": 0.02164009111617312,
+          "predicted": 0.02306056291907972,
+          "constant_brier": 0.021171797572656848
+        },
+        {
+          "candidates": 1756,
+          "positive": 82,
+          "brier": 0.043503247854608164,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7255660459830404,
+          "observed": 0.04669703872437358,
+          "predicted": 0.04616918416157673,
+          "constant_brier": 0.04451642529874795
+        },
+        {
+          "candidates": 1756,
+          "positive": 131,
+          "brier": 0.06778078693546831,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6817803875513799,
+          "observed": 0.0746013667425968,
+          "predicted": 0.06951618683317046,
+          "constant_brier": 0.06903600282273338
+        }
+      ],
+      "different": [
+        {
+          "candidates": 3668,
+          "positive": 91,
+          "brier": 0.023821847836307933,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7370932115131165,
+          "observed": 0.02480916030534351,
+          "predicted": 0.02360786857231601,
+          "constant_brier": 0.024193665870287283
+        },
+        {
+          "candidates": 3668,
+          "positive": 189,
+          "brier": 0.04778929974333324,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7179037946499861,
+          "observed": 0.05152671755725191,
+          "predicted": 0.046850374262190235,
+          "constant_brier": 0.04887171493502711
+        },
+        {
+          "candidates": 3668,
+          "positive": 270,
+          "brier": 0.06663188163333703,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.694833562226146,
+          "observed": 0.07360959651035986,
+          "predicted": 0.07025633889864616,
+          "constant_brier": 0.06819122381194188
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2710,
+          "positive": 74,
+          "brier": 0.026242899697534877,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7281302546856416,
+          "observed": 0.02730627306273063,
+          "predicted": 0.022729528766019164,
+          "constant_brier": 0.02656064051415422
+        },
+        {
+          "candidates": 2710,
+          "positive": 166,
+          "brier": 0.05618400412436104,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7335734447222854,
+          "observed": 0.061254612546125464,
+          "predicted": 0.0461471564736917,
+          "constant_brier": 0.05750248498794952
+        },
+        {
+          "candidates": 2710,
+          "positive": 250,
+          "brier": 0.08200667990744936,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7060455284552846,
+          "observed": 0.09225092250922509,
+          "predicted": 0.07000031801965442,
+          "constant_brier": 0.08374068980542204
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 2714,
+          "positive": 55,
+          "brier": 0.01955320287116425,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7378440288556875,
+          "observed": 0.020265291083271922,
+          "predicted": 0.024130798619472066,
+          "constant_brier": 0.019854609060582187
+        },
+        {
+          "candidates": 2714,
+          "positive": 105,
+          "brier": 0.036633825907966065,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7053642154447061,
+          "observed": 0.03868828297715549,
+          "predicted": 0.047111815083912316,
+          "constant_brier": 0.037191499737435026
+        },
+        {
+          "candidates": 2714,
+          "positive": 151,
+          "brier": 0.052023102852090934,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6691842392891194,
+          "observed": 0.05563743551952837,
+          "predicted": 0.07003309260354383,
+          "constant_brier": 0.05254191128833868
+        }
+      ]
+    },
+    "plus_latent": {
+      "all": [
+        {
+          "candidates": 5424,
+          "positive": 129,
+          "brier": 0.022838522642604536,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.738132361230062,
+          "observed": 0.023783185840707963,
+          "predicted": 0.02428303404682813,
+          "constant_brier": 0.023217545911974308
+        },
+        {
+          "candidates": 5424,
+          "positive": 271,
+          "brier": 0.04602388475212909,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7346266961602277,
+          "observed": 0.049963126843657814,
+          "predicted": 0.047761132975393555,
+          "constant_brier": 0.047466812799662375
+        },
+        {
+          "candidates": 5424,
+          "positive": 401,
+          "brier": 0.06580376050829767,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7193294883436442,
+          "observed": 0.07393067846607669,
+          "predicted": 0.0717719075390789,
+          "constant_brier": 0.06846493324762229
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1756,
+          "positive": 38,
+          "brier": 0.021016214783415355,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6927731143925004,
+          "observed": 0.02164009111617312,
+          "predicted": 0.022315589461910205,
+          "constant_brier": 0.021171797572656848
+        },
+        {
+          "candidates": 1756,
+          "positive": 82,
+          "brier": 0.043271468115805706,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7315980417868695,
+          "observed": 0.04669703872437358,
+          "predicted": 0.04606118356730465,
+          "constant_brier": 0.04451642529874795
+        },
+        {
+          "candidates": 1756,
+          "positive": 131,
+          "brier": 0.06675725411259653,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7068326482677628,
+          "observed": 0.0746013667425968,
+          "predicted": 0.0690684936604503,
+          "constant_brier": 0.06903600282273338
+        }
+      ],
+      "different": [
+        {
+          "candidates": 3668,
+          "positive": 91,
+          "brier": 0.023710925205509714,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7565520864374653,
+          "observed": 0.02480916030534351,
+          "predicted": 0.025224918640916427,
+          "constant_brier": 0.024193665870287283
+        },
+        {
+          "candidates": 3668,
+          "positive": 189,
+          "brier": 0.0473415629455271,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7355516317861819,
+          "observed": 0.05152671755725191,
+          "predicted": 0.048574958264544096,
+          "constant_brier": 0.04887171493502711
+        },
+        {
+          "candidates": 3668,
+          "positive": 270,
+          "brier": 0.06534728974244468,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7256370849955311,
+          "observed": 0.07360959651035986,
+          "predicted": 0.07306612639700469,
+          "constant_brier": 0.06819122381194188
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2710,
+          "positive": 74,
+          "brier": 0.026138304194535014,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7281917729565681,
+          "observed": 0.02730627306273063,
+          "predicted": 0.024293111022303485,
+          "constant_brier": 0.02656064051415422
+        },
+        {
+          "candidates": 2710,
+          "positive": 166,
+          "brier": 0.05558039934658538,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7338126089262711,
+          "observed": 0.061254612546125464,
+          "predicted": 0.048467084934707055,
+          "constant_brier": 0.05750248498794952
+        },
+        {
+          "candidates": 2710,
+          "positive": 250,
+          "brier": 0.08008442286201371,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7230308943089431,
+          "observed": 0.09225092250922509,
+          "predicted": 0.07378756936697525,
+          "constant_brier": 0.08374068980542204
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 2714,
+          "positive": 55,
+          "brier": 0.019543604438576678,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7496871687920955,
+          "observed": 0.020265291083271922,
+          "predicted": 0.024272971923195778,
+          "constant_brier": 0.019854609060582187
+        },
+        {
+          "candidates": 2714,
+          "positive": 105,
+          "brier": 0.03648145492494539,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7318074796035701,
+          "observed": 0.03868828297715549,
+          "predicted": 0.04705622147585799,
+          "constant_brier": 0.037191499737435026
+        },
+        {
+          "candidates": 2714,
+          "positive": 151,
+          "brier": 0.05154414555672418,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7060021239596602,
+          "observed": 0.05563743551952837,
+          "predicted": 0.06975921647290385,
+          "constant_brier": 0.05254191128833868
+        }
+      ]
+    },
+    "plus_style": {
+      "all": [
+        {
+          "candidates": 5424,
+          "positive": 129,
+          "brier": 0.022894215944287005,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7286865625754881,
+          "observed": 0.023783185840707963,
+          "predicted": 0.0237947137719813,
+          "constant_brier": 0.023217545911974308
+        },
+        {
+          "candidates": 5424,
+          "positive": 271,
+          "brier": 0.04640633117804571,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.713034287338798,
+          "observed": 0.049963126843657814,
+          "predicted": 0.0470871666864139,
+          "constant_brier": 0.047466812799662375
+        },
+        {
+          "candidates": 5424,
+          "positive": 401,
+          "brier": 0.06681071683176791,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6915887664871269,
+          "observed": 0.07393067846607669,
+          "predicted": 0.07072792953346259,
+          "constant_brier": 0.06846493324762229
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1756,
+          "positive": 38,
+          "brier": 0.02093979809362971,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7292292138962073,
+          "observed": 0.02164009111617312,
+          "predicted": 0.023241615667626364,
+          "constant_brier": 0.021171797572656848
+        },
+        {
+          "candidates": 1756,
+          "positive": 82,
+          "brier": 0.043441295063651485,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7324940991345398,
+          "observed": 0.04669703872437358,
+          "predicted": 0.046297519251404816,
+          "constant_brier": 0.04451642529874795
+        },
+        {
+          "candidates": 1756,
+          "positive": 131,
+          "brier": 0.06752682113782837,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6919882560187904,
+          "observed": 0.0746013667425968,
+          "predicted": 0.06986379114119026,
+          "constant_brier": 0.06903600282273338
+        }
+      ],
+      "different": [
+        {
+          "candidates": 3668,
+          "positive": 91,
+          "brier": 0.023829864184678008,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7282546919113875,
+          "observed": 0.02480916030534351,
+          "predicted": 0.024059501195985458,
+          "constant_brier": 0.024193665870287283
+        },
+        {
+          "candidates": 3668,
+          "positive": 189,
+          "brier": 0.04782579775843729,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7044671658066312,
+          "observed": 0.05152671755725191,
+          "predicted": 0.047465198555518576,
+          "constant_brier": 0.04887171493502711
+        },
+        {
+          "candidates": 3668,
+          "positive": 270,
+          "brier": 0.06646789263290145,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6914121596581867,
+          "observed": 0.07360959651035986,
+          "predicted": 0.07114162283139885,
+          "constant_brier": 0.06819122381194188
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2710,
+          "positive": 74,
+          "brier": 0.02624847146140202,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7159598900873559,
+          "observed": 0.02730627306273063,
+          "predicted": 0.024550853628800537,
+          "constant_brier": 0.02656064051415422
+        },
+        {
+          "candidates": 2710,
+          "positive": 166,
+          "brier": 0.056230693249668645,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7188707660832007,
+          "observed": 0.061254612546125464,
+          "predicted": 0.04913626387570406,
+          "constant_brier": 0.05750248498794952
+        },
+        {
+          "candidates": 2710,
+          "positive": 250,
+          "brier": 0.08175955757416853,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7011463414634146,
+          "observed": 0.09225092250922509,
+          "predicted": 0.07409257911131588,
+          "constant_brier": 0.08374068980542204
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 2714,
+          "positive": 55,
+          "brier": 0.019544904060948137,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7428493281821601,
+          "observed": 0.020265291083271922,
+          "predicted": 0.023039688343838294,
+          "constant_brier": 0.019854609060582187
+        },
+        {
+          "candidates": 2714,
+          "positive": 105,
+          "brier": 0.03659644863784743,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6985234262351933,
+          "observed": 0.03868828297715549,
+          "predicted": 0.04504108953719638,
+          "constant_brier": 0.037191499737435026
+        },
+        {
+          "candidates": 2714,
+          "positive": 151,
+          "brier": 0.05188390827911292,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6666184340060928,
+          "observed": 0.05563743551952837,
+          "predicted": 0.0673682389085612,
+          "constant_brier": 0.05254191128833868
+        }
+      ]
+    },
+    "both": {
+      "all": [
+        {
+          "candidates": 5424,
+          "positive": 129,
+          "brier": 0.022871686077233746,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7308459787279209,
+          "observed": 0.023783185840707963,
+          "predicted": 0.02468992509997628,
+          "constant_brier": 0.023217545911974308
+        },
+        {
+          "candidates": 5424,
+          "positive": 271,
+          "brier": 0.046050680251466226,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7317916765428085,
+          "observed": 0.049963126843657814,
+          "predicted": 0.04834326757315151,
+          "constant_brier": 0.047466812799662375
+        },
+        {
+          "candidates": 5424,
+          "positive": 401,
+          "brier": 0.06561765878603358,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.72016951449765,
+          "observed": 0.07393067846607669,
+          "predicted": 0.07256332303914147,
+          "constant_brier": 0.06846493324762229
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1756,
+          "positive": 38,
+          "brier": 0.021012263305516605,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6937993995465964,
+          "observed": 0.02164009111617312,
+          "predicted": 0.02257888825306071,
+          "constant_brier": 0.021171797572656848
+        },
+        {
+          "candidates": 1756,
+          "positive": 82,
+          "brier": 0.04326104852467796,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7331206107760002,
+          "observed": 0.04669703872437358,
+          "predicted": 0.04641189980472702,
+          "constant_brier": 0.04451642529874795
+        },
+        {
+          "candidates": 1756,
+          "positive": 131,
+          "brier": 0.06653017598479646,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7101632413388138,
+          "observed": 0.0746013667425968,
+          "predicted": 0.06954514462816462,
+          "constant_brier": 0.06903600282273338
+        }
+      ],
+      "different": [
+        {
+          "candidates": 3668,
+          "positive": 91,
+          "brier": 0.023761856847990377,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7455907246234336,
+          "observed": 0.02480916030534351,
+          "predicted": 0.025700552336394965,
+          "constant_brier": 0.024193665870287283
+        },
+        {
+          "candidates": 3668,
+          "positive": 189,
+          "brier": 0.04738617461140085,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7309541299193498,
+          "observed": 0.05152671755725191,
+          "predicted": 0.049267880932299106,
+          "constant_brier": 0.04887171493502711
+        },
+        {
+          "candidates": 3668,
+          "positive": 270,
+          "brier": 0.06518080485990825,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7252545070084799,
+          "observed": 0.07360959651035986,
+          "predicted": 0.07400823069717727,
+          "constant_brier": 0.06819122381194188
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2710,
+          "positive": 74,
+          "brier": 0.026159602039832086,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.717656769060411,
+          "observed": 0.02730627306273063,
+          "predicted": 0.02574932847728837,
+          "constant_brier": 0.02656064051415422
+        },
+        {
+          "candidates": 2710,
+          "positive": 166,
+          "brier": 0.05560462438668201,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7274475259528681,
+          "observed": 0.061254612546125464,
+          "predicted": 0.05077439979652401,
+          "constant_brier": 0.05750248498794952
+        },
+        {
+          "candidates": 2710,
+          "positive": 250,
+          "brier": 0.07971008644250392,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7229886178861789,
+          "observed": 0.09225092250922509,
+          "predicted": 0.07661589886798571,
+          "constant_brier": 0.08374068980542204
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 2714,
+          "positive": 55,
+          "brier": 0.019588615974565547,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7425279496734931,
+          "observed": 0.020265291083271922,
+          "predicted": 0.0236320831130508,
+          "constant_brier": 0.019854609060582187
+        },
+        {
+          "candidates": 2714,
+          "positive": 105,
+          "brier": 0.03651081709507906,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7280220482213583,
+          "observed": 0.03868828297715549,
+          "predicted": 0.045915718448118543,
+          "constant_brier": 0.037191499737435026
+        },
+        {
+          "candidates": 2714,
+          "positive": 151,
+          "brier": 0.051546001104001614,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7032554461994817,
+          "observed": 0.05563743551952837,
+          "predicted": 0.06851672005602877,
+          "constant_brier": 0.05254191128833868
+        }
+      ]
+    },
+    "identity_after_0": {
+      "candidates": 5424,
+      "positive": 2710,
+      "brier": 0.14424288148757278,
+      "called_positive": 2839,
+      "precision": 0.7823177175061642,
+      "recall": 0.8195571955719557,
+      "auc": 0.882339828740955,
+      "observed": 0.4996312684365782,
+      "predicted": 0.5150441669914444,
+      "constant_brier": 0.2499998640370341
+    },
+    "identity_after_3": {
+      "candidates": 3897,
+      "positive": 1950,
+      "brier": 0.11361148474048835,
+      "called_positive": 2210,
+      "precision": 0.820814479638009,
+      "recall": 0.9302564102564103,
+      "auc": 0.9423497030276692,
+      "observed": 0.5003849114703618,
+      "predicted": 0.5172078923734523,
+      "constant_brier": 0.2499998518431601
+    },
+    "identity_after_6": {
+      "candidates": 2372,
+      "positive": 1186,
+      "brier": 0.10486984320517068,
+      "called_positive": 1342,
+      "precision": 0.84575260804769,
+      "recall": 0.9569983136593592,
+      "auc": 0.960670299076636,
+      "observed": 0.5,
+      "predicted": 0.5147556444797546,
+      "constant_brier": 0.25
+    }
+  },
+  "wh_l": {
+    "explicit": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.026976019645121956,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8218491676435601,
+          "observed": 0.02870461236506379,
+          "predicted": 0.02157715768511038,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.0472289838617921,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7909792030665433,
+          "observed": 0.05250245338567223,
+          "predicted": 0.04372958499891409,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06946983295771225,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7604735370818558,
+          "observed": 0.08022571148184494,
+          "predicted": 0.06806945417387018,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.026022334511609686,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8222353559232992,
+          "observed": 0.027586206896551724,
+          "predicted": 0.02083883699718954,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04259340741042594,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7819830267250013,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04207282724711245,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.0661736555284974,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7494011424359683,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06615899811359631,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.02742515681554184,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8215613382899628,
+          "observed": 0.029231324431613137,
+          "predicted": 0.021924869160295044,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04941210449298402,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7942150122080919,
+          "observed": 0.05521472392638037,
+          "predicted": 0.04450983359729054,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.0710221648036615,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7647946547453968,
+          "observed": 0.0822807650667629,
+          "predicted": 0.06896918176631242,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03664490342696061,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7829350104821803,
+          "observed": 0.03915881073241479,
+          "predicted": 0.025409458323762634,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.06196966646438963,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7647623571057417,
+          "observed": 0.06961566352429296,
+          "predicted": 0.050840911987077526,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.09086148230342678,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7308714882056718,
+          "observed": 0.1065989847715736,
+          "predicted": 0.07794782003126416,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006743256769316927,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8323571852983619,
+          "observed": 0.006828528072837633,
+          "predicted": 0.013557821447323651,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016383154864854334,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7220819304152638,
+          "observed": 0.01669195751138088,
+          "predicted": 0.028848674654942338,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.02470642711895607,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6858860983374602,
+          "observed": 0.02503793626707132,
+          "predicted": 0.04739833654512017,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "plus_latent": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.026960135610301927,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8079977893062006,
+          "observed": 0.02870461236506379,
+          "predicted": 0.022279486586420805,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04725993495701596,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7827284298968623,
+          "observed": 0.05250245338567223,
+          "predicted": 0.044794307188163726,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.0694933561750838,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7517233953519104,
+          "observed": 0.08022571148184494,
+          "predicted": 0.07000805376785596,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.02592559641110808,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8066062516417126,
+          "observed": 0.027586206896551724,
+          "predicted": 0.020791330774098688,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04255122670352197,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7688445522112698,
+          "observed": 0.04674329501915709,
+          "predicted": 0.040499205009467625,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06609105219001794,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7443590130157295,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06542296974215558,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.02744735093146684,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8079214282436091,
+          "observed": 0.029231324431613137,
+          "predicted": 0.022980332250470012,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04947749694575997,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7872771211871559,
+          "observed": 0.05521472392638037,
+          "predicted": 0.04681708176167452,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.07109566822867851,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7541410545632662,
+          "observed": 0.0822807650667629,
+          "predicted": 0.07216739503582385,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03665049371927008,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.756848357791754,
+          "observed": 0.03915881073241479,
+          "predicted": 0.02823385725985646,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.062135441808342094,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7435819368667186,
+          "observed": 0.06961566352429296,
+          "predicted": 0.056110681969228166,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.09116324165403202,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7051128081102571,
+          "observed": 0.1065989847715736,
+          "predicted": 0.08717488574224104,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.0066824363200635685,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8391477803242509,
+          "observed": 0.006828528072837633,
+          "predicted": 0.009819581945043307,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016131977524574768,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7171015712682379,
+          "observed": 0.01669195751138088,
+          "predicted": 0.021114063147059228,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024147723283627635,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6930550642612899,
+          "observed": 0.02503793626707132,
+          "predicted": 0.03408535074406688,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "plus_style": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.02695415585624848,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.823755459269478,
+          "observed": 0.02870461236506379,
+          "predicted": 0.021334877754961675,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04718834390993836,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7897958541649526,
+          "observed": 0.05250245338567223,
+          "predicted": 0.0430994146551266,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06925815736296818,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7663230072361804,
+          "observed": 0.08022571148184494,
+          "predicted": 0.0670497489017822,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.026029054612107458,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8067375886524822,
+          "observed": 0.027586206896551724,
+          "predicted": 0.020532017081447803,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04263662914399864,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7697143007748669,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04129389591886351,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06601430709596226,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7495937819320904,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06486717310883006,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.027389831469241635,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8311854605534902,
+          "observed": 0.029231324431613137,
+          "predicted": 0.021712984279297874,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04933196995452564,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7973506693229876,
+          "observed": 0.05521472392638037,
+          "predicted": 0.043949722107607045,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.0707858457781406,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7726542072838407,
+          "observed": 0.0822807650667629,
+          "predicted": 0.06807763104173258,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03662742401014399,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7836757512229211,
+          "observed": 0.03915881073241479,
+          "predicted": 0.026453653282329227,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.061970639462741284,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7629091971940763,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05338817044209851,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.09075544001320171,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7300280501811114,
+          "observed": 0.1065989847715736,
+          "predicted": 0.08291201988304212,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006712218399159084,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.805025040319158,
+          "observed": 0.006828528072837633,
+          "predicted": 0.010623509845644754,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.01625543713100783,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.693567620650954,
+          "observed": 0.01669195751138088,
+          "predicted": 0.021569529632009355,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024273707022039452,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6625162127107652,
+          "observed": 0.02503793626707132,
+          "predicted": 0.033856923889403694,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "both": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.02694015789642897,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8109705679799137,
+          "observed": 0.02870461236506379,
+          "predicted": 0.022053118101077858,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.047234874234599995,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.783363663202931,
+          "observed": 0.05250245338567223,
+          "predicted": 0.04417747023498331,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06943309162676937,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7531753625635541,
+          "observed": 0.08022571148184494,
+          "predicted": 0.06895080530390976,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.025945972505389117,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8045924174765783,
+          "observed": 0.027586206896551724,
+          "predicted": 0.02074794874474741,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.042646673803750264,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7645485214274419,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04037653932787592,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06611156083612608,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7429602827612778,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06508679086433479,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.027408368627322877,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.81363073110285,
+          "observed": 0.029231324431613137,
+          "predicted": 0.02266778645546661,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.049395683170817564,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7904552195209635,
+          "observed": 0.05521472392638037,
+          "predicted": 0.04596751528506456,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.07099736361586698,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.756797124545536,
+          "observed": 0.0822807650667629,
+          "predicted": 0.07077055948783086,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03662974182250997,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7586373165618449,
+          "observed": 0.03915881073241479,
+          "predicted": 0.028217085627485372,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.06211624460108954,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7438397148610029,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05599132142688328,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.0911157299087713,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7053792296139235,
+          "observed": 0.1065989847715736,
+          "predicted": 0.08691213347347995,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006664078633810304,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8346490111195994,
+          "observed": 0.006828528072837633,
+          "predicted": 0.009154618527609022,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016094647018531572,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7171015712682379,
+          "observed": 0.01669195751138088,
+          "predicted": 0.019456224721128887,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024060772672473956,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6956726801084778,
+          "observed": 0.02503793626707132,
+          "predicted": 0.031365567753322075,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "identity_after_0": {
+      "candidates": 4076,
+      "positive": 2758,
+      "brier": 0.04287592264140706,
+      "called_positive": 2936,
+      "precision": 0.9305177111716622,
+      "recall": 0.990572878897752,
+      "auc": 0.9793455044835772,
+      "observed": 0.6766437684003925,
+      "predicted": 0.6725375802650255,
+      "constant_brier": 0.2187969790853084
+    },
+    "identity_after_3": {
+      "candidates": 2903,
+      "positive": 1953,
+      "brier": 0.0060831204862523474,
+      "called_positive": 1955,
+      "precision": 0.9948849104859335,
+      "recall": 0.9959037378392217,
+      "auc": 0.9998889697361684,
+      "observed": 0.6727523251808474,
+      "predicted": 0.6595776686743328,
+      "constant_brier": 0.22015663414461076
+    },
+    "identity_after_6": {
+      "candidates": 1771,
+      "positive": 1206,
+      "brier": 0.0012722812407310934,
+      "called_positive": 1206,
+      "precision": 1.0,
+      "recall": 1.0,
+      "auc": 1.0,
+      "observed": 0.6809712027103332,
+      "predicted": 0.6686229685637132,
+      "constant_brier": 0.2172494237895755
+    }
+  },
+  "wh_l_combined": {
+    "explicit": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.026749406791075268,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8388136518977641,
+          "observed": 0.02870461236506379,
+          "predicted": 0.022179338081585287,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04648771322446049,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8087875150641041,
+          "observed": 0.05250245338567223,
+          "predicted": 0.0450820712421314,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06779120832394703,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7826421398407567,
+          "observed": 0.08022571148184494,
+          "predicted": 0.07010998121669876,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.02612970728222358,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8158874004027669,
+          "observed": 0.027586206896551724,
+          "predicted": 0.021983248844359718,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04229311300414755,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8000632544409889,
+          "observed": 0.04674329501915709,
+          "predicted": 0.044834802848886246,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06494302482885383,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7660602710353954,
+          "observed": 0.07586206896551724,
+          "predicted": 0.07019045990707853,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.027041253726857093,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.848799853136904,
+          "observed": 0.029231324431613137,
+          "predicted": 0.022271686134482924,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04846315648953027,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8123773573600563,
+          "observed": 0.05521472392638037,
+          "predicted": 0.04519852207330603,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.0691325578227188,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7899341846555042,
+          "observed": 0.0822807650667629,
+          "predicted": 0.07007207984862021,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.036288453083146474,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8061809923130677,
+          "observed": 0.03915881073241479,
+          "predicted": 0.027124186142917228,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.06083072843179908,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7891761658872435,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05447936550729272,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.08833746592295175,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7611206820390494,
+          "observed": 0.1065989847715736,
+          "predicted": 0.08331139101683992,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006788337236043107,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8182667006196418,
+          "observed": 0.006828528072837633,
+          "predicted": 0.011831924611817831,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016474028898330103,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7342171717171717,
+          "observed": 0.01669195751138088,
+          "predicted": 0.025417626945230858,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024796839235893143,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6859332625869591,
+          "observed": 0.02503793626707132,
+          "predicted": 0.04248517982914992,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "plus_latent": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.02670421896842125,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8308754476978776,
+          "observed": 0.02870461236506379,
+          "predicted": 0.02257153988712116,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04648082213985729,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7976642773827904,
+          "observed": 0.05250245338567223,
+          "predicted": 0.045851201389798625,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06769073123033979,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7741530259241405,
+          "observed": 0.08022571148184494,
+          "predicted": 0.07142331967067837,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.025831458393840847,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8116189475527537,
+          "observed": 0.027586206896551724,
+          "predicted": 0.021154508429567776,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04202917246436565,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7874123662432133,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04205218257571521,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06486126758740134,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.756461798750356,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06743472936157373,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.027115244789362218,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.839327183441186,
+          "observed": 0.029231324431613137,
+          "predicted": 0.023238889599177158,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.048577322618571325,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8010505449951817,
+          "observed": 0.05521472392638037,
+          "predicted": 0.047640345941360816,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.0690232646312906,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7814019910176543,
+          "observed": 0.0822807650667629,
+          "predicted": 0.07330174275020981,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03623187421691854,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7960552061495457,
+          "observed": 0.03915881073241479,
+          "predicted": 0.029385873503906465,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.06081501327203795,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7745152961808262,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05896555323550499,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.08821380060154982,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7469175170068028,
+          "observed": 0.1065989847715736,
+          "predicted": 0.0906131683219485,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006766985906694747,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7937356760886173,
+          "observed": 0.006828528072837633,
+          "predicted": 0.008312107326351912,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016485602760074096,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7152427048260382,
+          "observed": 0.01669195751138088,
+          "predicted": 0.018408574386416115,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.02474488500439346,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6796132531541091,
+          "observed": 0.02503793626707132,
+          "predicted": 0.03126732378281572,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "plus_style": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.026738185001403708,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8370045099017062,
+          "observed": 0.02870461236506379,
+          "predicted": 0.021965692053902936,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04650778015940095,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8020516220833717,
+          "observed": 0.05250245338567223,
+          "predicted": 0.04454325064969872,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06772914319967922,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7816861254744384,
+          "observed": 0.08022571148184494,
+          "predicted": 0.06925267424844617,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.026135672934777605,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8023377987916994,
+          "observed": 0.027586206896551724,
+          "predicted": 0.021719708801166637,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04239489075177813,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7805598018027516,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04421729997484792,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.06495877836242589,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7568805802636648,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06905164017553612,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.0270219375264658,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8520033044196612,
+          "observed": 0.029231324431613137,
+          "predicted": 0.022081537649291196,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04844474178947954,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8106697224344284,
+          "observed": 0.05521472392638037,
+          "predicted": 0.044696756831828034,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.06903384407034527,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7921142317058868,
+          "observed": 0.0822807650667629,
+          "predicted": 0.0693473510673374,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.03628092251904478,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8079979035639413,
+          "observed": 0.03915881073241479,
+          "predicted": 0.027672803130181643,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.060889746154763356,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7874488503507404,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05596829658173385,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.08836954271337538,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7606692839473452,
+          "observed": 0.1065989847715736,
+          "predicted": 0.08670039922288032,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006769391318813353,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7789661319073083,
+          "observed": 0.006828528072837633,
+          "predicted": 0.010023194065756738,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016412588797329982,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6824845679012346,
+          "observed": 0.01669195751138088,
+          "predicted": 0.020635605216805818,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024537776083765696,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6364108006131353,
+          "observed": 0.02503793626707132,
+          "predicted": 0.032742184506800165,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "both": {
+      "all": [
+        {
+          "candidates": 4076,
+          "positive": 117,
+          "brier": 0.026692224345034956,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8329781974641788,
+          "observed": 0.02870461236506379,
+          "predicted": 0.022491705953265422,
+          "constant_brier": 0.027880657594035213
+        },
+        {
+          "candidates": 4076,
+          "positive": 214,
+          "brier": 0.04642830574380506,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7986455615946413,
+          "observed": 0.05250245338567223,
+          "predicted": 0.04548389912170939,
+          "constant_brier": 0.049745945774157536
+        },
+        {
+          "candidates": 4076,
+          "positive": 327,
+          "brier": 0.06761097811792151,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7758032111315312,
+          "observed": 0.08022571148184494,
+          "predicted": 0.0708148511408614,
+          "constant_brier": 0.0737895466990767
+        }
+      ],
+      "same": [
+        {
+          "candidates": 1305,
+          "positive": 36,
+          "brier": 0.02585154108229363,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8113124945276247,
+          "observed": 0.027586206896551724,
+          "predicted": 0.021133625888543017,
+          "constant_brier": 0.026825208085612368
+        },
+        {
+          "candidates": 1305,
+          "positive": 61,
+          "brier": 0.04205566168468685,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.784948078646355,
+          "observed": 0.04674329501915709,
+          "predicted": 0.04178811499950877,
+          "constant_brier": 0.044558359389909125
+        },
+        {
+          "candidates": 1305,
+          "positive": 99,
+          "brier": 0.064814577293845,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7563529155568957,
+          "observed": 0.07586206896551724,
+          "predicted": 0.06683826782501524,
+          "constant_brier": 0.07010701545778833
+        }
+      ],
+      "different": [
+        {
+          "candidates": 2771,
+          "positive": 81,
+          "brier": 0.027088143384326697,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8429849924273716,
+          "observed": 0.029231324431613137,
+          "predicted": 0.02313129255898997,
+          "constant_brier": 0.02837685410358691
+        },
+        {
+          "candidates": 2771,
+          "positive": 153,
+          "brier": 0.04848759859734141,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8034871702691772,
+          "observed": 0.05521472392638037,
+          "predicted": 0.047224425386405096,
+          "constant_brier": 0.05216605818811398
+        },
+        {
+          "candidates": 2771,
+          "positive": 228,
+          "brier": 0.06892794061356201,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7834716559389036,
+          "observed": 0.0822807650667629,
+          "predicted": 0.07268761953753383,
+          "constant_brier": 0.07551064076679105
+        }
+      ],
+      "candidate": [
+        {
+          "candidates": 2758,
+          "positive": 108,
+          "brier": 0.0362174051727736,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7988539482879106,
+          "observed": 0.03915881073241479,
+          "predicted": 0.02943813289364145,
+          "constant_brier": 0.03762539827443771
+        },
+        {
+          "candidates": 2758,
+          "positive": 192,
+          "brier": 0.06074640926543755,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7767094537542218,
+          "observed": 0.06961566352429296,
+          "predicted": 0.05899952599126347,
+          "constant_brier": 0.06476932291636539
+        },
+        {
+          "candidates": 2758,
+          "positive": 294,
+          "brier": 0.08811869324884751,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7492076376004947,
+          "observed": 0.1065989847715736,
+          "predicted": 0.09087946035361509,
+          "constant_brier": 0.09523564121724344
+        }
+      ],
+      "reference": [
+        {
+          "candidates": 1318,
+          "positive": 9,
+          "brier": 0.006760169168325389,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7938205585264408,
+          "observed": 0.006828528072837633,
+          "predicted": 0.007955859593965641,
+          "constant_brier": 0.006781899277196102
+        },
+        {
+          "candidates": 1318,
+          "positive": 22,
+          "brier": 0.016466750726610527,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7099116161616161,
+          "observed": 0.01669195751138088,
+          "predicted": 0.01720157825203553,
+          "constant_brier": 0.01641333606581914
+        },
+        {
+          "candidates": 1318,
+          "positive": 33,
+          "brier": 0.024697261629989854,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.6715953307392996,
+          "observed": 0.02503793626707132,
+          "predicted": 0.028828362363338897,
+          "constant_brier": 0.0244110380145574
+        }
+      ]
+    },
+    "identity_after_0": {
+      "candidates": 4076,
+      "positive": 2758,
+      "brier": 0.04287592264140706,
+      "called_positive": 2936,
+      "precision": 0.9305177111716622,
+      "recall": 0.990572878897752,
+      "auc": 0.9793455044835772,
+      "observed": 0.6766437684003925,
+      "predicted": 0.6725375802650255,
+      "constant_brier": 0.2187969790853084
+    },
+    "identity_after_3": {
+      "candidates": 2903,
+      "positive": 1953,
+      "brier": 0.0060831204862523474,
+      "called_positive": 1955,
+      "precision": 0.9948849104859335,
+      "recall": 0.9959037378392217,
+      "auc": 0.9998889697361684,
+      "observed": 0.6727523251808474,
+      "predicted": 0.6595776686743328,
+      "constant_brier": 0.22015663414461076
+    },
+    "identity_after_6": {
+      "candidates": 1771,
+      "positive": 1206,
+      "brier": 0.0012722812407310934,
+      "called_positive": 1206,
+      "precision": 1.0,
+      "recall": 1.0,
+      "auc": 1.0,
+      "observed": 0.6809712027103332,
+      "predicted": 0.6686229685637132,
+      "constant_brier": 0.2172494237895755
+    }
+  }
+}

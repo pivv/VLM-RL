@@ -1,0 +1,5 @@
+# Separate CUDA runtime. Keep out of the PyTorch web/training environments.
+mahjax==0.4.1
+jax[cuda12]==0.6.2
+flax==0.10.7
+optax==0.2.9

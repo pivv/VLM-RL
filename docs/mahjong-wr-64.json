@@ -1,0 +1,973 @@
+{
+  "checkpoint": "mj-ppo-public_players_forecast_critic-v3-w96-WR",
+  "step_to_matches": {
+    "0": 0,
+    "8": 64
+  },
+  "decisions": {
+    "cases": 559,
+    "start": 1000588300,
+    "paired": 382,
+    "0": {
+      "fixed": {
+        "normal": {
+          "count": 60,
+          "selected": 42,
+          "prob": 0.5762097895145416
+        },
+        "pon": {
+          "count": 62,
+          "selected": 14,
+          "prob": 0.4936562464121849
+        },
+        "chi": {
+          "count": 64,
+          "selected": 0,
+          "prob": 0.47702993266284466
+        },
+        "one_away": {
+          "count": 63,
+          "selected": 27,
+          "prob": 0.2993714609552944
+        },
+        "tenpai": {
+          "count": 62,
+          "selected": 14,
+          "prob": 0.1710890717804432
+        },
+        "ron": {
+          "count": 42,
+          "selected": 21,
+          "prob": 0.500905828106971
+        },
+        "tenpai_from_hand": {
+          "count": 56,
+          "selected": 19,
+          "prob": 0.15334540884941816
+        },
+        "defense": {
+          "count": 64,
+          "selected": 4,
+          "prob": 0.11092395696323365
+        },
+        "tsumo": {
+          "count": 22,
+          "selected": 15,
+          "prob": 0.5056818005713549
+        },
+        "yao9_9_abort": {
+          "count": 32,
+          "selected": 23,
+          "prob": 0.5033585466444492
+        },
+        "yao9_13_abort": {
+          "count": 32,
+          "selected": 22,
+          "prob": 0.5039569847285748
+        }
+      },
+      "masks": {
+        "discard_bias": {
+          "all": {
+            "n": 382,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          }
+        },
+        "tile_advice": {
+          "all": {
+            "n": 382,
+            "changed": 1,
+            "mean_tv": 0.0006458209242418175,
+            "mean_abs_value_points": 0.09131715364793208
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.00022250640904530883,
+            "mean_abs_value_points": 0.2168395440094173
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0009651234140619636,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.000555520411580801,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.0013029426336288452,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.002029841144879659,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 1,
+            "mean_tv": 0.0009251915746264987,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0006773905320601029,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.00033549391082488,
+            "mean_abs_value_points": 0.13093376765027642
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.00342374633659016,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.00021307525457814336,
+            "mean_abs_value_points": 0.1972759491764009
+          }
+        }
+      }
+    },
+    "8": {
+      "fixed": {
+        "normal": {
+          "count": 60,
+          "selected": 42,
+          "prob": 0.5815119658907254
+        },
+        "pon": {
+          "count": 62,
+          "selected": 0,
+          "prob": 0.3360122860439362
+        },
+        "chi": {
+          "count": 64,
+          "selected": 14,
+          "prob": 0.39405864966101944
+        },
+        "one_away": {
+          "count": 63,
+          "selected": 40,
+          "prob": 0.3816639901626678
+        },
+        "tenpai": {
+          "count": 62,
+          "selected": 62,
+          "prob": 0.5198890850428612
+        },
+        "ron": {
+          "count": 42,
+          "selected": 42,
+          "prob": 0.7905434185550326
+        },
+        "tenpai_from_hand": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.4909668469003269
+        },
+        "defense": {
+          "count": 64,
+          "selected": 6,
+          "prob": 0.10639825137332082
+        },
+        "tsumo": {
+          "count": 22,
+          "selected": 22,
+          "prob": 0.8452542857690291
+        },
+        "yao9_9_abort": {
+          "count": 32,
+          "selected": 0,
+          "prob": 0.3255443423986435
+        },
+        "yao9_13_abort": {
+          "count": 32,
+          "selected": 0,
+          "prob": 0.3996389899402857
+        }
+      },
+      "masks": {
+        "discard_bias": {
+          "all": {
+            "n": 382,
+            "changed": 0,
+            "mean_tv": 1.0486758016634986e-05,
+            "mean_abs_value_points": 0.0
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 1.256528776139021e-06,
+            "mean_abs_value_points": 0.0
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 5.892165063414723e-05,
+            "mean_abs_value_points": 0.0
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 2.414657501503825e-06,
+            "mean_abs_value_points": 0.0
+          }
+        },
+        "tile_advice": {
+          "all": {
+            "n": 382,
+            "changed": 4,
+            "mean_tv": 0.0012500491188302714,
+            "mean_abs_value_points": 0.027446953960114123
+          },
+          "discard": {
+            "n": 64,
+            "changed": 3,
+            "mean_tv": 0.0006975303986109793,
+            "mean_abs_value_points": 0.038315101846819744
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.00188493134919554,
+            "mean_abs_value_points": 0.01806911313906312
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0007305131293833256,
+            "mean_abs_value_points": 0.01788730514817871
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.003558918833732605,
+            "mean_abs_value_points": 0.00949949026107788
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.00042922629250420467,
+            "mean_abs_value_points": 0.018878037937813334
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.0022448764906989205,
+            "mean_abs_value_points": 0.008004200127389696
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0008730478584766388,
+            "mean_abs_value_points": 0.005359338088469071
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.0015176461602095515,
+            "mean_abs_value_points": 0.036568053474184126
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.006471910259940408,
+            "mean_abs_value_points": 0.035872852260416206
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.000670517998514697,
+            "mean_abs_value_points": 0.03824461600743234
+          }
+        }
+      }
+    }
+  },
+  "first_hands": {
+    "start": 1000590000,
+    "seeds": 16,
+    "8": {
+      "normal": {
+        "discards": 1130,
+        "min_shanten": 917,
+        "offer_pon": 80,
+        "take_pon": 1,
+        "offer_chi": 159,
+        "take_chi": 65,
+        "offer_daiminkan": 5,
+        "take_daiminkan": 0,
+        "offer_ankan": 4,
+        "take_ankan": 0,
+        "offer_ron": 1,
+        "take_ron": 1,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 5,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "one_away": {
+        "discards": 559,
+        "min_shanten": 419,
+        "offer_ankan": 22,
+        "take_ankan": 0,
+        "offer_pon": 44,
+        "take_pon": 0,
+        "offer_chi": 88,
+        "take_chi": 16,
+        "offer_daiminkan": 10,
+        "take_daiminkan": 0,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_ron": 8,
+        "take_ron": 8,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 22,
+        "wins": 12,
+        "winning_hands": 12
+      },
+      "tenpai": {
+        "discards": 85,
+        "min_shanten": 82,
+        "offer_ankan": 6,
+        "take_ankan": 0,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_ron": 8,
+        "take_ron": 8,
+        "offer_pon": 5,
+        "take_pon": 0,
+        "offer_chi": 15,
+        "take_chi": 6,
+        "offer_daiminkan": 4,
+        "take_daiminkan": 0,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 47,
+        "wins": 12,
+        "winning_hands": 12
+      }
+    },
+    "0": {
+      "normal": {
+        "discards": 1085,
+        "min_shanten": 752,
+        "offer_chi": 150,
+        "take_chi": 1,
+        "offer_pon": 75,
+        "take_pon": 30,
+        "offer_ankan": 20,
+        "take_ankan": 0,
+        "offer_chakan": 4,
+        "take_chakan": 0,
+        "offer_daiminkan": 1,
+        "take_daiminkan": 0,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 1,
+        "wins": 0,
+        "winning_hands": 0
+      },
+      "one_away": {
+        "discards": 1086,
+        "min_shanten": 713,
+        "offer_ankan": 81,
+        "take_ankan": 0,
+        "offer_chi": 178,
+        "take_chi": 1,
+        "offer_pon": 74,
+        "take_pon": 25,
+        "offer_daiminkan": 5,
+        "take_daiminkan": 1,
+        "offer_tsumo": 2,
+        "take_tsumo": 2,
+        "offer_chakan": 14,
+        "take_chakan": 0,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 5,
+        "wins": 2,
+        "winning_hands": 2
+      },
+      "tenpai": {
+        "discards": 652,
+        "min_shanten": 427,
+        "offer_ankan": 56,
+        "take_ankan": 0,
+        "offer_chi": 105,
+        "take_chi": 1,
+        "offer_pon": 44,
+        "take_pon": 13,
+        "offer_ron": 9,
+        "take_ron": 5,
+        "offer_tsumo": 6,
+        "take_tsumo": 4,
+        "offer_daiminkan": 4,
+        "take_daiminkan": 0,
+        "hands": 16,
+        "seat_hands": 64,
+        "ready_after_discard": 15,
+        "wins": 9,
+        "winning_hands": 9
+      }
+    }
+  },
+  "wc_smoke": {
+    "replays": [
+      "runs/mj-arena-epsilon/1000190000-web.json",
+      "runs/mj-arena-epsilon/1000190001-web.json",
+      "runs/mj-arena-epsilon/1000190002-web.json",
+      "runs/mj-arena-epsilon/1000190003-web.json"
+    ],
+    "seed": 1223,
+    "limit": 64,
+    "available": {
+      "discard": 1559,
+      "chi": 293,
+      "pon": 207,
+      "chakan": 2,
+      "ankan": 18,
+      "daiminkan": 9,
+      "ron": 22,
+      "riichi_option": 69,
+      "tsumo": 11,
+      "facing_riichi": 297
+    },
+    "samples": 382,
+    "results": {
+      "runs/WC-h5y21wnl/pilot/step-0000.pt": {
+        "discard_bias": {
+          "all": {
+            "n": 382,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          }
+        },
+        "tile_advice": {
+          "all": {
+            "n": 382,
+            "changed": 17,
+            "mean_tv": 0.0013245176231361808,
+            "mean_abs_value_points": 2.7793071990861944
+          },
+          "discard": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.00021754566114395857,
+            "mean_abs_value_points": 6.047385977581143
+          },
+          "chi": {
+            "n": 64,
+            "changed": 5,
+            "mean_tv": 0.0023939451202750206,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 6,
+            "mean_tv": 0.001601457828655839,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.007017992436885834,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.0031292355722851222,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 2,
+            "mean_tv": 0.002888780501153734,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 1,
+            "mean_tv": 0.003999076106331565,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.00048585154581815004,
+            "mean_abs_value_points": 5.132086545228958
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.0004794177683916959,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.00024418754037469625,
+            "mean_abs_value_points": 5.4095173217356205
+          }
+        },
+        "seat_estimates": {
+          "all": {
+            "n": 382,
+            "changed": 2,
+            "mean_tv": 0.00017487607818311422,
+            "mean_abs_value_points": 40.20995208012496
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 8.850247832015157e-05,
+            "mean_abs_value_points": 43.1886862963438
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0003493499243631959,
+            "mean_abs_value_points": 28.566642138175666
+          },
+          "pon": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.0001905476674437523,
+            "mean_abs_value_points": 38.005420787259936
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.00046225637197494507,
+            "mean_abs_value_points": 26.0980806350708
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.00011998249424828423,
+            "mean_abs_value_points": 18.2296096417639
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.000779340664545695,
+            "mean_abs_value_points": 36.38791200849745
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.000142299316146157,
+            "mean_abs_value_points": 17.0729523842985
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 9.33174742385745e-05,
+            "mean_abs_value_points": 53.69372075796127
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.00016755949367176402,
+            "mean_abs_value_points": 22.200731775977395
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 8.657400030642748e-05,
+            "mean_abs_value_points": 55.80441048461944
+          }
+        }
+      },
+      "runs/WC-h5y21wnl/pilot/step-0001.pt": {
+        "discard_bias": {
+          "all": {
+            "n": 382,
+            "changed": 0,
+            "mean_tv": 1.888619784597327e-06,
+            "mean_abs_value_points": 0.0
+          },
+          "discard": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 1.377076841890812e-06,
+            "mean_abs_value_points": 0.0
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 8.305622031912208e-06,
+            "mean_abs_value_points": 0.0
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.0,
+            "mean_abs_value_points": 0.0
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 1.5900004655122757e-06,
+            "mean_abs_value_points": 0.0
+          }
+        },
+        "tile_advice": {
+          "all": {
+            "n": 382,
+            "changed": 19,
+            "mean_tv": 0.002079134231618562,
+            "mean_abs_value_points": 1.6137123731652478
+          },
+          "discard": {
+            "n": 64,
+            "changed": 2,
+            "mean_tv": 0.00037453987170010805,
+            "mean_abs_value_points": 3.734709378797561
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.003700247500091791,
+            "mean_abs_value_points": 0.0970612745732069
+          },
+          "pon": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.0007628919556736946,
+            "mean_abs_value_points": 0.06489863153547049
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 2,
+            "mean_tv": 0.013035215437412262,
+            "mean_abs_value_points": 0.12847594916820526
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.009149855209721459,
+            "mean_abs_value_points": 0.07064081728458405
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 3,
+            "mean_tv": 0.007914697130521139,
+            "mean_abs_value_points": 0.07665819591946071
+          },
+          "ron": {
+            "n": 22,
+            "changed": 3,
+            "mean_tv": 0.006761972199786793,
+            "mean_abs_value_points": 0.053694979711012406
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 4,
+            "mean_tv": 0.0004395282012410462,
+            "mean_abs_value_points": 2.837511782767251
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 1,
+            "mean_tv": 0.002300323410467668,
+            "mean_abs_value_points": 0.07805329832163724
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 3,
+            "mean_tv": 0.0003190773422829807,
+            "mean_abs_value_points": 2.8311289376579225
+          }
+        },
+        "seat_estimates": {
+          "all": {
+            "n": 382,
+            "changed": 5,
+            "mean_tv": 0.00023440775310337855,
+            "mean_abs_value_points": 126.27585750599806
+          },
+          "discard": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.00011173210805281997,
+            "mean_abs_value_points": 117.368403673172
+          },
+          "chi": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.00028817763086408377,
+            "mean_abs_value_points": 162.19438183307648
+          },
+          "pon": {
+            "n": 64,
+            "changed": 0,
+            "mean_tv": 0.0003582751378417015,
+            "mean_abs_value_points": 119.26234346628189
+          },
+          "chakan": {
+            "n": 2,
+            "changed": 0,
+            "mean_tv": 7.066130638122559e-05,
+            "mean_abs_value_points": 132.78047561645508
+          },
+          "ankan": {
+            "n": 18,
+            "changed": 0,
+            "mean_tv": 0.00016634662946065268,
+            "mean_abs_value_points": 120.6246206495497
+          },
+          "daiminkan": {
+            "n": 9,
+            "changed": 0,
+            "mean_tv": 0.00031314955817328557,
+            "mean_abs_value_points": 144.30332522922092
+          },
+          "ron": {
+            "n": 22,
+            "changed": 0,
+            "mean_tv": 0.0004887655377388,
+            "mean_abs_value_points": 116.55885592373934
+          },
+          "riichi_option": {
+            "n": 64,
+            "changed": 1,
+            "mean_tv": 0.0002091917849611491,
+            "mean_abs_value_points": 120.93814969062805
+          },
+          "tsumo": {
+            "n": 11,
+            "changed": 0,
+            "mean_tv": 0.00030718472870913416,
+            "mean_abs_value_points": 114.51278270374645
+          },
+          "facing_riichi": {
+            "n": 64,
+            "changed": 3,
+            "mean_tv": 0.00011790427379310131,
+            "mean_abs_value_points": 115.82903504371643
+          }
+        }
+      }
+    }
+  }
+}

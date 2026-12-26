@@ -1,0 +1,898 @@
+{
+  "L0064": {
+    "rounds": 97,
+    "win": {
+      "candidates": 8424,
+      "positive": 87,
+      "brier": 0.009356689639389515,
+      "called_positive": 12,
+      "precision": 0.5,
+      "recall": 0.06896551724137931,
+      "auc": 0.6591113703074095,
+      "observed": 0.010327635327635327,
+      "predicted": 0.013822827488183975,
+      "constant_brier": 0.010220975276174707
+    },
+    "win_before_tenpai": {
+      "candidates": 8301,
+      "positive": 70,
+      "brier": 0.008147732354700565,
+      "called_positive": 10,
+      "precision": 0.4,
+      "recall": 0.05714285714285714,
+      "auc": 0.5794609229914782,
+      "observed": 0.008432718949524154,
+      "predicted": 0.011303920298814774,
+      "constant_brier": 0.00836160820064249
+    },
+    "future_tenpai": {
+      "candidates": 8301,
+      "positive": 482,
+      "brier": 0.05295342206954956,
+      "called_positive": 15,
+      "precision": 0.9333333333333333,
+      "recall": 0.029045643153526972,
+      "auc": 0.6484008790163762,
+      "observed": 0.05806529333815203,
+      "predicted": 0.03963238745927811,
+      "constant_brier": 0.05469371504770639
+    },
+    "yaku": {
+      "tanyao": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 23,
+          "brier": 0.0026474848855286837,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7109350336140107,
+          "observed": 0.0027302943969610637,
+          "predicted": 0.00250812666490674,
+          "constant_brier": 0.0027228398894669865
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 23,
+          "brier": 0.13026496767997742,
+          "called_positive": 1,
+          "precision": 1.0,
+          "recall": 0.043478260869565216,
+          "auc": 0.9008152173913043,
+          "observed": 0.26436781609195403,
+          "predicted": 0.13930553197860718,
+          "constant_brier": 0.19447747390672476
+        }
+      },
+      "yakuhai": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 64,
+          "brier": 0.0069035752676427364,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7032988187799043,
+          "observed": 0.007597340930674264,
+          "predicted": 0.0034648235887289047,
+          "constant_brier": 0.007539621341457366
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 64,
+          "brier": 0.4069879949092865,
+          "called_positive": 2,
+          "precision": 1.0,
+          "recall": 0.03125,
+          "auc": 0.6739130434782609,
+          "observed": 0.735632183908046,
+          "predicted": 0.2538200914859772,
+          "constant_brier": 0.19447747390672476
+        }
+      },
+      "toitoi": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 2.536891224735882e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.003085101954638958,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.18017344176769257,
+          "called_positive": 35,
+          "precision": 0.0,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.2690456807613373,
+          "constant_brier": 0.0
+        }
+      },
+      "chiitoitsu": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 7.520192184529151e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0004378135490696877,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.003653222229331732,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.023228848353028297,
+          "constant_brier": 0.0
+        }
+      },
+      "kokushi": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 3.0753523105886416e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00026139404508285224,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.0012060910230502486,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.013185663148760796,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 1.69388313224772e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0015810388140380383,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.014385459013283253,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.07823614031076431,
+          "constant_brier": 0.0
+        }
+      },
+      "chinitsu": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 2.90635580313392e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0004501759831327945,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.0008778791525401175,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.015177244320511818,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 7.733186180303164e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00043668370926752687,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.0035575011279433966,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.02293066680431366,
+          "constant_brier": 0.0
+        }
+      },
+      "chinitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 3.241638069084729e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00027374495402909815,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.0013642727863043547,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.013945837505161762,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_yakuhai": {
+        "joint": {
+          "candidates": 8424,
+          "positive": 0,
+          "brier": 1.872773646027781e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0015588323585689068,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 87,
+          "positive": 0,
+          "brier": 0.01415452640503645,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.07702158391475677,
+          "constant_brier": 0.0
+        }
+      }
+    },
+    "future_wait_top1": 0.008298755186721992,
+    "future_wait_random": 0.038747864290944595,
+    "delay_mae": 11.396293545412325,
+    "han_mae": 2.665143418586117,
+    "han_median_mae": 0.4942528735632184,
+    "points_mae": 4551.200823904454,
+    "points_median_mae": 448.2758620689655,
+    "draws_mae": 9.657592384294531,
+    "draws_median_mae": 12.873563218390805,
+    "checkpoint": "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0008.pt",
+    "start": 1000620000,
+    "matches": 8
+  },
+  "S0064": {
+    "rounds": 96,
+    "win": {
+      "candidates": 8398,
+      "positive": 40,
+      "brier": 0.004465432371944189,
+      "called_positive": 0,
+      "precision": null,
+      "recall": 0.0,
+      "auc": 0.7123324958123953,
+      "observed": 0.004763038818766373,
+      "predicted": 0.011080384254455566,
+      "constant_brier": 0.004740352279977298
+    },
+    "win_before_tenpai": {
+      "candidates": 8339,
+      "positive": 32,
+      "brier": 0.0038143512792885303,
+      "called_positive": 0,
+      "precision": null,
+      "recall": 0.0,
+      "auc": 0.6425078247261345,
+      "observed": 0.0038373905744094015,
+      "predicted": 0.010403787717223167,
+      "constant_brier": 0.0038226650079888356
+    },
+    "future_tenpai": {
+      "candidates": 8339,
+      "positive": 478,
+      "brier": 0.05387631803750992,
+      "called_positive": 3,
+      "precision": 1.0,
+      "recall": 0.006276150627615063,
+      "auc": 0.6145886503947511,
+      "observed": 0.057321021705240435,
+      "predicted": 0.07149656116962433,
+      "constant_brier": 0.05403532217590779
+    },
+    "yaku": {
+      "tanyao": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 5.931100986344973e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0008606346673332155,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.004124717321246862,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.030319517478346825,
+          "constant_brier": 0.0
+        }
+      },
+      "yakuhai": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 40,
+          "brier": 0.004533645696938038,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7207047140464226,
+          "observed": 0.004763038818766373,
+          "predicted": 0.005846736487001181,
+          "constant_brier": 0.004740352279977298
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 40,
+          "brier": 0.23095440864562988,
+          "called_positive": 29,
+          "precision": 1.0,
+          "recall": 0.725,
+          "observed": 1.0,
+          "predicted": 0.5208014845848083,
+          "constant_brier": 0.0
+        }
+      },
+      "toitoi": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 1.2052620149916038e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0013443856732919812,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.019690487533807755,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0656370297074318,
+          "constant_brier": 0.0
+        }
+      },
+      "chiitoitsu": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 7.950650626753486e-08,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00013007862435188144,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.00038113462505862117,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.006047775503247976,
+          "constant_brier": 0.0
+        }
+      },
+      "kokushi": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 7.479223995687789e-08,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00012354279169812799,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.00042396195931360126,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.006391371134668589,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 6.422861588362139e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0005487348535098135,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.007091598119586706,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.05018862336874008,
+          "constant_brier": 0.0
+        }
+      },
+      "chinitsu": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 4.0276577806253044e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0003463971661403775,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.0004939277423545718,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.008297051303088665,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 1.8926843381450453e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00020180066348984838,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.0009958812734112144,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.009853841736912727,
+          "constant_brier": 0.0
+        }
+      },
+      "chinitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 5.374370104505033e-08,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00010231257328996435,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.0002901699917856604,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0051651508547365665,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_yakuhai": {
+        "joint": {
+          "candidates": 8398,
+          "positive": 0,
+          "brier": 1.0113775715581141e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0007513369200751185,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 40,
+          "positive": 0,
+          "brier": 0.012153738178312778,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0680801123380661,
+          "constant_brier": 0.0
+        }
+      }
+    },
+    "future_wait_top1": 0.03556485355648536,
+    "future_wait_random": 0.03716465665764214,
+    "delay_mae": 11.27591817797976,
+    "han_mae": 1.1321716070175172,
+    "han_median_mae": 0.15,
+    "points_mae": 2799.6790771484375,
+    "points_median_mae": 105.0,
+    "draws_mae": 14.148888206481933,
+    "draws_median_mae": 16.1,
+    "checkpoint": "runs/mj-ppo-public_players_forecast_critic-v3-w96-S/step-0008.pt",
+    "start": 1000620000,
+    "matches": 8
+  },
+  "L1024": {
+    "rounds": 100,
+    "win": {
+      "candidates": 6916,
+      "positive": 1053,
+      "brier": 0.11508127301931381,
+      "called_positive": 53,
+      "precision": 0.660377358490566,
+      "recall": 0.03323836657169991,
+      "auc": 0.7422396703197203,
+      "observed": 0.15225563909774437,
+      "predicted": 0.18615789711475372,
+      "constant_brier": 0.1290738594606818
+    },
+    "win_before_tenpai": {
+      "candidates": 5375,
+      "positive": 723,
+      "brier": 0.11132986098527908,
+      "called_positive": 22,
+      "precision": 0.6818181818181818,
+      "recall": 0.02074688796680498,
+      "auc": 0.6742717776913572,
+      "observed": 0.13451162790697674,
+      "predicted": 0.16797108948230743,
+      "constant_brier": 0.1164182498647918
+    },
+    "future_tenpai": {
+      "candidates": 5375,
+      "positive": 3206,
+      "brier": 0.2214549481868744,
+      "called_positive": 5073,
+      "precision": 0.6195545042381234,
+      "recall": 0.980349344978166,
+      "auc": 0.6886488479559563,
+      "observed": 0.5964651162790697,
+      "predicted": 0.6733188629150391,
+      "constant_brier": 0.2406944813412656
+    },
+    "yaku": {
+      "tanyao": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 323,
+          "brier": 0.04018155857920647,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8334348420010153,
+          "observed": 0.046703296703296704,
+          "predicted": 0.05483940988779068,
+          "constant_brier": 0.04452209878034053
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 323,
+          "brier": 0.11567945033311844,
+          "called_positive": 292,
+          "precision": 0.7328767123287672,
+          "recall": 0.6625386996904025,
+          "auc": 0.9003901777004962,
+          "observed": 0.3067426400759734,
+          "predicted": 0.306595116853714,
+          "constant_brier": 0.21265159283519522
+        }
+      },
+      "yakuhai": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 585,
+          "brier": 0.07120955735445023,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7568629198071624,
+          "observed": 0.08458646616541353,
+          "predicted": 0.10027596354484558,
+          "constant_brier": 0.07743159590706088
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 585,
+          "brier": 0.23570629954338074,
+          "called_positive": 781,
+          "precision": 0.6133162612035852,
+          "recall": 0.8188034188034188,
+          "auc": 0.6238147417634597,
+          "observed": 0.5555555555555556,
+          "predicted": 0.5521338582038879,
+          "constant_brier": 0.24691358024691357
+        }
+      },
+      "toitoi": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 20,
+          "brier": 0.002802344039082527,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.9438877610208817,
+          "observed": 0.002891844997108155,
+          "predicted": 0.0057268389500677586,
+          "constant_brier": 0.0028834822296208555
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 20,
+          "brier": 0.018204163759946823,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8905614714424008,
+          "observed": 0.01899335232668566,
+          "predicted": 0.03677739202976227,
+          "constant_brier": 0.018632604894080043
+        }
+      },
+      "chiitoitsu": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 19,
+          "brier": 0.002697870833799243,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.9272681486229711,
+          "observed": 0.0027472527472527475,
+          "predicted": 0.001006292994134128,
+          "constant_brier": 0.002739705349595459
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 19,
+          "brier": 0.01709229312837124,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.901150361396722,
+          "observed": 0.018043684710351376,
+          "predicted": 0.006341880653053522,
+          "constant_brier": 0.017718110152424808
+        }
+      },
+      "kokushi": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 0,
+          "brier": 1.3141634553903714e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00017415349429938942,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 0,
+          "brier": 1.863004763436038e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0011397275375202298,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 23,
+          "brier": 0.0032733373809605837,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.84231009404626,
+          "observed": 0.003325621746674378,
+          "predicted": 0.0047618127427995205,
+          "constant_brier": 0.003314561986672425
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 23,
+          "brier": 0.02111884579062462,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7238075137188686,
+          "observed": 0.02184235517568851,
+          "predicted": 0.0288236141204834,
+          "constant_brier": 0.021365266696067583
+        }
+      },
+      "chinitsu": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 0,
+          "brier": 6.982756985962624e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0009228590060956776,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 0,
+          "brier": 9.274013427784666e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.004574922379106283,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 0,
+          "brier": 9.98924178929883e-07,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00017983338329941034,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 0,
+          "brier": 1.4221118362911511e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0011589406058192253,
+          "constant_brier": 0.0
+        }
+      },
+      "chinitsu_chiitoitsu": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 0,
+          "brier": 1.0829875236595399e-06,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.00014339193876367062,
+          "constant_brier": 0.0
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 0,
+          "brier": 1.4941293557058088e-05,
+          "called_positive": 0,
+          "precision": null,
+          "recall": null,
+          "observed": 0.0,
+          "predicted": 0.0009620138444006443,
+          "constant_brier": 0.0
+        }
+      },
+      "honitsu_yakuhai": {
+        "joint": {
+          "candidates": 6916,
+          "positive": 9,
+          "brier": 0.0013004422653466463,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.8974952946286376,
+          "observed": 0.0013013302486986698,
+          "predicted": 0.0031910131219774485,
+          "constant_brier": 0.0012996367882824916
+        },
+        "given_win": {
+          "candidates": 1053,
+          "positive": 9,
+          "brier": 0.00864364206790924,
+          "called_positive": 0,
+          "precision": null,
+          "recall": 0.0,
+          "auc": 0.7307364836100468,
+          "observed": 0.008547008547008548,
+          "predicted": 0.01961810328066349,
+          "constant_brier": 0.00847395719190591
+        }
+      }
+    },
+    "future_wait_top1": 0.08577666874610106,
+    "future_wait_random": 0.04098014751752229,
+    "delay_mae": 8.786839916055333,
+    "han_mae": 1.1154891553654178,
+    "han_median_mae": 0.949667616334283,
+    "points_mae": 2827.618372265996,
+    "points_median_mae": 2199.6201329534665,
+    "draws_mae": 9.452370998866199,
+    "draws_median_mae": 13.156695156695157,
+    "checkpoint": "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0128.pt",
+    "start": 1000620000,
+    "matches": 8
+  }
+}

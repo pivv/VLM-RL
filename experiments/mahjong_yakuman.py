@@ -161,7 +161,7 @@ def probe(count, start, policies, models):
         result = {"sl": t.suggest()}
         for name, model in policies.items():
             logits, _ = model(model._inputs([t.observation]))
-            result[name] = choose_greedy(t.choices, logits[0])
+            result[name] = choose_greedy(t.choices, logits[0], model)
         return result
 
     for seed in range(start, start + count):

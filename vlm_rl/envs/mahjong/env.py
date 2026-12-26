@@ -46,6 +46,11 @@ class WinOffer:
     fu: int
     yaku: tuple[int, ...]
     values: tuple[int, ...]
+    # Single winner, before any unrevealed ura. Includes honba and deposits.
+    source: int = -1
+    payments: tuple[int, ...] = ()
+    ends: bool = False
+    ura_possible: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,8 @@ class Observation:
     rules: str = "tenhou"
     previous: Histories = EMPTY
     win: WinOffer | None = None
+    furiten: bool = False
+    temp_furiten: bool = False
 
 
 @dataclass
@@ -150,14 +157,37 @@ def decision_view(board: MahjongBoard, seat: int, offer, history=(), previous=EM
     choices = tuple(options(board, seat, offer))
     win = None
     if offer and offer[0] == "agari" and len(offer[2]) == 6:
-        source, basic, fu, _, types, values = offer[2]
+        source, basic, fu, style, types, values = offer[2]
         # The local engine computes this offer before asking for a decision.
         # Settlement (including ura) happens only after every player responds.
         if basic > 0 and 53 not in types:
             points = int(board.compute_score(seat, source, basic, False)[seat]) * 100
-            win = WinOffer(
-                points, int(fu), tuple(map(int, types)), tuple(map(int, values))
+            payment = board.win_payments(seat, source, basic, types, values, first=True)
+            dealer_win = seat == board.oya
+            ends = board.ends_after_win(
+                board.player_scores + payment,
+                board.current_round + int(not dealer_win),
+                board.combo + 1 if dealer_win else 0,
+                board.oya,
             )
+            win = WinOffer(
+                points,
+                int(fu),
+                tuple(map(int, types)),
+                tuple(map(int, values)),
+                int(source),
+                tuple(map(int, payment)),
+                ends,
+                bool(
+                    board.players[seat].is_reached
+                    and style == "yaku"
+                    and sum(values) < 13
+                ),
+            )
+    # The engine pre-marks a missed ron while queuing simultaneous offers.
+    # A legal ron is presented BEFORE this player has actually declined it.
+    player = board.players[seat]
+    can_ron = any(c.kind == "ron" for c, _ in choices)
     obs = Observation(
         seat,
         board.game_type,
@@ -176,6 +206,8 @@ def decision_view(board: MahjongBoard, seat: int, offer, history=(), previous=EM
         board.rules.name,
         previous,
         win,
+        bool(player.is_furiten and not can_ron),
+        bool(player.is_temp_furiten and not can_ron),
     )
     return obs, tuple(events for _, events in choices)
 

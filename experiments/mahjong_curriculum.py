@@ -16,6 +16,132 @@ MIX = (
     ("mixed", "normal", "one_away", "normal", "yaku", "normal", "one_away", "normal"),
 )
 
+# S spirals from winning shapes to decisions in the presence of other players.
+# Repeat each row twice, then finish with ordinary deals.
+DECISIONS = (
+    ("yaku", "tenpai", "yaku", "normal", "tenpai", "yaku", "tenpai", "normal"),
+    (
+        "one_away",
+        "wait_drill",
+        "mixed",
+        "normal",
+        "wait_drill",
+        "one_away",
+        "yaku",
+        "normal",
+    ),
+    (
+        "call_drill",
+        "yaku",
+        "call_drill",
+        "normal",
+        "wait_drill",
+        "call_drill",
+        "mixed",
+        "normal",
+    ),
+    (
+        "endgame",
+        "normal",
+        "pressure_drill",
+        "normal",
+        "endgame",
+        "normal",
+        "endgame",
+        "normal",
+    ),
+    (
+        "defense",
+        "normal",
+        "pressure_drill",
+        "normal",
+        "defense",
+        "normal",
+        "pressure_drill",
+        "normal",
+    ),
+)
+
+# W and W0 share the same on-policy starts. Keep all normal updates, yaku,
+# tenpai, one-away, call and wait drills. Index by phase and slot within
+# the repeated eight-update row. No changes to the opening phase.
+SITUATIONS = {
+    (1, 2): "kokushi_drill",
+    (2, 6): "yao9_drill",
+    (3, 4): "extension_drill",
+    (4, 4): "tsumo_drill",
+    (4, 6): "dora_drill",
+}
+
+
+def _expanded_phases():
+    # Repeat the two original drill passes five times. Interleave a separate
+    # budget of 128 normal updates, keeping the last 60 for transfer.
+    for phase, row in enumerate(DECISIONS):
+        drills = [
+            SITUATIONS.get((phase, slot), task)
+            for slot, task in enumerate(row)
+            if task != "normal"
+        ] * 10
+        normal = 12 if phase < 3 else 16
+        total = len(drills) + normal
+        tasks = iter(drills)
+        yield tuple(
+            "normal"
+            if i * normal // total != (i - 1) * normal // total
+            else next(tasks)
+            for i in range(1, total + 1)
+        )
+    yield ("normal",) * 60
+
+
+WC_PHASES = tuple(_expanded_phases())
+WC_SCHEDULE = sum(WC_PHASES, ())
+WC_ENDS = tuple(sum(map(len, WC_PHASES[:i])) for i in range(1, len(WC_PHASES) + 1))
+# Seed the pool of real hand boundaries before any shape drills. Only the
+# first block changes order. Phase budgets and later normal slots stay fixed.
+_first = WC_SCHEDULE.index("normal")
+WH_SCHEDULE = ("normal",) + WC_SCHEDULE[:_first] + WC_SCHEDULE[_first + 1 :]
+SHAPE_DRILLS = ("tenpai", "one_away", "yaku")
+
+
+def training_stage(
+    update,
+    schedule_updates,
+    version,
+    practice_updates=0,
+    *,
+    endgame=False,
+    decision_drills=False,
+    situational_drills=False,
+    expanded_drills=False,
+    practice_from_matches=False,
+):
+    """Keep the original curriculum fixed when extending an existing run."""
+    if update <= schedule_updates:
+        if expanded_drills:
+            return (WH_SCHEDULE if practice_from_matches else WC_SCHEDULE)[update - 1]
+        fraction = (update - 1) / schedule_updates
+        if decision_drills and fraction < 5 / 8:
+            phase, slot = int(fraction * 8), (update - 1) % 8
+            if situational_drills and (phase, slot) in SITUATIONS:
+                return SITUATIONS[phase, slot]
+            return DECISIONS[phase][slot]
+        # Replace six practice batches in v3. Keep every normal deal,
+        # including the entire final 3/8 of the training schedule.
+        if (
+            endgame
+            and version == "v3"
+            and update % 8 == 5
+            and (update - 1) / schedule_updates < 3 / 8
+        ):
+            return "endgame"
+        return stage(update, schedule_updates, version=version)
+    extra = update - schedule_updates
+    if extra <= practice_updates and extra % 4 == 0:
+        return ("mixed", "defense", "one_away", "yaku")[(extra // 4 - 1) % 4]
+    return "normal"
+
 
 def stage(update, updates, *, version="v1"):
     """v1 uses consecutive blocks. v2 interleaves batches before a normal-deal finish."""
@@ -58,12 +184,138 @@ def _hand(rng, stock, one_away):
     raise RuntimeError("could not sample a valid starting hand")
 
 
-def deal_near_ready(wall, rng, *, one_away, shuffle_from=None, mixed=False):
+def practice_contexts(games, first, size):
+    """Sample joint public starts only, never the original tiles or final ranks."""
+    # Each match has East 1 plus every nonterminal settlement in the GRP log.
+    # A recent window and proportional sampling across rounds are trial choices.
+    if not games:
+        raise ValueError("shape drills need normal hand boundaries")
+    pool = []
+    for game in games[-64:]:
+        pool.append((0, 0, 25000, 25000, 25000, 25000))
+        pool.extend(map(tuple, game["boundaries"]))
+    rng = Random(f"practice:{first}")
+    rng.shuffle(pool)
+    pool.sort(key=lambda row: row[0])
+    # One random offset in each interval covers short and long matches. Assign
+    # in random order before splitting across workers, independently of shape.
+    chosen = [pool[int((i + rng.random()) * len(pool) / size)] for i in range(size)]
+    rng.shuffle(chosen)
+    return dict(enumerate(chosen, first))
+
+
+def _setup_discard(table, protected, rng):
+    """Sample a legal discard, tending to keep pairs and connected tiles."""
+    hand = table.observation.hand
+    # Avoid a four-winds abort during setup. No opponent hands are consulted.
+    forbidden = None
+    if len(table.log) == 3:
+        first = {row["tiles"][0] // 4 for row in table.log}
+        if len(first) == 1 and next(iter(first)) in range(27, 31):
+            forbidden = first.pop()
+    candidates, weights = [], []
+    for i, choice in enumerate(table.choices):
+        if choice.kind != "discard" or choice.tiles[0] in protected:
+            continue
+        tile = choice.tiles[0]
+        face = tile // 4
+        if face == forbidden:
+            continue
+        support = sum(
+            2 if other // 4 == face else 1
+            for other in hand
+            if other != tile
+            and (
+                other // 4 == face
+                or (
+                    face < 27
+                    and other // 36 == face // 9
+                    and abs(other // 4 - face) <= 2
+                )
+            )
+        )
+        candidates.append(i)
+        weights.append(1 / (1 + support) ** 2)
+    return rng.choices(candidates, weights)[0] if candidates else None
+
+
+def practice_table(seed, game_type, context, transform, seat, laps):
+    """Reach a selected closed hand through actual draws and discards.
+
+    Only permute the focus seat's initial tiles and its past draws. Both the
+    decision draw and the whole future wall remain untouched.
+    """
+    from play.mahjong.table import Table
+
+    index, honba, *scores = context
+    pot = 100000 - sum(scores)
+    if (
+        len(scores) != 4
+        or any(s < 0 or s % 100 for s in scores)
+        or pot < 0
+        or pot % 1000
+    ):
+        raise ValueError("inconsistent hand boundary")
+    dealer = index % 4
+    offset = (seat - dealer) % 4
+    plies = 4 * laps + offset
+    rng = Random(f"prefix:{seed}")
+    target = set()
+
+    def opening(wall, wall_rng):
+        transform(wall, wall_rng)
+        start = 1 + 13 * seat
+        target.update(map(int, wall[start : start + 13]))
+        # Reverse the construction. At each earlier turn one loose tile will
+        # be discarded and a reserved tile can be drawn to complete the shape.
+        held = list(range(start, start + 13))
+        for draw in range(53 + offset, 53 + plies, 4):
+            i = rng.choice(held)
+            wall[i], wall[draw] = wall[draw], wall[i]
+            held.append(draw)
+
+    class PracticeTable(Table):
+        def deal(self):
+            self.board.current_round = index
+            self.board.oya = index % 4
+            self.board.combo = honba
+            self.board.reach_stick = pot // 1000
+            self.board.player_scores[:] = [s // 100 for s in scores]
+            super().deal()
+
+    table = PracticeTable((), seed, game_type, wall_transform=opening)
+    table._state.game.wall_transform = None
+    while len(table.log) < plies or not table.observation.drawn:
+        if table.choices[0].kind == "pass":
+            table.play(0)
+        else:
+            keep = target if table.turn == seat else ()
+            discard = _setup_discard(table, keep, rng)
+            if discard is None:
+                # If the only loose tile is the fourth matching wind, keep
+                # the same shape and deal, but begin on the first turn.
+                return practice_table(seed, game_type, context, transform, seat, 0)
+            table.play(discard)
+    if table.turn != seat or set(table.observation.hand[:-1]) != target:
+        raise RuntimeError("invalid practice prefix")
+    return table
+
+
+def deal_near_ready(wall, rng, *, one_away, shuffle_from=None, mixed=False, focus=None):
     """Mixed starts fix one ready seat and one one-away seat, rotating each hand."""
     rand = Random(int(rng.randint(2**31)))
     stock = [[] for _ in range(34)]
     for tile in wall:
         stock[tile // 4].append(int(tile))
+    if focus is not None:
+        # WH constrains only one learning seat. Draw all three other hands,
+        # first draws and the dora indicator from the remaining physical tiles.
+        hand = _hand(rand, stock, one_away)
+        rest = [tile for group in stock for tile in group]
+        rand.shuffle(rest)
+        offset = 1 + 13 * focus
+        wall[:] = rest[:offset] + hand + rest[offset:]
+        return
     if mixed:
         hands = [_hand(rand, stock, False), _hand(rand, stock, True)]
     else:
@@ -108,6 +360,207 @@ def transform_wall(transform, swap):
 
 
 DEFENSE = ("three_away", "mangan", "leader", "last", "honitsu", "chinitsu")
+
+
+def endgame_table(seed, game_type, swap, seat, *, scenario=None, extension=None):
+    """Start at a legal ron offer. No action label or scripted continuation."""
+    from play.mahjong.table import Table
+
+    if seat not in range(3):
+        raise ValueError("the player receiving the offer must be a non-dealer")
+    # Scores are in hundreds. A 1,300 ron on the dealer can jump a 900
+    # deficit, but a 2,100 gap can require a direct hit on the other player.
+    setups = {
+        "close": (190, 211, 370, 229),
+        "jump": (190, 199, 370, 241),
+        "far": (110, 245, 380, 265),
+        "protect": (370, 260, 170, 200),
+    }
+    names = list(setups)
+    # Reorder between practice batches without tying one scenario to a seat.
+    Random(f"endgame:{seed // 64}").shuffle(names)
+    name = scenario or names[seed % 4]
+    visible = Random(f"visible:{seed}").random() >= 0.5
+    seats = (seat, (seat + 1) % 3, (seat + 2) % 3, 3)
+    scores = [0] * 4
+    for s, score in zip(seats, setups[name], strict=True):
+        scores[s] = score
+    dealer, honba = 3, 0
+    if extension is not None:
+        if seat != 0 or extension not in range(8):
+            raise ValueError("extension drills require seat zero and case 0..7")
+        # Same 1-han ron with and without a repeat. Vary whether the actual
+        # payment reaches 30,000. The dealer takes the offer in West 1.
+        dealer = 0 if extension >= 4 else 3
+        honba = 2 if extension & 2 else 0
+        target = 299 if extension % 2 == 0 else 300
+        before = target - (20 if dealer == 0 else 13) - 3 * honba
+        # Both wins move us from second to first. Only one locks in first.
+        scores = [before, 485 - before, 295, 220]
+        stage_name = "extended" if dealer == 0 else "final"
+        name = f"{stage_name}_{honba}honba_{target}00"
+        visible = False
+
+    def opening(wall, rng):
+        rand = Random(int(rng.randint(2**31)))
+        a, b, c = rand.sample((0, 9, 18), 3)
+        dragon = rand.randrange(31, 34)
+        # A single dragon yaku, two-sided 23 wait and no dora on the
+        # offered 1. The other end, 4, is dora. All later draws are random.
+        faces = [dragon] * 3 + [
+            a,
+            a + 1,
+            a + 2,
+            b + 5,
+            b + 6,
+            b + 7,
+            c + 1,
+            c + 2,
+            c + 6,
+            c + 6,
+        ]
+        rest = list(wall)
+
+        def take(face):
+            return rest.pop(next(i for i, t in enumerate(rest) if t // 4 == face))
+
+        hand = [take(f) for f in faces]
+        indicator, draw = take(c + 2), take(c)
+        pos = 13 * seat
+        # In some deals both other non-dealers have publicly discarded
+        # the winning face before we were ready. They cannot also ron.
+        prefix = []
+        if visible:
+            later = hand[-3]  # the 3 of the 23 wait
+            hand[-3] = take(27)
+            prefix = [take(c) if s not in (seat, 3) else take(28) for s in (3, 0, 1, 2)]
+        # On a dealer win seat 3 discards after the dealer's first turn.
+        lap_length = 4 if dealer == 3 else 3
+        safe = [i for i, t in enumerate(rest[39:], 39) if t // 4 not in (c, c + 3)]
+        lap = [rest.pop(i) for i in reversed(safe[: lap_length - int(visible)])]
+        if visible:
+            lap.insert(1 + seat, later)
+        wall[:] = [
+            indicator,
+            *rest[:pos],
+            *hand,
+            *rest[pos:39],
+            *prefix,
+            *lap,
+            draw,
+            *rest[39:],
+        ]
+
+    prepared = transform_wall(opening, swap)
+
+    class PreparedTable(Table):
+        def deal(self):
+            if self._state.game.wall_transform is prepared:
+                self.board.current_round = self.board.num_round - int(dealer == 3)
+                self.board.oya = dealer
+                self.board.combo = honba
+                self.board.player_scores[:] = scores
+            super().deal()
+
+    t = PreparedTable((), seed, game_type, wall_transform=prepared)
+    t._state.game.wall_transform = transform_wall(None, swap)
+    for turn in range(9 if visible else 5 if dealer == 3 else 4):
+        while t.choices[0].kind == "pass":
+            t.play(0)
+        discard = (
+            next(tile for tile in t.observation.hand if tile // 4 == 27)
+            if visible and turn == 5 + seat
+            else t.observation.hand[-1]
+        )
+        t.play(
+            next(
+                i
+                for i, c in enumerate(t.choices)
+                if c.kind == "discard" and c.tiles == (discard,)
+            )
+        )
+    while t.turn != seat and t.choices[0].kind == "pass":
+        t.play(0)
+    if (
+        t.turn != seat
+        or len(t.choices) < 2
+        or t.choices[1].kind != "ron"
+        or t.observation.win is None
+        or t.observation.win.points != (2000 if dealer == 0 else 1300)
+    ):
+        raise RuntimeError(f"unexpected opening offer at seed {seed}")
+    return t, name
+
+
+def pao_table(seed, game_type, swap=False, *, winds, control, rules="tenhou"):
+    """Set up a legal missing honor offer, with a matched non-liable variant."""
+    from play.mahjong.table import Table
+
+    rand = Random(f"liability:{seed}")
+    family = [27, 28, 29, 30] if winds else [31, 32, 33]
+    other = [31, 32, 33] if winds else [27, 28, 29, 30]
+    rand.shuffle(family)
+    rand.shuffle(other)
+    decisive = family[-1]
+    alternative = other[1]
+    if control:
+        # Same offer and same number of visible sets, one from the wrong family.
+        family[0] = other[0]
+    # Keep the pre-call shape off the decisive ron wait. The caller can
+    # complete a real hand after the final pon and one more discard.
+    prefix = family[:-1]
+    junk = rand.sample(range(18, 27), len(family))
+    body = [rand.randrange(9)]
+    if not winds:
+        first = rand.randrange(9, 16)
+        body += [first, first + 1, first + 2]
+    # Sometimes a fourth copy is available, permitting daiminkan too.
+    if rand.random() < 0.25:
+        junk[-1] = decisive
+    target = family * 2 + body + junk
+    drawn = rand.choice((decisive, alternative))
+    held = alternative if drawn == decisive else decisive
+
+    def opening(wall, rng):
+        stock = [[] for _ in range(34)]
+        for tile in wall:
+            stock[tile // 4].append(int(tile))
+        calls = [stock[f].pop() for f in target]
+        draws = [stock[f].pop() for f in (*prefix, drawn)]
+        own = [stock[held].pop()]
+        rest = [tile for row in stock for tile in row]
+        rand.shuffle(rest)
+        # Keep the fourth copy in the live wall or another seat, never in
+        # our hand or the indicator. Otherwise a pon would be visibly impossible.
+        pool = [t for t in rest if t // 4 not in (decisive, alternative)]
+        fixed = set(pool[:13])
+        rest = [t for t in rest if t not in fixed]
+        wall[:] = [pool[0], *own, *pool[1:13], *rest[:26], *calls, *draws, *rest[26:]]
+
+    t = Table(
+        (), seed, game_type, wall_transform=transform_wall(opening, swap), rules=rules
+    )
+    t._state.game.wall_transform = None
+
+    def discard(face):
+        return next(
+            i
+            for i, c in enumerate(t.choices)
+            if c.kind == "discard" and c.tiles[0] // 4 == face
+        )
+
+    for face, spent in zip(prefix, junk):
+        t.play(discard(face))
+        while t.turn != 3 and t.choices[0].kind == "pass":
+            t.play(0)
+        t.play(next(i for i, c in enumerate(t.choices) if c.kind == "pon"))
+        t.play(discard(spent))
+        while t.choices[0].kind == "pass":
+            t.play(0)
+    if t.turn != 0 or t.board.players[3].pao_who != -1:
+        raise RuntimeError(f"unexpected liability preparation at seed {seed}")
+    name = "pao_" + ("winds" if winds else "dragons") + ("_control" if control else "")
+    return t, name, (discard(decisive), discard(alternative))
 
 
 def defense_table(seed, game_type, swap=False):

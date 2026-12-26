@@ -1,0 +1,20 @@
+{
+  "matches": 312,
+  "seeds": 52,
+  "nonterminal_rounds": 3014,
+  "current_rank_accuracy": 0.477132038582124,
+  "board": {
+    "nll": 1.111969045550042,
+    "brier": 0.6105018463845888,
+    "accuracy": 0.48426486302264077
+  },
+  "board_and_history": {
+    "nll": 1.1295377992238589,
+    "brier": 0.6195388347519388,
+    "accuracy": 0.4787577132546737
+  },
+  "history_minus_board_nll_95": [
+    0.008879021872765099,
+    0.026462354294697864
+  ]
+}

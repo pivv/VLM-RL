@@ -58,7 +58,7 @@ def probe(policy, seeds, kinds):
     while active:
         logits = policy.action_logits([t.observation for t in active])
         for table, row in zip(active, logits, strict=True):
-            table.play(choose_greedy(table.choices, row))
+            table.play(choose_greedy(table.choices, row, policy))
         active = [t for t in active if t.phase == "play"]
     return {
         "offers": len(games),

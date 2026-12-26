@@ -1,0 +1,254 @@
+[
+  {
+    "checkpoint": "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0096.pt",
+    "start": 1000690000,
+    "matches": 8,
+    "rounds": 91,
+    "decisions": 6308,
+    "score_swap": {
+      "n": 4195,
+      "mean_tv": 0.00203864392824471,
+      "p95_tv": 0.006269677076488733,
+      "changed": 10,
+      "mean_abs_value_change": 0.6033430099487305
+    },
+    "ron": {
+      "close": {
+        "n": 32,
+        "mean_p": 0.975381076335907,
+        "chosen": 32
+      },
+      "far": {
+        "n": 32,
+        "mean_p": 0.9753305315971375,
+        "chosen": 32
+      },
+      "jump": {
+        "n": 32,
+        "mean_p": 0.9753819108009338,
+        "chosen": 32
+      },
+      "protect": {
+        "n": 32,
+        "mean_p": 0.9756183624267578,
+        "chosen": 32
+      }
+    },
+    "gradients": {
+      "ppo": {
+        "actor": 0.0024216614663600923,
+        "actor.scores": 0.0003982058839756064,
+        "actor.riichi": 0.0001599242473093909,
+        "actor.dealer": 0.0007152470131404697,
+        "actor.round": 0.0002280162033275701,
+        "actor.honba": 0.00013415839013759977,
+        "actor.sticks": 4.485172785280156e-05,
+        "actor.wall": 0.0004984570981469005,
+        "actor.format": 0.0006744122086092829,
+        "critic": null,
+        "public": null,
+        "shape": 0.012919514365494251,
+        "safety": 0.014872873276472092
+      },
+      "value": {
+        "actor": null,
+        "critic": 1.3532339763641357,
+        "critic.scores": 0.12734409391880036,
+        "critic.riichi": 0.026890053264796734,
+        "critic.dealer": 0.2990474736690521,
+        "critic.round": 0.1765844465792179,
+        "critic.honba": 0.06854873444885015,
+        "critic.sticks": 0.0070859720278531315,
+        "critic.wall": 0.341015522480011,
+        "critic.format": 0.4938386754691601,
+        "public": null,
+        "shape": null,
+        "safety": null
+      },
+      "observer": {
+        "actor": null,
+        "critic": null,
+        "public": 0.09149858370423317,
+        "public.scores": 0.016000270657241345,
+        "public.riichi": 0.006119873183779418,
+        "public.dealer": 0.040988879948854445,
+        "public.round": 0.021424219477921724,
+        "public.honba": 0.008692994192242622,
+        "public.sticks": 0.002182792779058218,
+        "public.wall": 0.02444625211879611,
+        "public.format": 0.06008622668683529,
+        "shape": null,
+        "safety": null
+      },
+      "forecast": {
+        "actor": 0.0003754117083735764,
+        "actor.scores": 5.666208598995581e-05,
+        "actor.riichi": 1.0438881770369334e-05,
+        "actor.dealer": 0.00010475678951479494,
+        "actor.round": 3.6760857183253394e-05,
+        "actor.honba": 2.0446918242669198e-05,
+        "actor.sticks": 3.4807827046279273e-06,
+        "actor.wall": 7.510782670578919e-05,
+        "actor.format": 0.00010849470389075578,
+        "critic": null,
+        "public": 0.003437294661998749,
+        "public.scores": 0.0005702197784557938,
+        "public.riichi": 0.00012693077354924753,
+        "public.dealer": 0.0014102185005322098,
+        "public.round": 0.0006164731597527862,
+        "public.honba": 0.00031232492940034716,
+        "public.sticks": 4.608143604855286e-05,
+        "public.wall": 0.00143689303426072,
+        "public.format": 0.002175387293100357,
+        "shape": 0.0018347368575632572,
+        "safety": 0.0008873706473968923
+      },
+      "call": {
+        "actor": 0.08570447191596031,
+        "actor.scores": 0.014703533668071032,
+        "actor.riichi": 0.0012271453209359605,
+        "actor.dealer": 0.024082963205873966,
+        "actor.round": 0.007690796754322946,
+        "actor.honba": 0.004901976473629475,
+        "actor.sticks": 0.0006458540293897385,
+        "actor.wall": 0.014600181542336941,
+        "actor.format": 0.021311111710965634,
+        "critic": null,
+        "public": null,
+        "shape": 0.002073975659441203,
+        "safety": 0.024335984699428083
+      },
+      "score_conflict": {
+        "cosine": -3.6382228136062625e-05,
+        "negative": 0.48,
+        "weighted_call_over_ppo": 4.577512865066528
+      }
+    }
+  },
+  {
+    "checkpoint": "runs/mj-ppo-public_players_forecast_critic-v3-w96-L/step-0112.pt",
+    "start": 1000690000,
+    "matches": 8,
+    "rounds": 98,
+    "decisions": 6826,
+    "score_swap": {
+      "n": 4327,
+      "mean_tv": 0.002347027650102973,
+      "p95_tv": 0.0073551153764128685,
+      "changed": 9,
+      "mean_abs_value_change": 0.5880444049835205
+    },
+    "ron": {
+      "close": {
+        "n": 32,
+        "mean_p": 0.974392294883728,
+        "chosen": 32
+      },
+      "far": {
+        "n": 32,
+        "mean_p": 0.9745016098022461,
+        "chosen": 32
+      },
+      "jump": {
+        "n": 32,
+        "mean_p": 0.9744210243225098,
+        "chosen": 32
+      },
+      "protect": {
+        "n": 32,
+        "mean_p": 0.9733272790908813,
+        "chosen": 32
+      }
+    },
+    "gradients": {
+      "ppo": {
+        "actor": 0.007319823735290104,
+        "actor.scores": 0.0014848279188973484,
+        "actor.riichi": 0.0005595601892478213,
+        "actor.dealer": 0.0021986091656058474,
+        "actor.round": 0.000620367861874574,
+        "actor.honba": 0.0006383580545877555,
+        "actor.sticks": 0.00015477167693865744,
+        "actor.wall": 0.0013949680756518824,
+        "actor.format": 0.0017734608306825437,
+        "critic": null,
+        "public": null,
+        "shape": 0.016658221543939027,
+        "safety": 0.018115502937386434
+      },
+      "value": {
+        "actor": null,
+        "critic": 1.4441132722077545,
+        "critic.scores": 0.1182056597813412,
+        "critic.riichi": 0.03500012339403232,
+        "critic.dealer": 0.3886331352922652,
+        "critic.round": 0.15496982634067535,
+        "critic.honba": 0.06025489647355345,
+        "critic.sticks": 0.008218900675678419,
+        "critic.wall": 0.3742065081993739,
+        "critic.format": 0.5363034942635784,
+        "public": null,
+        "shape": null,
+        "safety": null
+      },
+      "observer": {
+        "actor": null,
+        "critic": null,
+        "public": 0.05208834446966648,
+        "public.scores": 0.013314025752522328,
+        "public.riichi": 0.006989229933996858,
+        "public.dealer": 0.02727459981623623,
+        "public.round": 0.009940317280038639,
+        "public.honba": 0.006071805065773704,
+        "public.sticks": 0.0020733954410793055,
+        "public.wall": 0.010698233989791738,
+        "public.format": 0.02673549163672659,
+        "shape": null,
+        "safety": null
+      },
+      "forecast": {
+        "actor": 0.0003945405209109325,
+        "actor.scores": 7.409181125694886e-05,
+        "actor.riichi": 1.4233022077995108e-05,
+        "actor.dealer": 0.0001176561226775111,
+        "actor.round": 4.0163155467275326e-05,
+        "actor.honba": 2.6730956118694007e-05,
+        "actor.sticks": 4.896030129994297e-06,
+        "actor.wall": 8.854612867623844e-05,
+        "actor.format": 0.00011725221810155306,
+        "critic": null,
+        "public": 0.0027591075437764325,
+        "public.scores": 0.0005484218288782156,
+        "public.riichi": 0.0002333972273239245,
+        "public.dealer": 0.001169445829603959,
+        "public.round": 0.0005787638138927934,
+        "public.honba": 0.0002829657492434813,
+        "public.sticks": 7.425778703354472e-05,
+        "public.wall": 0.0011409632301096011,
+        "public.format": 0.0016632357534642022,
+        "shape": 0.0011563252989651152,
+        "safety": 0.0008721422550647899
+      },
+      "call": {
+        "actor": 0.1324902375539144,
+        "actor.scores": 0.02389186631060309,
+        "actor.riichi": 0.003035728151189687,
+        "actor.dealer": 0.03826027501512457,
+        "actor.round": 0.012871753777963695,
+        "actor.honba": 0.009090042384168892,
+        "actor.sticks": 0.0015132932082443167,
+        "actor.wall": 0.02547985165276461,
+        "actor.format": 0.03399963018104986,
+        "critic": null,
+        "public": null,
+        "shape": 0.0024117664304665392,
+        "safety": 0.04057583026587963
+      },
+      "score_conflict": {
+        "cosine": -0.09203925301079396,
+        "negative": 0.5925925925925926,
+        "weighted_call_over_ppo": 1.9805965655379825
+      }
+    }
+  }
+]

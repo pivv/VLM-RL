@@ -1,11 +1,13 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from experiments.mahjong_arena import Summary, simulate
+from experiments.mahjong_arena import Summary, count_lineup, simulate
 from experiments.mahjong_external import (
     ArenaTable,
     local_key,
+    miai_key,
     mortal_key,
     pai,
     prism_events,
@@ -57,6 +59,38 @@ def test_prism_does_not_read_an_open_kan_marker_too_early():
     assert list(prism_events(rows[:2])) == rows[:2]
 
 
+def test_miai_reuses_only_same_seat_and_hand_and_converts_riichi():
+    table = ArenaTable((), 28, 169)
+    seat = table.turn
+    engine = Mock()
+    session = engine.new_mjai_session.return_value
+    event = {"type": "reach_dahai", "pai": "5mr", "tsumogiri": True}
+    session.feed.return_value = {
+        "acted": True,
+        "reply": {"type": "reach"},
+        "top_k": [{"mjai": event}],
+    }
+    history = list(table.private_events(seat))
+    for _ in range(2):
+        assert miai_key(engine, table, seat, history) == "riichi/4/1/1"
+    session.feed.assert_called_once_with([{"type": "start_game"}, *history])
+    engine.new_mjai_session.assert_called_once_with(seat=seat, bot="B", top_k=1)
+    session.feed.return_value = {"acted": False}
+    extra = [{"type": "reach", "actor": seat}]
+    assert miai_key(engine, table, seat, history + extra) == "pass"
+    session.feed.assert_called_with(extra)
+    other = (seat + 1) % 4
+    second = Mock()
+    second.feed.return_value = {"acted": False}
+    engine.new_mjai_session.return_value = second
+    miai_key(engine, table, other, list(table.private_events(other)))
+    assert second.feed.call_args.args[0][1]["tehais"][seat] == ["?"] * 13
+    table.deal()
+    session.close.assert_called_once()
+    second.close.assert_called_once()
+    assert not table._mikiri
+
+
 def test_single_no_red_replay_and_rank():
     def discard_first(t, *_):
         assert not t.board.akadoras
@@ -90,3 +124,51 @@ def test_rank_stats_only_count_the_focal_seat_and_single_deal_in():
     assert out["ranks"] == [1, 0, 0, 1]
     assert out["agari"] == out["deal_in"] == 1
     assert "dan" not in s.report(single=True)
+
+
+def test_paired_reversal_counts_all_seats_and_preserves_seed():
+    from experiments.mahjong_arena import pair_row, paired_summary
+
+    g = {
+        "seed": 33,
+        "focal": 1,
+        "rounds": [{"wall": "abc"}],
+        "ranks": [2, 1, 3, 4],
+        "points": [6, 40, -20, -26],
+    }
+    h = g | {"ranks": [2, 4, 1, 3], "points": [6, -40, 54, -20]}
+    row = pair_row(g, h)
+    result = paired_summary([row, row | {"seed": 35}])
+    # Candidate takes first on table A, then seats 2,1,3 on table B.
+    assert result["focal_seats"] == [0, 2, 0, 0]
+    with pytest.raises(ValueError):
+        paired_summary([row, row])
+    assert result["candidate_mean_rank"] == 1.75
+    assert result["opponent_mean_rank"] == 3.25
+    assert result["rank_gap"] == -1.5
+    assert result["candidate_first_rate"] == 0.5
+    assert result["candidate_last_rate"] == 0.0
+    assert result["bootstrap_95"]["rank_gap"] == [-1.5, -1.5]
+    assert result["bootstrap_95"]["candidate_focal_points"] == [40000, 40000]
+    with pytest.raises(ValueError):
+        pair_row(g, h | {"rounds": [{"wall": "different"}]})
+
+
+def test_all_seats_weight_hand_rates_by_participation_and_count_double_ron_once():
+    totals = {name: Summary() for name in ("web", "miai")}
+    game = {
+        "focal": 2,
+        "ranks": [2, 3, 1, 4],
+        "points": [5, -15, 35, -25],
+        "rounds": [{"wins": [{"seat": 0, "from": 2}, {"seat": 1, "from": 2}]}],
+    }
+    count_lineup(totals, game, "web", "miai")
+    reverse = game | {"rounds": [{"wins": []}, {"wins": [{"seat": 1}]}]}
+    count_lineup(totals, reverse, "miai", "web")
+    web = totals["web"].seat_rates()
+    opponent = totals["miai"].seat_rates()
+    assert web["rank_rates"] == [0.25] * 4
+    assert web["seats"] == opponent["seats"] == 4
+    assert web["agari_rate"] == web["deal_in_rate"] == 1 / 7
+    assert opponent["agari_rate"] == 2 / 5
+    assert opponent["deal_in_rate"] == 0

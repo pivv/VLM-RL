@@ -147,8 +147,12 @@ def measure(folder, pairs, checkpoints):
                     replace(item, riichi=riichi_features(obs))
                     for (obs, _), item in zip(batch, encoded, strict=True)
                 ]
-            if (model.plans and not models[0].plans) or (
-                model.has_forecast and not models[0].has_forecast
+            if (
+                (model.yaku_widths and not models[0].yaku_widths)
+                or (model.call_routes and not models[0].call_routes)
+                or (model.discard_context and not models[0].discard_context)
+                or (model.plans and not models[0].plans)
+                or (model.has_forecast and not models[0].has_forecast)
             ):
                 encoded = [model.encode(obs) for obs, _ in batch]
             logits, _, pred, *extra = model(
@@ -173,7 +177,7 @@ def measure(folder, pairs, checkpoints):
                     comparison.append(
                         (target, extra[0][i].numpy(), estimates[:, :35].numpy())
                     )
-                index = choose_greedy(obs.choices, actions)
+                index = choose_greedy(obs.choices, actions, model)
                 tile = obs.choices[index].tiles[0]
                 danger = set()
                 ippatsu = set()

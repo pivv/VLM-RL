@@ -1082,6 +1082,37 @@ class MahjongBoard(Calls, Features, Scoring):
 
         return next_processes
 
+    def win_payments(self, seat, source, basic, types, values, *, first):
+        """Payment vector in hundreds, shared by a public quote and settlement."""
+        pao_base = None
+        if self.rules.split_liability and self.players[seat].pao_who >= 0:
+            pao_base = 80 * sum(
+                int(v) // 13
+                for k, v in zip(types, values, strict=True)
+                if k in (39, 49)
+            )
+        return self.compute_score(
+            seat, source, basic, use_sticks=first, pao_base=pao_base
+        )
+
+    def ends_after_win(self, scores, next_round, next_honba, dealer):
+        """Common test for an actual win and a single-winner projection."""
+        return bool(
+            next_round >= self.max_num_round
+            or (
+                next_round >= self.num_round
+                and np.max(scores) >= self.target_score
+                and (next_honba == 0 or np.argmax(scores) == dealer)
+            )
+            or (
+                next_round == self.num_round - 1
+                and np.max(scores) >= self.target_score
+                and next_honba >= 1
+                and np.argmax(scores) == dealer
+            )
+            or np.min(scores) < 0
+        )
+
     def process_agari(self, event_agaris, *, settlements=None):
         # who, from_who, fu, yaku_style, yaku_types, yaku_values, uradora_indicators are used
 
@@ -1180,20 +1211,13 @@ class MahjongBoard(Calls, Features, Scoring):
                     value = self.compute_value(yaku_style, yaku_values)
                     basic_score, _ = self.compute_basic_score(value, fu)
 
-                pao_base = None
-                if self.rules.split_liability and self.players[iplayer].pao_who >= 0:
-                    # Only daisangen or daisuushi is subject to responsibility.
-                    pao_base = 80 * sum(
-                        int(v) // 13
-                        for k, v in zip(yaku_types, yaku_values, strict=True)
-                        if k in (39, 49)
-                    )
-                round_scores = self.compute_score(
+                round_scores = self.win_payments(
                     iplayer,
                     agari_from_who,
                     basic_score,
-                    use_sticks=iagari == 0,
-                    pao_base=pao_base,
+                    yaku_types,
+                    yaku_values,
+                    first=iagari == 0,
                 )
 
                 # Save the final scoring inputs, after ura and before clearing
@@ -1255,19 +1279,8 @@ class MahjongBoard(Calls, Features, Scoring):
                         "ron3",
                     )
                 )
-            elif (
-                self.current_round >= self.max_num_round
-                or (
-                    self.current_round >= self.num_round
-                    and np.max(self.player_scores) >= self.target_score
-                    and (self.combo == 0 or np.argmax(self.player_scores) == last_chin)
-                )
-                or (
-                    self.current_round == self.num_round - 1
-                    and np.max(self.player_scores) >= self.target_score
-                    and (self.combo >= 1 and np.argmax(self.player_scores) == last_chin)
-                )
-                or np.min(self.player_scores) < 0
+            elif self.ends_after_win(
+                self.player_scores, self.current_round, self.combo, last_chin
             ):
                 next_processes.append(("owari",))
             else:

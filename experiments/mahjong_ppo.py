@@ -1,6 +1,7 @@
 """Four-seat on-policy self-play, with an independent frozen-opponent benchmark."""
 
 import argparse
+import hashlib
 import json
 from collections import Counter, defaultdict
 from contextlib import nullcontext
@@ -14,41 +15,66 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_grp, mahjong_tactics, mahjong_yaku_drills
 from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow
+from experiments.mahjong_changes import ChangeReview
 from experiments.mahjong_curriculum import (
+    SHAPE_DRILLS,
+    WC_SCHEDULE,
     deal_near_ready,
     defense_table,
-    stage,
+    endgame_table,
+    pao_table,
+    practice_contexts,
+    practice_table,
+    training_stage,
     transform_wall,
 )
+from experiments.mahjong_decision_drills import DRILLS, decision_table
+from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer
+from experiments.mahjong_rare import RareReview
+from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
 from play.mahjong.table import Table
 from vlm_rl import ppo
-from vlm_rl.envs.mahjong import discard_calls, hand_forecast, open_yaku, opponents
+from vlm_rl.envs.mahjong import (
+    discard_calls,
+    hand_forecast,
+    open_yaku,
+    opponents,
+    placement,
+)
+from vlm_rl.envs.mahjong.constants import YAKUS
+from vlm_rl.envs.mahjong.hand_observer import JOINT_MODES, TABLE_MODES
 from vlm_rl.envs.mahjong.policy import (
     ARCHITECTURES,
     ATTENTION_ARCHITECTURES,
     DIRECT_ARCHITECTURES,
+    FORECAST_ARCHITECTURES,
     PLAN_ARCHITECTURES,
+    PUBLIC_ARCHITECTURES,
     MahjongPolicy,
 )
+from vlm_rl.envs.mahjong.wt_batch import encode_batch, feature_backend
 from vlm_rl.rollout import PolicyStep, Rollout
 
 POINT_SCALE = 50.0
 
 
-def credit_round(steps, score_delta, final_points):
+def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
     """Pay table score changes early, preserving the exact final objective.
 
-    Delta is in raw points, final_points in thousands including placement.
-    The last payment also settles any outstanding riichi sticks. If there
-    is no action yet, the unpaid amount stays in the final residual.
+    Score and expected placement changes are in raw points. At gamma=1
+    the final residual cancels every advance, even a bad GRP forecast.
+    final_points is the settlement in thousands or the placement bonus
+    alone in rank-only runs. Without a decision, defer to settlement.
     """
     if not steps:
         return
     payment = (
-        score_delta / (1000 * POINT_SCALE)
+        (score_delta + bonus_delta) / (1000 * POINT_SCALE)
         if final_points is None
         else final_points / POINT_SCALE - sum(s.reward for s in steps)
     )
@@ -70,6 +96,27 @@ def play(
     predict=infer,
     compact=False,
     suit_swap=False,
+    branches_per_match=0,
+    branch_repeats=2,
+    grp_checkpoint=None,
+    grp_branches=False,
+    rank_only=False,
+    record_grp=False,
+    drill_block=None,
+    call_offset=None,
+    coverage=None,
+    single_round=False,
+    contexts=None,
+    focus_only=False,
+    prism_selection=False,
+    paired_walls=False,
+    risk_branches=False,
+    defense_prism=False,
+    tactics_prism=False,
+    rare_prism=False,
+    review_contrasts=False,
+    yaku_focus=None,
+    native=None,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -77,61 +124,340 @@ def play(
     ron and deal transitions as the web game. Models receive only seat views.
     """
     training = reference is None
-    if start not in ("defense", "tenpai", "one_away", "mixed", "yaku", "normal") or (
-        not training and (start != "normal" or rival is not None or suit_swap)
+    if focus_only and not single_round:
+        raise ValueError("a designated seat requires a single-hand drill")
+    if contexts is not None and (not single_round or start not in SHAPE_DRILLS):
+        raise ValueError("practice contexts are only for single-hand shape drills")
+    if single_round:
+        if not training or start == "normal" or not round_rewards:
+            raise ValueError(
+                "one-hand drills require a training start and round rewards"
+            )
+        # The synthetic board has no preceding match. Both PPO and the
+        # paired comparison settle only the score change of this hand.
+        grp_checkpoint = None
+        rank_only = grp_branches = record_grp = False
+    if grp_checkpoint and not (training and round_rewards):
+        raise ValueError("GRP rewards require round-based self-play")
+    if grp_branches and not (grp_checkpoint and branches_per_match):
+        raise ValueError("GRP branch comparisons require a frozen GRP and branches")
+    if rank_only and (
+        not training or not round_rewards or (branches_per_match and not grp_branches)
     ):
+        raise ValueError(
+            "rank-only training needs round rewards and consistent branches"
+        )
+    grp = grp_checkpoint
+    if grp_checkpoint and grp_checkpoint != mahjong_grp.PROGRESS:
+        grp = mahjong_grp.frozen(*grp_checkpoint)
+    if branches_per_match and (
+        not training or supervision is None or branch_repeats < 1
+    ):
+        raise ValueError(
+            "branches require self-play, fresh labels and positive repeats"
+        )
+    if start not in (
+        *DRILLS,
+        "endgame",
+        "defense",
+        "tenpai",
+        "one_away",
+        "mixed",
+        "yaku",
+        "normal",
+    ) or (not training and (start != "normal" or rival is not None or suit_swap)):
         raise ValueError("benchmarks require normal starts")
 
-    def transform(dealer):
+    rank_utility = policy.rank_utility
+
+    def transform(dealer, focus=None):
         if start == "normal":
             return None
         return partial(
             deal_near_ready,
             one_away=start == "one_away",
             mixed=start == "mixed",
+            focus=focus,
             shuffle_from=dealer if shuffle_opening else None,
         )
 
     # One or two historic seats, rotated across seeds. A rival is held
     # fixed throughout a match. Only live decisions can enter PPO.
     def live(seed, seat):
-        return rival is None or (seat - seed) % 4 >= 1 + (seed // 4) % 2
+        first = seed
+        n = 1 + (seed // 4) % 2
+        if seed in drill_seats:
+            # Fix the league seats for the entire match, keeping the first
+            # decision on policy even when its starting seat is prescribed.
+            learner = drill_seats[seed]
+            if (learner - first) % 4 < n:
+                first = learner + 1
+        return rival is None or (seat - first) % 4 >= n
 
     def mirror(seed):
         return suit_swap and Random(seed ^ 0x5A17).random() < 0.5
 
+    if native is not None:
+        if start != "normal" or not training or game_type != 169:
+            raise ValueError("Native tables require ordinary red four-player hanchans")
+        native.reset(seeds, mirror)
+
     tables = {}
     scenarios = {}
+    endgame_offers = {}
+    exercises = {}
+    yaku_exercises = {}
+    liability_exercises = {}
+    drill_seats = {}
+    exercise_rows = {}
+    selectors = {}
+    defense = {}
+    tactics = {}
+    changes = {}
+    rare = {}
+    watch = yaku_focus is not None
+    if watch and not (
+        training
+        and start == "normal"
+        and getattr(policy, "calculated_hand", False)
+        and supervision is not None
+    ):
+        raise ValueError(
+            "predictor reviews require a natural calibrated training match"
+        )
+    hands = defaultdict(HandReview)
+    samples = []
+    if rare_prism and not (
+        training
+        and start == "normal"
+        and rank_only
+        and grp_branches
+        and prism_selection
+        and paired_walls
+        and branch_repeats >= 2
+        and policy.extended_plans
+        and policy.discard_context
+    ):
+        raise ValueError(
+            "rare PRISM requires normal paired rank training with extended routes"
+        )
+    if tactics_prism and not (
+        training
+        and start == "normal"
+        and prism_selection
+        and branches_per_match
+        and paired_walls
+        and branch_repeats >= 2
+        and policy.has_forecast
+    ):
+        raise ValueError(
+            "tactics PRISM requires normal paired self-play with forecasts"
+        )
+    if defense_prism and not (
+        training
+        and start == "normal"
+        and prism_selection
+        and branches_per_match
+        and paired_walls
+        and policy.has_forecast
+        and policy.tile_safety
+    ):
+        raise ValueError(
+            "defense PRISM requires normal paired self-play with risk predictions"
+        )
     paths = defaultdict(list)
     later = defaultdict(open_yaku.LaterYaku)
+    # In focused practice the only labels are settlement and PRISM outcomes.
+    # Observers still run in the policy, but no hidden-hand targets are made.
+    turns = getattr(policy, "turn_forecasts", False)
+    label_predictors = training and supervision is not None and not focus_only
     track_calls = (
-        training
-        and supervision is not None
+        label_predictors
         and policy.opponents is not None
         and policy.opponents.calls is not None
     )
     pending_calls = {}
-    track_forecast = training and supervision is not None and policy.has_forecast
-    rounds = defaultdict(hand_forecast.RoundLabels)
+    track_forecast = label_predictors and policy.has_forecast
+    rounds = defaultdict(partial(hand_forecast.RoundLabels, turn_forecasts=turns))
     forecast_rows = {}
     counts = Counter()
     results = []
+    boundaries = defaultdict(list)
+    grp_games = []
     for seed in seeds:
+        if defense_prism:
+            defense[seed] = DefenseReview(
+                seed, branches_per_match, contrast=review_contrasts, risk_errors=watch
+            )
+        if rare_prism:
+            rare[seed] = RareReview(
+                seed, branches_per_match + 2 * int(review_contrasts)
+            )
+        if tactics_prism:
+            tactics[seed] = mahjong_tactics.TacticsReview(
+                seed, branches_per_match + int(review_contrasts)
+            )
+            if review_contrasts and getattr(policy, "score_routes", False):
+                changes[seed] = ChangeReview(seed, break_ready=watch)
+        if branches_per_match:
+            selectors[seed] = cf.Selector(
+                seed,
+                branches_per_match,
+                late_wins=start == "endgame",
+                prism=prism_selection and start == "normal",
+            )
         for focus in [None] if training else range(4):
+            if coverage is not None and seed >= coverage[0]:
+                if start != "yaku" or not single_round or not focus_only:
+                    raise ValueError("yaku catalogue is limited to focused practice")
+                first_extra, offset, course_seed = coverage
+                k, early = mahjong_yaku_drills.target(
+                    offset + seed - first_extra, course_seed
+                )
+                table, pair, phase = mahjong_yaku_drills.exercise(
+                    seed, game_type, k, early
+                )
+                tables[seed, focus] = table
+                drill_seats[seed] = table.turn
+                name = "catalogue_" + mahjong_yaku_drills.name(k) + "_" + phase
+                yaku_exercises[seed, focus] = name
+                exercises[seed, focus] = name, pair
+                counts[f"scenario.{name}.offers"] += 1
+                continue
+            if start in DRILLS:
+                block = drill_block if drill_block is not None else seed // 8 * 8
+                # Larger practice batches contain independent eight-case
+                # groups. Calls instead use one continuous schedule index.
+                if single_round and start != "call_drill":
+                    block += (seed - block) // 8 * 8
+                # WU devotes eight of 32 pressure starts to real, still
+                # interruptible ippatsu offers. Keep all ordinary games.
+                ippatsu = (
+                    start == "pressure_drill"
+                    and focus_only
+                    and getattr(policy, "decision_tokens", False)
+                    and (seed - (drill_block if drill_block is not None else block))
+                    % 32
+                    < 8
+                )
+                table, name, pair = decision_table(
+                    seed,
+                    game_type,
+                    "ippatsu_drill" if ippatsu else start,
+                    block,
+                    call_offset=call_offset,
+                )
+                tables[seed, focus] = table
+                drill_seats[seed] = table.turn
+                exercises[seed, focus] = (name, pair)
+                counts[f"scenario.{name}.offers"] += 1
+                continue
+            if start == "endgame":
+                seats = [s for s in range(3) if live(seed, s)]
+                seat = Random(seed).choice(seats)
+                tables[seed, focus], name = endgame_table(
+                    seed, game_type, mirror(seed), seat
+                )
+                if focus_only:
+                    drill_seats[seed] = seat
+                endgame_offers[seed, focus] = name
+                counts[f"scenario.endgame_{name}.offers"] += 1
+                continue
             if start == "defense":
+                # Four of 32 WO defense hands. Index by seed, not worker.
+                offset = seed - drill_block if drill_block is not None else seed
+                if (
+                    focus_only
+                    and getattr(policy, "action_payments", False)
+                    and offset % 8 == 0
+                ):
+                    case = offset // 8 % 4
+                    table, name, pair = pao_table(
+                        seed,
+                        game_type,
+                        mirror(seed),
+                        winds=case >= 2,
+                        control=bool(case % 2),
+                    )
+                    tables[seed, focus] = table
+                    drill_seats[seed] = table.turn
+                    exercises[seed, focus] = name, pair
+                    liability_exercises[seed, focus] = name
+                    counts[f"scenario.{name}.offers"] += 1
+                    continue
                 tables[seed, focus], name = defense_table(seed, game_type, mirror(seed))
+                if single_round:
+                    drill_seats[seed] = (tables[seed, focus].dealer + 1) % 4
                 counts["scenario.defense_" + name] += 1
                 continue
+            if contexts is not None:
+                learners = [s for s in range(4) if live(seed, s)]
+                seat = drill_seats[seed] = Random(f"learner:{seed}").choice(learners)
             if start == "yaku":
-                scenarios[seed, focus] = YakuStart()
-            tables[seed, focus] = Table(
-                (),
-                seed,
-                game_type,
-                wall_transform=transform_wall(
-                    scenarios.get((seed, focus)) or transform(0), mirror(seed)
-                ),
+                scenarios[seed, focus] = YakuStart(
+                    swap=mirror(seed),
+                    advanced=drill_block is not None,
+                    learners=[seat]
+                    if contexts is not None
+                    else [s for s in range(4) if live(seed, s)]
+                    if single_round
+                    else None,
+                    sample=(seed - drill_block, drill_block)
+                    if single_round and drill_block is not None
+                    else None,
+                )
+            if contexts is not None:
+                make_hand = scenarios.get((seed, focus)) or transform(
+                    contexts[seed][0] % 4, seat
+                )
+                # Four equal turn bands per 32-table batch, independent of workers.
+                laps = 4 * (seed % 4) + Random(f"turn:{seed}").randrange(4)
+                t = tables[seed, focus] = practice_table(
+                    seed,
+                    game_type,
+                    contexts[seed],
+                    transform_wall(make_hand, mirror(seed)),
+                    seat,
+                    laps,
+                )
+                counts[f"practice_start.turn_{len(t.log) // 4 + 1}"] += 1
+                counts["practice_start.discards"] += len(t.log)
+                counts["practice_start.tsumogiri"] += sum(m["tsumogiri"] for m in t.log)
+                counts[f"practice_start.round_{t.round}"] += 1
+                counts["practice_start.honba"] += int(t.honba > 0)
+                counts["practice_start.deposits"] += int(t.board.reach_stick > 0)
+                counts["practice_start.unequal_scores"] += int(
+                    len(set(t.start_scores)) > 1
+                )
+            elif native is not None:
+                tables[seed, focus] = native.tables[seed]
+            else:
+                tables[seed, focus] = Table(
+                    (),
+                    seed,
+                    game_type,
+                    wall_transform=transform_wall(
+                        scenarios.get((seed, focus)) or transform(0), mirror(seed)
+                    ),
+                )
+            if single_round and start == "yaku":
+                # This seat was sampled from the current league's live seats.
+                drill_seats[seed] = scenarios[seed, focus].seat
+    # Index by absolute seat in initial East order, including past-policy seats.
+    # A synthetic South 4 start can already have a large score disparity.
+    previous_bonus = {}
+    if grp is not None:
+        initial = [
+            [t.board.num_round, t.round, t.honba, *t.start_scores]
+            for t in tables.values()
+        ]
+        previous_bonus = dict(
+            zip(
+                tables,
+                mahjong_grp.placement(grp, initial, rank_utility).tolist(),
+                strict=True,
             )
+        )
     rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
     while tables:
         groups = defaultdict(list)
@@ -141,39 +467,82 @@ def play(
                 model = rival
             groups[model].append(key)
         for model, keys in groups.items():
-            obs = [model.encode(tables[key].observation) for key in keys]
+            obs = encode_batch(model, (tables[key].observation for key in keys))
             if compact:
                 obs = [narrow(o) for o in obs]
             batch = predict(
                 model,
                 obs,
                 [rngs[k].random() for k in keys],
-                track_forecast and model is policy,
+                ("defense" if defense_prism else "risk" if risk_branches else True)
+                if track_forecast and model is policy
+                else False,
             )
             for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
+                risk = None
+                signal = None
+                if defense_prism and forecast is not None:
+                    forecast, signal = forecast
+                    if risk_branches:
+                        risk = signal[0]
+                elif risk_branches and forecast is not None:
+                    forecast, risk = forecast
                 if forecast is not None:
                     forecast_rows[id(o)] = forecast
                 seed, focus = key
                 t = tables[key]
                 seat = t.turn
+                learner = model is policy and (
+                    not focus_only or seat == drill_seats[seed]
+                )
                 c = t.choices[a]
+                drill = exercises.pop(key, None)
+                if drill:
+                    name, pair = drill
+                    chosen = (
+                        "first"
+                        if a == pair[0]
+                        else "second"
+                        if a == pair[1]
+                        else "other"
+                    )
+                    counts[f"scenario.{name}.{chosen}"] += 1
+                    exercise_rows[id(o)] = name
+                if key in endgame_offers:
+                    name = endgame_offers.pop(key)
+                    counts[f"scenario.endgame_{name}.{c.kind}"] += 1
                 if key in scenarios:
-                    scenarios[key].log_choice(counts, t.observation, c)
+                    scenarios[key].log_choice(counts, t.observation, c, learner=learner)
                 if track_forecast:
-                    rounds[key].record(o, a, t, learn=model is policy)
+                    rounds[key].record(o, a, t, learn=learner)
                 if track_calls:
                     pending_calls[key] = discard_calls.observe(
                         pending_calls.get(key), seat, c.kind
                     )
                 counts["env_steps"] += 1
-                if model is policy:
+                if learner:
                     counts["actions." + c.kind] += 1
                     for kind in {choice.kind for choice in t.choices}:
                         counts["offers." + kind] += 1
-                if training and model is policy and len(t.choices) > 1:
+                if training and learner and len(t.choices) > 1:
                     paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
+                    if tactics_prism:
+                        tactics[seed].observe(t, o, a)
+                        if seed in changes:
+                            changes[seed].observe(t, o, a)
+                    if selectors:
+                        selectors[seed].observe(
+                            t,
+                            o,
+                            a,
+                            logp,
+                            drill=drill,
+                            risk=risk,
+                            practice=single_round
+                            and seat == drill_seats.get(seed, seat),
+                        )
                     if (
-                        supervision is not None
+                        label_predictors
                         and policy.opponents is not None
                         and t.choices[0].kind == "discard"
                     ):
@@ -184,6 +553,10 @@ def play(
                             points=policy.opponents.points is not None,
                             public_players=policy.public_players,
                             calls=track_calls,
+                            opponent_tiles=policy.opponent_tiles,
+                            opponent_shanten=getattr(policy, "opponent_shanten", False),
+                            turn_forecasts=turns,
+                            rank_changes=policy.rank_changes,
                         )
                         if track_calls:
                             pending_calls[key] = discard_calls.begin(
@@ -191,7 +564,18 @@ def play(
                                 seat,
                                 t.observation.hand.index(c.tiles[0]),
                             )
-                    if supervision is not None and policy.open_hand is not None:
+                    if watch:
+                        hands[key].observe(
+                            t,
+                            o,
+                            a,
+                            yaku_focus if rare_prism else {},
+                            rare.get(seed),
+                            forecast,
+                        )
+                    if rare_prism:
+                        rare[seed].observe(t, o, a, supervision.get(id(o)))
+                    if label_predictors and policy.open_hand is not None:
                         labels = open_yaku.targets(t.board, t.observation, o)
                         if labels is not None:
                             if policy.structured_aux:
@@ -199,7 +583,6 @@ def play(
                                     labels, ((0, 0), (0, 1)), constant_values=-1
                                 )
                                 later[key, seat].observe(c, a, labels)
-                            supervision[("open", id(o))] = labels
                             if t.choices[0].kind == "pass":
                                 known = labels[:, 1]
                                 group = (
@@ -209,6 +592,11 @@ def play(
                                 )
                                 counts["call_offers." + group] += 1
                                 counts["calls." + group] += int(a != 0)
+                            # Keep the diagnostic classification above, but WG
+                            # only trains the chosen row, including in replay.
+                            if getattr(policy, "independent_hand", False):
+                                labels[np.arange(len(labels)) != a] = -1
+                            supervision[("open", id(o))] = labels
                 elif (
                     (key, seat) in later
                     and later[key, seat].pending
@@ -217,19 +605,77 @@ def play(
                     # Forced discards can resolve a past call but are not PPO examples.
                     labels = open_yaku.targets(t.board, t.observation, o)
                     later[key, seat].observe(c, a, labels)
-                t.play(a)
+                if defense_prism and model is policy:
+                    defense[seed].observe(t, o, a, signal, supervision, counts)
+                if native is None:
+                    t.play(a)
+                else:
+                    native.play(seed, t, a)
+                if turns and track_forecast and c.kind in ("discard", "riichi"):
+                    # Also record league players and forced tsumogiri. Read the
+                    # real post-discard waits before dealing the next hand.
+                    player = t.board.players[seat]
+                    rounds[key].timeline.advance(
+                        seat,
+                        player.waiting_type,
+                        declared=c.kind == "riichi",
+                        reached=player.is_reached,
+                    )
                 if t.phase == "play":
                     continue
                 counts["rounds"] += 1
                 pending_calls.pop(key, None)
                 result = t.result
+                if defense_prism:
+                    defense[seed].settle(t)
+                if tactics_prism:
+                    tactics[seed].settle(t)
                 if key in scenarios:
                     scenarios[key].log_result(counts, result)
+                if key in liability_exercises:
+                    # Distinguish offering the tile, becoming liable, and
+                    # actually paying. Never count the quote as a settlement.
+                    name = liability_exercises[key]
+                    learner_seat = drill_seats[seed]
+                    liable = {
+                        s
+                        for s, p in enumerate(t.board.players)
+                        if p.pao_who == learner_seat
+                    }
+                    counts[f"scenario.{name}.liable"] += int(bool(liable))
+                    counts[f"scenario.{name}.paid_points"] += sum(
+                        w["payments"][learner_seat]
+                        for w in result["wins"]
+                        if w["seat"] in liable
+                    )
+                if key in yaku_exercises:
+                    name = yaku_exercises[key]
+                    for win in result["wins"]:
+                        if win["seat"] == drill_seats[seed]:
+                            counts[f"scenario.{name}.wins"] += 1
+                            counts[f"scenario.{name}.yakuman_{win['yakuman']}"] += int(
+                                bool(win["yakuman"])
+                            )
+                            for yaku_id, _ in win["yaku"]:
+                                counts[f"scenario.{name}.yaku_{yaku_id}"] += 1
+                    if drill_seats[seed] in result["nagashi"]:
+                        counts[f"scenario.{name}.nagashi"] += 1
                 if result["draw"]:
                     counts["draws." + result["draw"]] += 1
                 if key in rounds:
                     rounds.pop(key).settle(
-                        result["wins"], t.board.remain_tile_num, supervision
+                        result["wins"],
+                        t.board.remain_tile_num,
+                        supervision,
+                        final_scores=t.board.player_scores
+                        if policy.rank_changes
+                        else None,
+                    )
+                if watch:
+                    samples.extend(
+                        hands.pop(key, HandReview()).settle(
+                            result["wins"], supervision, counts
+                        )
                     )
                 if later:
                     for s in range(4):
@@ -237,25 +683,86 @@ def play(
                         if pending and any(w["seat"] == s for w in result["wins"]):
                             pending.success()
                 tracked = (
-                    [s for s in range(4) if live(seed, s)] if training else [focus]
+                    [drill_seats[seed]]
+                    if focus_only
+                    else [s for s in range(4) if live(seed, s)]
+                    if training
+                    else [focus]
                 )
                 counts["seat_rounds"] += len(tracked)
                 if result["draw"] in ("exhaustive", "nm"):
                     counts["draw_seats"] += len(tracked)
                     counts["tenpai"] += sum(s in tracked for s in result["tenpai"])
                 counts["wins"] += sum(w["seat"] in tracked for w in result["wins"])
+                if training and drill_block is not None:
+                    for win in result["wins"]:
+                        if win["seat"] in tracked:
+                            for kind, _ in win["yaku"]:
+                                yaku = YAKUS[kind].replace(" ", "_")
+                                counts[f"settled.learner_yaku.{yaku}"] += 1
+                # Each winning seat contributes once even when many earlier
+                # decisions received the same delayed forecast label.
+                if track_forecast:
+                    for win in result["wins"]:
+                        counts["settled.winners"] += 1
+                        for goal, hit in zip(
+                            hand_forecast.GOALS, hand_forecast.goals(win), strict=True
+                        ):
+                            if hit:
+                                counts["settled." + goal] += 1
                 counts["dealt_in"] += any(
                     w.get("from") in tracked for w in result["wins"]
                 )
-                if training and round_rewards:
+                if single_round:
+                    # Even a real South-4 ending here is a drill. Do not
+                    # invent earlier rounds, final-rank labels or GRP rows.
                     for s in tracked:
+                        credit_round(paths[seed, s], result["delta"][s], None)
+                    counts["practice_rounds"] += 1
+                    counts["practice_match_endings"] += int(t.phase == "end")
+                    del tables[key]
+                    continue
+                if t.phase == "round":
+                    boundary = [
+                        int(result["next_round"]),
+                        int(result["next_honba"]),
+                        *t.scores(),
+                    ]
+                    if record_grp and training and start == "normal":
+                        boundaries[seed].append(boundary)
+                if training and round_rewards:
+                    bonus_delta = [0.0] * 4
+                    if grp is not None and t.phase == "round":
+                        # Score the settled board before dealing any new tiles.
+                        board = [t.board.num_round, *boundary]
+                        bonus = mahjong_grp.placement(grp, [board], rank_utility)[
+                            0
+                        ].tolist()
+                        bonus_delta = [
+                            new - old
+                            for new, old in zip(bonus, previous_bonus[key], strict=True)
+                        ]
+                        previous_bonus[key] = bonus
+                        counts["grp_boundaries"] += 1
+                        counts["grp_abs_bonus_delta"] += sum(
+                            abs(bonus_delta[s]) for s in tracked
+                        )
+                    if rare_prism:
+                        rare[seed].settle(t, bonus_delta, rank_utility, counts)
+                    for s in tracked:
+                        final = (
+                            None if result["points"] is None else result["points"][s]
+                        )
+                        if rank_only and final is not None:
+                            final = rank_utility[placement.index(t.scores(), s)] / 1000
                         credit_round(
                             paths[seed, s],
-                            result["delta"][s],
-                            None if result["points"] is None else result["points"][s],
+                            0 if rank_only else result["delta"][s],
+                            final,
+                            bonus_delta=bonus_delta[s],
                         )
                 if t.phase == "round":
-                    if start == "defense":
+                    if start in ("defense", "endgame"):
                         t._state.game.wall_transform = transform_wall(
                             None, mirror(seed)
                         )
@@ -263,7 +770,8 @@ def play(
                         t._state.game.wall_transform = transform_wall(
                             transform(t.board.oya), mirror(seed)
                         )
-                    t.deal()
+                    if native is None:
+                        t.deal()
                     continue
                 points = result["points"]
                 scores = t.scores()
@@ -271,9 +779,22 @@ def play(
                 counts["matches"] += 1
                 # Settlement awards placement bonuses and initial-seat tiebreaks.
                 order = sorted(range(4), key=lambda i: (-scores[i], i))
+                if seed in boundaries:
+                    grp_games.append(
+                        {
+                            "seed": seed,
+                            "length": t.board.num_round,
+                            "boundaries": boundaries.pop(seed),
+                            "ranks": [order.index(s) + 1 for s in range(4)],
+                            "points": points,
+                        }
+                    )
                 for s in tracked:
                     if training:
                         steps = paths[seed, s]
+                        if track_forecast and policy.rank_forecast:
+                            for step in steps:
+                                supervision["rank", id(step.obs)] = order.index(s)
                         if steps and not round_rewards:
                             steps[-1] = replace(
                                 steps[-1], reward=points[s] / POINT_SCALE
@@ -289,17 +810,144 @@ def play(
                             }
                         )
                 del tables[key]
+        if native is not None:
+            # Advance all live lanes together, including historical seats.
+            # New deals and settlement checks precede the next policy call.
+            native.advance()
+    if native is not None:
+        counts.update(native.stats)
+    if selectors:
+        if single_round:
+            counts["practice_reserved"] = sum(
+                int(s.required) for s in selectors.values()
+            )
+            counts["practice_unavailable"] = (
+                len(selectors) - counts["practice_reserved"]
+            )
+        if prism_selection and start == "normal":
+            counts["final_win_reviews"] = sum(len(s.finals) for s in selectors.values())
+        # Only after all original trajectories are complete. The learner
+        # owns the same frozen parameters during both sets of simulations.
+        roots = [
+            root
+            for s in selectors.values()
+            for root in ([r for _, r in s.saved] + s.finals)
+        ] + [
+            root
+            for seed, review in defense.items()
+            for root in review.extra(selectors[seed], counts)
+        ]
+        used = {r.obs_id for r in roots}
+        if review_contrasts:
+            folds = [
+                r for review in defense.values() for r in review.sacrifice(used, counts)
+            ]
+            roots.extend(folds)
+            used.update(r.obs_id for r in folds)
+        extra = [
+            root
+            for review in tactics.values()
+            for root in review.extra(used, counts, split=review_contrasts)
+        ]
+        used.update(r.obs_id for r in extra)
+        uncommon = [r for review in rare.values() for r in review.extra(used, counts)]
+        if changes:
+            used.update(r.obs_id for r in uncommon)
+            for i, root in enumerate(extra):
+                if root.kind in ("tactics_wide", "tactics_narrow"):
+                    extra[i] = changes[root.seed].replace_width(
+                        root, used - {root.obs_id}, counts
+                    )
+        cf.evaluate(
+            roots + extra + uncommon,
+            branch_repeats,
+            lambda seed, seat: policy if live(seed, seat) else rival,
+            predict,
+            supervision,
+            counts,
+            grp=grp if grp_branches else None,
+            paired_walls=paired_walls,
+            rank_only=rank_only,
+            rank_utility=rank_utility,
+        )
+        for root in roots:
+            if root.kind == "defense_ron_error":
+                gap = supervision["branch", root.obs_id].gap
+                better = "no_ron" if gap > 0 else "ron_possible" if gap < 0 else "tie"
+                counts["defense.ron_error_outcome." + better] += 1
+            if root.kind == "defense_sacrifice":
+                gap = supervision["branch", root.obs_id].gap
+                better = "fold" if gap > 0 else "push" if gap < 0 else "tie"
+                counts["defense.sacrifice." + better] += 1
+        for root in extra:
+            comparison = supervision["branch", root.obs_id]
+            if root.kind.startswith("change_"):
+                result = (
+                    "switch"
+                    if comparison.gap > 0
+                    else "keep"
+                    if comparison.gap < 0
+                    else "tie"
+                )
+                counts[f"change.outcome.{root.kind[7:]}.{result}"] += 1
+                if min(comparison.trial_gaps) < 0 < max(comparison.trial_gaps):
+                    counts["change.reversal"] += 1
+            else:
+                mahjong_tactics.record_result(root, comparison, counts)
+        counts["total_env_steps"] = counts["env_steps"] + counts["branch_steps"]
+        for obs_id, name in exercise_rows.items():
+            # The reserved pair is independent of the action sampled for PPO.
+            gap = supervision["branch", obs_id].gap
+            counts[f"scenario.{name}.second_minus_first"] += gap
+            counts[f"scenario.{name}.second_better"] += int(gap > 0)
+            counts[f"scenario.{name}.first_better"] += int(gap < 0)
+            counts[f"scenario.{name}.ties"] += int(gap == 0)
+    if track_forecast and policy.rank_changes:
+        # Decision-level support, not independent wins or distinct games.
+        for path in paths.values():
+            for step in path:
+                key = id(step.obs)
+                row = supervision.get(key)
+                if row is not None:
+                    risks = row[:3, opponents.RISK_COLUMNS].reshape(-1, 2)
+                    counts["settled.ron_opportunities"] += int((risks[:, 0] >= 0).sum())
+                    counts["settled.ron_overtaken"] += int((risks[:, 0] == 1).sum())
+                    counts["settled.ron_rank_drop"] += int((risks[:, 1] == 1).sum())
+                future = supervision.get(("forecast", key))
+                if future is not None:
+                    for won, crossed, dropped in future.tsumo_risks:
+                        if won:
+                            counts["settled.tsumo_observations"] += 1
+                            counts["settled.tsumo_overtaken"] += crossed
+                            counts["settled.tsumo_rank_drop"] += dropped
     stats = dict(counts)
+    if watch:
+        stats["yaku_samples"] = samples
     if track_forecast:
-        stats.update(hand_forecast.metrics(forecast_rows, supervision))
+        goals = (
+            hand_forecast.SINGLE_GOALS
+            if getattr(policy, "score_routes", False)
+            else hand_forecast.GOALS
+        )
+        stats.update(
+            hand_forecast.metrics(
+                forecast_rows,
+                supervision,
+                goals=goals,
+                calibrated=getattr(policy, "calculated_hand", False),
+            )
+        )
     stats.update(
         win_rate=counts["wins"] / counts["seat_rounds"],
         deal_in_rate=counts["dealt_in"] / counts["seat_rounds"],
         tenpai_rate=counts["tenpai"] / counts["draw_seats"]
         if counts["draw_seats"]
         else None,
-        tie_rate=counts["ties"] / counts["matches"],
+        matches=counts["matches"],
+        tie_rate=counts["ties"] / counts["matches"] if counts["matches"] else None,
     )
+    if grp_games:
+        stats["grp"] = sorted(grp_games, key=lambda row: row["seed"])
     if results:
         for field in ("points", "rank", "score"):
             stats["mean_" + field] = sum(r[field] for r in results) / len(results)
@@ -348,6 +996,10 @@ def minibatch_update(
     gate_balance=0.0,
     value_lambda=None,
     entropy_coef=0.01,
+    branch_weight=0.0,
+    q_weight=0.0,
+    rare_yaku_weight=1.0,
+    forward=None,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
     cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
@@ -363,6 +1015,13 @@ def minibatch_update(
         if supervision is None or policy.opponents is None:
             raise ValueError("missing opponent heads or targets")
         ignored = np.full(policy.opponents.target_shape, -1, dtype=np.int8)
+    if q_weight and getattr(policy, "critic_features", None) is None:
+        raise ValueError("Q supervision requires the aligned critic")
+    n_pairs = 0
+    if branch_weight or (q_weight and supervision is not None):
+        if supervision is None:
+            raise ValueError("branch loss requires fresh comparisons")
+        n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
     adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
     returns = adv
     if value_lambda is not None and value_lambda != gae_lambda:
@@ -381,18 +1040,32 @@ def minibatch_update(
             batch = [steps[i] for i in ix.tolist()]
             obs, actions = [s.obs for s in batch], [s.action for s in batch]
             auxiliary = {}
-            if aux_weight or call_weight or gate_balance or histogram:
-                logits, v, *pred = policy(
+            if (
+                aux_weight
+                or call_weight
+                or gate_balance
+                or histogram
+                or branch_weight
+                or q_weight
+            ):
+                logits, v, *pred = (forward or policy)(
                     policy._inputs(obs),
                     predictions=bool(aux_weight),
                     public_predictions=bool(aux_weight and policy.public_players),
+                    count_predictions=bool(aux_weight and policy.opponent_tiles),
+                    wait_predictions=bool(
+                        aux_weight and getattr(policy, "wait_profiles", False)
+                    ),
                     call_predictions=bool(call_weight),
                     forecast_predictions=forecast,
                     return_gate=bool(gate_balance),
                     **({"value_logits": True} if histogram else {}),
+                    **({"action_values": True} if q_weight else {}),
                 )
                 if histogram:
                     value_logits = pred.pop()
+                if q_weight:
+                    q = pred.pop()
                 if gate_balance:
                     scores = pred.pop()
                 if forecast:
@@ -407,6 +1080,10 @@ def minibatch_update(
                         pred[0],
                         [supervision.get(id(o), ignored) for o in obs],
                         public_logits=pred[1] if policy.public_players else None,
+                        count_logits=pred[2] if policy.opponent_tiles else None,
+                        profiles=pred[3]
+                        if getattr(policy, "wait_profiles", False)
+                        else None,
                     )
                     if forecast:
                         # Fresh outcomes only. Older replay has a different
@@ -415,7 +1092,22 @@ def minibatch_update(
                             estimates,
                             actions,
                             [supervision.get(("forecast", id(o))) for o in obs],
+                            rare_yaku_weight=rare_yaku_weight,
                         )
+                        if estimates.rank_logits is not None and any(
+                            ("rank", id(o)) in supervision for o in obs
+                        ):
+                            chosen = estimates.rank_logits[
+                                torch.arange(len(batch), device=device),
+                                torch.tensor(actions, device=device),
+                            ]
+                            ranks = torch.tensor(
+                                [supervision.get(("rank", id(o)), -100) for o in obs],
+                                device=device,
+                            )
+                            auxiliary["rank_nll"] = torch.nn.functional.cross_entropy(
+                                chosen, ranks
+                            )
                         for key, term in parts.items():
                             metrics[key] += len(batch) / n * term.detach()
                         auxiliary["forecast"] = sum(parts.values()) / len(parts)
@@ -436,6 +1128,35 @@ def minibatch_update(
                 )
             optimizer.zero_grad(set_to_none=True)
             loss = terms.combine(1, cfg.value_coef, cfg.entropy_coef)
+            if q_weight:
+                # Regress only the actual action to the same frozen lambda
+                # return as V. This never replaces GAE or the PPO ratio.
+                taken = q.gather(
+                    1, torch.as_tensor(actions, device=device)[:, None]
+                ).squeeze(1)
+                error = torch.nn.functional.mse_loss(taken, targets[ix].detach())
+                loss = loss + q_weight * error
+                metrics["q_loss"] += len(batch) / n * error.detach()
+                # Same-update diagnostic, not a held-out or frozen-policy V.
+                with torch.no_grad():
+                    avg = (logits.softmax(-1) * q).sum(1)
+                    metrics["q_policy_v_mse"] += (
+                        len(batch) / n * (avg - v).square().mean()
+                    )
+            if n_pairs:
+                pairs = [supervision.get(("branch", id(o))) for o in obs]
+                if q_weight:
+                    # A branch observes only a conditional hand-end gap. Its
+                    # unknown pre-hand GRP baseline cancels in the difference.
+                    gaps = cf.q_gap_sum(q, pairs, scale=1000 * POINT_SCALE) / n_pairs
+                    loss = loss + q_weight * gaps * (n / len(batch))
+                    metrics["q_gap_loss"] += gaps.detach()
+            if branch_weight and n_pairs:
+                # Each selected decision gets 1/B over a whole epoch, even
+                # when the shuffled batches have different numbers of roots.
+                part = cf.preference_sum(logits, pairs) / n_pairs
+                loss = loss + branch_weight * part * (n / len(batch))
+                metrics["branch_loss"] += part.detach()
             if gate_balance:
                 # Estimate usage on each shuffled PPO minibatch. The teacher
                 # slot is closed. No reward or rollout distribution is changed.
@@ -480,6 +1201,15 @@ def parse_args(argv=None):
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seed", type=int, default=1218)
     ap.add_argument("--updates", type=int, default=8)
+    ap.add_argument(
+        "--schedule-updates", type=int, help="original curriculum and decay length"
+    )
+    ap.add_argument(
+        "--practice-updates",
+        type=int,
+        default=0,
+        help="extension length with one special start per four updates",
+    )
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--minibatch", type=int, default=0, help="0 retains full-batch PPO")
@@ -491,6 +1221,9 @@ def parse_args(argv=None):
     ap.add_argument("--final-entropy", type=float)
     ap.add_argument("--compact-replay", action="store_true")
     ap.add_argument("--rollout-workers", type=int, default=1)
+    ap.add_argument("--batch-features", choices=("cuda", "cpu"))
+    ap.add_argument("--check-features", action="store_true")
+    ap.add_argument("--jax-tables", choices=("cpu", "gpu"))
     ap.add_argument("--league-size", type=int, default=0)
     ap.add_argument("--suit-swap", action="store_true")
     ap.add_argument("--save-every", type=int, default=1)
@@ -499,6 +1232,218 @@ def parse_args(argv=None):
     )
     ap.add_argument("--width", type=int, default=32)
     ap.add_argument("--layers", type=int, default=2)
+    ap.add_argument("--public-layers", type=int, default=1)
+    ap.add_argument("--separate-public", action="store_true")
+    ap.add_argument("--opponent-yaku", action="store_true")
+    ap.add_argument("--rank-only", action="store_true")
+    ap.add_argument("--rank-forecast", action="store_true")
+    ap.add_argument("--endgame-drills", action="store_true")
+    ap.add_argument("--critic-layers", type=int)
+    ap.add_argument("--tile-safety", action="store_true")
+    ap.add_argument(
+        "--call-routes", action="store_true", help="yaku progress by follow-up discard"
+    )
+    ap.add_argument(
+        "--opponent-tiles",
+        action="store_true",
+        help="opponent concealed tile count predictions",
+    )
+    ap.add_argument(
+        "--discard-context",
+        action="store_true",
+        help="add remaining safe tiles and visible dora after discarding",
+    )
+    ap.add_argument(
+        "--yaku-widths",
+        action="store_true",
+        help="add draws toward each yaku to discard tokens",
+    )
+    ap.add_argument(
+        "--tile-context",
+        action="store_true",
+        help="add local unseen counts and per-discard width comparisons to the actor",
+    )
+    ap.add_argument("--branches-per-match", type=int, default=0)
+    ap.add_argument("--branch-repeats", type=int, default=2)
+    ap.add_argument("--branch-weight", type=float, default=0.1)
+    ap.add_argument(
+        "--rank-utility",
+        type=int,
+        nargs=4,
+        help="rank-only training utilities for first through fourth, in raw points",
+    )
+    ap.add_argument("--decision-drills", action="store_true")
+    ap.add_argument("--generated-calls", action="store_true")
+    ap.add_argument("--expanded-drills", action="store_true")
+    ap.add_argument("--prism-selection", action="store_true")
+    ap.add_argument(
+        "--paired-wall-from",
+        type=int,
+        default=0,
+        help="First update with independent paired future walls (0 disables)",
+    )
+    ap.add_argument(
+        "--tempo-from",
+        type=int,
+        default=0,
+        help="First update with frozen Q-gap target mixing (0 disables)",
+    )
+    ap.add_argument(
+        "--rare-prism-from",
+        type=int,
+        default=0,
+        help="First update allowing one extra rare comparison per normal match",
+    )
+    ap.add_argument(
+        "--tactics-prism-from",
+        type=int,
+        default=0,
+        help="First update allowing a riichi/dama or ukeire comparison per normal match",
+    )
+    ap.add_argument(
+        "--defense-prism-from",
+        type=int,
+        default=0,
+        help="First update allowing an extra defense comparison per normal match (0 disables)",
+    )
+    ap.add_argument(
+        "--drill-batch",
+        type=int,
+        default=0,
+        help="Independent one-hand starts per practice update. Zero keeps legacy full matches.",
+    )
+    ap.add_argument(
+        "--yaku-extra",
+        type=int,
+        default=0,
+        help="Extra one-hand exercises per yaku batch",
+    )
+    ap.add_argument("--wait-profiles", action="store_true")
+    ap.add_argument("--opponent-shanten", action="store_true")
+    ap.add_argument("--turn-forecasts", action="store_true")
+    ap.add_argument("--hand-observer-layers", type=int, default=2)
+    ap.add_argument("--hand-observer-width", type=int)
+    ap.add_argument("--seat-focus", action="store_true")
+    ap.add_argument("--final-read", choices=("private", "joint", "split", "unified"))
+    ap.add_argument("--local-supervision", action="store_true")
+    ap.add_argument("--direct-yaku", action="store_true")
+    ap.add_argument("--river-counts", action="store_true")
+    ap.add_argument("--river-context", action="store_true")
+    ap.add_argument("--whole-waits", action="store_true")
+    ap.add_argument("--action-payments", action="store_true")
+    ap.add_argument("--score-routes", action="store_true")
+    ap.add_argument(
+        "--face-memory", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument("--observer-face-self", action="store_true")
+    ap.add_argument("--hand-late-context", action="store_true")
+    ap.add_argument("--token-roles", action="store_true")
+    ap.add_argument("--decision-tokens", action="store_true")
+    ap.add_argument(
+        "--draw-gate-layer",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="WU joint layers completed before reading action-specific draws",
+    )
+    ap.add_argument(
+        "--calculated-hand",
+        action="store_true",
+        help="use visible outcome facts and a discard logistic calibrator",
+    )
+    ap.add_argument("--hand-table-mode", choices=TABLE_MODES, default="single")
+    ap.add_argument(
+        "--hand-table", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--compact-waits", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--draw-recovery", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--hand-melds", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--table-details", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--table-self",
+        type=int,
+        choices=(0, 1, 2),
+        nargs="?",
+        const=1,
+        default=0,
+        help="One full table mix, optionally followed by a 39-query summary update.",
+    )
+    ap.add_argument("--no-table-self", dest="table_self", action="store_const", const=0)
+    ap.add_argument("--table-reads", type=int, choices=(1, 2), default=1)
+    ap.add_argument(
+        "--table-fusion",
+        choices=("cross", *JOINT_MODES),
+        default="cross",
+        help="Joint decision encoding replaces separate table self and cross reads.",
+    )
+    ap.add_argument("--replay-attention", action="store_true")
+    ap.add_argument("--review-contrasts", action="store_true")
+    ap.add_argument("--review-predictor-errors", action="store_true")
+    ap.add_argument("--rare-yaku-weight", type=float, default=1.0)
+    ap.add_argument("--situational-drills", action="store_true")
+    ap.add_argument("--rank-targets", action="store_true")
+    ap.add_argument("--defense-targets", action="store_true")
+    ap.add_argument("--extended-plans", action="store_true")
+    ap.add_argument("--grouped-responses", action="store_true")
+    ap.add_argument("--action-critic", action="store_true")
+    ap.add_argument("--mirror-towers", action="store_true")
+    ap.add_argument("--rank-changes", action="store_true")
+    ap.add_argument("--table-context", action="store_true")
+    ap.add_argument(
+        "--tile-heads",
+        action="store_true",
+        help="Predict riichi and Q from the same tile positions as actor decisions",
+    )
+    ap.add_argument(
+        "--pooled-value",
+        action="store_true",
+        help="Use the last masked tile mean directly for V",
+    )
+    ap.add_argument(
+        "--independent-hand",
+        action="store_true",
+        help="Predict this hand before the first actor and critic layers",
+    )
+    ap.add_argument(
+        "--normal-only-predictors",
+        action="store_true",
+        help="Train opponent and own hand predictors only on normal matches, including replay",
+    )
+    ap.add_argument(
+        "--practice-from-matches",
+        action="store_true",
+        help="Use recent normal hand boundaries for single-seat shape drills",
+    )
+    ap.add_argument(
+        "--no-prediction-bias",
+        action="store_true",
+        help="Drop the direct prediction corrections from actor, Q and V",
+    )
+    ap.add_argument("--q-weight", type=float, default=0.0)
+    ap.add_argument("--call-head", choices=("hand", "incoming", "followup"))
+    reward_source = ap.add_mutually_exclusive_group()
+    reward_source.add_argument(
+        "--self-grp",
+        action="store_true",
+        help="start with progress-weighted placement and learn GRP on own normal matches",
+    )
+    reward_source.add_argument(
+        "--grp-checkpoint",
+        help="frozen GRP for advancing the expected placement bonus at hand boundaries",
+    )
+    ap.add_argument(
+        "--grp-branches",
+        action="store_true",
+        help="also score paired branches with GRP",
+    )
     ap.add_argument("--architecture", choices=ARCHITECTURES, default="shared")
     ap.add_argument(
         "--opponent-points",
@@ -579,6 +1524,304 @@ def parse_args(argv=None):
         help="seat-specific public tile counts, structural call readiness and delayed yaku labels",
     )
     args = ap.parse_args(argv)
+    if args.check_features and not args.batch_features:
+        ap.error("--check-features requires --batch-features")
+    if args.batch_features and (
+        args.rollout_workers != 1
+        or not args.draw_recovery
+        or args.device != args.batch_features
+    ):
+        ap.error(
+            "--batch-features requires one collector with WT draw recovery on the training device"
+        )
+    if args.jax_tables and (not args.long or args.rollout_workers != 1):
+        ap.error("--jax-tables requires --long and a single batched collector")
+    if args.separate_public and args.architecture not in FORECAST_ARCHITECTURES:
+        ap.error("--separate-public requires a forecast model")
+    if args.call_routes and args.architecture not in FORECAST_ARCHITECTURES:
+        ap.error("--call-routes requires a forecast model")
+    if args.opponent_tiles and not args.separate_public:
+        ap.error("--opponent-tiles requires --separate-public")
+    if args.opponent_yaku and not args.separate_public:
+        ap.error("--opponent-yaku requires --separate-public")
+    if args.public_layers < 1 or (
+        args.public_layers != 1 and args.architecture not in PUBLIC_ARCHITECTURES
+    ):
+        ap.error("public depth requires a public encoder")
+    if args.critic_layers is not None and (
+        args.critic_layers < 1 or args.architecture == "shared"
+    ):
+        ap.error("critic depth requires a separate critic")
+    if args.tile_safety and not args.opponent_aux:
+        ap.error("--tile-safety requires --opponent-aux")
+    if args.grp_checkpoint and not args.round_rewards:
+        ap.error("--grp-checkpoint requires --round-rewards")
+    if args.rank_utility and (
+        not args.rank_only
+        or any(a <= b for a, b in zip(args.rank_utility, args.rank_utility[1:]))
+    ):
+        ap.error("--rank-utility requires --rank-only and four decreasing values")
+    if args.self_grp and not args.rank_only:
+        ap.error("--self-grp requires --rank-only")
+    if args.rank_only and (
+        not args.round_rewards or (args.branches_per_match and not args.grp_branches)
+    ):
+        ap.error("--rank-only requires round rewards and rank-aware branches")
+    if args.rank_forecast and (
+        args.architecture not in FORECAST_ARCHITECTURES
+        or not args.opponent_aux
+        or not args.minibatch
+    ):
+        ap.error("--rank-forecast requires a forecast model with minibatch supervision")
+    if (
+        args.yaku_extra < 0
+        or args.yaku_extra
+        and not (args.practice_from_matches and args.long and args.drill_batch)
+    ):
+        ap.error("--yaku-extra needs focused hanchan practice")
+    if not 1 <= args.rare_yaku_weight <= 5:
+        ap.error("--rare-yaku-weight must be in [1, 5]")
+    if args.draw_recovery and not (args.score_routes and args.yaku_widths):
+        ap.error("--draw-recovery requires --score-routes and --yaku-widths")
+    if args.calculated_hand and (
+        not args.compact_waits
+        or args.hand_table
+        or args.direct_yaku
+        or not args.normal_only_predictors
+    ):
+        ap.error(
+            "--calculated-hand requires compact waits and normal-only predictors without learned hand options"
+        )
+    if args.hand_melds and not args.score_routes:
+        ap.error("--hand-melds requires --score-routes")
+    if args.table_self and not args.face_memory:
+        ap.error("--table-self requires --face-memory")
+    if args.table_fusion != "cross" and not args.face_memory:
+        ap.error("joint decision encoding requires --face-memory")
+    if args.table_details and not args.face_memory:
+        ap.error("--table-details requires --face-memory")
+    if args.draw_gate_layer != 1 and not args.decision_tokens:
+        ap.error("--draw-gate-layer 2 requires --decision-tokens")
+    if args.table_reads == 2 and (not args.face_memory or args.layers < 4):
+        ap.error("two table reads require --face-memory and at least four layers")
+    if args.compact_waits and not args.score_routes:
+        ap.error("--compact-waits requires --score-routes")
+    if args.face_memory and not args.score_routes:
+        ap.error("--face-memory requires --score-routes")
+    if args.observer_face_self and not (args.opponent_tiles and args.final_read):
+        ap.error("--observer-face-self requires --opponent-tiles and --final-read")
+    if args.hand_late_context and not args.hand_table:
+        ap.error("--hand-late-context requires --hand-table")
+    if args.hand_table_mode != "single" and not args.hand_table:
+        ap.error("--hand-table-mode requires --hand-table")
+    if args.hand_table_mode in JOINT_MODES and args.hand_late_context:
+        ap.error("joint encoding requires early hand context")
+    if args.hand_table_mode == "split" and (
+        not args.hand_late_context or args.hand_observer_layers < 2
+    ):
+        ap.error(
+            "split reads require --hand-late-context and two or more forecast layers"
+        )
+    if args.hand_table and not args.score_routes:
+        ap.error("--hand-table requires --score-routes")
+    if args.score_routes and not (args.action_payments and args.defense_targets):
+        ap.error("--score-routes requires --action-payments and --defense-targets")
+    if args.action_payments and not args.whole_waits:
+        ap.error("--action-payments requires --whole-waits")
+    if args.local_supervision and not args.final_read:
+        ap.error("--local-supervision needs --final-read")
+    if (
+        args.direct_yaku
+        or args.river_counts
+        or args.seat_focus
+        or args.final_read
+        or args.river_context
+        or args.whole_waits
+    ) and not args.turn_forecasts:
+        ap.error("WK observer options require --turn-forecasts")
+    if args.hand_observer_layers != 2 or args.hand_observer_width is not None:
+        if not args.independent_hand or args.hand_observer_layers < 1:
+            ap.error("hand observer needs --independent-hand and a positive depth")
+        if args.hand_observer_width is not None and (
+            args.hand_observer_width <= 0 or args.hand_observer_width % 4
+        ):
+            ap.error("--hand-observer-width must be a positive multiple of four")
+    if args.turn_forecasts and (
+        args.opponent_shanten or not args.normal_only_predictors
+    ):
+        ap.error("--turn-forecasts replaces shanten and requires natural supervision")
+    if args.replay_attention and not (args.turn_forecasts and args.replay_steps):
+        ap.error("--replay-attention needs turn forecasts and replay")
+    if args.review_predictor_errors and not (
+        args.review_contrasts
+        and args.rare_prism_from
+        and args.calculated_hand
+        and args.normal_only_predictors
+        and args.opponent_yaku
+    ):
+        ap.error(
+            "--review-predictor-errors needs the calibrated hand and natural predictor PRISM settings"
+        )
+    if args.review_contrasts and not (
+        args.defense_prism_from and args.tactics_prism_from
+    ):
+        ap.error("--review-contrasts needs defense and tactics PRISM")
+    if (args.opponent_shanten or args.turn_forecasts) and not (
+        args.wait_profiles
+        and args.rank_changes
+        and args.opponent_yaku
+        and args.grouped_responses
+    ):
+        ap.error(
+            "--opponent-shanten requires wait profiles, rank changes, opponent yaku and grouped responses"
+        )
+    if args.wait_profiles and not (
+        args.independent_hand and args.normal_only_predictors
+    ):
+        ap.error("--wait-profiles requires independent hand and normal-only predictors")
+    if args.normal_only_predictors and not args.independent_hand:
+        ap.error("--normal-only-predictors requires --independent-hand")
+    if args.practice_from_matches and not (args.expanded_drills and args.self_grp):
+        ap.error("--practice-from-matches requires expanded drills and self GRP")
+    if args.practice_from_matches and not args.normal_only_predictors:
+        ap.error("synthetic histories require --normal-only-predictors")
+    if args.practice_from_matches and args.practice_updates:
+        ap.error("only normal deals are allowed after the WH curriculum")
+    if args.independent_hand and not (
+        args.pooled_value
+        and args.no_prediction_bias
+        and args.separate_public
+        and args.call_aux
+        and args.structured_aux
+    ):
+        ap.error(
+            "--independent-hand requires the WF towers with separate public and call supervision"
+        )
+    if (args.pooled_value or args.no_prediction_bias) and not args.tile_heads:
+        ap.error("--pooled-value and --no-prediction-bias require --tile-heads")
+    if args.tile_heads and not args.table_context:
+        ap.error("--tile-heads requires --table-context")
+    if args.table_context and not args.rank_changes:
+        ap.error("--table-context requires --rank-changes")
+    if args.mirror_towers and not (
+        args.action_critic and args.critic_layers in (None, args.layers - 1)
+    ):
+        ap.error("--mirror-towers requires an aligned critic with the same seat depth")
+    if args.rank_changes and not (
+        args.mirror_towers and args.tile_safety and args.defense_targets
+    ):
+        ap.error(
+            "--rank-changes requires --mirror-towers, --tile-safety and --defense-targets"
+        )
+    if args.action_critic and args.call_head != "incoming":
+        ap.error("--action-critic requires --call-head incoming")
+    if (
+        not np.isfinite(args.q_weight)
+        or args.q_weight < 0
+        or (args.q_weight and not (args.action_critic and args.minibatch))
+    ):
+        ap.error("positive --q-weight requires --action-critic and minibatches")
+    if args.call_head and not args.grouped_responses:
+        ap.error("--call-head requires --grouped-responses")
+    if args.grouped_responses and not (args.extended_plans and args.opponent_tiles):
+        ap.error("--grouped-responses requires --extended-plans and --opponent-tiles")
+    if args.defense_targets and not args.rank_targets:
+        ap.error("--defense-targets requires --rank-targets")
+    if args.extended_plans and not (args.rank_targets and args.call_routes):
+        ap.error("--extended-plans requires --rank-targets and --call-routes")
+    if args.situational_drills and not args.decision_drills:
+        ap.error("--situational-drills requires --decision-drills")
+    if args.generated_calls and not args.decision_drills:
+        ap.error("--generated-calls requires --decision-drills")
+    if args.expanded_drills and not (
+        args.situational_drills
+        and args.generated_calls
+        and args.drill_batch
+        and (args.schedule_updates or args.updates) == len(WC_SCHEDULE)
+    ):
+        ap.error("expanded drills require the full WC schedule and one-hand exercises")
+    if not (
+        0 <= args.paired_wall_from <= args.updates
+        and 0 <= args.tempo_from <= args.updates
+        and 0 <= args.defense_prism_from <= args.updates
+        and 0 <= args.tactics_prism_from <= args.updates
+        and 0 <= args.rare_prism_from <= args.updates
+    ):
+        ap.error("branch experiment start must be zero or within the update schedule")
+    if args.paired_wall_from and (not args.prism_selection or args.branch_repeats < 2):
+        ap.error("paired wall evaluation needs PRISM and at least two repeats")
+    if args.tempo_from and not (args.prism_selection and args.q_weight):
+        ap.error("TEMPO needs PRISM and Q supervision")
+    if args.rare_prism_from and not (
+        0 < args.paired_wall_from <= args.rare_prism_from
+        and args.extended_plans
+        and args.discard_context
+        and args.grp_branches
+        and args.rank_only
+        and args.hand_shape
+        and args.yaku_features
+    ):
+        ap.error(
+            "rare PRISM needs paired walls, extended plans, discards and GRP rank training"
+        )
+    if args.tactics_prism_from and not (
+        0 < args.paired_wall_from <= args.tactics_prism_from
+        and args.hand_shape
+        and args.yaku_features
+        and args.architecture in FORECAST_ARCHITECTURES
+    ):
+        ap.error("tactics PRISM needs paired walls, hand shape and yaku forecasts")
+    if args.defense_prism_from and not (
+        0 < args.paired_wall_from <= args.defense_prism_from
+        and args.q_weight
+        and args.tile_safety
+        and args.defense_targets
+        and args.aux_replay
+        and args.architecture in FORECAST_ARCHITECTURES
+    ):
+        ap.error(
+            "defense PRISM needs paired walls, Q, tile risks, forecasts and replay"
+        )
+    if args.prism_selection and not args.branches_per_match:
+        ap.error("--prism-selection requires --branches-per-match")
+    if args.drill_batch and (
+        not args.curriculum
+        or not args.round_rewards
+        or args.drill_batch < args.rollout_workers
+    ):
+        ap.error(
+            "--drill-batch needs curriculum, round rewards and at least one hand per worker"
+        )
+    if args.decision_drills and not (
+        args.endgame_drills and args.opponent_tiles and args.branches_per_match
+    ):
+        ap.error(
+            "decision drills require endgame drills, tile predictions, and branches"
+        )
+    if args.endgame_drills and not (
+        args.curriculum and args.curriculum_version == "v3"
+    ):
+        ap.error("--endgame-drills requires curriculum v3")
+    if args.grp_branches and not (
+        (args.grp_checkpoint or args.self_grp) and args.branches_per_match
+    ):
+        ap.error("--grp-branches requires a placement source and --branches-per-match")
+    if (
+        args.branches_per_match < 0
+        or args.branch_repeats < 1
+        or not np.isfinite(args.branch_weight)
+        or args.branch_weight < 0
+        or (args.branches_per_match and not args.minibatch)
+    ):
+        ap.error(
+            "use a nonnegative branch budget and weight, positive repeats and minibatches"
+        )
+    if (
+        args.tile_context or args.yaku_widths or args.discard_context
+    ) and args.architecture not in PLAN_ARCHITECTURES:
+        ap.error(
+            "--tile-context, --yaku-widths and --discard-context require hand plans"
+        )
     if args.yaku_features and not args.action_tokens:
         ap.error("--yaku-features requires --action-tokens")
     if (
@@ -659,7 +1902,21 @@ def parse_args(argv=None):
         or args.eval_seeds < 0
     ):
         ap.error("use positive training counts and a nonnegative evaluation count")
-    train_end = args.seed + args.updates * args.batch
+    if (
+        args.schedule_updates is not None
+        and not 1 <= args.schedule_updates < args.updates
+    ):
+        ap.error("schedule length must be positive and shorter than extended training")
+    if args.practice_updates and not (
+        args.curriculum
+        and args.curriculum_version == "v3"
+        and args.schedule_updates
+        and 0 < args.practice_updates <= args.updates - args.schedule_updates
+    ):
+        ap.error("practice requires a v3 extension with enough extra updates")
+    train_end = args.seed + args.updates * max(
+        args.batch, args.drill_batch + args.yaku_extra
+    )
     eval_end = args.eval_start + args.eval_seeds
     if max(args.seed, args.eval_start) < min(train_end, eval_end):
         ap.error("training and evaluation wall seeds must be disjoint")
@@ -669,18 +1926,106 @@ def parse_args(argv=None):
 def training_config(args):
     config = vars(args) | {"out": str(args.out)}
     del config["resume"]
+    if config.pop("self_grp"):
+        config["self_grp"] = mahjong_grp.SELF_GRP.copy()
     for k, default in {
         "value_head": "mse",
+        "schedule_updates": None,
+        "practice_updates": 0,
         "value_lambda": None,
         "entropy_coef": 0.01,
         "final_entropy": None,
         "final_lr": None,
         "compact_replay": False,
         "rollout_workers": 1,
+        "jax_tables": None,
+        "batch_features": None,
+        "check_features": False,
         "league_size": 0,
         "suit_swap": False,
+        "tile_safety": False,
+        "tile_context": False,
+        "yaku_widths": False,
+        "discard_context": False,
+        "call_routes": False,
+        "opponent_tiles": False,
+        "public_layers": 1,
+        "separate_public": False,
+        "opponent_yaku": False,
+        "critic_layers": None,
+        "grp_checkpoint": None,
+        "grp_branches": False,
+        "rank_only": False,
+        "rank_utility": None,
+        "rank_forecast": False,
+        "endgame_drills": False,
+        "decision_drills": False,
+        "generated_calls": False,
+        "expanded_drills": False,
+        "prism_selection": False,
+        "paired_wall_from": 0,
+        "tempo_from": 0,
+        "defense_prism_from": 0,
+        "tactics_prism_from": 0,
+        "rare_prism_from": 0,
+        "drill_batch": 0,
+        "situational_drills": False,
+        "rank_targets": False,
+        "defense_targets": False,
+        "extended_plans": False,
+        "grouped_responses": False,
+        "call_head": None,
+        "action_critic": False,
+        "mirror_towers": False,
+        "rank_changes": False,
+        "table_context": False,
+        "tile_heads": False,
+        "pooled_value": False,
+        "no_prediction_bias": False,
+        "independent_hand": False,
+        "wait_profiles": False,
+        "opponent_shanten": False,
+        "turn_forecasts": False,
+        "hand_observer_width": None,
+        "hand_observer_layers": 2,
+        "seat_focus": False,
+        "final_read": None,
+        "local_supervision": False,
+        "direct_yaku": False,
+        "river_counts": False,
+        "river_context": False,
+        "whole_waits": False,
+        "action_payments": False,
+        "score_routes": False,
+        "face_memory": False,
+        "token_roles": False,
+        "decision_tokens": False,
+        "draw_gate_layer": 1,
+        "calculated_hand": False,
+        "hand_table": False,
+        "hand_table_mode": "single",
+        "hand_late_context": False,
+        "observer_face_self": False,
+        "compact_waits": False,
+        "hand_melds": False,
+        "draw_recovery": False,
+        "table_details": False,
+        "table_reads": 1,
+        "table_fusion": "cross",
+        "table_self": False,
+        "replay_attention": False,
+        "review_contrasts": False,
+        "review_predictor_errors": False,
+        "rare_yaku_weight": 1.0,
+        "yaku_extra": 0,
+        "normal_only_predictors": False,
+        "practice_from_matches": False,
+        "q_weight": 0.0,
     }.items():
         if config[k] == default:
+            del config[k]
+    if not args.branches_per_match:
+        for k in ("branches_per_match", "branch_weight", "branch_repeats"):
             del config[k]
     if args.curriculum_version == "v1":
         del config["curriculum_version"]
@@ -705,10 +2050,80 @@ def training_config(args):
     return config
 
 
+def compatible_resume(previous, config, *, completed=None):
+    """Allow a longer run only when every previously scheduled update is unchanged."""
+    old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
+    if (
+        completed is not None
+        and config.get("situational_drills")
+        and not old.get("situational_drills")
+        and old.get("decision_drills")
+    ):
+        # Admit a recipe upgrade only while all completed starts match.
+        span = old.get("schedule_updates", old["updates"])
+        for i in range(1, min(completed, span) + 1):
+            stage_args = (i, span, old["curriculum_version"])
+            if training_stage(*stage_args, decision_drills=True) != training_stage(
+                *stage_args, decision_drills=True, situational_drills=True
+            ):
+                return False
+        old["situational_drills"] = True
+    for flag in (
+        "paired_wall_from",
+        "tempo_from",
+        "defense_prism_from",
+        "tactics_prism_from",
+        "rare_prism_from",
+    ):
+        if (
+            completed is not None
+            and flag not in old
+            and config.get(flag, 0) > completed
+        ):
+            old[flag] = config[flag]
+    if old["updates"] < config["updates"]:
+        if "schedule_updates" not in old:
+            old["schedule_updates"] = old["updates"]
+            if "practice_updates" in config:
+                old["practice_updates"] = config["practice_updates"]
+        old["updates"] = config["updates"]
+    return old == config
+
+
 def schedule(start, end, i, updates):
     if end is None or updates == 1:
         return start
-    return start + (end - start) * ((i - 1) / (updates - 1))
+    return start + (end - start) * ((min(i, updates) - 1) / (updates - 1))
+
+
+def tempo_gain(update, start):
+    """Trial Q-only schedule. No learned variance correction in this version."""
+    if not start or update < start:
+        return None
+    return 0.9 * (1 + (update - start) / 64) ** (-2 / 3)
+
+
+def scheduled_start(args, i):
+    """Derive the call index from the schedule, never a worker-local counter."""
+    if not args.curriculum:
+        return "normal", None
+    stage = partial(
+        training_stage,
+        schedule_updates=args.schedule_updates or args.updates,
+        version=args.curriculum_version,
+        practice_updates=args.practice_updates,
+        endgame=args.endgame_drills,
+        decision_drills=args.decision_drills,
+        situational_drills=args.situational_drills,
+        expanded_drills=args.expanded_drills,
+        practice_from_matches=args.practice_from_matches,
+    )
+    start = stage(i)
+    if start == "call_drill" and args.generated_calls:
+        return start, (args.drill_batch or args.batch) * sum(
+            stage(j) == start for j in range(1, i)
+        )
+    return start, None
 
 
 def history_checkpoint(args, i):
@@ -726,13 +2141,21 @@ def history_checkpoint(args, i):
     return args.out / f"step-{rng.choice(pool):04}.pt"
 
 
-def main():
-    ap, args = parse_args()
-    if not args.resume:
-        args.out.mkdir(parents=True)
+def main(argv=None, *, runtime=None):
+    ap, args = parse_args() if argv is None else parse_args(argv)
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     config = training_config(args)
+    grp_checkpoint = None
+    if args.grp_checkpoint:
+        path = Path(args.grp_checkpoint)
+        if not path.is_file():
+            ap.error(f"missing GRP checkpoint: {path}")
+        config["grp_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        grp_checkpoint = (str(path), config["grp_sha256"])
+        mahjong_grp.frozen(*grp_checkpoint)
+    if not args.resume:
+        args.out.mkdir(parents=True, exist_ok=runtime is not None)
     replay = (
         AuxiliaryReplay(args.aux_replay, args.seed, compact=args.compact_replay)
         if args.aux_replay
@@ -752,45 +2175,112 @@ def main():
         action_tokens=args.action_tokens,
         yaku_features=args.yaku_features,
         value_head=args.value_head,
+        tile_safety=args.tile_safety,
+        tile_context=args.tile_context,
+        yaku_widths=args.yaku_widths,
+        discard_context=args.discard_context,
+        call_routes=args.call_routes,
+        opponent_tiles=args.opponent_tiles,
+        public_layers=args.public_layers,
+        separate_public=args.separate_public,
+        opponent_yaku=args.opponent_yaku,
+        rank_forecast=args.rank_forecast,
+        rank_utility=args.rank_utility,
+        rank_targets=args.rank_targets,
+        defense_targets=args.defense_targets,
+        extended_plans=args.extended_plans,
+        grouped_responses=args.grouped_responses,
+        call_head=args.call_head,
+        action_critic=args.action_critic,
+        mirror_towers=args.mirror_towers,
+        rank_changes=args.rank_changes,
+        table_context=args.table_context,
+        tile_heads=args.tile_heads,
+        pooled_value=args.pooled_value,
+        no_prediction_bias=args.no_prediction_bias,
+        independent_hand=args.independent_hand,
+        wait_profiles=args.wait_profiles,
+        opponent_shanten=args.opponent_shanten,
+        turn_forecasts=args.turn_forecasts,
+        hand_observer_width=args.hand_observer_width,
+        hand_observer_layers=args.hand_observer_layers,
+        seat_focus=args.seat_focus,
+        final_read=args.final_read,
+        local_supervision=args.local_supervision,
+        direct_yaku=args.direct_yaku,
+        river_counts=args.river_counts,
+        river_context=args.river_context,
+        whole_waits=args.whole_waits,
+        action_payments=args.action_payments,
+        score_routes=args.score_routes,
+        face_memory=args.face_memory,
+        token_roles=args.token_roles,
+        decision_tokens=args.decision_tokens,
+        draw_gate_layer=args.draw_gate_layer,
+        calculated_hand=args.calculated_hand,
+        hand_table=args.hand_table,
+        hand_table_mode=args.hand_table_mode,
+        hand_late_context=args.hand_late_context,
+        observer_face_self=args.observer_face_self,
+        compact_waits=args.compact_waits,
+        hand_melds=args.hand_melds,
+        draw_recovery=args.draw_recovery,
+        table_details=args.table_details,
+        table_reads=args.table_reads,
+        table_fusion=args.table_fusion,
+        table_self=args.table_self,
+        critic_layers=args.critic_layers,
         match_format=config.get("match_format", False),
     ).to(args.device)
     reference = deepcopy(policy).eval().requires_grad_(False)
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     begin, elapsed = 0, 0.0
+    grp_state = None
+    watch = YakuWatch() if args.review_predictor_errors else None
     if args.resume:
-        latest = max(
-            args.out.glob("step-*.pt"), key=lambda p: int(p.stem[5:]), default=None
-        )
-        if latest is None:
-            ap.error("resume requires an existing checkpoint in --out")
-        saved = torch.load(latest, map_location="cpu", weights_only=True)
-        if {
-            "call_aux": 0.0,
-            "opponent_aux": 0.0,
-            "shuffle_opening": False,
-            **saved["config"],
-        } != config:
+        if runtime is not None:
+            saved = runtime.recover(args.out)
+        else:
+            latest = max(
+                args.out.glob("step-*.pt"), key=lambda p: int(p.stem[5:]), default=None
+            )
+            if latest is None:
+                ap.error("resume requires an existing checkpoint in --out")
+            saved = torch.load(latest, map_location="cpu", weights_only=True)
+        if not compatible_resume(saved["config"], config, completed=saved["iteration"]):
             ap.error("resume requires the same configuration")
         policy.load_state_dict(saved["policy"])
         opt.load_state_dict(saved["optimizer"])
         torch.set_rng_state(saved["shuffle_rng"])
+        if "cuda_rng" in saved:
+            for index, rng in enumerate(saved["cuda_rng"][: torch.cuda.device_count()]):
+                torch.cuda.set_rng_state(rng, index)
         if replay is not None:
             replay = AuxiliaryReplay.restore(saved["aux_replay"])
+        if args.self_grp:
+            grp_state = saved["self_grp"]
+        if watch:
+            watch = YakuWatch(saved["yaku_history"])
         begin = saved["iteration"] + 1
         del saved
         metrics = args.out / "metrics.jsonl"
-        if metrics.exists():
-            # Only the last line can be incomplete after an interruption.
-            complete = metrics.read_text().split("\n")[:-1]
-            keep = [
-                row for row in map(json.loads, complete) if row["iteration"] < begin
-            ]
-            elapsed = keep[-1]["seconds"] if keep else 0.0
-            temp = metrics.with_suffix(".tmp")
-            temp.write_text("".join(json.dumps(row) + "\n" for row in keep))
-            temp.replace(metrics)
-    else:
-        (args.out / "config.json").write_text(json.dumps(config, indent=2))
+        from experiments.mahjong_recovery import truncate_metrics
+
+        elapsed = truncate_metrics(metrics, begin)
+    if not args.resume or args.schedule_updates is not None or args.situational_drills:
+        from experiments.run_storage import write_json
+
+        write_json(args.out / "config.json", config)
+    if runtime is not None and not runtime.configure(policy, config, begin):
+        return
+    online = (
+        mahjong_grp.SelfGRP(
+            args.out, config["self_grp"], grp_state, utility=policy.rank_utility
+        )
+        if args.self_grp
+        else None
+    )
+    schedule_updates = args.schedule_updates or args.updates
     start = perf_counter()
     game_type = 169 if args.long else 161
 
@@ -804,27 +2294,68 @@ def main():
         with (args.out / "metrics.jsonl").open("a") as f:
             print(json.dumps(d, allow_nan=False), file=f)
         print(
-            json.dumps({k: v for k, v in d.items() if "." not in k and k != "results"}),
+            json.dumps(
+                {
+                    k: v
+                    for k, v in d.items()
+                    if "." not in k and k not in ("results", "grp", "branch_reviews")
+                }
+            ),
             flush=True,
         )
 
+    native_context = nullcontext()
+    if args.jax_tables and runtime is None:
+        from experiments.mahjong_jax_wt import native_tables
+
+        native_context = native_tables(args.jax_tables)
     with (
-        ParallelTables(policy, args.rollout_workers)
-        if args.rollout_workers > 1
-        else nullcontext()
-    ) as pool:
-        collect = pool.collect if pool else play
+        feature_backend(args.batch_features, args.check_features),
+        native_context as native,
+        (
+            ParallelTables(policy, args.rollout_workers)
+            if args.rollout_workers > 1
+            else nullcontext()
+        ) as pool,
+    ):
+        collect = (
+            runtime.collect if runtime is not None else pool.collect if pool else play
+        )
         previous = None
         rival = None
         for i in range(begin, args.updates + 1):
             if i:
-                first = args.seed + (i - 1) * args.batch
-                start_mode = (
-                    stage(i, args.updates, version=args.curriculum_version)
-                    if args.curriculum
-                    else "normal"
+                if online:
+                    validation = online.refresh(i)
+                    grp_checkpoint = online.source()
+                start_mode, call_offset = scheduled_start(args, i)
+                diagnosis = {}
+                focus = (
+                    watch.priorities(diagnosis)
+                    if watch and start_mode == "normal"
+                    else None
                 )
-                supervision = {} if args.opponent_aux or args.call_aux else None
+                single_round = bool(args.drill_batch and start_mode != "normal")
+                size = args.drill_batch if single_round else args.batch
+                first = args.seed + (i - 1) * max(
+                    args.batch, args.drill_batch + args.yaku_extra
+                )
+                coverage = None
+                if args.yaku_extra and start_mode == "yaku":
+                    previous_yaku = sum(
+                        scheduled_start(args, j)[0] == "yaku" for j in range(1, i)
+                    )
+                    coverage = (
+                        first + size,
+                        args.yaku_extra * previous_yaku,
+                        args.seed,
+                    )
+                    size += args.yaku_extra
+                supervision = (
+                    {}
+                    if args.opponent_aux or args.call_aux or args.branches_per_match
+                    else None
+                )
                 started = perf_counter()
                 path = history_checkpoint(args, i)
                 if path != previous:
@@ -833,15 +2364,20 @@ def main():
                     with torch.random.fork_rng(devices=[]):
                         rival = load(path).to(args.device)
                     previous = path
-                lr = schedule(args.lr, args.final_lr, i, args.updates)
+                lr = schedule(args.lr, args.final_lr, i, schedule_updates)
                 entropy = schedule(
-                    args.entropy_coef, args.final_entropy, i, args.updates
+                    args.entropy_coef, args.final_entropy, i, schedule_updates
                 )
                 for group in opt.param_groups:
                     group["lr"] = lr
                 paths, stats = collect(
                     policy,
-                    range(first, first + args.batch),
+                    range(first, first + size),
+                    **(
+                        {"native": native}
+                        if native is not None and start_mode == "normal"
+                        else {}
+                    ),
                     game_type=game_type,
                     start=start_mode,
                     round_rewards=args.round_rewards,
@@ -850,7 +2386,40 @@ def main():
                     rival=rival,
                     compact=args.compact_replay,
                     suit_swap=args.suit_swap,
+                    branches_per_match=min(1, args.branches_per_match)
+                    if single_round
+                    else args.branches_per_match,
+                    branch_repeats=args.branch_repeats,
+                    grp_checkpoint=grp_checkpoint,
+                    grp_branches=args.grp_branches,
+                    rank_only=args.rank_only,
+                    record_grp=True,
+                    drill_block=first if args.decision_drills else None,
+                    call_offset=call_offset,
+                    coverage=coverage,
+                    single_round=single_round,
+                    focus_only=single_round and args.practice_from_matches,
+                    contexts=practice_contexts(
+                        online.state["games"], first, args.drill_batch
+                    )
+                    if args.practice_from_matches and start_mode in SHAPE_DRILLS
+                    else None,
+                    prism_selection=args.prism_selection,
+                    review_contrasts=args.review_contrasts,
+                    yaku_focus=focus,
+                    paired_walls=0 < args.paired_wall_from <= i,
+                    rare_prism=0 < args.rare_prism_from <= i and start_mode == "normal",
+                    tactics_prism=0 < args.tactics_prism_from <= i
+                    and start_mode == "normal",
+                    defense_prism=0 < args.defense_prism_from <= i
+                    and start_mode == "normal",
+                    risk_branches=args.decision_drills
+                    and i > schedule_updates // 2
+                    and start_mode == "normal",
                 )
+                if focus is not None:
+                    watch.history.append(stats.pop("yaku_samples"))
+                    stats.update(diagnosis)
                 stats.update(
                     lr=lr,
                     entropy_coef=entropy,
@@ -858,6 +2427,40 @@ def main():
                 )
                 collected = perf_counter()
                 stats["start"] = start_mode
+                if args.drill_batch:
+                    stats["reward_source"] = "round_delta" if single_round else "match"
+                if online:
+                    online.observe(stats)
+                    stats["placement_source"] = (
+                        None
+                        if single_round
+                        else (online.state["active"] or mahjong_grp.PROGRESS)
+                    )
+                    stats["normal_matches_seen"] = online.state["seen"]
+                    if validation:
+                        stats["grp_validation"] = validation
+                gain = tempo_gain(i, args.tempo_from)
+                if gain is not None:
+                    stats["tempo_gain"] = gain
+                review = (
+                    cf.review_before(
+                        policy,
+                        paths,
+                        supervision,
+                        tempo_gain=gain,
+                        scale=1000 * POINT_SCALE,
+                    )
+                    if args.prism_selection
+                    else None
+                )
+                # Synthetic hidden hands are useful for decisions, not supervision.
+                # Keep both predictions in the forward pass. Omit the loss graphs
+                # so Adam sees no gradients (including zeros) for the predictors.
+                train_predictors = (
+                    not args.normal_only_predictors or start_mode == "normal"
+                )
+                if args.normal_only_predictors:
+                    stats["predictor_update"] = int(train_predictors)
                 losses = (
                     minibatch_update(
                         policy,
@@ -867,28 +2470,40 @@ def main():
                         args.minibatch,
                         args.gae_lambda,
                         supervision=supervision,
-                        aux_weight=args.opponent_aux,
-                        call_weight=args.call_aux,
+                        aux_weight=args.opponent_aux if train_predictors else 0.0,
+                        call_weight=args.call_aux if train_predictors else 0.0,
                         gate_balance=args.gate_balance,
                         value_lambda=args.value_lambda,
                         entropy_coef=entropy,
+                        q_weight=args.q_weight,
+                        rare_yaku_weight=args.rare_yaku_weight,
+                        **({"forward": runtime.forward} if runtime is not None else {}),
+                        branch_weight=args.branch_weight
+                        if args.branches_per_match
+                        else 0.0,
                     )
                     if args.minibatch
                     else update(policy, opt, paths, args.epochs)
                 )
                 optimized = perf_counter()
-                if replay is not None:
+                if replay is not None and not train_predictors:
+                    losses.update(replay_size=len(replay.rows), replay_draws=0)
+                elif replay is not None:
                     replay.collect(paths, supervision)
                     losses.update(
                         replay.update(
                             policy,
                             opt,
                             steps=args.replay_steps,
+                            attention=args.replay_attention,
                             batch=args.replay_batch,
                             aux_weight=args.opponent_aux,
                             call_weight=args.call_aux,
                         )
                     )
+                if review is not None:
+                    stats.update(cf.review_after(policy, review))
+                    del review
                 finished = perf_counter()
                 stats.update(
                     rollout_seconds=collected - started,
@@ -902,26 +2517,30 @@ def main():
                     )
                 log(i, "self_play", stats | losses)
                 del paths, supervision
-            if i % args.save_every and i != args.updates:
+            league = i % args.save_every == 0 or i == args.updates
+            if not league and runtime is None:
                 continue
-            checkpoint = args.out / f"step-{i:04}.pt"
-            temp = checkpoint.with_suffix(".tmp")
-            torch.save(
-                {
-                    "config": config,
-                    "iteration": i,
-                    "policy": policy.state_dict(),
-                    "optimizer": opt.state_dict(),
-                    "shuffle_rng": torch.get_rng_state(),
-                    **(
-                        {"aux_replay": replay.state_dict()}
-                        if replay is not None
-                        else {}
-                    ),
-                },
-                temp,
-            )
-            temp.replace(checkpoint)
+            state = {
+                "config": config,
+                "iteration": i,
+                "policy": policy.state_dict(),
+                "optimizer": opt.state_dict(),
+                "shuffle_rng": torch.get_rng_state(),
+                **({"self_grp": online.state} if online else {}),
+                **({"yaku_history": list(watch.history)} if watch else {}),
+                **({"aux_replay": replay.state_dict()} if replay is not None else {}),
+            }
+            if runtime is not None:
+                if runtime.commit(args.out, state, league):
+                    return
+            else:
+                checkpoint = args.out / f"step-{i:04}.pt"
+                temp = checkpoint.with_suffix(".tmp")
+                torch.save(state, temp)
+                temp.replace(checkpoint)
+            del state
+            if not league:
+                continue
             if args.eval_seeds and i in (0, args.updates):
                 _, stats = play(
                     policy,

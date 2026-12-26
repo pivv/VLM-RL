@@ -97,7 +97,12 @@ def call_probe(policy, examples):
     oracle = Counter()
     # Post-hoc sensitivity check. Keep the actor and encoder frozen and
     # replace only the conditional yaku estimate for checkable candidates.
-    yaku_weight = policy.open_hand.bias.weight[0, 1]
+    bias = policy.open_hand.bias
+    yaku_weight = (
+        bias.weight[0, 1]
+        if bias is not None
+        else next(policy.parameters()).new_zeros(())
+    )
     for start in range(0, len(examples), 64):
         batch = examples[start : start + 64]
         inputs = policy._inputs([row[0] for row in batch])
@@ -106,8 +111,8 @@ def call_probe(policy, examples):
         # For checkable calls, exact structural readiness is always one.
         # Substituting the yaku probability also changes the delayed term.
         slope = (
-            yaku_weight - later[0] * policy.open_hand.bias.weight[0, 2]
-            if later
+            yaku_weight - later[0] * bias.weight[0, 2]
+            if later and bias is not None
             else yaku_weight * ready
         )
         for i, (ob, known, kind, category, *structural) in enumerate(batch):
@@ -183,11 +188,14 @@ def direct_effects(policy, observations):
     """Remove a single path. Decoder ablation leaves strategy routing intact."""
     variants = {}
     if policy.opponents is not None:
-        variants["opponent"] = deepcopy(policy)
-        variants["opponent"].opponents.actor.weight.zero_()
+        if policy.opponents.actor is not None:
+            variants["opponent"] = deepcopy(policy)
+            variants["opponent"].opponents.actor.weight.zero_()
         if policy.actor_decoder is not None:
             variants["opponent_cross"] = deepcopy(policy)
             for layer in variants["opponent_cross"].actor_decoder.decoder.layers:
+                if not hasattr(layer, "multihead_attn"):
+                    continue
                 layer.multihead_attn.out_proj.weight.zero_()
                 layer.multihead_attn.out_proj.bias.zero_()
         if policy.opponent_history:
@@ -197,15 +205,29 @@ def direct_effects(policy, observations):
             # Remove the self token from gate and decoder only. Keep the
             # interaction between the four public queries intact.
             variants["public_self"] = deepcopy(policy)
-            variants["public_self"].actor_decoder.register_forward_pre_hook(
-                lambda module, args: (args[0], args[1], args[2][:, 1:])
-            )
+            if policy.table_context:
+                # Preserve private facts on the seat. Only drop its estimate.
+                variants["public_self"].actor_table.prediction.register_forward_hook(
+                    lambda module, args, out: torch.cat(
+                        (torch.zeros_like(out[:, :1]), out[:, 1:]), 1
+                    )
+                )
+            else:
+                variants["public_self"].actor_decoder.register_forward_pre_hook(
+                    lambda module, args: (args[0], args[1], args[2][:, 1:])
+                )
             # Bypass only the private cross-attention residual block. Per-face
             # count features and the actor's own hand remain available.
             variants["hand_correction"] = deepcopy(policy)
-            variants["hand_correction"].opponents.correction.register_forward_hook(
-                lambda module, args, output: args[0]
-            )
+            observer = variants["hand_correction"].opponents
+            if observer.correction is not None:
+                observer.correction.register_forward_hook(
+                    lambda module, args, output: args[0]
+                )
+            else:
+                observer.tiles.private_read.register_forward_hook(
+                    lambda module, args, out: (torch.zeros_like(out[0]), out[1])
+                )
         if policy.opponents.points is not None:
             variants["advice"] = deepcopy(policy)
             variants["advice"].opponents.advice.weight.zero_()
@@ -247,7 +269,7 @@ def direct_effects(policy, observations):
         variants["all_forecasts"] = deepcopy(variants["forecast"])
         variants["all_forecasts"].player_forecast.project.weight.zero_()
     shared_paths = set(variants) - {"opponent"}
-    if policy.open_hand is not None:
+    if policy.open_hand is not None and policy.open_hand.bias is not None:
         variants["yaku_only"] = deepcopy(policy)
         variants["yaku_only"].open_hand.bias.weight[:, 1].zero_()
         if policy.structured_aux:
@@ -262,7 +284,7 @@ def direct_effects(policy, observations):
         inputs = policy._inputs(batch)
         original = policy(inputs, actor_only=True)[0]
         selected = [
-            choose_greedy(o.choices, scores)
+            choose_greedy(o.choices, scores, policy)
             for o, scores in zip(batch, original, strict=True)
         ]
         for key, variant in variants.items():
@@ -288,7 +310,9 @@ def direct_effects(policy, observations):
                     continue
                 row = result[key].setdefault(kind, Counter())
                 row["decisions"] += 1
-                row["changed"] += int(choose_greedy(c, scores[i]) != selected[i])
+                row["changed"] += int(
+                    choose_greedy(c, scores[i], policy) != selected[i]
+                )
                 row["tv_sum"] += tv[i].item()
     return result
 

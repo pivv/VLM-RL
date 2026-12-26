@@ -6,6 +6,7 @@ import numpy as np
 
 from .constants import PAD_HAND
 from .hands import ORPHANS
+from .wt_batch import prepared
 
 # Index 2*m+p denotes a target with m concealed melds and p pairs (0 or 1).
 # Splitting a target over two disjoint groups cannot create two pairs.
@@ -61,13 +62,16 @@ def _half(first, second):
     return tuple(_join(left, right, 9, i) for i in range(10))
 
 
-def distance(counts):
+def distance(counts, *, standard_only=False):
     """Return shanten and a 34-bit improving-draw mask after a discard.
 
     counts covers only the concealed 1, 4, 7, 10 or 13 tiles. Like structural
     waits, this ignores yaku, furiten and availability in other hands.
     """
     counts = tuple(counts)
+    batch = prepared()
+    if batch is not None and counts in batch.shape:
+        return batch.shape[counts][0 if standard_only else 1]
     n = sum(counts)
     if len(counts) != 34 or n not in (1, 4, 7, 10, 13):
         raise ValueError("expected 34 face counts after discard")
@@ -75,7 +79,7 @@ def distance(counts):
     right = _half(counts[18:27], counts[27:])
     missing, mask = _join(left, right, 18, 2 * (n // 3) + 1)
     best = missing - 1
-    if n == 13:
+    if n == 13 and not standard_only:
         distinct = 34 - counts.count(0)
         pairs = 6 - (distinct - counts.count(1)) + max(0, 7 - distinct)
         if pairs <= best:

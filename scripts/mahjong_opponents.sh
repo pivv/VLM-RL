@@ -3,7 +3,7 @@
 # weights, sources, JNI and Python extensions outside the repository index.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${1:-all}" in all|mahjax|mortal|epsilon) target=${1:-all} ;; *) echo "Expected all, mahjax, mortal or epsilon" >&2; exit 2 ;; esac
+case "${1:-all}" in all|mahjax|mortal|epsilon|miai) target=${1:-all} ;; *) echo "Expected all, mahjax, mortal, epsilon or miai" >&2; exit 2 ;; esac
 py="${PYTHON_BIN:-$PWD/.venv/bin/python}"
 dir="$PWD/runs/refs/players"
 mkdir -p "$dir"
@@ -18,6 +18,23 @@ fetch() {
         mv "$file.part" "$file"
     fi
 }
+
+if [[ $target == miai || $target == all ]]; then
+    # Miai Mahjong by nanomena. Weights have a separate license from Mikiri.
+    root="$dir/mikiri-2613"
+    mkdir -p "$root"
+    base=https://github.com/nanomena/mikiri/releases/download/v2613
+    fetch "$base/MODEL-LICENSE.txt" "$root/MODEL-LICENSE.txt" b11e4bdff0567412fb02aa0825bf3b4ffed9e3bde3f2703544c394a20b8e2f3b
+    fetch "$base/Mikiri-2613-linux-x64.tar.gz" "$root/Mikiri-2613-linux-x64.tar.gz" bbd58d94ea675232cae944ce02168373617f325cd076e45f50e37cdbdc224d81
+    fetch "$base/riichi-4p-2613.safetensors" "$root/riichi-4p-2613.safetensors" 18fcb4e40aab77cb4d652614c27719f87ad446c97b5a6a218fa3cb1c30ef6a69
+    fetch https://codeload.github.com/nanomena/mikiri/tar.gz/refs/tags/v2613 "$root/mikiri-source.tgz" 29e9ea6789db2b8b80991b2f61c1d04360c276ae384d56805c8016784ab6429a
+    tar -xzf "$root/Mikiri-2613-linux-x64.tar.gz" -C "$tmp" --strip-components=1
+    tar -xzf "$root/mikiri-source.tgz" -C "$tmp" --strip-components=1 mikiri-2613/bindings/python
+    mkdir -p "$root/bindings"
+    cp -r "$tmp/bindings/python" "$root/bindings/"
+    cp "$tmp"/{LICENSE,README.md,mikiri.json} "$root/"
+    mv "$tmp/libmikiri_c.so" "$root/"
+fi
 
 if [[ $target == mahjax || $target == all ]]; then
     cache="$PWD/runs/mahjax-weights"

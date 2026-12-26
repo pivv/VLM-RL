@@ -10,25 +10,65 @@ from collections import Counter, defaultdict
 from traceback import format_exc
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 
-from experiments.mahjong_recipe import FORECAST_METRICS
-from vlm_rl.envs.mahjong import hand_forecast
+from experiments.mahjong_recipe import CALIBRATED_METRICS, FORECAST_METRICS
+from vlm_rl.envs.mahjong import hand_forecast, opponents
 from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 
 @torch.no_grad()
-def infer(model, obs, uniforms, forecast):
-    output = model(
-        model._inputs(obs), **({"forecast_predictions": True} if forecast else {})
-    )
-    logits, values = output[:2]
+def infer(model, obs, uniforms, forecast, *, actor_only=False):
+    if actor_only:
+        logits = model.action_logits(obs)
+    else:
+        output = model(
+            model._inputs(obs),
+            **(
+                {
+                    "forecast_predictions": True,
+                    "predictions": forecast in ("risk", "defense"),
+                    **({"action_values": True} if forecast == "defense" else {}),
+                }
+                if forecast
+                else {}
+            ),
+        )
+        logits, values = output[:2]
     lp = logits.log_softmax(-1)
     u = lp.new_tensor(uniforms, dtype=torch.float64)
     cdf = lp.double().softmax(-1).cumsum(-1)
     actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
+    if actor_only:
+        return [(a,) for a in actions.tolist()]
     log_probs = lp.gather(1, actions[:, None]).flatten()
-    pred = hand_forecast.selected(output[2], obs, actions) if forecast else {}
+    pred = (
+        hand_forecast.selected(
+            output[-2 if forecast == "defense" else -1], obs, actions
+        )
+        if forecast
+        else {}
+    )
+    if forecast in ("risk", "defense"):
+        # Existing opponent logits only. The worker filters public safe tiles.
+        p = output[2]
+        danger = (
+            p[:, :, :1].sigmoid()
+            * p[:, :, 1 + opponents.FACES : opponents.TARGET_SHAPE[1]].sigmoid()
+        )
+        if forecast == "defense":
+            safe = torch.as_tensor(np.stack([o.safety.T for o in obs]), device=p.device)
+            risk = danger.masked_fill(safe != 0, 0).sum(1).cpu().numpy()
+            q = output[-1].masked_fill(~logits.isfinite(), -torch.inf)
+            signals = zip(
+                risk, logits.argmax(-1).tolist(), q.argmax(-1).tolist(), strict=True
+            )
+        else:
+            signals = danger.sum(1).cpu().numpy()
+        pred = {
+            id(o): (pred.get(id(o)), row) for o, row in zip(obs, signals, strict=True)
+        }
     return list(
         zip(
             actions.tolist(),
@@ -45,7 +85,22 @@ class View:
 
     encode = MahjongPolicy.encode
 
-    def __init__(self, p):
+    def __init__(self, p, *, remote=False):
+        self.call_head = getattr(p, "call_head", None)
+        self.rank_changes = getattr(p, "rank_changes", False)
+        self.wait_profiles = getattr(p, "wait_profiles", False)
+        self.opponent_shanten = getattr(p, "opponent_shanten", False)
+        self.whole_waits = getattr(p, "whole_waits", False)
+        self.action_payments = getattr(p, "action_payments", False)
+        self.score_routes = getattr(p, "score_routes", False)
+        self.turn_forecasts = getattr(p, "turn_forecasts", False)
+        self.draw_recovery = getattr(p, "draw_recovery", False)
+        self.decision_tokens = getattr(p, "decision_tokens", False)
+        self.greedy_previews = (
+            None if remote or not self.decision_tokens else p.greedy_previews
+        )
+        self.calculated_hand = getattr(p, "calculated_hand", False)
+        self.independent_hand = getattr(p, "independent_hand", False)
         for key in (
             "structured_aux",
             "public_players",
@@ -53,8 +108,17 @@ class View:
             "opponent_history",
             "yaku_features",
             "plans",
+            "yaku_widths",
+            "discard_context",
+            "call_routes",
+            "opponent_tiles",
             "match_format",
             "has_forecast",
+            "rank_forecast",
+            "rank_utility",
+            "extended_plans",
+            "grouped_responses",
+            "tile_safety",
         ):
             setattr(self, key, getattr(p, key))
         for key in ("actions", "shape_projection", "open_hand"):
@@ -70,28 +134,45 @@ class View:
 
 
 def keys(obs):
-    return id(obs), ("open", id(obs)), ("forecast", id(obs))
+    return (
+        id(obs),
+        ("open", id(obs)),
+        ("forecast", id(obs)),
+        ("branch", id(obs)),
+        ("rank", id(obs)),
+        ("risk_error", id(obs)),
+    )
 
 
-def _work(pipe, view):
-    from experiments.mahjong_ppo import play
+def _work(pipe, view, driver=None):
+    if driver is None:
+        from experiments.mahjong_ppo import play as driver
 
     torch.set_num_threads(1)
 
-    def remote(model, obs, u, forecast):
-        pipe.send(("infer", model is not view, obs, u, forecast))
+    def remote(model, obs, u, forecast, *, actor_only=False):
+        pipe.send(("infer", model is not view, obs, u, forecast, actor_only))
+        return pipe.recv()
+
+    def preview(other, rows):
+        pipe.send(("preview", other, rows))
         return pipe.recv()
 
     try:
         while (request := pipe.recv()) is not None:
             seeds, kwargs, league, labels = request
             supervision = {} if labels else None
-            paths, stats = play(
+            rival = View(view, remote=True) if league else None
+            if view.decision_tokens:
+                view.greedy_previews = lambda rows: preview(False, rows)
+                if rival is not None:
+                    rival.greedy_previews = lambda rows: preview(True, rows)
+            paths, stats = driver(
                 view,
                 seeds,
                 **kwargs,
                 supervision=supervision,
-                rival=View(view) if league else None,
+                rival=rival,
                 predict=remote,
             )
             # id() only has meaning within this process. Send labels in the
@@ -117,9 +198,14 @@ def _work(pipe, view):
 
 def merge(stats):
     total = Counter()
+    metrics = (
+        CALIBRATED_METRICS
+        if any("forecast_calibration_samples" in shard for shard in stats)
+        else FORECAST_METRICS
+    )
     denom = {
         "forecast_" + metric: "forecast_" + key
-        for key, names in FORECAST_METRICS.items()
+        for key, names in metrics.items()
         for metric in names
     }
     for shard in stats:
@@ -127,7 +213,11 @@ def merge(stats):
             if key.startswith("forecast.") and key.endswith((".mean", ".brier")):
                 denom[key] = "forecast_samples"
         total.update(
-            {k: v for k, v in shard.items() if k not in denom and v is not None}
+            {
+                k: v
+                for k, v in shard.items()
+                if k not in denom and v is not None and k not in ("grp", "yaku_samples")
+            }
         )
     for key, d in denom.items():
         if total[d] and any(key in s for s in stats):
@@ -139,16 +229,27 @@ def merge(stats):
         ("tie_rate", "ties", "matches"),
     ):
         total[key] = total[n] / total[d] if total[d] else None
+    if any("yaku_samples" in s for s in stats):
+        total["yaku_samples"] = [
+            row for s in stats for row in s.get("yaku_samples", ())
+        ]
+    games = [g for shard in stats for g in shard.get("grp", ())]
+    if games:
+        total["grp"] = sorted(games, key=lambda g: g["seed"])
     return dict(total)
 
 
 class ParallelTables:
-    def __init__(self, policy, workers):
+    def __init__(self, policy, workers, *, driver=None):
         ctx = mp.get_context("spawn")
         self.jobs = []
         for _ in range(workers):
             client, server = ctx.Pipe()
-            p = ctx.Process(target=_work, args=(server, View(policy)), daemon=True)
+            p = ctx.Process(
+                target=_work,
+                args=(server, View(policy, remote=True), driver),
+                daemon=True,
+            )
             p.start()
             server.close()
             self.jobs.append((client, p))
@@ -166,7 +267,9 @@ class ParallelTables:
             pipe.close()
             p.join()
 
-    def collect(self, policy, seeds, *, supervision=None, rival=None, **kwargs):
+    def collect(
+        self, policy, seeds, *, supervision=None, rival=None, predict=infer, **kwargs
+    ):
         active = [c for c, _ in self.jobs[: len(seeds)]]
         for i, c in enumerate(active):
             c.send(
@@ -180,22 +283,34 @@ class ParallelTables:
         results = {}
         while active:
             groups = defaultdict(list)
+            previews = defaultdict(list)
             for c in active:
                 kind, *row = c.recv()
                 if kind == "error":
                     raise RuntimeError(row[0])
-                if kind == "done":
+                if kind == "preview":
+                    other, rows = row
+                    previews[other].append((c, rows))
+                elif kind == "done":
                     results[c] = row
                 else:
-                    other, obs, u, forecast = row
-                    groups[other, forecast].append((c, obs, u))
+                    other, obs, u, forecast, actor_only = row
+                    groups[other, forecast, actor_only].append((c, obs, u))
             active = [c for c in active if c not in results]
-            for (other, forecast), rows in groups.items():
-                predictions = infer(
+            for other, requests in previews.items():
+                owner = rival if other else policy
+                cuts = owner.greedy_previews([o for _, rows in requests for o in rows])
+                offset = 0
+                for c, rows in requests:
+                    c.send(cuts[offset : offset + len(rows)])
+                    offset += len(rows)
+            for (other, forecast, actor_only), rows in groups.items():
+                predictions = predict(
                     rival if other else policy,
                     [o for _, obs, _ in rows for o in obs],
                     [u for _, _, us in rows for u in us],
                     forecast,
+                    actor_only=actor_only,
                 )
                 offset = 0
                 for c, obs, _ in rows:

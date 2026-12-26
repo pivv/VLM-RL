@@ -258,7 +258,7 @@ def main():
             if args.web:
                 return t.suggest(), []
             logits = policy.action_logits([t.observation])[0]
-            return choose_greedy(t.choices, logits), []
+            return choose_greedy(t.choices, logits, policy), []
         return choose(t, infer), []
 
     @torch.inference_mode()

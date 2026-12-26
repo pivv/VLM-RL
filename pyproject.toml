@@ -11,10 +11,14 @@ dependencies = ["torch>=2.2", "numpy>=1.26"]
 [project.optional-dependencies]
 test = ["pytest>=8", "Cython>=3.0", "setuptools>=68"]
 astra = ["openai>=2"]
+wt-cuda = ["cuda-bindings>=13,<14", "nvidia-cuda-cccl==13.0.85", "nvidia-cuda-nvrtc>=13,<14"]
 mahjax = ["mahjax==0.4.1", "jax==0.6.2", "flax==0.10.7"]
 
 [tool.setuptools.packages.find]
 include = ["vlm_rl*"]
+
+[tool.setuptools.package-data]
+"vlm_rl.envs.mahjong" = ["native/*.cpp", "native/*.hpp", "native/mikiri/LICENSE", "native/mikiri/riichi/*.cpp", "native/mikiri/riichi/*.hpp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

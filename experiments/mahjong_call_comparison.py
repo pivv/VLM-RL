@@ -45,7 +45,7 @@ def fork_offer(t, policy):
     valid = open_yaku.targets(call.board, post, encode(post))[:, 1]
     assert valid.max() == best
     scores = policy(policy._inputs([post]))[0][0]
-    chosen = choose_greedy(post.choices, scores)
+    chosen = choose_greedy(post.choices, scores, policy)
     if best == 1 and valid[chosen] != 1:
         arms["keep"] = deepcopy(call)
         drop = max(np.flatnonzero(valid == 1), key=lambda j: scores[j].item())

@@ -22,10 +22,10 @@ def openings(seed, kind, policy):
     assert (middle in yakuman_discards(left)) == (kind == "suuankou")
     logits, _ = policy(policy._inputs([left.observation]))
     actions = left.choices
-    all_actions = choose_greedy(actions, logits[0])
+    all_actions = choose_greedy(actions, logits[0], policy)
     sides = [i for i, c in enumerate(actions) if abs(c.tiles[0] // 4 - middle) == 1]
     side = actions[
-        sides[choose_greedy([actions[i] for i in sides], logits[0, sides])]
+        sides[choose_greedy([actions[i] for i in sides], logits[0, sides], policy)]
     ].tiles[0]
     for t, central in ((left, True), (right, False)):
         index = next(
@@ -54,7 +54,7 @@ def finish_rounds(policy, tables, *, inspect=None):
             for t, row in zip(multi, logits, strict=True):
                 if inspect is not None:
                     inspect(t)
-                t.play(choose_greedy(t.choices, row[: len(t.choices)]))
+                t.play(choose_greedy(t.choices, row[: len(t.choices)], policy))
         active = [t for t in active if t.phase == "play"]
 
 

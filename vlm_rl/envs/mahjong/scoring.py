@@ -30,7 +30,8 @@ class Scoring:
     def compute_player_wind_tile_type(self, iplayer):
         return 27 + (iplayer - self.oya) % self.num_player
 
-    def compute_dora_tile_type(self, tile):
+    @staticmethod
+    def compute_dora_tile_type(tile):
         tile_type = tile // 4
         if tile_type < 9:
             return (tile_type + 1) % 9
@@ -145,13 +146,12 @@ class Scoring:
 
                 value = self.compute_value(yaku_style, yaku_values)
                 if yaku_style == "yakuman":
-                    assert value >= best_value
-                    if best_yaku_style == "yaku" or (
-                        best_yaku_style == "yakuman"
-                        and (
-                            value > best_value
-                            or (value == best_value and fu >= best_fu)
-                        )
+                    # Decompositions arrive in tile order. Three consecutive
+                    # triplets may also form three runs, losing suuankou while
+                    # retaining another yakuman such as chihou.
+                    if best_yaku_style != "yakuman" or (value, fu) >= (
+                        best_value,
+                        best_fu,
                     ):
                         best_yaku_style = "yakuman"
                         (

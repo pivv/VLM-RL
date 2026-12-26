@@ -183,10 +183,14 @@ def test_recipes_and_frozen_history():
     model = "public_players_forecast_critic"
     configs = []
     for op in recipe.EXPERIMENTS:
-        _, args = train.parse_args(recipe.command(model, "train", experiment=op)[4:])
+        grp = "grp.pt" if op in recipe.GRP_EXPERIMENTS else None
+        cmd = recipe.command(model, "train", experiment=op, grp_checkpoint=grp)
+        _, args = train.parse_args(cmd[4:])
         configs.append(train.training_config(args))
-    assert len({x["out"] for x in configs}) == 7
-    assert [x["width"] for x in configs] == [32] + [96] * 6
+    assert len({x["out"] for x in configs}) == len(configs)
+    assert [x["width"] for x in configs] == [
+        {"A": 32, "WS": 128, "WT": 128}.get(name, 96) for name in recipe.EXPERIMENTS
+    ]
     for a, b, keys in zip(
         configs[:-1],
         configs[1:],
@@ -197,6 +201,50 @@ def test_recipes_and_frozen_history():
             "curriculum_version",
             "league_size",
             "suit_swap",
+            "layers public_layers critic_layers",
+            "tile_safety",
+            "branches_per_match branch_repeats branch_weight",
+            "separate_public",
+            "opponent_yaku",
+            "grp_checkpoint",
+            "grp_branches",
+            "rank_only",
+            "rank_forecast",
+            "endgame_drills",
+            "tile_context",
+            "yaku_widths discard_context call_routes opponent_tiles grp_checkpoint self_grp rank_utility decision_drills rank_targets",
+            "defense_targets extended_plans",
+            "grouped_responses",
+            "call_head",
+            "call_head action_critic q_weight situational_drills",
+            "q_weight",
+            "q_weight mirror_towers",
+            "rank_changes",
+            "table_context generated_calls prism_selection drill_batch expanded_drills updates paired_wall_from tempo_from defense_prism_from",
+            "tile_heads",
+            "pooled_value",
+            "no_prediction_bias",
+            "independent_hand tactics_prism_from rare_prism_from",
+            "normal_only_predictors practice_from_matches",
+            "wait_profiles yaku_extra",
+            "opponent_shanten",
+            "opponent_shanten turn_forecasts review_contrasts rare_yaku_weight",
+            "direct_yaku final_read hand_observer_width local_supervision river_context",
+            "whole_waits",
+            "action_payments",
+            "opponent_history",
+            "score_routes face_memory hand_table compact_waits hand_melds table_details table_self table_reads draw_recovery",
+            "width calculated_hand token_roles direct_yaku final_read hand_observer_width hand_table table_fusion table_reads table_self",
+            "review_predictor_errors",
+            (
+                "width calculated_hand token_roles review_predictor_errors score_routes face_memory compact_waits hand_melds table_details table_fusion draw_recovery opponent_history final_read local_supervision river_context "
+                "whole_waits action_payments call_head action_critic q_weight situational_drills "
+                "mirror_towers rank_changes tile_heads pooled_value no_prediction_bias independent_hand "
+                "wait_profiles yaku_extra turn_forecasts review_contrasts rare_yaku_weight "
+                "tactics_prism_from rare_prism_from normal_only_predictors practice_from_matches "
+                "table_context generated_calls prism_selection drill_batch expanded_drills updates "
+                "paired_wall_from tempo_from defense_prism_from"
+            ),
         ],
         strict=True,
     ):

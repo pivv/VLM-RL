@@ -1,0 +1,567 @@
+{
+  "model": "WH",
+  "step": 104,
+  "training_normal": {
+    "rounds": 1468,
+    "matches": 136,
+    "settled.winners": 229,
+    "settled.chiitoitsu": 0,
+    "settled.honitsu": 6,
+    "settled.chinitsu": 1
+  },
+  "route_step": 88,
+  "route_fresh_replay_step": 104,
+  "route": {
+    "chiitoitsu": {
+      "candidates": 10157,
+      "positive": 24,
+      "brier": 0.0023567054886370897,
+      "called_positive": 0,
+      "precision": null,
+      "recall": 0.0,
+      "auc": 0.6817370637192013,
+      "observed": 0.0023629024318204193,
+      "predicted": 0.001935092732310295,
+      "constant_brier": 0.0023573191239181167,
+      "all_seats": 34761,
+      "top_decile_rate": 0.002952755905511811
+    },
+    "honitsu": {
+      "candidates": 24728,
+      "positive": 104,
+      "brier": 0.004178158938884735,
+      "called_positive": 0,
+      "precision": null,
+      "recall": 0.0,
+      "auc": 0.8269793072424652,
+      "observed": 0.0042057586541572305,
+      "predicted": 0.0021420984994620085,
+      "constant_brier": 0.004188070248300213,
+      "all_seats": 34761,
+      "top_decile_rate": 0.01900525677315002
+    },
+    "chinitsu": {
+      "candidates": 21607,
+      "positive": 17,
+      "brier": 0.0007856313022784889,
+      "called_positive": 0,
+      "precision": null,
+      "recall": 0.0,
+      "auc": 0.8843010108165545,
+      "observed": 0.0007867820613690008,
+      "predicted": 0.0017182871233671904,
+      "constant_brier": 0.0007861630353569091,
+      "all_seats": 34761,
+      "top_decile_rate": 0.005552984729291994
+    }
+  },
+  "drills": {
+    "rounds": 96,
+    "start": 1000883000,
+    "own": {
+      "chiitoitsu": {
+        "candidates": 77,
+        "positive": 16,
+        "brier": 0.16865022480487823,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.5983606557377049,
+        "observed": 0.2077922077922078,
+        "predicted": 0.10582605749368668,
+        "constant_brier": 0.16461460617304768
+      },
+      "honitsu": {
+        "candidates": 77,
+        "positive": 15,
+        "brier": 0.17239229381084442,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.45698924731182794,
+        "observed": 0.19480519480519481,
+        "predicted": 0.07065954804420471,
+        "constant_brier": 0.15685613088210493
+      },
+      "chinitsu": {
+        "candidates": 77,
+        "positive": 18,
+        "brier": 0.19181327521800995,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.507532956685499,
+        "observed": 0.23376623376623376,
+        "predicted": 0.11622647196054459,
+        "constant_brier": 0.17911958171698436
+      },
+      "toitoi": {
+        "candidates": 77,
+        "positive": 13,
+        "brier": 0.13530348241329193,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.6935096153846154,
+        "observed": 0.16883116883116883,
+        "predicted": 0.15226398408412933,
+        "constant_brier": 0.1403272052622702
+      }
+    },
+    "rival": {
+      "chiitoitsu": {
+        "candidates": 79,
+        "positive": 16,
+        "brier": 0.195384681224823,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.5436507936507936,
+        "observed": 0.20253164556962025,
+        "predicted": 0.01829107105731964,
+        "constant_brier": 0.161512578112482
+      },
+      "honitsu": {
+        "candidates": 79,
+        "positive": 13,
+        "brier": 0.14304807782173157,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.6095571095571096,
+        "observed": 0.16455696202531644,
+        "predicted": 0.07951340824365616,
+        "constant_brier": 0.13747796827431497
+      },
+      "chinitsu": {
+        "candidates": 79,
+        "positive": 18,
+        "brier": 0.21502642333507538,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.5974499089253187,
+        "observed": 0.22784810126582278,
+        "predicted": 0.027598541229963303,
+        "constant_brier": 0.1759333440153821
+      },
+      "toitoi": {
+        "candidates": 79,
+        "positive": 14,
+        "brier": 0.1622162014245987,
+        "called_positive": 0,
+        "precision": null,
+        "recall": 0.0,
+        "auc": 0.3747252747252747,
+        "observed": 0.17721518987341772,
+        "predicted": 0.06345225125551224,
+        "constant_brier": 0.14580996635154614
+      }
+    }
+  },
+  "tradeoff": {
+    "start": 1000893000,
+    "cases": 64,
+    "columns": [
+      "wide",
+      "narrow",
+      "other"
+    ],
+    "46000": [
+      0.6591692047586548,
+      0.22218673373777165,
+      0.11864405851633819
+    ],
+    "66000": [
+      0.6579390923288884,
+      0.22208673414365876,
+      0.1199741693372971
+    ],
+    "narrow_delta": -9.999959411288728e-05,
+    "group_flips": 0
+  },
+  "action_step": 104,
+  "action_replay_until_step": 120,
+  "action_alignment": {
+    "tanyao": {
+      "decisions": 2186,
+      "pairs": 22394,
+      "joint_closer": 0.5487839969142738,
+      "conditional_closer": 0.4386531719237959,
+      "delta": 0.0010566435237082143,
+      "abs_delta": 0.003363032057874006
+    },
+    "yakuhai": {
+      "decisions": 5325,
+      "pairs": 41299,
+      "joint_closer": 0.4516283318056192,
+      "conditional_closer": 0.4565912444777182,
+      "delta": -0.00038853770880604326,
+      "abs_delta": 0.0027825170616371155
+    },
+    "toitoi": {
+      "decisions": 813,
+      "pairs": 5559,
+      "joint_closer": 0.5075029924291918,
+      "conditional_closer": 0.5123590295177004,
+      "delta": -6.042545075383088e-06,
+      "abs_delta": 0.0006477342114884345
+    },
+    "chiitoitsu": {
+      "decisions": 703,
+      "pairs": 10954,
+      "joint_closer": 0.5379215355023975,
+      "conditional_closer": 0.5275593815128604,
+      "delta": 5.622089123313098e-06,
+      "abs_delta": 6.533651306653418e-05
+    },
+    "honitsu": {
+      "decisions": 738,
+      "pairs": 6060,
+      "joint_closer": 0.44014177766987433,
+      "conditional_closer": 0.481978093609191,
+      "delta": -6.35340617662905e-05,
+      "abs_delta": 0.00035744717228088335
+    },
+    "chinitsu": {
+      "decisions": 133,
+      "pairs": 918,
+      "joint_closer": 0.4500343119704022,
+      "conditional_closer": 0.47936657118987963,
+      "delta": -3.568681357588721e-06,
+      "abs_delta": 0.00030332300651169037
+    }
+  },
+  "paired": {
+    "chiitoitsu": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.25200626300647855,
+        0.017166752222692594,
+        2697.767951965332,
+        0.01941978879403905,
+        0.65625,
+        0.53125,
+        0.6875
+      ],
+      "far": [
+        0.038111543166451156,
+        0.0002409537023595476,
+        2877.3497161865234,
+        0.001012995737255551,
+        0.3125,
+        0.0625,
+        0.4375
+      ],
+      "forecast_prefers_near": 32,
+      "ties": 0,
+      "higher_hits": 17,
+      "lower_hits": 2,
+      "same_shanten": 0,
+      "win_prefers_near": 32,
+      "conditional_prefers_near": 32,
+      "action_prefers_near": 31
+    },
+    "honitsu": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.29562406800687313,
+        0.017117720970418304,
+        2761.366828918457,
+        0.019727992767002434,
+        0.875,
+        0.8125,
+        0.875
+      ],
+      "far": [
+        0.060858852695673704,
+        0.002243141649159952,
+        2963.9581451416016,
+        0.0009030398396134842,
+        0.4375,
+        0.1875,
+        0.5
+      ],
+      "forecast_prefers_near": 30,
+      "ties": 0,
+      "higher_hits": 25,
+      "lower_hits": 7,
+      "same_shanten": 3,
+      "win_prefers_near": 32,
+      "conditional_prefers_near": 29,
+      "action_prefers_near": 32
+    },
+    "chinitsu": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.2974857008084655,
+        0.026087032340001315,
+        2791.26904296875,
+        0.021155461508897133,
+        0.875,
+        0.8125,
+        0.875
+      ],
+      "far": [
+        0.07750771928112954,
+        0.004321252527006436,
+        2922.707176208496,
+        0.0010787550800159806,
+        0.4375,
+        0.125,
+        0.5
+      ],
+      "forecast_prefers_near": 30,
+      "ties": 0,
+      "higher_hits": 24,
+      "lower_hits": 6,
+      "same_shanten": 5,
+      "win_prefers_near": 28,
+      "conditional_prefers_near": 30,
+      "action_prefers_near": 32
+    },
+    "toitoi": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.29468174930661917,
+        0.04014326923061162,
+        2804.6515350341797,
+        0.02679902082309127,
+        0.96875,
+        0.8125,
+        0.96875
+      ],
+      "far": [
+        0.05806880502495915,
+        0.003938281886803452,
+        2874.5335998535156,
+        0.0009816657948249485,
+        0.5625,
+        0.21875,
+        0.5625
+      ],
+      "forecast_prefers_near": 32,
+      "ties": 0,
+      "higher_hits": 26,
+      "lower_hits": 7,
+      "same_shanten": 3,
+      "win_prefers_near": 32,
+      "conditional_prefers_near": 32,
+      "action_prefers_near": 32
+    },
+    "yakuman": {
+      "start": 1000913000,
+      "cases": 64,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand",
+        "gross_hand_points"
+      ],
+      "actual_points_if_win": [
+        38434.69387755102,
+        9732.758620689656
+      ],
+      "near": [
+        0.3462978140451014,
+        0.0004894316798527143,
+        2818.2446365356445,
+        0.005145519773577689,
+        0.765625,
+        0.5625,
+        0.5625,
+        29426.5625
+      ],
+      "far": [
+        0.3059337567538023,
+        0.0016917361281230114,
+        2688.7229614257812,
+        0.008821198280202225,
+        0.90625,
+        0.0,
+        0.0,
+        8820.3125
+      ],
+      "same_shanten": 64,
+      "win_prefers_near": 48,
+      "conditional_prefers_near": 0,
+      "forecast_prefers_near": 0,
+      "action_prefers_near": 21,
+      "ties": 0,
+      "higher_hits": 0,
+      "lower_hits": 36
+    },
+    "tanyao_equal": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.2985861077904701,
+        0.27083390671759844,
+        2786.909812927246,
+        0.018161812164180446,
+        0.875,
+        0.875,
+        0.875
+      ],
+      "far": [
+        0.2868084358051419,
+        0.26185921486467123,
+        2694.7163314819336,
+        0.01030158832872985,
+        0.6875,
+        0.03125,
+        0.6875
+      ],
+      "same_shanten": 32,
+      "win_prefers_near": 19,
+      "conditional_prefers_near": 4,
+      "forecast_prefers_near": 19,
+      "action_prefers_near": 21,
+      "ties": 0,
+      "higher_hits": 16,
+      "lower_hits": 13
+    },
+    "honitsu_equal": {
+      "start": 1000913000,
+      "cases": 32,
+      "columns": [
+        "forecast_win",
+        "forecast_goal",
+        "forecast_points_if_win",
+        "actor_action_probability",
+        "win",
+        "goal",
+        "leader_after_hand"
+      ],
+      "near": [
+        0.2714770035818219,
+        0.013579270307673141,
+        2739.329788208008,
+        0.010461728626978584,
+        0.90625,
+        0.6875,
+        0.90625
+      ],
+      "far": [
+        0.309420857578516,
+        0.019908529706299305,
+        2756.683464050293,
+        0.021679116878658533,
+        0.8125,
+        0.0625,
+        0.84375
+      ],
+      "same_shanten": 32,
+      "win_prefers_near": 0,
+      "conditional_prefers_near": 0,
+      "forecast_prefers_near": 0,
+      "action_prefers_near": 7,
+      "ties": 0,
+      "higher_hits": 2,
+      "lower_hits": 22
+    }
+  },
+  "quote_sensitivity": {
+    "start": 1000913000,
+    "cases": 64,
+    "verified_quote_rows": 128,
+    "normalized_points": 6.0,
+    "columns": [
+      "points_if_win",
+      "win_probability",
+      "yakuman_probability",
+      "actor_action_probability"
+    ],
+    "mean": {
+      "actual": [
+        2818.2446365356445,
+        0.3462978140451014,
+        0.0004894316798527143,
+        0.005145519773577689
+      ],
+      "8000": [
+        2772.007095336914,
+        0.33084208937361836,
+        0.0004934004023198213,
+        0.005136989204402198
+      ],
+      "0": [
+        2760.578567504883,
+        0.32639752747491,
+        0.0004922251355310436,
+        0.005134767759955139
+      ],
+      "plus_one_shanten": [
+        2818.411781311035,
+        0.34637525398284197,
+        0.0004896645959888701,
+        0.005145567876752466
+      ],
+      "no_tanki_id": [
+        2824.1619720458984,
+        0.347747839987278,
+        0.000498603632877348,
+        0.005145628229001886
+      ],
+      "no_scoring_fields": [
+        2763.256301879883,
+        0.3266439773142338,
+        0.0004997090591132292,
+        0.005133978454978205
+      ]
+    }
+  }
+}

@@ -154,7 +154,7 @@ def measure(cases, model):
                 rows.append([*prices, player.ippatsu and player.reached, *amounts])
             if danger and {FACE[c.tiles[0]] for c in obs.choices} - danger:
                 selected = [
-                    FACE[obs.choices[choose_greedy(obs.choices, s[i])].tiles[0]]
+                    FACE[obs.choices[choose_greedy(obs.choices, s[i], model)].tiles[0]]
                     for s in variants
                 ]
                 choices.append(

@@ -1,0 +1,139 @@
+{
+  "cpu": "Ryzen 7 5800X, taskset -c 10,11",
+  "command": "taskset -c 10,11 bash scripts/mahjong_wt_compare.sh cpu 8 32 3",
+  "wt_rollouts": [
+    {
+      "steps": 256,
+      "batch_features": "cpu",
+      "compared_lanes": 0,
+      "seconds": 2.8277897930238396,
+      "steps_per_second": 90.53006720356382,
+      "inference_ms_per_batch": 58.20566358306678,
+      "encoder_worker_ms_per_step": 3.547888515640807,
+      "environment_worker_ms_per_step": 0.19961607449658914,
+      "non_inference_ms_per_batch": 30.162767448928207,
+      "peak_vram_mib": null,
+      "different_actions": null
+    },
+    {
+      "steps": 256,
+      "batch_features": "cpu",
+      "compared_lanes": 0,
+      "seconds": 2.641294616041705,
+      "steps_per_second": 96.92216780559168,
+      "inference_ms_per_batch": 52.822475401626434,
+      "encoder_worker_ms_per_step": 3.4877982498073834,
+      "environment_worker_ms_per_step": 0.20945358301105443,
+      "non_inference_ms_per_batch": 29.717981349676847,
+      "peak_vram_mib": null,
+      "different_actions": null
+    },
+    {
+      "steps": 256,
+      "batch_features": "cpu",
+      "compared_lanes": 0,
+      "seconds": 2.8919791330117732,
+      "steps_per_second": 88.52069403882446,
+      "inference_ms_per_batch": 58.0705512984423,
+      "encoder_worker_ms_per_step": 3.8004114057912375,
+      "environment_worker_ms_per_step": 0.21672532147931634,
+      "non_inference_ms_per_batch": 32.30379660817562,
+      "peak_vram_mib": null,
+      "different_actions": null
+    }
+  ],
+  "wt": {
+    "model": "WT",
+    "parameters": 2208703,
+    "tables": 8,
+    "workers": 1,
+    "threads": 2,
+    "warmup": 4,
+    "seed": 1000570000,
+    "torch": "2.15.0+cpu"
+  },
+  "wt_forward": {
+    "ms_per_batch": 44.164246595755685,
+    "ms_per_step": 5.520530824469461,
+    "samples_ms_per_batch": [
+      44.164246595755685,
+      43.913773908570874,
+      46.55973797343904
+    ]
+  },
+  "mahjax": {
+    "device": "TFRT_CPU_0",
+    "platform": "cpu",
+    "tables": 8,
+    "steps": 32,
+    "seed": 1000570000,
+    "repeats": 3,
+    "modes": [
+      "forward",
+      "rules",
+      "features",
+      "fp32",
+      "ppo"
+    ]
+  },
+  "mahjax-forward": {
+    "ms_per_batch": 15.724059907370247,
+    "ms_per_step": 1.9655074884212809,
+    "parameters": {
+      "ResNet_0": 4345776,
+      "Dense_0": 557568,
+      "Dense_1": 44631,
+      "Dense_2": 557568,
+      "Dense_3": 99009
+    },
+    "samples_ms_per_batch": [
+      15.81562928186031,
+      15.61122597195208,
+      15.724059907370247
+    ]
+  },
+  "mahjax-rules": {
+    "seconds": 0.05555139109492302,
+    "steps_per_second": 4608.345442917207,
+    "parameters": 0,
+    "finished_matches": 0,
+    "samples": [
+      0.056969290133565664,
+      0.05539529607631266,
+      0.05555139109492302
+    ]
+  },
+  "mahjax-features": {
+    "seconds": 0.08114495198242366,
+    "steps_per_second": 3154.8481297450353,
+    "parameters": 0,
+    "finished_matches": 0,
+    "samples": [
+      0.08114495198242366,
+      0.07452405290678144,
+      0.09340776898898184
+    ]
+  },
+  "mahjax-fp32": {
+    "seconds": 0.5651220809668303,
+    "steps_per_second": 452.99946440249937,
+    "parameters": 5604552,
+    "finished_matches": 0,
+    "samples": [
+      0.5632415830623358,
+      0.580963616957888,
+      0.5651220809668303
+    ]
+  },
+  "mahjax-ppo": {
+    "seconds": 0.6844335689675063,
+    "steps_per_second": 374.0319172044492,
+    "parameters": 5604552,
+    "finished_matches": 0,
+    "samples": [
+      0.6671079499647021,
+      0.6844335689675063,
+      0.6848535370081663
+    ]
+  }
+}

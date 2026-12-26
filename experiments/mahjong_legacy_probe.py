@@ -32,6 +32,7 @@ def predict(job):
     for step, move in enumerate(record["moves"]):
         move["step"] = step
     rows = []
+    held = []
     steps = []
 
     def inspect(table, row):
@@ -47,6 +48,7 @@ def predict(job):
             (_bot.prob_tenpai_all.reshape(4, 1), _bot.probs_waiting_all), dim=1
         )
         rows.append(pred[1:].numpy())
+        held.append(_bot.ypred_my_hand_all[1:].numpy())
         steps.append(row["step"])
 
     replay = play_match(
@@ -66,6 +68,7 @@ def predict(job):
         tmp,
         steps=steps,
         pred=np.stack(rows),
+        held=np.stack(held),
         game=hashlib.sha256(game.read_bytes()).hexdigest(),
     )
     tmp.replace(out)

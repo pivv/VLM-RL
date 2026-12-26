@@ -1,0 +1,141 @@
+{
+  "training": "runs/mj-ppo-public_players_forecast_critic-v3-w96-WH/step-0328.pt",
+  "validation": "runs/mj-ppo-public_players_forecast_critic-v3-w96-WH/step-0388.pt",
+  "rows": 8192,
+  "test_rows": 4096,
+  "seed": 1222,
+  "late": [
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.060310740023851395,
+        "called_positive": 552,
+        "precision": 0.644927536231884,
+        "recall": 0.3114610673665792,
+        "auc": 0.918372900237864,
+        "observed": 0.0967741935483871,
+        "predicted": 0.08166194707155228,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.13614574074745178,
+      "top5": 0.5244486927986145,
+      "holders": 93677,
+      "holder_accuracy": 0.5027274489402771,
+      "risk_sets": 513,
+      "risk_auc": 0.5866615772247314
+    },
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.05915340781211853,
+        "called_positive": 736,
+        "precision": 0.6086956521739131,
+        "recall": 0.39195100612423445,
+        "auc": 0.9208210030176674,
+        "observed": 0.0967741935483871,
+        "predicted": 0.09634139388799667,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.13518695533275604,
+      "top5": 0.5071908235549927,
+      "holders": 93677,
+      "holder_accuracy": 0.5030103325843811,
+      "risk_sets": 513,
+      "risk_auc": 0.6027183532714844,
+      "seconds": 25.476093905046582
+    },
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.05896655470132828,
+        "called_positive": 658,
+        "precision": 0.6261398176291794,
+        "recall": 0.36045494313210846,
+        "auc": 0.9210714638360494,
+        "observed": 0.0967741935483871,
+        "predicted": 0.09010407328605652,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.13518695533275604,
+      "top5": 0.4947267472743988,
+      "holders": 93677,
+      "holder_accuracy": 0.5028448700904846,
+      "risk_sets": 513,
+      "risk_auc": 0.5915198922157288,
+      "seconds": 26.46704638795927
+    }
+  ],
+  "early": [
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.0603298544883728,
+        "called_positive": 546,
+        "precision": 0.6501831501831502,
+        "recall": 0.310586176727909,
+        "auc": 0.9184031622031498,
+        "observed": 0.0967741935483871,
+        "predicted": 0.08121193200349808,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.1342281848192215,
+      "top5": 0.5273250341415405,
+      "holders": 93677,
+      "holder_accuracy": 0.5018734335899353,
+      "risk_sets": 513,
+      "risk_auc": 0.5874815583229065
+    },
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.059159766882658005,
+        "called_positive": 738,
+        "precision": 0.6097560975609756,
+        "recall": 0.3937007874015748,
+        "auc": 0.9208027146213024,
+        "observed": 0.0967741935483871,
+        "predicted": 0.0966058075428009,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.13135187327861786,
+      "top5": 0.5043144822120667,
+      "holders": 93677,
+      "holder_accuracy": 0.5020976066589355,
+      "risk_sets": 513,
+      "risk_auc": 0.602461576461792,
+      "seconds": 27.71467070118524
+    },
+    {
+      "ready": {
+        "candidates": 11811,
+        "positive": 1143,
+        "brier": 0.058956973254680634,
+        "called_positive": 658,
+        "precision": 0.6261398176291794,
+        "recall": 0.36045494313210846,
+        "auc": 0.9210752363303668,
+        "observed": 0.0967741935483871,
+        "predicted": 0.09029024839401245,
+        "constant_brier": 0.08740894901144639
+      },
+      "waits": 1043,
+      "top1": 0.1342281848192215,
+      "top5": 0.5014381408691406,
+      "holders": 93677,
+      "holder_accuracy": 0.5022364258766174,
+      "risk_sets": 513,
+      "risk_auc": 0.5909861922264099,
+      "seconds": 25.77054737578146
+    }
+  ]
+}

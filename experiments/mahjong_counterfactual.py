@@ -1,0 +1,540 @@
+"""Budgeted, paired training rollouts. Only public choices and point gaps reach the loss."""
+
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from math import log
+from random import Random
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+from experiments import mahjong_grp
+from vlm_rl.envs.mahjong import placement
+from vlm_rl.envs.mahjong.safety import tile_safety
+from vlm_rl.envs.mahjong.wt_batch import encode_batch
+
+
+@dataclass(frozen=True)
+class Comparison:
+    played: int
+    alternative: int
+    gap: float  # alternative minus played, in raw point units
+    kind: str = ""
+    trial_gaps: tuple[float, ...] = ()
+    seed: int | None = None
+    wall_seeds: tuple[int, ...] = ()
+    q_target_gap: float | None = None
+
+
+def contrast(view, encoded, played, rng):
+    """Choose a legal alternative from public information before settlement.
+
+    Return (kind, relative sampling weight, alternative). These initial
+    priorities are heuristics, not estimates of the benefit of branching.
+    """
+    legal = np.flatnonzero(encoded.choices[:, 0]).tolist()
+    if len(legal) < 2:
+        return None
+    if view.choices[0].kind == "pass":
+        # One offer at a time. Passing can expose another offer in this engine.
+        kind = view.choices[1].kind
+        return kind, 8, 0 if played else rng.choice(legal[1:])
+    tile = view.choices[played].tiles[0]
+    if encoded.choices[played, 1]:
+        other = next(
+            i for i in legal if i != played and view.choices[i].tiles[0] == tile
+        )
+        return "riichi", 32, other
+    options = [i for i in legal if i != played and view.choices[i].kind == "discard"]
+    if not options:
+        return None
+    threats = [i for i in range(3) if view.seats[(view.seat + i + 1) % 4].reached]
+    if threats:
+        safety = encoded.safety if encoded.safety is not None else tile_safety(view)
+        safe = (safety[:, threats] != 0).all(axis=1)
+        hand = encoded.choices[:, 2] - 1
+        opposite = [i for i in options if safe[hand[i]] != safe[hand[played]]]
+        if opposite:
+            # Compare push/fold at equal shanten if possible. Do not prescribe
+            # the winner. Dangerous discards can be correct when chasing.
+            if encoded.shape is not None:
+                shanten = encoded.shape[hand, 0]
+                same = [i for i in opposite if shanten[i] == shanten[played]]
+                opposite = same or opposite
+            return "defense", 16, rng.choice(opposite)
+    if encoded.shape is not None:
+        # Early self-play rarely wins. A comparison across the tenpai
+        # boundary can also earn a nonzero signal on exhaustive draws.
+        ready = encoded.shape[encoded.choices[:, 2] - 1, 2]
+        boundary = [i for i in options if ready[i] != ready[played]]
+        if boundary:
+            return "tenpai", 16, rng.choice(boundary)
+    # Avoid spending a trial just changing tsumogiri to an identical hand tile.
+    different = [i for i in options if view.choices[i].tiles[0] // 4 != tile // 4]
+    if not different:
+        return None
+    pressure = threats or any(
+        len(p.melds) >= 2 for i, p in enumerate(view.seats) if i != view.seat
+    )
+    return (
+        "pressure" if pressure else "discard",
+        3 if pressure else 1,
+        rng.choice(different),
+    )
+
+
+@dataclass
+class Root:
+    seed: int
+    obs_id: int
+    kind: str
+    actions: tuple[int, int]
+    table: object
+    nonce: int
+
+
+def risk_contrast(view, encoded, played, risk):
+    """Same shanten and public safety, different predicted ron risk."""
+    if view.choices[played].kind != "discard" or len(view.history) < 16:
+        return None
+    if any(s.reached for s in view.seats):
+        return None
+    slots = encoded.choices[:, 2] - 1
+    j = slots[played]
+    pairs = []
+    for i, c in enumerate(view.choices):
+        if (
+            not encoded.choices[i, 0]
+            or c.kind != "discard"
+            or c.tiles[0] // 4 == view.choices[played].tiles[0] // 4
+        ):
+            continue
+        k = slots[i]
+        if (
+            encoded.shape[j, 0] != encoded.shape[k, 0]
+            or encoded.safety[j].any()
+            or encoded.safety[k].any()
+        ):
+            continue
+        gap = abs(float(risk[k] - risk[j]))
+        if gap > 0:
+            pairs.append((gap, i))
+    return max(pairs, default=None)
+
+
+class Selector:
+    """Weighted reservoir per match. Never draw from the actual game RNG."""
+
+    def __init__(self, seed, budget, *, late_wins=False, prism=False):
+        self.seed = seed
+        self.rng = Random(f"mahjong-branches:{seed}")
+        self.budget = budget
+        self.saved = []
+        self.late_wins = late_wins
+        self.prism = prism
+        self.finals = []
+        self.required = False
+
+    def observe(
+        self, table, encoded, played, logp=0.0, *, drill=None, risk=None, practice=False
+    ):
+        if self.required:
+            return
+        if practice and drill is None:
+            # The first meaningful learner decision of a shape/defense
+            # exercise takes precedence over a fallback from another seat.
+            pair = contrast(table.observation, encoded, played, self.rng)
+            if pair is not None:
+                kind, _, other = pair
+                drill = (kind, (played, other))
+        if drill:
+            if practice:
+                self.required = True
+                self.saved.clear()
+            # A fixed legal contrast, including when the sampled action is a
+            # third choice. Neither branch is inserted into the PPO rollout.
+            kind, actions = drill
+            self.saved.append(
+                (
+                    2.0,
+                    Root(
+                        self.seed,
+                        id(encoded),
+                        kind,
+                        actions,
+                        deepcopy(table),
+                        self.rng.getrandbits(64),
+                    ),
+                )
+            )
+            return
+        if self.prism:
+            view = table.observation
+            offer = view.choices[0].kind == "pass"
+            kind = view.choices[1].kind if offer else "discard"
+            if (
+                kind in ("ron", "tsumo")
+                and view.round_index >= table.board.num_round - 1
+            ):
+                # These roots never compete for or evict a general review.
+                self.finals.append(
+                    Root(
+                        self.seed,
+                        id(encoded),
+                        "final_" + kind,
+                        (played, 1 - played),
+                        deepcopy(table),
+                        self.rng.getrandbits(64),
+                    )
+                )
+                return
+            critical = (
+                offer
+                or any(c.kind == "riichi" for c in view.choices)
+                or any(s.reached for i, s in enumerate(view.seats) if i != view.seat)
+            )
+            # Screening only. Actual non-final coverage is lower after the
+            # reservoir budget. This draw never touches the policy's RNG.
+            if self.rng.random() >= (0.10 if critical else 0.02):
+                return
+        if risk is not None and self.budget >= 2:
+            candidate = risk_contrast(table.observation, encoded, played, risk)
+            if candidate is not None:
+                gap, alt = candidate
+                # Reserve at most one slot for the strongest disagreement.
+                priority = 1 + gap / 4
+                if not self.saved or self.saved[-1][0] < priority:
+                    if self.saved and self.saved[-1][0] >= 1:
+                        self.saved.pop()
+                    if len(self.saved) == self.budget:
+                        self.saved.pop(0)
+                    self.saved.append(
+                        (
+                            priority,
+                            Root(
+                                self.seed,
+                                id(encoded),
+                                "belief",
+                                (played, alt),
+                                deepcopy(table),
+                                self.rng.getrandbits(64),
+                            ),
+                        )
+                    )
+                    return
+        pair = contrast(table.observation, encoded, played, self.rng)
+        if pair is None:
+            return
+        kind, weight, alternative = pair
+        priority = self.rng.random() ** (1 / weight)
+        # At most one reserved slot for a skipped or still-uncertain win.
+        # In a two-action offer, exp(logp) is P(the sampled choice).
+        # Release it once acceptance is reliable. Never consult the result.
+        # The first exercise decision must survive even if the player
+        # later sees another ron. Later offers can use the normal reservoir.
+        exercise = self.late_wins and not self.saved and kind == "ron"
+        reserve = (
+            self.budget >= 2
+            and kind in ("tsumo", "ron")
+            and (played == 0 or logp < log(0.95))
+        )
+        if exercise:
+            priority = 2
+        elif reserve:
+            priority += 1
+            if self.saved and self.saved[-1][0] >= 1:
+                if priority <= self.saved[-1][0]:
+                    return
+                self.saved.pop()
+        if len(self.saved) == self.budget:
+            if priority <= self.saved[0][0]:
+                return
+            self.saved.pop(0)
+        root = Root(
+            self.seed,
+            id(encoded),
+            kind,
+            (played, alternative),
+            deepcopy(table),
+            self.rng.getrandbits(64),
+        )
+        self.saved.append((priority, root))
+        self.saved.sort(key=lambda item: item[0])
+
+
+def trial_wall(root, trial):
+    """One future wall per paired trial, without touching the original game.
+
+    The local engine draws tiles, kan indicators and ura from one lazy
+    permutation. There is no fixed 14-tile dead wall to shuffle in isolation.
+    """
+    table = root.table
+    game = table._state.game
+    wall = game.mahjong_tiles.copy()
+    start, stop = getattr(table, "branch_wall_bounds", (game.tile_index, len(wall)))
+    key = getattr(table, "branch_pair_seed", root.nonce)
+    seed = Random(f"wc-wall-v1:{key}:{trial}").getrandbits(53)
+    if hasattr(game, "shuffle_future"):
+        game.shuffle_future(wall, Random(seed))
+    else:
+        Random(seed).shuffle(wall[max(start, game.tile_index) : stop])
+    return wall, seed
+
+
+@torch.no_grad()
+def evaluate(
+    roots,
+    repeats,
+    model_for,
+    predict,
+    labels,
+    counts,
+    *,
+    grp=None,
+    rank_only=False,
+    rank_utility=placement.BONUS,
+    paired_walls=False,
+):
+    """Run both arms to settlement, batching by frozen model across tables.
+
+    Couple the two continuations by seat and decision count. Repetitions vary
+    policy sampling and optionally the unused wall, never hidden hands.
+    Nothing here appends PPO steps.
+    """
+    if rank_only and grp is None:
+        raise ValueError("rank-only branches need a frozen GRP for unfinished matches")
+    active = []
+    steps = 0
+    wall_seeds = [[] for _ in roots]
+    for index, root in enumerate(roots):
+        for trial in range(repeats):
+            if paired_walls:
+                wall, seed = trial_wall(root, trial)
+                wall_seeds[index].append(seed)
+            for arm, action in enumerate(root.actions):
+                t = deepcopy(root.table)
+                if paired_walls:
+                    # Install before play: ron may read ura immediately.
+                    t._state.game.mahjong_tiles[:] = wall
+                t.play(action)
+                steps += 1
+                streams = [Random(f"{root.nonce}:{trial}:{s}") for s in range(4)]
+                active.append((index, trial, arm, t, streams))
+
+    totals = [[0, 0] for _ in roots]
+    scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
+    pending = []
+    while active:
+        groups = defaultdict(list)
+        next_active = []
+        for row in active:
+            index, trial, arm, t, streams = row
+            if t.phase != "play":
+                seat = roots[index].table.turn
+                totals[index][arm] += t.result["delta"][seat]
+                scores[index][trial][arm] = t.result["delta"][seat]
+                if grp is not None:
+                    if t.result["points"] is not None:
+                        # The engine has already awarded all deposits and placement.
+                        scores[index][trial][arm] = (
+                            rank_utility[placement.index(t.scores(), seat)]
+                            if rank_only
+                            else 1000 * t.result["points"][seat]
+                        )
+                        counts["branch_grp_terminal"] += 1
+                    else:
+                        board = [
+                            t.board.num_round,
+                            t.result["next_round"],
+                            t.result["next_honba"],
+                            *t.scores(),
+                        ]
+                        pending.append((index, trial, arm, seat, board))
+                continue
+            next_active.append(row)
+            steps += 1
+            if len(t.choices) == 1:
+                t.play(0)
+            else:
+                model = model_for(roots[index].seed, t.turn)
+                groups[model].append((t, streams[t.turn].random()))
+        for model, group in groups.items():
+            obs = encode_batch(model, (t.observation for t, _ in group))
+            draws = [u for _, u in group]
+            batch = predict(model, obs, draws, False, actor_only=True)
+            for (t, _), (action, *_) in zip(group, batch, strict=True):
+                t.play(action)
+        active = next_active
+
+    if pending:
+        # Average the predictions, not the boards. Rank changes are nonlinear.
+        boards = torch.tensor([row[-1] for row in pending])
+        values = mahjong_grp.placement(grp, boards, rank_utility)
+        if not rank_only:
+            values = boards[:, 3:] - 25000 + values
+        for (index, trial, arm, seat, _), value in zip(
+            pending, values.tolist(), strict=True
+        ):
+            scores[index][trial][arm] = value[seat]
+        counts["branch_grp_predicted"] += len(pending)
+
+    counts["branch_steps"] += steps
+    counts["branch_rollouts"] += len(roots) * repeats * 2
+    counts["branch_pairs"] += len(roots)
+    for i, root in enumerate(roots):
+        played, alt = totals[i]
+        trials = tuple(float(b - a) for a, b in scores[i])
+        gap = sum(trials) / repeats
+        if grp is not None:
+            # Both arms share their pre-action board, so its value cancels.
+            old_gap = (alt - played) / repeats
+            counts["branch_grp_ties_broken"] += int(old_gap == 0 and gap != 0)
+            counts["branch_grp_reversed"] += int(old_gap * gap < 0)
+        labels["branch", root.obs_id] = Comparison(
+            *root.actions, gap, root.kind, trials, root.seed, tuple(wall_seeds[i])
+        )
+        if paired_walls:
+            counts["branch_wall_trials"] += len(trials)
+            counts["branch_wall_reversals"] += int(min(trials) < 0 < max(trials))
+        counts["branch_kind." + root.kind] += 1
+        counts["branch_alt_better"] += int(gap > 0)
+        counts["branch_ties"] += int(gap == 0)
+        counts["branch_abs_gap"] += abs(gap)
+
+
+@torch.no_grad()
+def review_before(policy, paths, supervision, *, tempo_gain=None, scale=None):
+    """Re-evaluate only the measured observations. No more environment steps."""
+    rows = [
+        (s, comparison)
+        for path in paths
+        for s in path.steps
+        if (comparison := supervision.get(("branch", id(s.obs)))) is not None
+    ]
+    if not rows:
+        return None
+    obs = [s.obs for s, _ in rows]
+    if tempo_gain is None:
+        logits = policy.action_logits(obs)
+    else:
+        if not (0 < tempo_gain <= 1 and scale and scale > 0):
+            raise ValueError("invalid TEMPO gain or Q scale")
+        # Freeze once before the first PPO minibatch. Retain the unsmoothed
+        # observations for actor preference, audits and review selection.
+        logits, _, q = policy(policy._inputs(obs), action_values=True)
+        ix = torch.arange(len(rows), device=q.device)
+        old = (
+            q[ix, [c.alternative for _, c in rows]] - q[ix, [c.played for _, c in rows]]
+        )
+        for i, ((step, pair), prior) in enumerate(
+            zip(rows, (old * scale).tolist(), strict=True)
+        ):
+            target = (1 - tempo_gain) * prior + tempo_gain * pair.gap
+            updated = replace(pair, q_target_gap=target)
+            supervision["branch", id(step.obs)] = updated
+            rows[i] = (step, updated)
+    # Compare like decision types. Padding and masked duplicate tile copies
+    # do not count as legal options. A forced choice has zero uncertainty.
+    n = logits.isfinite().sum(-1)
+    entropy = torch.distributions.Categorical(logits=logits).entropy()
+    normalized = entropy / n.clamp_min(2).log()
+    return rows, logits.argmax(-1).tolist(), normalized.clamp(0, 1).tolist(), n.tolist()
+
+
+@torch.no_grad()
+def review_after(policy, review):
+    """Separate sampled mistakes, changes in argmax, and pairwise outcomes."""
+    if review is None:
+        return {}
+    rows, previous, entropy, legal = review
+    current = policy.action_logits([s.obs for s, _ in rows]).argmax(-1).tolist()
+    stats = defaultdict(float)
+    records = []
+    for (step, pair), old, new, h, count in zip(
+        rows, previous, current, entropy, legal, strict=True
+    ):
+        prefix = f"review.{pair.kind}."
+        stats[prefix + "compared"] += 1
+        stats[prefix + "argmax_changed"] += int(old != new)
+        actions = (pair.played, pair.alternative)
+        record = {
+            "seed": pair.seed,
+            "kind": pair.kind,
+            "legal": count,
+            "entropy": h,
+            "sample": step.action,
+            "before": old,
+            "after": new,
+            "actions": actions,
+            "gaps": pair.trial_gaps,
+            **({"wall_seeds": pair.wall_seeds} if pair.wall_seeds else {}),
+            **(
+                {"q_target_gap": pair.q_target_gap}
+                if pair.q_target_gap is not None
+                else {}
+            ),
+            "review": False,
+        }
+        records.append(record)
+        if step.action in actions:
+            gap = pair.gap if step.action == pair.played else -pair.gap
+            stats[prefix + "sample_compared"] += 1
+            stats[prefix + "sample_outperformed"] += int(gap > 0)
+        # A prescribed pair sometimes excludes the policy's top action.
+        # Do not infer regret against an unmeasured action or a tied pair.
+        if old in actions and pair.gap:
+            winner = actions[int(pair.gap > 0)]
+            stats[prefix + "decisive"] += 1
+            if old != winner:
+                stats[prefix + "misses"] += 1
+                stats[prefix + "miss_gap"] += abs(pair.gap)
+                stats[prefix + "switched_to_winner"] += int(new == winner)
+                # Even across walls the opponents' hands remain fixed.
+                # No call, reward change or automatic imitation follows.
+                if (
+                    old == new
+                    and len(pair.trial_gaps) >= 2
+                    and all(d * pair.gap > 0 for d in pair.trial_gaps)
+                ):
+                    stats[prefix + "persistent"] += 1
+                    record["review"] = True
+    return dict(stats, branch_reviews=records)
+
+
+def preference_sum(logits, comparisons):
+    """Pairwise logistic loss. Each branch contributes once, regardless of M."""
+    rows = [(i, c) for i, c in enumerate(comparisons) if c is not None and c.gap]
+    if not rows:
+        # Padded logits include -inf. Do not multiply the entire tensor by zero.
+        return logits[:, :0].sum()
+    indices = torch.tensor(
+        [(i, c.played, c.alternative) for i, c in rows], device=logits.device
+    )
+    i, played, alt = indices.unbind(1)
+    gap = logits.new_tensor([c.gap for _, c in rows])
+    margin = logits[i, alt] - logits[i, played]
+    return ((gap.abs() / 8000).clamp_max(1) * F.softplus(-gap.sign() * margin)).sum()
+
+
+def q_gap_sum(q, comparisons, *, scale):
+    """One squared difference error per tested pair, including measured ties.
+
+    The two arms can both differ from the action taken in the PPO episode.
+    Gaps are in raw points, whereas the critic uses normalized returns.
+    """
+    rows = [(i, c) for i, c in enumerate(comparisons) if c is not None]
+    if not rows:
+        return q[:, :0].sum()
+    indices = torch.tensor(
+        [(i, c.played, c.alternative) for i, c in rows], device=q.device
+    )
+    i, played, alt = indices.unbind(1)
+    gap = (
+        q.new_tensor(
+            [c.gap if c.q_target_gap is None else c.q_target_gap for _, c in rows]
+        )
+        / scale
+    )
+    return (q[i, alt] - q[i, played] - gap).square().sum()

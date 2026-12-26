@@ -1,0 +1,3846 @@
+[
+  {
+    "variant": "base",
+    "seed": 1222,
+    "batch": 64,
+    "rate": 0.0005,
+    "fit_parameters": 656281,
+    "train_groups": [
+      1000060000,
+      1000060001,
+      1000060002,
+      1000060003,
+      1000060005,
+      1000060006,
+      1000060007,
+      1000060008,
+      1000060010,
+      1000060011,
+      1000060012,
+      1000060013,
+      1000060015,
+      1000060016,
+      1000060017,
+      1000060018,
+      1000060020,
+      1000060021,
+      1000060022,
+      1000060023,
+      1000060025,
+      1000060026,
+      1000060027,
+      1000060028,
+      1000060030,
+      1000060031,
+      1000060032,
+      1000060033,
+      1000060035,
+      1000060036,
+      1000060037,
+      1000060038,
+      1000060040,
+      1000060041,
+      1000060042,
+      1000060043,
+      1000060045,
+      1000060046,
+      1000060047,
+      1000060048
+    ],
+    "epoch": 3,
+    "train_loss": 0.4666191658593789,
+    "samples": 9445,
+    "valid_rows": 2289,
+    "valid_groups": [
+      1000060004,
+      1000060009,
+      1000060014,
+      1000060019,
+      1000060024,
+      1000060029,
+      1000060034,
+      1000060039,
+      1000060044,
+      1000060049
+    ],
+    "metrics": {
+      "other.ready_no_riichi": {
+        "rows": 6390,
+        "positive": 418,
+        "brier": 0.045112,
+        "constant_brier": 0.061136,
+        "auc": 0.9106
+      },
+      "public_self.ready": {
+        "rows": 2201,
+        "positive": 128,
+        "brier": 0.048341,
+        "constant_brier": 0.054773,
+        "auc": 0.8839
+      },
+      "other.wait_unknown": {
+        "rows": 19909,
+        "positive": 1353,
+        "brier": 0.063521,
+        "constant_brier": 0.063341,
+        "auc": 0.6012
+      },
+      "other.immediate_ron": {
+        "rows": 74028,
+        "positive": 548,
+        "brier": 0.006959,
+        "constant_brier": 0.007348,
+        "auc": 0.9438
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 7262,
+        "positive": 548,
+        "brier": 0.070531,
+        "constant_brier": 0.069767,
+        "auc": 0.5765
+      },
+      "other.held": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.182324,
+        "constant_brier": 0.207461,
+        "auc": 0.7184
+      },
+      "other.held_prior": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.188845,
+        "constant_brier": 0.207461,
+        "auc": 0.6957
+      },
+      "public_self.suji_eligible": {
+        "rows": 113,
+        "positive": 10,
+        "brier": 0.082861,
+        "constant_brier": 0.080664,
+        "auc": 0.4903
+      },
+      "public_self.suji_masked": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.073151,
+        "constant_brier": 0.072021,
+        "auc": 0.5551
+      },
+      "public_self.suji_count": {
+        "rows": 128,
+        "positive": 10,
+        "auc": 0.7839
+      },
+      "public_self.shape.ryanmen": {
+        "rows": 218,
+        "positive": 119,
+        "brier": 0.226327,
+        "constant_brier": 0.247896,
+        "auc": 0.6927
+      },
+      "public_self.shape.shanpon": {
+        "rows": 218,
+        "positive": 54,
+        "brier": 0.181627,
+        "constant_brier": 0.186348,
+        "auc": 0.6736
+      },
+      "public_self.shape.penchan": {
+        "rows": 218,
+        "positive": 8,
+        "brier": 0.033086,
+        "constant_brier": 0.035351,
+        "auc": 0.9125
+      },
+      "public_self.shape.kanchan": {
+        "rows": 218,
+        "positive": 33,
+        "brier": 0.130814,
+        "constant_brier": 0.128461,
+        "auc": 0.6334
+      },
+      "public_self.shape.tanki": {
+        "rows": 218,
+        "positive": 23,
+        "brier": 0.093772,
+        "constant_brier": 0.094373,
+        "auc": 0.5987
+      },
+      "public_self.shape.chiitoitsu": {
+        "rows": 218,
+        "positive": 4,
+        "brier": 0.019218,
+        "constant_brier": 0.018012,
+        "auc": 0.7114
+      },
+      "public_self.shape.kokushi": {
+        "rows": 218,
+        "positive": 0,
+        "brier": 0.000481,
+        "constant_brier": 0.0
+      },
+      "public_self.position.river": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.072702,
+        "constant_brier": 0.072021,
+        "auc": 0.5703
+      },
+      "public_self.position.full_suji": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.075129,
+        "constant_brier": 0.072021,
+        "auc": 0.4958
+      },
+      "public_self.position.half_suji": {
+        "rows": 128,
+        "positive": 44,
+        "brier": 0.228126,
+        "constant_brier": 0.225586,
+        "auc": 0.5252
+      },
+      "public_self.position.no_suji": {
+        "rows": 128,
+        "positive": 110,
+        "brier": 0.123999,
+        "constant_brier": 0.12085,
+        "auc": 0.4525
+      },
+      "public_self.position.honor": {
+        "rows": 128,
+        "positive": 5,
+        "brier": 0.037591,
+        "constant_brier": 0.037537,
+        "auc": 0.6959
+      },
+      "public_self.position.riichi_suji": {
+        "rows": 128,
+        "positive": 0,
+        "brier": 0.001248,
+        "constant_brier": 0.0
+      },
+      "public_self.position.adjacent": {
+        "rows": 128,
+        "positive": 51,
+        "brier": 0.233991,
+        "constant_brier": 0.239685,
+        "auc": 0.6198
+      },
+      "public_self.position.two_away": {
+        "rows": 128,
+        "positive": 50,
+        "brier": 0.242578,
+        "constant_brier": 0.238037,
+        "auc": 0.5069
+      },
+      "other.suji_eligible": {
+        "rows": 820,
+        "positive": 86,
+        "brier": 0.094794,
+        "constant_brier": 0.093879,
+        "auc": 0.4426
+      },
+      "other.suji_masked": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.08685,
+        "constant_brier": 0.086856,
+        "auc": 0.4942
+      },
+      "other.suji_count": {
+        "rows": 895,
+        "positive": 86,
+        "auc": 0.7238
+      },
+      "other.shape.ryanmen": {
+        "rows": 1401,
+        "positive": 645,
+        "brier": 0.227444,
+        "constant_brier": 0.248431,
+        "auc": 0.6875
+      },
+      "other.shape.shanpon": {
+        "rows": 1401,
+        "positive": 312,
+        "brier": 0.164948,
+        "constant_brier": 0.173104,
+        "auc": 0.6446
+      },
+      "other.shape.penchan": {
+        "rows": 1401,
+        "positive": 45,
+        "brier": 0.029732,
+        "constant_brier": 0.031088,
+        "auc": 0.8551
+      },
+      "other.shape.kanchan": {
+        "rows": 1401,
+        "positive": 338,
+        "brier": 0.177474,
+        "constant_brier": 0.183052,
+        "auc": 0.6229
+      },
+      "other.shape.tanki": {
+        "rows": 1401,
+        "positive": 103,
+        "brier": 0.067475,
+        "constant_brier": 0.068114,
+        "auc": 0.5825
+      },
+      "other.shape.chiitoitsu": {
+        "rows": 1401,
+        "positive": 49,
+        "brier": 0.033791,
+        "constant_brier": 0.033752,
+        "auc": 0.5798
+      },
+      "other.shape.kokushi": {
+        "rows": 1401,
+        "positive": 0,
+        "brier": 0.000429,
+        "constant_brier": 0.0
+      },
+      "other.position.river": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.044112,
+        "constant_brier": 0.043711,
+        "auc": 0.388
+      },
+      "other.position.full_suji": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.087992,
+        "constant_brier": 0.086856,
+        "auc": 0.4412
+      },
+      "other.position.half_suji": {
+        "rows": 895,
+        "positive": 239,
+        "brier": 0.196997,
+        "constant_brier": 0.195729,
+        "auc": 0.4942
+      },
+      "other.position.no_suji": {
+        "rows": 895,
+        "positive": 746,
+        "brier": 0.137411,
+        "constant_brier": 0.138765,
+        "auc": 0.5876
+      },
+      "other.position.honor": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.043602,
+        "constant_brier": 0.043711,
+        "auc": 0.6663
+      },
+      "other.position.riichi_suji": {
+        "rows": 895,
+        "positive": 28,
+        "brier": 0.030561,
+        "constant_brier": 0.030306,
+        "auc": 0.294
+      },
+      "other.position.adjacent": {
+        "rows": 895,
+        "positive": 328,
+        "brier": 0.221922,
+        "constant_brier": 0.232172,
+        "auc": 0.6862
+      },
+      "other.position.two_away": {
+        "rows": 895,
+        "positive": 372,
+        "brier": 0.24054,
+        "constant_brier": 0.242884,
+        "auc": 0.5852
+      },
+      "own.shape.ryanmen": {
+        "rows": 1480,
+        "positive": 802,
+        "brier": 0.248079,
+        "constant_brier": 0.248245,
+        "auc": 0.6099
+      },
+      "own.shape.shanpon": {
+        "rows": 1480,
+        "positive": 304,
+        "brier": 0.169131,
+        "constant_brier": 0.163214,
+        "auc": 0.5762
+      },
+      "own.shape.penchan": {
+        "rows": 1480,
+        "positive": 57,
+        "brier": 0.035069,
+        "constant_brier": 0.03703,
+        "auc": 0.8748
+      },
+      "own.shape.kanchan": {
+        "rows": 1480,
+        "positive": 318,
+        "brier": 0.173424,
+        "constant_brier": 0.168698,
+        "auc": 0.6208
+      },
+      "own.shape.tanki": {
+        "rows": 1480,
+        "positive": 58,
+        "brier": 0.041175,
+        "constant_brier": 0.037653,
+        "auc": 0.5915
+      },
+      "own.shape.chiitoitsu": {
+        "rows": 1480,
+        "positive": 46,
+        "brier": 0.031362,
+        "constant_brier": 0.030115,
+        "auc": 0.518
+      },
+      "own.shape.kokushi": {
+        "rows": 1480,
+        "positive": 0,
+        "brier": 0.000135,
+        "constant_brier": 0.0
+      },
+      "own.position.river": {
+        "rows": 1480,
+        "positive": 40,
+        "brier": 0.028126,
+        "constant_brier": 0.026297,
+        "auc": 0.6716
+      },
+      "own.position.full_suji": {
+        "rows": 1453,
+        "positive": 90,
+        "brier": 0.060027,
+        "constant_brier": 0.058104,
+        "auc": 0.5451
+      },
+      "own.position.half_suji": {
+        "rows": 1453,
+        "positive": 249,
+        "brier": 0.115835,
+        "constant_brier": 0.142002,
+        "auc": 0.8331
+      },
+      "own.position.no_suji": {
+        "rows": 1453,
+        "positive": 1114,
+        "brier": 0.150499,
+        "constant_brier": 0.178877,
+        "auc": 0.7771
+      },
+      "own.position.honor": {
+        "rows": 1480,
+        "positive": 27,
+        "brier": 0.000127,
+        "constant_brier": 0.01791,
+        "auc": 1.0
+      },
+      "own.position.riichi_suji": {
+        "rows": 1453,
+        "positive": 14,
+        "brier": 0.010154,
+        "constant_brier": 0.009542,
+        "auc": 0.5564
+      },
+      "own.position.adjacent": {
+        "rows": 1480,
+        "positive": 404,
+        "brier": 0.207919,
+        "constant_brier": 0.198459,
+        "auc": 0.5979
+      },
+      "own.position.two_away": {
+        "rows": 1480,
+        "positive": 358,
+        "brier": 0.180396,
+        "constant_brier": 0.18338,
+        "auc": 0.6647
+      },
+      "own.win": {
+        "rows": 2289,
+        "positive": 448,
+        "brier": 0.147618,
+        "constant_brier": 0.157413,
+        "auc": 0.689
+      },
+      "own.tanyao": {
+        "rows": 362,
+        "positive": 109,
+        "brier": 0.225617,
+        "constant_brier": 0.210441,
+        "auc": 0.5181,
+        "positive_wins": 37
+      },
+      "before_ready.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "brier": 0.221558,
+        "constant_brier": 0.204462,
+        "auc": 0.4757,
+        "positive_wins": 36
+      },
+      "other.tanyao": {
+        "rows": 1474,
+        "positive": 329,
+        "brier": 0.187538,
+        "constant_brier": 0.173383,
+        "auc": 0.5679,
+        "positive_wins": 39
+      },
+      "own.yakuhai": {
+        "rows": 448,
+        "positive": 149,
+        "brier": 0.209442,
+        "constant_brier": 0.221974,
+        "auc": 0.6427,
+        "positive_wins": 55
+      },
+      "before_ready.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "brier": 0.202197,
+        "constant_brier": 0.207213,
+        "auc": 0.5905,
+        "positive_wins": 47
+      },
+      "other.yakuhai": {
+        "rows": 1474,
+        "positive": 418,
+        "brier": 0.171952,
+        "constant_brier": 0.203163,
+        "auc": 0.6851,
+        "positive_wins": 59
+      },
+      "own.toitoi": {
+        "rows": 424,
+        "positive": 8,
+        "brier": 0.018661,
+        "constant_brier": 0.018512,
+        "auc": 0.354,
+        "positive_wins": 3
+      },
+      "before_ready.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "brier": 0.016466,
+        "constant_brier": 0.016344,
+        "auc": 0.2113,
+        "positive_wins": 3
+      },
+      "other.toitoi": {
+        "rows": 1435,
+        "positive": 17,
+        "brier": 0.012104,
+        "constant_brier": 0.011706,
+        "auc": 0.3266,
+        "positive_wins": 3
+      },
+      "own.chiitoitsu": {
+        "rows": 339,
+        "positive": 7,
+        "brier": 0.020515,
+        "constant_brier": 0.020223,
+        "auc": 0.4832,
+        "positive_wins": 3
+      },
+      "before_ready.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "brier": 0.015907,
+        "constant_brier": 0.015621,
+        "auc": 0.3232,
+        "positive_wins": 3
+      },
+      "other.chiitoitsu": {
+        "rows": 1238,
+        "positive": 40,
+        "brier": 0.030869,
+        "constant_brier": 0.031266,
+        "auc": 0.7009,
+        "positive_wins": 5
+      },
+      "own.kokushi": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.6e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 7e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.kokushi": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000244,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu": {
+        "rows": 446,
+        "positive": 13,
+        "brier": 0.028206,
+        "constant_brier": 0.028298,
+        "auc": 0.52,
+        "positive_wins": 3
+      },
+      "before_ready.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "brier": 0.024142,
+        "constant_brier": 0.02405,
+        "auc": 0.4007,
+        "positive_wins": 3
+      },
+      "other.honitsu": {
+        "rows": 1466,
+        "positive": 27,
+        "brier": 0.018508,
+        "constant_brier": 0.018078,
+        "auc": 0.4399,
+        "positive_wins": 3
+      },
+      "own.chinitsu": {
+        "rows": 367,
+        "positive": 2,
+        "brier": 0.005437,
+        "constant_brier": 0.00542,
+        "auc": 0.5219,
+        "positive_wins": 1
+      },
+      "before_ready.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "brier": 0.003082,
+        "constant_brier": 0.003077,
+        "auc": 0.1672,
+        "positive_wins": 1
+      },
+      "other.chinitsu": {
+        "rows": 1303,
+        "positive": 10,
+        "brier": 0.00767,
+        "constant_brier": 0.007616,
+        "auc": 0.5151,
+        "positive_wins": 1
+      },
+      "own.honitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 3.3e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 2.4e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.honitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000233,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.chinitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 1.8e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 5e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.chinitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000294,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu_yakuhai": {
+        "rows": 446,
+        "positive": 7,
+        "brier": 0.015452,
+        "constant_brier": 0.015449,
+        "auc": 0.6043,
+        "positive_wins": 2
+      },
+      "before_ready.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "brier": 0.013524,
+        "constant_brier": 0.013511,
+        "auc": 0.5822,
+        "positive_wins": 2
+      },
+      "other.honitsu_yakuhai": {
+        "rows": 1466,
+        "positive": 18,
+        "brier": 0.012092,
+        "constant_brier": 0.012128,
+        "auc": 0.7035,
+        "positive_wins": 2
+      },
+      "own.pinfu": {
+        "rows": 448,
+        "positive": 86,
+        "brier": 0.161794,
+        "constant_brier": 0.155114,
+        "auc": 0.5984,
+        "positive_wins": 35
+      },
+      "own.outside": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 2.4e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.ittsu": {
+        "rows": 448,
+        "positive": 2,
+        "brier": 0.004504,
+        "constant_brier": 0.004444,
+        "auc": 0.2522,
+        "positive_wins": 1
+      },
+      "own.sanshoku_doujun": {
+        "rows": 448,
+        "positive": 7,
+        "brier": 0.015562,
+        "constant_brier": 0.015381,
+        "auc": 0.4043,
+        "positive_wins": 3
+      },
+      "own.sanshoku_doukou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 9e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.peikou": {
+        "rows": 448,
+        "positive": 21,
+        "brier": 0.044091,
+        "constant_brier": 0.044678,
+        "auc": 0.7103,
+        "positive_wins": 8
+      },
+      "own.sanankou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 6.2e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.shousangen": {
+        "rows": 448,
+        "positive": 3,
+        "brier": 0.006693,
+        "constant_brier": 0.006652,
+        "auc": 0.5004,
+        "positive_wins": 1
+      },
+      "own.yakuman": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 4e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.tsumo": {
+        "rows": 448,
+        "positive": 135,
+        "brier": 0.221441,
+        "constant_brier": 0.210534,
+        "auc": 0.4446,
+        "positive_wins": 52
+      },
+      "distance.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "auc": 0.7648,
+        "positive_wins": 36
+      },
+      "distance.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "auc": 0.7966,
+        "positive_wins": 47
+      },
+      "distance.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "auc": 0.9819,
+        "positive_wins": 3
+      },
+      "distance.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "auc": 0.9106,
+        "positive_wins": 3
+      },
+      "distance.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "auc": 0.9803,
+        "positive_wins": 3
+      },
+      "distance.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "auc": 1.0,
+        "positive_wins": 1
+      },
+      "distance.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "auc": 0.9636,
+        "positive_wins": 2
+      },
+      "own.ready_1": {
+        "rows": 2107,
+        "positive": 263,
+        "brier": 0.048691,
+        "constant_brier": 0.109241,
+        "auc": 0.943
+      },
+      "one_shanten.net.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.14166,
+        "constant_brier": 0.136437,
+        "auc": 0.5751
+      },
+      "one_shanten.uniform.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133938,
+        "constant_brier": 0.136437,
+        "auc": 0.6117
+      },
+      "one_shanten.belief.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.13395,
+        "constant_brier": 0.136437,
+        "auc": 0.6166
+      },
+      "other.ready_1": {
+        "rows": 6192,
+        "positive": 612,
+        "brier": 0.069857,
+        "constant_brier": 0.089068,
+        "auc": 0.853
+      },
+      "own.ready_2": {
+        "rows": 1940,
+        "positive": 294,
+        "brier": 0.075212,
+        "constant_brier": 0.12858,
+        "auc": 0.9018
+      },
+      "one_shanten.net.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.2114,
+        "constant_brier": 0.200039,
+        "auc": 0.5399
+      },
+      "one_shanten.uniform.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195266,
+        "constant_brier": 0.200039,
+        "auc": 0.6048
+      },
+      "one_shanten.belief.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.19527,
+        "constant_brier": 0.200039,
+        "auc": 0.6101
+      },
+      "other.ready_2": {
+        "rows": 5770,
+        "positive": 710,
+        "brier": 0.089119,
+        "constant_brier": 0.107909,
+        "auc": 0.8152
+      },
+      "own.ready_3": {
+        "rows": 1782,
+        "positive": 334,
+        "brier": 0.098275,
+        "constant_brier": 0.1523,
+        "auc": 0.8761
+      },
+      "one_shanten.net.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.253599,
+        "constant_brier": 0.238977,
+        "auc": 0.5466
+      },
+      "one_shanten.uniform.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.235371,
+        "constant_brier": 0.238977,
+        "auc": 0.5919
+      },
+      "one_shanten.belief.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.236192,
+        "constant_brier": 0.238977,
+        "auc": 0.5957
+      },
+      "other.ready_3": {
+        "rows": 5323,
+        "positive": 797,
+        "brier": 0.108984,
+        "constant_brier": 0.127309,
+        "auc": 0.7791
+      },
+      "other.han_mae": {
+        "rows": 1474,
+        "mean": 1.1537
+      },
+      "other.weighted_han_mae": {
+        "rows": 1474,
+        "mean": 1.1872
+      },
+      "other.points_mae": {
+        "rows": 1474,
+        "mean": 2765.6331
+      },
+      "other.fu_accuracy": {
+        "rows": 1474,
+        "mean": 0.6018
+      },
+      "other.fu_always_30": {
+        "rows": 1474,
+        "mean": 0.597
+      }
+    }
+  },
+  {
+    "variant": "deep",
+    "seed": 1222,
+    "batch": 64,
+    "rate": 0.0005,
+    "fit_parameters": 805849,
+    "train_groups": [
+      1000060000,
+      1000060001,
+      1000060002,
+      1000060003,
+      1000060005,
+      1000060006,
+      1000060007,
+      1000060008,
+      1000060010,
+      1000060011,
+      1000060012,
+      1000060013,
+      1000060015,
+      1000060016,
+      1000060017,
+      1000060018,
+      1000060020,
+      1000060021,
+      1000060022,
+      1000060023,
+      1000060025,
+      1000060026,
+      1000060027,
+      1000060028,
+      1000060030,
+      1000060031,
+      1000060032,
+      1000060033,
+      1000060035,
+      1000060036,
+      1000060037,
+      1000060038,
+      1000060040,
+      1000060041,
+      1000060042,
+      1000060043,
+      1000060045,
+      1000060046,
+      1000060047,
+      1000060048
+    ],
+    "epoch": 3,
+    "train_loss": 0.46596860685255115,
+    "samples": 9445,
+    "valid_rows": 2289,
+    "valid_groups": [
+      1000060004,
+      1000060009,
+      1000060014,
+      1000060019,
+      1000060024,
+      1000060029,
+      1000060034,
+      1000060039,
+      1000060044,
+      1000060049
+    ],
+    "metrics": {
+      "other.ready_no_riichi": {
+        "rows": 6390,
+        "positive": 418,
+        "brier": 0.045318,
+        "constant_brier": 0.061136,
+        "auc": 0.9119
+      },
+      "public_self.ready": {
+        "rows": 2201,
+        "positive": 128,
+        "brier": 0.048389,
+        "constant_brier": 0.054773,
+        "auc": 0.8801
+      },
+      "other.wait_unknown": {
+        "rows": 19909,
+        "positive": 1353,
+        "brier": 0.063547,
+        "constant_brier": 0.063341,
+        "auc": 0.5999
+      },
+      "other.immediate_ron": {
+        "rows": 74028,
+        "positive": 548,
+        "brier": 0.006961,
+        "constant_brier": 0.007348,
+        "auc": 0.9439
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 7262,
+        "positive": 548,
+        "brier": 0.070618,
+        "constant_brier": 0.069767,
+        "auc": 0.5737
+      },
+      "other.held": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.182378,
+        "constant_brier": 0.207461,
+        "auc": 0.718
+      },
+      "other.held_prior": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.188845,
+        "constant_brier": 0.207461,
+        "auc": 0.6957
+      },
+      "public_self.suji_eligible": {
+        "rows": 113,
+        "positive": 10,
+        "brier": 0.083385,
+        "constant_brier": 0.080664,
+        "auc": 0.4748
+      },
+      "public_self.suji_masked": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.073613,
+        "constant_brier": 0.072021,
+        "auc": 0.5415
+      },
+      "public_self.suji_count": {
+        "rows": 128,
+        "positive": 10,
+        "auc": 0.7839
+      },
+      "public_self.shape.ryanmen": {
+        "rows": 218,
+        "positive": 119,
+        "brier": 0.228284,
+        "constant_brier": 0.247896,
+        "auc": 0.6808
+      },
+      "public_self.shape.shanpon": {
+        "rows": 218,
+        "positive": 54,
+        "brier": 0.181755,
+        "constant_brier": 0.186348,
+        "auc": 0.6713
+      },
+      "public_self.shape.penchan": {
+        "rows": 218,
+        "positive": 8,
+        "brier": 0.032926,
+        "constant_brier": 0.035351,
+        "auc": 0.9107
+      },
+      "public_self.shape.kanchan": {
+        "rows": 218,
+        "positive": 33,
+        "brier": 0.131848,
+        "constant_brier": 0.128461,
+        "auc": 0.6324
+      },
+      "public_self.shape.tanki": {
+        "rows": 218,
+        "positive": 23,
+        "brier": 0.093538,
+        "constant_brier": 0.094373,
+        "auc": 0.6169
+      },
+      "public_self.shape.chiitoitsu": {
+        "rows": 218,
+        "positive": 4,
+        "brier": 0.019267,
+        "constant_brier": 0.018012,
+        "auc": 0.7138
+      },
+      "public_self.shape.kokushi": {
+        "rows": 218,
+        "positive": 0,
+        "brier": 0.000507,
+        "constant_brier": 0.0
+      },
+      "public_self.position.river": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.072609,
+        "constant_brier": 0.072021,
+        "auc": 0.6517
+      },
+      "public_self.position.full_suji": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.075613,
+        "constant_brier": 0.072021,
+        "auc": 0.4763
+      },
+      "public_self.position.half_suji": {
+        "rows": 128,
+        "positive": 44,
+        "brier": 0.226711,
+        "constant_brier": 0.225586,
+        "auc": 0.5425
+      },
+      "public_self.position.no_suji": {
+        "rows": 128,
+        "positive": 110,
+        "brier": 0.123698,
+        "constant_brier": 0.12085,
+        "auc": 0.4768
+      },
+      "public_self.position.honor": {
+        "rows": 128,
+        "positive": 5,
+        "brier": 0.037671,
+        "constant_brier": 0.037537,
+        "auc": 0.6911
+      },
+      "public_self.position.riichi_suji": {
+        "rows": 128,
+        "positive": 0,
+        "brier": 0.001361,
+        "constant_brier": 0.0
+      },
+      "public_self.position.adjacent": {
+        "rows": 128,
+        "positive": 51,
+        "brier": 0.236074,
+        "constant_brier": 0.239685,
+        "auc": 0.5816
+      },
+      "public_self.position.two_away": {
+        "rows": 128,
+        "positive": 50,
+        "brier": 0.243094,
+        "constant_brier": 0.238037,
+        "auc": 0.4992
+      },
+      "other.suji_eligible": {
+        "rows": 820,
+        "positive": 86,
+        "brier": 0.094844,
+        "constant_brier": 0.093879,
+        "auc": 0.4377
+      },
+      "other.suji_masked": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.086896,
+        "constant_brier": 0.086856,
+        "auc": 0.4898
+      },
+      "other.suji_count": {
+        "rows": 895,
+        "positive": 86,
+        "auc": 0.7238
+      },
+      "other.shape.ryanmen": {
+        "rows": 1401,
+        "positive": 645,
+        "brier": 0.227717,
+        "constant_brier": 0.248431,
+        "auc": 0.6827
+      },
+      "other.shape.shanpon": {
+        "rows": 1401,
+        "positive": 312,
+        "brier": 0.165137,
+        "constant_brier": 0.173104,
+        "auc": 0.6419
+      },
+      "other.shape.penchan": {
+        "rows": 1401,
+        "positive": 45,
+        "brier": 0.029504,
+        "constant_brier": 0.031088,
+        "auc": 0.8682
+      },
+      "other.shape.kanchan": {
+        "rows": 1401,
+        "positive": 338,
+        "brier": 0.177062,
+        "constant_brier": 0.183052,
+        "auc": 0.6218
+      },
+      "other.shape.tanki": {
+        "rows": 1401,
+        "positive": 103,
+        "brier": 0.06743,
+        "constant_brier": 0.068114,
+        "auc": 0.5957
+      },
+      "other.shape.chiitoitsu": {
+        "rows": 1401,
+        "positive": 49,
+        "brier": 0.033709,
+        "constant_brier": 0.033752,
+        "auc": 0.6071
+      },
+      "other.shape.kokushi": {
+        "rows": 1401,
+        "positive": 0,
+        "brier": 0.000417,
+        "constant_brier": 0.0
+      },
+      "other.position.river": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.044219,
+        "constant_brier": 0.043711,
+        "auc": 0.3638
+      },
+      "other.position.full_suji": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.088042,
+        "constant_brier": 0.086856,
+        "auc": 0.4377
+      },
+      "other.position.half_suji": {
+        "rows": 895,
+        "positive": 239,
+        "brier": 0.196601,
+        "constant_brier": 0.195729,
+        "auc": 0.5059
+      },
+      "other.position.no_suji": {
+        "rows": 895,
+        "positive": 746,
+        "brier": 0.137197,
+        "constant_brier": 0.138765,
+        "auc": 0.594
+      },
+      "other.position.honor": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.043476,
+        "constant_brier": 0.043711,
+        "auc": 0.683
+      },
+      "other.position.riichi_suji": {
+        "rows": 895,
+        "positive": 28,
+        "brier": 0.030553,
+        "constant_brier": 0.030306,
+        "auc": 0.3453
+      },
+      "other.position.adjacent": {
+        "rows": 895,
+        "positive": 328,
+        "brier": 0.221993,
+        "constant_brier": 0.232172,
+        "auc": 0.6763
+      },
+      "other.position.two_away": {
+        "rows": 895,
+        "positive": 372,
+        "brier": 0.240538,
+        "constant_brier": 0.242884,
+        "auc": 0.5829
+      },
+      "own.shape.ryanmen": {
+        "rows": 1480,
+        "positive": 802,
+        "brier": 0.249396,
+        "constant_brier": 0.248245,
+        "auc": 0.6043
+      },
+      "own.shape.shanpon": {
+        "rows": 1480,
+        "positive": 304,
+        "brier": 0.168711,
+        "constant_brier": 0.163214,
+        "auc": 0.5763
+      },
+      "own.shape.penchan": {
+        "rows": 1480,
+        "positive": 57,
+        "brier": 0.035193,
+        "constant_brier": 0.03703,
+        "auc": 0.8751
+      },
+      "own.shape.kanchan": {
+        "rows": 1480,
+        "positive": 318,
+        "brier": 0.173219,
+        "constant_brier": 0.168698,
+        "auc": 0.6197
+      },
+      "own.shape.tanki": {
+        "rows": 1480,
+        "positive": 58,
+        "brier": 0.04095,
+        "constant_brier": 0.037653,
+        "auc": 0.5918
+      },
+      "own.shape.chiitoitsu": {
+        "rows": 1480,
+        "positive": 46,
+        "brier": 0.031319,
+        "constant_brier": 0.030115,
+        "auc": 0.5178
+      },
+      "own.shape.kokushi": {
+        "rows": 1480,
+        "positive": 0,
+        "brier": 0.000109,
+        "constant_brier": 0.0
+      },
+      "own.position.river": {
+        "rows": 1480,
+        "positive": 40,
+        "brier": 0.028001,
+        "constant_brier": 0.026297,
+        "auc": 0.6772
+      },
+      "own.position.full_suji": {
+        "rows": 1453,
+        "positive": 90,
+        "brier": 0.059998,
+        "constant_brier": 0.058104,
+        "auc": 0.5382
+      },
+      "own.position.half_suji": {
+        "rows": 1453,
+        "positive": 249,
+        "brier": 0.115338,
+        "constant_brier": 0.142002,
+        "auc": 0.8339
+      },
+      "own.position.no_suji": {
+        "rows": 1453,
+        "positive": 1114,
+        "brier": 0.150608,
+        "constant_brier": 0.178877,
+        "auc": 0.7772
+      },
+      "own.position.honor": {
+        "rows": 1480,
+        "positive": 27,
+        "brier": 0.000176,
+        "constant_brier": 0.01791,
+        "auc": 1.0
+      },
+      "own.position.riichi_suji": {
+        "rows": 1453,
+        "positive": 14,
+        "brier": 0.010136,
+        "constant_brier": 0.009542,
+        "auc": 0.564
+      },
+      "own.position.adjacent": {
+        "rows": 1480,
+        "positive": 404,
+        "brier": 0.206931,
+        "constant_brier": 0.198459,
+        "auc": 0.5987
+      },
+      "own.position.two_away": {
+        "rows": 1480,
+        "positive": 358,
+        "brier": 0.180095,
+        "constant_brier": 0.18338,
+        "auc": 0.6674
+      },
+      "own.win": {
+        "rows": 2289,
+        "positive": 448,
+        "brier": 0.147398,
+        "constant_brier": 0.157413,
+        "auc": 0.6863
+      },
+      "own.tanyao": {
+        "rows": 362,
+        "positive": 109,
+        "brier": 0.226353,
+        "constant_brier": 0.210441,
+        "auc": 0.5204,
+        "positive_wins": 37
+      },
+      "before_ready.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "brier": 0.222066,
+        "constant_brier": 0.204462,
+        "auc": 0.4792,
+        "positive_wins": 36
+      },
+      "other.tanyao": {
+        "rows": 1474,
+        "positive": 329,
+        "brier": 0.187716,
+        "constant_brier": 0.173383,
+        "auc": 0.5708,
+        "positive_wins": 39
+      },
+      "own.yakuhai": {
+        "rows": 448,
+        "positive": 149,
+        "brier": 0.210573,
+        "constant_brier": 0.221974,
+        "auc": 0.6332,
+        "positive_wins": 55
+      },
+      "before_ready.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "brier": 0.203804,
+        "constant_brier": 0.207213,
+        "auc": 0.5733,
+        "positive_wins": 47
+      },
+      "other.yakuhai": {
+        "rows": 1474,
+        "positive": 418,
+        "brier": 0.173328,
+        "constant_brier": 0.203163,
+        "auc": 0.6832,
+        "positive_wins": 59
+      },
+      "own.toitoi": {
+        "rows": 424,
+        "positive": 8,
+        "brier": 0.018609,
+        "constant_brier": 0.018512,
+        "auc": 0.4372,
+        "positive_wins": 3
+      },
+      "before_ready.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "brier": 0.016432,
+        "constant_brier": 0.016344,
+        "auc": 0.33,
+        "positive_wins": 3
+      },
+      "other.toitoi": {
+        "rows": 1435,
+        "positive": 17,
+        "brier": 0.012008,
+        "constant_brier": 0.011706,
+        "auc": 0.4603,
+        "positive_wins": 3
+      },
+      "own.chiitoitsu": {
+        "rows": 339,
+        "positive": 7,
+        "brier": 0.020504,
+        "constant_brier": 0.020223,
+        "auc": 0.475,
+        "positive_wins": 3
+      },
+      "before_ready.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "brier": 0.015912,
+        "constant_brier": 0.015621,
+        "auc": 0.3103,
+        "positive_wins": 3
+      },
+      "other.chiitoitsu": {
+        "rows": 1238,
+        "positive": 40,
+        "brier": 0.030941,
+        "constant_brier": 0.031266,
+        "auc": 0.679,
+        "positive_wins": 5
+      },
+      "own.kokushi": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.6e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 7e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.kokushi": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000248,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu": {
+        "rows": 446,
+        "positive": 13,
+        "brier": 0.028225,
+        "constant_brier": 0.028298,
+        "auc": 0.5033,
+        "positive_wins": 3
+      },
+      "before_ready.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "brier": 0.024152,
+        "constant_brier": 0.02405,
+        "auc": 0.373,
+        "positive_wins": 3
+      },
+      "other.honitsu": {
+        "rows": 1466,
+        "positive": 27,
+        "brier": 0.018475,
+        "constant_brier": 0.018078,
+        "auc": 0.4463,
+        "positive_wins": 3
+      },
+      "own.chinitsu": {
+        "rows": 367,
+        "positive": 2,
+        "brier": 0.005438,
+        "constant_brier": 0.00542,
+        "auc": 0.5137,
+        "positive_wins": 1
+      },
+      "before_ready.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "brier": 0.003082,
+        "constant_brier": 0.003077,
+        "auc": 0.1579,
+        "positive_wins": 1
+      },
+      "other.chinitsu": {
+        "rows": 1303,
+        "positive": 10,
+        "brier": 0.007696,
+        "constant_brier": 0.007616,
+        "auc": 0.4187,
+        "positive_wins": 1
+      },
+      "own.honitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.9e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 2.1e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.honitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000203,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.chinitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 1.8e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 5e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.chinitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000299,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu_yakuhai": {
+        "rows": 446,
+        "positive": 7,
+        "brier": 0.015466,
+        "constant_brier": 0.015449,
+        "auc": 0.5718,
+        "positive_wins": 2
+      },
+      "before_ready.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "brier": 0.01354,
+        "constant_brier": 0.013511,
+        "auc": 0.5283,
+        "positive_wins": 2
+      },
+      "other.honitsu_yakuhai": {
+        "rows": 1466,
+        "positive": 18,
+        "brier": 0.012059,
+        "constant_brier": 0.012128,
+        "auc": 0.7055,
+        "positive_wins": 2
+      },
+      "own.pinfu": {
+        "rows": 448,
+        "positive": 86,
+        "brier": 0.160417,
+        "constant_brier": 0.155114,
+        "auc": 0.6095,
+        "positive_wins": 35
+      },
+      "own.outside": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 1.9e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.ittsu": {
+        "rows": 448,
+        "positive": 2,
+        "brier": 0.004497,
+        "constant_brier": 0.004444,
+        "auc": 0.2612,
+        "positive_wins": 1
+      },
+      "own.sanshoku_doujun": {
+        "rows": 448,
+        "positive": 7,
+        "brier": 0.015512,
+        "constant_brier": 0.015381,
+        "auc": 0.4525,
+        "positive_wins": 3
+      },
+      "own.sanshoku_doukou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 7e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.peikou": {
+        "rows": 448,
+        "positive": 21,
+        "brier": 0.044273,
+        "constant_brier": 0.044678,
+        "auc": 0.695,
+        "positive_wins": 8
+      },
+      "own.sanankou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 5.5e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.shousangen": {
+        "rows": 448,
+        "positive": 3,
+        "brier": 0.006694,
+        "constant_brier": 0.006652,
+        "auc": 0.4097,
+        "positive_wins": 1
+      },
+      "own.yakuman": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 4e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.tsumo": {
+        "rows": 448,
+        "positive": 135,
+        "brier": 0.220672,
+        "constant_brier": 0.210534,
+        "auc": 0.4421,
+        "positive_wins": 52
+      },
+      "distance.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "auc": 0.7648,
+        "positive_wins": 36
+      },
+      "distance.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "auc": 0.7966,
+        "positive_wins": 47
+      },
+      "distance.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "auc": 0.9819,
+        "positive_wins": 3
+      },
+      "distance.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "auc": 0.9106,
+        "positive_wins": 3
+      },
+      "distance.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "auc": 0.9803,
+        "positive_wins": 3
+      },
+      "distance.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "auc": 1.0,
+        "positive_wins": 1
+      },
+      "distance.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "auc": 0.9636,
+        "positive_wins": 2
+      },
+      "own.ready_1": {
+        "rows": 2107,
+        "positive": 263,
+        "brier": 0.048883,
+        "constant_brier": 0.109241,
+        "auc": 0.9428
+      },
+      "one_shanten.net.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.142114,
+        "constant_brier": 0.136437,
+        "auc": 0.5715
+      },
+      "one_shanten.uniform.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133938,
+        "constant_brier": 0.136437,
+        "auc": 0.6117
+      },
+      "one_shanten.belief.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133956,
+        "constant_brier": 0.136437,
+        "auc": 0.6168
+      },
+      "other.ready_1": {
+        "rows": 6192,
+        "positive": 612,
+        "brier": 0.070065,
+        "constant_brier": 0.089068,
+        "auc": 0.8529
+      },
+      "own.ready_2": {
+        "rows": 1940,
+        "positive": 294,
+        "brier": 0.074994,
+        "constant_brier": 0.12858,
+        "auc": 0.9024
+      },
+      "one_shanten.net.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.210854,
+        "constant_brier": 0.200039,
+        "auc": 0.5406
+      },
+      "one_shanten.uniform.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195266,
+        "constant_brier": 0.200039,
+        "auc": 0.6048
+      },
+      "one_shanten.belief.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195312,
+        "constant_brier": 0.200039,
+        "auc": 0.6099
+      },
+      "other.ready_2": {
+        "rows": 5770,
+        "positive": 710,
+        "brier": 0.089211,
+        "constant_brier": 0.107909,
+        "auc": 0.814
+      },
+      "own.ready_3": {
+        "rows": 1782,
+        "positive": 334,
+        "brier": 0.097727,
+        "constant_brier": 0.1523,
+        "auc": 0.8766
+      },
+      "one_shanten.net.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.251105,
+        "constant_brier": 0.238977,
+        "auc": 0.5551
+      },
+      "one_shanten.uniform.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.235371,
+        "constant_brier": 0.238977,
+        "auc": 0.5919
+      },
+      "one_shanten.belief.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.236257,
+        "constant_brier": 0.238977,
+        "auc": 0.5956
+      },
+      "other.ready_3": {
+        "rows": 5323,
+        "positive": 797,
+        "brier": 0.109349,
+        "constant_brier": 0.127309,
+        "auc": 0.777
+      },
+      "other.han_mae": {
+        "rows": 1474,
+        "mean": 1.1581
+      },
+      "other.weighted_han_mae": {
+        "rows": 1474,
+        "mean": 1.1901
+      },
+      "other.points_mae": {
+        "rows": 1474,
+        "mean": 2759.9421
+      },
+      "other.fu_accuracy": {
+        "rows": 1474,
+        "mean": 0.5862
+      },
+      "other.fu_always_30": {
+        "rows": 1474,
+        "mean": 0.597
+      }
+    }
+  },
+  {
+    "variant": "wide",
+    "seed": 1222,
+    "batch": 64,
+    "rate": 0.0005,
+    "fit_parameters": 1067769,
+    "train_groups": [
+      1000060000,
+      1000060001,
+      1000060002,
+      1000060003,
+      1000060005,
+      1000060006,
+      1000060007,
+      1000060008,
+      1000060010,
+      1000060011,
+      1000060012,
+      1000060013,
+      1000060015,
+      1000060016,
+      1000060017,
+      1000060018,
+      1000060020,
+      1000060021,
+      1000060022,
+      1000060023,
+      1000060025,
+      1000060026,
+      1000060027,
+      1000060028,
+      1000060030,
+      1000060031,
+      1000060032,
+      1000060033,
+      1000060035,
+      1000060036,
+      1000060037,
+      1000060038,
+      1000060040,
+      1000060041,
+      1000060042,
+      1000060043,
+      1000060045,
+      1000060046,
+      1000060047,
+      1000060048
+    ],
+    "epoch": 3,
+    "train_loss": 0.46027220745702596,
+    "samples": 9445,
+    "valid_rows": 2289,
+    "valid_groups": [
+      1000060004,
+      1000060009,
+      1000060014,
+      1000060019,
+      1000060024,
+      1000060029,
+      1000060034,
+      1000060039,
+      1000060044,
+      1000060049
+    ],
+    "metrics": {
+      "other.ready_no_riichi": {
+        "rows": 6390,
+        "positive": 418,
+        "brier": 0.045531,
+        "constant_brier": 0.061136,
+        "auc": 0.9174
+      },
+      "public_self.ready": {
+        "rows": 2201,
+        "positive": 128,
+        "brier": 0.046714,
+        "constant_brier": 0.054773,
+        "auc": 0.8951
+      },
+      "other.wait_unknown": {
+        "rows": 19909,
+        "positive": 1353,
+        "brier": 0.063853,
+        "constant_brier": 0.063341,
+        "auc": 0.5915
+      },
+      "other.immediate_ron": {
+        "rows": 74028,
+        "positive": 548,
+        "brier": 0.006982,
+        "constant_brier": 0.007348,
+        "auc": 0.9428
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 7262,
+        "positive": 548,
+        "brier": 0.070824,
+        "constant_brier": 0.069767,
+        "auc": 0.5635
+      },
+      "other.held": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.182335,
+        "constant_brier": 0.207461,
+        "auc": 0.7184
+      },
+      "other.held_prior": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.188845,
+        "constant_brier": 0.207461,
+        "auc": 0.6957
+      },
+      "public_self.suji_eligible": {
+        "rows": 113,
+        "positive": 10,
+        "brier": 0.083203,
+        "constant_brier": 0.080664,
+        "auc": 0.3612
+      },
+      "public_self.suji_masked": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.073453,
+        "constant_brier": 0.072021,
+        "auc": 0.4424
+      },
+      "public_self.suji_count": {
+        "rows": 128,
+        "positive": 10,
+        "auc": 0.7839
+      },
+      "public_self.shape.ryanmen": {
+        "rows": 218,
+        "positive": 119,
+        "brier": 0.230979,
+        "constant_brier": 0.247896,
+        "auc": 0.6668
+      },
+      "public_self.shape.shanpon": {
+        "rows": 218,
+        "positive": 54,
+        "brier": 0.182593,
+        "constant_brier": 0.186348,
+        "auc": 0.6649
+      },
+      "public_self.shape.penchan": {
+        "rows": 218,
+        "positive": 8,
+        "brier": 0.032024,
+        "constant_brier": 0.035351,
+        "auc": 0.9119
+      },
+      "public_self.shape.kanchan": {
+        "rows": 218,
+        "positive": 33,
+        "brier": 0.14134,
+        "constant_brier": 0.128461,
+        "auc": 0.5546
+      },
+      "public_self.shape.tanki": {
+        "rows": 218,
+        "positive": 23,
+        "brier": 0.091666,
+        "constant_brier": 0.094373,
+        "auc": 0.6742
+      },
+      "public_self.shape.chiitoitsu": {
+        "rows": 218,
+        "positive": 4,
+        "brier": 0.018605,
+        "constant_brier": 0.018012,
+        "auc": 0.611
+      },
+      "public_self.shape.kokushi": {
+        "rows": 218,
+        "positive": 0,
+        "brier": 0.000894,
+        "constant_brier": 0.0
+      },
+      "public_self.position.river": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.07245,
+        "constant_brier": 0.072021,
+        "auc": 0.6042
+      },
+      "public_self.position.full_suji": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.075749,
+        "constant_brier": 0.072021,
+        "auc": 0.35
+      },
+      "public_self.position.half_suji": {
+        "rows": 128,
+        "positive": 44,
+        "brier": 0.234865,
+        "constant_brier": 0.225586,
+        "auc": 0.4269
+      },
+      "public_self.position.no_suji": {
+        "rows": 128,
+        "positive": 110,
+        "brier": 0.121875,
+        "constant_brier": 0.12085,
+        "auc": 0.5929
+      },
+      "public_self.position.honor": {
+        "rows": 128,
+        "positive": 5,
+        "brier": 0.03807,
+        "constant_brier": 0.037537,
+        "auc": 0.1821
+      },
+      "public_self.position.riichi_suji": {
+        "rows": 128,
+        "positive": 0,
+        "brier": 0.00119,
+        "constant_brier": 0.0
+      },
+      "public_self.position.adjacent": {
+        "rows": 128,
+        "positive": 51,
+        "brier": 0.234864,
+        "constant_brier": 0.239685,
+        "auc": 0.6509
+      },
+      "public_self.position.two_away": {
+        "rows": 128,
+        "positive": 50,
+        "brier": 0.237739,
+        "constant_brier": 0.238037,
+        "auc": 0.541
+      },
+      "other.suji_eligible": {
+        "rows": 820,
+        "positive": 86,
+        "brier": 0.095719,
+        "constant_brier": 0.093879,
+        "auc": 0.3701
+      },
+      "other.suji_masked": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.087698,
+        "constant_brier": 0.086856,
+        "auc": 0.4285
+      },
+      "other.suji_count": {
+        "rows": 895,
+        "positive": 86,
+        "auc": 0.7238
+      },
+      "other.shape.ryanmen": {
+        "rows": 1401,
+        "positive": 645,
+        "brier": 0.234971,
+        "constant_brier": 0.248431,
+        "auc": 0.6451
+      },
+      "other.shape.shanpon": {
+        "rows": 1401,
+        "positive": 312,
+        "brier": 0.164165,
+        "constant_brier": 0.173104,
+        "auc": 0.6636
+      },
+      "other.shape.penchan": {
+        "rows": 1401,
+        "positive": 45,
+        "brier": 0.029187,
+        "constant_brier": 0.031088,
+        "auc": 0.8967
+      },
+      "other.shape.kanchan": {
+        "rows": 1401,
+        "positive": 338,
+        "brier": 0.184678,
+        "constant_brier": 0.183052,
+        "auc": 0.5389
+      },
+      "other.shape.tanki": {
+        "rows": 1401,
+        "positive": 103,
+        "brier": 0.066372,
+        "constant_brier": 0.068114,
+        "auc": 0.6567
+      },
+      "other.shape.chiitoitsu": {
+        "rows": 1401,
+        "positive": 49,
+        "brier": 0.032933,
+        "constant_brier": 0.033752,
+        "auc": 0.6046
+      },
+      "other.shape.kokushi": {
+        "rows": 1401,
+        "positive": 0,
+        "brier": 0.000618,
+        "constant_brier": 0.0
+      },
+      "other.position.river": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.044338,
+        "constant_brier": 0.043711,
+        "auc": 0.3452
+      },
+      "other.position.full_suji": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.089348,
+        "constant_brier": 0.086856,
+        "auc": 0.3548
+      },
+      "other.position.half_suji": {
+        "rows": 895,
+        "positive": 239,
+        "brier": 0.197149,
+        "constant_brier": 0.195729,
+        "auc": 0.4639
+      },
+      "other.position.no_suji": {
+        "rows": 895,
+        "positive": 746,
+        "brier": 0.138557,
+        "constant_brier": 0.138765,
+        "auc": 0.5362
+      },
+      "other.position.honor": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.043646,
+        "constant_brier": 0.043711,
+        "auc": 0.6236
+      },
+      "other.position.riichi_suji": {
+        "rows": 895,
+        "positive": 28,
+        "brier": 0.03043,
+        "constant_brier": 0.030306,
+        "auc": 0.4532
+      },
+      "other.position.adjacent": {
+        "rows": 895,
+        "positive": 328,
+        "brier": 0.229878,
+        "constant_brier": 0.232172,
+        "auc": 0.5848
+      },
+      "other.position.two_away": {
+        "rows": 895,
+        "positive": 372,
+        "brier": 0.236037,
+        "constant_brier": 0.242884,
+        "auc": 0.6435
+      },
+      "own.shape.ryanmen": {
+        "rows": 1480,
+        "positive": 802,
+        "brier": 0.244153,
+        "constant_brier": 0.248245,
+        "auc": 0.6188
+      },
+      "own.shape.shanpon": {
+        "rows": 1480,
+        "positive": 304,
+        "brier": 0.164014,
+        "constant_brier": 0.163214,
+        "auc": 0.6169
+      },
+      "own.shape.penchan": {
+        "rows": 1480,
+        "positive": 57,
+        "brier": 0.034204,
+        "constant_brier": 0.03703,
+        "auc": 0.8859
+      },
+      "own.shape.kanchan": {
+        "rows": 1480,
+        "positive": 318,
+        "brier": 0.1695,
+        "constant_brier": 0.168698,
+        "auc": 0.6177
+      },
+      "own.shape.tanki": {
+        "rows": 1480,
+        "positive": 58,
+        "brier": 0.040352,
+        "constant_brier": 0.037653,
+        "auc": 0.6055
+      },
+      "own.shape.chiitoitsu": {
+        "rows": 1480,
+        "positive": 46,
+        "brier": 0.030589,
+        "constant_brier": 0.030115,
+        "auc": 0.5526
+      },
+      "own.shape.kokushi": {
+        "rows": 1480,
+        "positive": 0,
+        "brier": 6.8e-05,
+        "constant_brier": 0.0
+      },
+      "own.position.river": {
+        "rows": 1480,
+        "positive": 40,
+        "brier": 0.028515,
+        "constant_brier": 0.026297,
+        "auc": 0.6719
+      },
+      "own.position.full_suji": {
+        "rows": 1453,
+        "positive": 90,
+        "brier": 0.060296,
+        "constant_brier": 0.058104,
+        "auc": 0.5171
+      },
+      "own.position.half_suji": {
+        "rows": 1453,
+        "positive": 249,
+        "brier": 0.115603,
+        "constant_brier": 0.142002,
+        "auc": 0.8413
+      },
+      "own.position.no_suji": {
+        "rows": 1453,
+        "positive": 1114,
+        "brier": 0.150517,
+        "constant_brier": 0.178877,
+        "auc": 0.7836
+      },
+      "own.position.honor": {
+        "rows": 1480,
+        "positive": 27,
+        "brier": 0.000165,
+        "constant_brier": 0.01791,
+        "auc": 1.0
+      },
+      "own.position.riichi_suji": {
+        "rows": 1453,
+        "positive": 14,
+        "brier": 0.010213,
+        "constant_brier": 0.009542,
+        "auc": 0.6713
+      },
+      "own.position.adjacent": {
+        "rows": 1480,
+        "positive": 404,
+        "brier": 0.20787,
+        "constant_brier": 0.198459,
+        "auc": 0.5963
+      },
+      "own.position.two_away": {
+        "rows": 1480,
+        "positive": 358,
+        "brier": 0.175829,
+        "constant_brier": 0.18338,
+        "auc": 0.6949
+      },
+      "own.win": {
+        "rows": 2289,
+        "positive": 448,
+        "brier": 0.147118,
+        "constant_brier": 0.157413,
+        "auc": 0.6994
+      },
+      "own.tanyao": {
+        "rows": 362,
+        "positive": 109,
+        "brier": 0.222879,
+        "constant_brier": 0.210441,
+        "auc": 0.51,
+        "positive_wins": 37
+      },
+      "before_ready.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "brier": 0.22536,
+        "constant_brier": 0.204462,
+        "auc": 0.4553,
+        "positive_wins": 36
+      },
+      "other.tanyao": {
+        "rows": 1474,
+        "positive": 329,
+        "brier": 0.182383,
+        "constant_brier": 0.173383,
+        "auc": 0.5421,
+        "positive_wins": 39
+      },
+      "own.yakuhai": {
+        "rows": 448,
+        "positive": 149,
+        "brier": 0.184688,
+        "constant_brier": 0.221974,
+        "auc": 0.7556,
+        "positive_wins": 55
+      },
+      "before_ready.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "brier": 0.181833,
+        "constant_brier": 0.207213,
+        "auc": 0.7175,
+        "positive_wins": 47
+      },
+      "other.yakuhai": {
+        "rows": 1474,
+        "positive": 418,
+        "brier": 0.1692,
+        "constant_brier": 0.203163,
+        "auc": 0.7068,
+        "positive_wins": 59
+      },
+      "own.toitoi": {
+        "rows": 424,
+        "positive": 8,
+        "brier": 0.018553,
+        "constant_brier": 0.018512,
+        "auc": 0.5472,
+        "positive_wins": 3
+      },
+      "before_ready.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "brier": 0.016372,
+        "constant_brier": 0.016344,
+        "auc": 0.4939,
+        "positive_wins": 3
+      },
+      "other.toitoi": {
+        "rows": 1435,
+        "positive": 17,
+        "brier": 0.011851,
+        "constant_brier": 0.011706,
+        "auc": 0.4607,
+        "positive_wins": 3
+      },
+      "own.chiitoitsu": {
+        "rows": 339,
+        "positive": 7,
+        "brier": 0.02053,
+        "constant_brier": 0.020223,
+        "auc": 0.5349,
+        "positive_wins": 3
+      },
+      "before_ready.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "brier": 0.016058,
+        "constant_brier": 0.015621,
+        "auc": 0.4329,
+        "positive_wins": 3
+      },
+      "other.chiitoitsu": {
+        "rows": 1238,
+        "positive": 40,
+        "brier": 0.030818,
+        "constant_brier": 0.031266,
+        "auc": 0.6787,
+        "positive_wins": 5
+      },
+      "own.kokushi": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 7e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 1e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.kokushi": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 5.7e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu": {
+        "rows": 446,
+        "positive": 13,
+        "brier": 0.028016,
+        "constant_brier": 0.028298,
+        "auc": 0.6751,
+        "positive_wins": 3
+      },
+      "before_ready.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "brier": 0.024002,
+        "constant_brier": 0.02405,
+        "auc": 0.6639,
+        "positive_wins": 3
+      },
+      "other.honitsu": {
+        "rows": 1466,
+        "positive": 27,
+        "brier": 0.018303,
+        "constant_brier": 0.018078,
+        "auc": 0.508,
+        "positive_wins": 3
+      },
+      "own.chinitsu": {
+        "rows": 367,
+        "positive": 2,
+        "brier": 0.005411,
+        "constant_brier": 0.00542,
+        "auc": 0.6973,
+        "positive_wins": 1
+      },
+      "before_ready.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "brier": 0.003079,
+        "constant_brier": 0.003077,
+        "auc": 0.4985,
+        "positive_wins": 1
+      },
+      "other.chinitsu": {
+        "rows": 1303,
+        "positive": 10,
+        "brier": 0.007694,
+        "constant_brier": 0.007616,
+        "auc": 0.5633,
+        "positive_wins": 1
+      },
+      "own.honitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.2e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 8e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.honitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000135,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.chinitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 4e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 2e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.chinitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 5e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu_yakuhai": {
+        "rows": 446,
+        "positive": 7,
+        "brier": 0.015383,
+        "constant_brier": 0.015449,
+        "auc": 0.5867,
+        "positive_wins": 2
+      },
+      "before_ready.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "brier": 0.013541,
+        "constant_brier": 0.013511,
+        "auc": 0.5206,
+        "positive_wins": 2
+      },
+      "other.honitsu_yakuhai": {
+        "rows": 1466,
+        "positive": 18,
+        "brier": 0.012114,
+        "constant_brier": 0.012128,
+        "auc": 0.5611,
+        "positive_wins": 2
+      },
+      "own.pinfu": {
+        "rows": 448,
+        "positive": 86,
+        "brier": 0.154056,
+        "constant_brier": 0.155114,
+        "auc": 0.6462,
+        "positive_wins": 35
+      },
+      "own.outside": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 1.4e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.ittsu": {
+        "rows": 448,
+        "positive": 2,
+        "brier": 0.004546,
+        "constant_brier": 0.004444,
+        "auc": 0.3666,
+        "positive_wins": 1
+      },
+      "own.sanshoku_doujun": {
+        "rows": 448,
+        "positive": 7,
+        "brier": 0.015548,
+        "constant_brier": 0.015381,
+        "auc": 0.4704,
+        "positive_wins": 3
+      },
+      "own.sanshoku_doukou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 3e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.peikou": {
+        "rows": 448,
+        "positive": 21,
+        "brier": 0.044537,
+        "constant_brier": 0.044678,
+        "auc": 0.6243,
+        "positive_wins": 8
+      },
+      "own.sanankou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 0.000158,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.shousangen": {
+        "rows": 448,
+        "positive": 3,
+        "brier": 0.006694,
+        "constant_brier": 0.006652,
+        "auc": 0.4936,
+        "positive_wins": 1
+      },
+      "own.yakuman": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 5e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.tsumo": {
+        "rows": 448,
+        "positive": 135,
+        "brier": 0.222338,
+        "constant_brier": 0.210534,
+        "auc": 0.5134,
+        "positive_wins": 52
+      },
+      "distance.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "auc": 0.7648,
+        "positive_wins": 36
+      },
+      "distance.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "auc": 0.7966,
+        "positive_wins": 47
+      },
+      "distance.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "auc": 0.9819,
+        "positive_wins": 3
+      },
+      "distance.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "auc": 0.9106,
+        "positive_wins": 3
+      },
+      "distance.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "auc": 0.9803,
+        "positive_wins": 3
+      },
+      "distance.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "auc": 1.0,
+        "positive_wins": 1
+      },
+      "distance.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "auc": 0.9636,
+        "positive_wins": 2
+      },
+      "own.ready_1": {
+        "rows": 2107,
+        "positive": 263,
+        "brier": 0.048936,
+        "constant_brier": 0.109241,
+        "auc": 0.9407
+      },
+      "one_shanten.net.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.142714,
+        "constant_brier": 0.136437,
+        "auc": 0.552
+      },
+      "one_shanten.uniform.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133938,
+        "constant_brier": 0.136437,
+        "auc": 0.6117
+      },
+      "one_shanten.belief.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133915,
+        "constant_brier": 0.136437,
+        "auc": 0.6163
+      },
+      "other.ready_1": {
+        "rows": 6192,
+        "positive": 612,
+        "brier": 0.069389,
+        "constant_brier": 0.089068,
+        "auc": 0.8613
+      },
+      "own.ready_2": {
+        "rows": 1940,
+        "positive": 294,
+        "brier": 0.07259,
+        "constant_brier": 0.12858,
+        "auc": 0.9118
+      },
+      "one_shanten.net.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.206345,
+        "constant_brier": 0.200039,
+        "auc": 0.5741
+      },
+      "one_shanten.uniform.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195266,
+        "constant_brier": 0.200039,
+        "auc": 0.6048
+      },
+      "one_shanten.belief.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195183,
+        "constant_brier": 0.200039,
+        "auc": 0.6092
+      },
+      "other.ready_2": {
+        "rows": 5770,
+        "positive": 710,
+        "brier": 0.088725,
+        "constant_brier": 0.107909,
+        "auc": 0.8183
+      },
+      "own.ready_3": {
+        "rows": 1782,
+        "positive": 334,
+        "brier": 0.097648,
+        "constant_brier": 0.1523,
+        "auc": 0.8727
+      },
+      "one_shanten.net.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.250583,
+        "constant_brier": 0.238977,
+        "auc": 0.5479
+      },
+      "one_shanten.uniform.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.235371,
+        "constant_brier": 0.238977,
+        "auc": 0.5919
+      },
+      "one_shanten.belief.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.236163,
+        "constant_brier": 0.238977,
+        "auc": 0.5951
+      },
+      "other.ready_3": {
+        "rows": 5323,
+        "positive": 797,
+        "brier": 0.108387,
+        "constant_brier": 0.127309,
+        "auc": 0.7815
+      },
+      "other.han_mae": {
+        "rows": 1474,
+        "mean": 1.1792
+      },
+      "other.weighted_han_mae": {
+        "rows": 1474,
+        "mean": 1.209
+      },
+      "other.points_mae": {
+        "rows": 1474,
+        "mean": 2862.4619
+      },
+      "other.fu_accuracy": {
+        "rows": 1474,
+        "mean": 0.5455
+      },
+      "other.fu_always_30": {
+        "rows": 1474,
+        "mean": 0.597
+      }
+    }
+  },
+  {
+    "variant": "reader",
+    "seed": 1222,
+    "batch": 64,
+    "rate": 0.0005,
+    "fit_parameters": 694617,
+    "train_groups": [
+      1000060000,
+      1000060001,
+      1000060002,
+      1000060003,
+      1000060005,
+      1000060006,
+      1000060007,
+      1000060008,
+      1000060010,
+      1000060011,
+      1000060012,
+      1000060013,
+      1000060015,
+      1000060016,
+      1000060017,
+      1000060018,
+      1000060020,
+      1000060021,
+      1000060022,
+      1000060023,
+      1000060025,
+      1000060026,
+      1000060027,
+      1000060028,
+      1000060030,
+      1000060031,
+      1000060032,
+      1000060033,
+      1000060035,
+      1000060036,
+      1000060037,
+      1000060038,
+      1000060040,
+      1000060041,
+      1000060042,
+      1000060043,
+      1000060045,
+      1000060046,
+      1000060047,
+      1000060048
+    ],
+    "epoch": 3,
+    "train_loss": 0.4657884409750751,
+    "samples": 9445,
+    "valid_rows": 2289,
+    "valid_groups": [
+      1000060004,
+      1000060009,
+      1000060014,
+      1000060019,
+      1000060024,
+      1000060029,
+      1000060034,
+      1000060039,
+      1000060044,
+      1000060049
+    ],
+    "metrics": {
+      "other.ready_no_riichi": {
+        "rows": 6390,
+        "positive": 418,
+        "brier": 0.04536,
+        "constant_brier": 0.061136,
+        "auc": 0.9104
+      },
+      "public_self.ready": {
+        "rows": 2201,
+        "positive": 128,
+        "brier": 0.048524,
+        "constant_brier": 0.054773,
+        "auc": 0.8812
+      },
+      "other.wait_unknown": {
+        "rows": 19909,
+        "positive": 1353,
+        "brier": 0.063526,
+        "constant_brier": 0.063341,
+        "auc": 0.6066
+      },
+      "other.immediate_ron": {
+        "rows": 74028,
+        "positive": 548,
+        "brier": 0.006971,
+        "constant_brier": 0.007348,
+        "auc": 0.9419
+      },
+      "other.immediate_ron_ready_unknown": {
+        "rows": 7262,
+        "positive": 548,
+        "brier": 0.07076,
+        "constant_brier": 0.069767,
+        "auc": 0.5704
+      },
+      "other.held": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.182137,
+        "constant_brier": 0.207461,
+        "auc": 0.7189
+      },
+      "other.held_prior": {
+        "rows": 233478,
+        "positive": 68584,
+        "brier": 0.188845,
+        "constant_brier": 0.207461,
+        "auc": 0.6957
+      },
+      "public_self.suji_eligible": {
+        "rows": 113,
+        "positive": 10,
+        "brier": 0.085008,
+        "constant_brier": 0.080664,
+        "auc": 0.2981
+      },
+      "public_self.suji_masked": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.075046,
+        "constant_brier": 0.072021,
+        "auc": 0.3873
+      },
+      "public_self.suji_count": {
+        "rows": 128,
+        "positive": 10,
+        "auc": 0.7839
+      },
+      "public_self.shape.ryanmen": {
+        "rows": 218,
+        "positive": 119,
+        "brier": 0.223058,
+        "constant_brier": 0.247896,
+        "auc": 0.7098
+      },
+      "public_self.shape.shanpon": {
+        "rows": 218,
+        "positive": 54,
+        "brier": 0.177277,
+        "constant_brier": 0.186348,
+        "auc": 0.6976
+      },
+      "public_self.shape.penchan": {
+        "rows": 218,
+        "positive": 8,
+        "brier": 0.03071,
+        "constant_brier": 0.035351,
+        "auc": 0.9256
+      },
+      "public_self.shape.kanchan": {
+        "rows": 218,
+        "positive": 33,
+        "brier": 0.133297,
+        "constant_brier": 0.128461,
+        "auc": 0.6439
+      },
+      "public_self.shape.tanki": {
+        "rows": 218,
+        "positive": 23,
+        "brier": 0.09415,
+        "constant_brier": 0.094373,
+        "auc": 0.6007
+      },
+      "public_self.shape.chiitoitsu": {
+        "rows": 218,
+        "positive": 4,
+        "brier": 0.018247,
+        "constant_brier": 0.018012,
+        "auc": 0.5864
+      },
+      "public_self.shape.kokushi": {
+        "rows": 218,
+        "positive": 0,
+        "brier": 0.000264,
+        "constant_brier": 0.0
+      },
+      "public_self.position.river": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.073768,
+        "constant_brier": 0.072021,
+        "auc": 0.3847
+      },
+      "public_self.position.full_suji": {
+        "rows": 128,
+        "positive": 10,
+        "brier": 0.076797,
+        "constant_brier": 0.072021,
+        "auc": 0.2975
+      },
+      "public_self.position.half_suji": {
+        "rows": 128,
+        "positive": 44,
+        "brier": 0.247273,
+        "constant_brier": 0.225586,
+        "auc": 0.4058
+      },
+      "public_self.position.no_suji": {
+        "rows": 128,
+        "positive": 110,
+        "brier": 0.121769,
+        "constant_brier": 0.12085,
+        "auc": 0.5717
+      },
+      "public_self.position.honor": {
+        "rows": 128,
+        "positive": 5,
+        "brier": 0.037476,
+        "constant_brier": 0.037537,
+        "auc": 0.678
+      },
+      "public_self.position.riichi_suji": {
+        "rows": 128,
+        "positive": 0,
+        "brier": 0.000647,
+        "constant_brier": 0.0
+      },
+      "public_self.position.adjacent": {
+        "rows": 128,
+        "positive": 51,
+        "brier": 0.232101,
+        "constant_brier": 0.239685,
+        "auc": 0.6376
+      },
+      "public_self.position.two_away": {
+        "rows": 128,
+        "positive": 50,
+        "brier": 0.239749,
+        "constant_brier": 0.238037,
+        "auc": 0.5387
+      },
+      "other.suji_eligible": {
+        "rows": 820,
+        "positive": 86,
+        "brier": 0.095679,
+        "constant_brier": 0.093879,
+        "auc": 0.4788
+      },
+      "other.suji_masked": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.087661,
+        "constant_brier": 0.086856,
+        "auc": 0.5271
+      },
+      "other.suji_count": {
+        "rows": 895,
+        "positive": 86,
+        "auc": 0.7238
+      },
+      "other.shape.ryanmen": {
+        "rows": 1401,
+        "positive": 645,
+        "brier": 0.231203,
+        "constant_brier": 0.248431,
+        "auc": 0.6597
+      },
+      "other.shape.shanpon": {
+        "rows": 1401,
+        "positive": 312,
+        "brier": 0.163644,
+        "constant_brier": 0.173104,
+        "auc": 0.6475
+      },
+      "other.shape.penchan": {
+        "rows": 1401,
+        "positive": 45,
+        "brier": 0.027981,
+        "constant_brier": 0.031088,
+        "auc": 0.9094
+      },
+      "other.shape.kanchan": {
+        "rows": 1401,
+        "positive": 338,
+        "brier": 0.171684,
+        "constant_brier": 0.183052,
+        "auc": 0.6669
+      },
+      "other.shape.tanki": {
+        "rows": 1401,
+        "positive": 103,
+        "brier": 0.06844,
+        "constant_brier": 0.068114,
+        "auc": 0.5664
+      },
+      "other.shape.chiitoitsu": {
+        "rows": 1401,
+        "positive": 49,
+        "brier": 0.033159,
+        "constant_brier": 0.033752,
+        "auc": 0.669
+      },
+      "other.shape.kokushi": {
+        "rows": 1401,
+        "positive": 0,
+        "brier": 0.000461,
+        "constant_brier": 0.0
+      },
+      "other.position.river": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.044083,
+        "constant_brier": 0.043711,
+        "auc": 0.4181
+      },
+      "other.position.full_suji": {
+        "rows": 895,
+        "positive": 86,
+        "brier": 0.088508,
+        "constant_brier": 0.086856,
+        "auc": 0.4861
+      },
+      "other.position.half_suji": {
+        "rows": 895,
+        "positive": 239,
+        "brier": 0.196919,
+        "constant_brier": 0.195729,
+        "auc": 0.5113
+      },
+      "other.position.no_suji": {
+        "rows": 895,
+        "positive": 746,
+        "brier": 0.137097,
+        "constant_brier": 0.138765,
+        "auc": 0.5773
+      },
+      "other.position.honor": {
+        "rows": 895,
+        "positive": 41,
+        "brier": 0.043967,
+        "constant_brier": 0.043711,
+        "auc": 0.3594
+      },
+      "other.position.riichi_suji": {
+        "rows": 895,
+        "positive": 28,
+        "brier": 0.030138,
+        "constant_brier": 0.030306,
+        "auc": 0.7069
+      },
+      "other.position.adjacent": {
+        "rows": 895,
+        "positive": 328,
+        "brier": 0.219673,
+        "constant_brier": 0.232172,
+        "auc": 0.6751
+      },
+      "other.position.two_away": {
+        "rows": 895,
+        "positive": 372,
+        "brier": 0.232867,
+        "constant_brier": 0.242884,
+        "auc": 0.6517
+      },
+      "own.shape.ryanmen": {
+        "rows": 1480,
+        "positive": 802,
+        "brier": 0.252192,
+        "constant_brier": 0.248245,
+        "auc": 0.5999
+      },
+      "own.shape.shanpon": {
+        "rows": 1480,
+        "positive": 304,
+        "brier": 0.163229,
+        "constant_brier": 0.163214,
+        "auc": 0.6052
+      },
+      "own.shape.penchan": {
+        "rows": 1480,
+        "positive": 57,
+        "brier": 0.03632,
+        "constant_brier": 0.03703,
+        "auc": 0.867
+      },
+      "own.shape.kanchan": {
+        "rows": 1480,
+        "positive": 318,
+        "brier": 0.168661,
+        "constant_brier": 0.168698,
+        "auc": 0.621
+      },
+      "own.shape.tanki": {
+        "rows": 1480,
+        "positive": 58,
+        "brier": 0.039377,
+        "constant_brier": 0.037653,
+        "auc": 0.6157
+      },
+      "own.shape.chiitoitsu": {
+        "rows": 1480,
+        "positive": 46,
+        "brier": 0.031121,
+        "constant_brier": 0.030115,
+        "auc": 0.5272
+      },
+      "own.shape.kokushi": {
+        "rows": 1480,
+        "positive": 0,
+        "brier": 4.1e-05,
+        "constant_brier": 0.0
+      },
+      "own.position.river": {
+        "rows": 1480,
+        "positive": 40,
+        "brier": 0.027252,
+        "constant_brier": 0.026297,
+        "auc": 0.6802
+      },
+      "own.position.full_suji": {
+        "rows": 1453,
+        "positive": 90,
+        "brier": 0.060129,
+        "constant_brier": 0.058104,
+        "auc": 0.5588
+      },
+      "own.position.half_suji": {
+        "rows": 1453,
+        "positive": 249,
+        "brier": 0.112185,
+        "constant_brier": 0.142002,
+        "auc": 0.8386
+      },
+      "own.position.no_suji": {
+        "rows": 1453,
+        "positive": 1114,
+        "brier": 0.148225,
+        "constant_brier": 0.178877,
+        "auc": 0.7866
+      },
+      "own.position.honor": {
+        "rows": 1480,
+        "positive": 27,
+        "brier": 6.7e-05,
+        "constant_brier": 0.01791,
+        "auc": 1.0
+      },
+      "own.position.riichi_suji": {
+        "rows": 1453,
+        "positive": 14,
+        "brier": 0.009955,
+        "constant_brier": 0.009542,
+        "auc": 0.6325
+      },
+      "own.position.adjacent": {
+        "rows": 1480,
+        "positive": 404,
+        "brier": 0.211235,
+        "constant_brier": 0.198459,
+        "auc": 0.5799
+      },
+      "own.position.two_away": {
+        "rows": 1480,
+        "positive": 358,
+        "brier": 0.178382,
+        "constant_brier": 0.18338,
+        "auc": 0.6791
+      },
+      "own.win": {
+        "rows": 2289,
+        "positive": 448,
+        "brier": 0.146532,
+        "constant_brier": 0.157413,
+        "auc": 0.6942
+      },
+      "own.tanyao": {
+        "rows": 362,
+        "positive": 109,
+        "brier": 0.226015,
+        "constant_brier": 0.210441,
+        "auc": 0.5279,
+        "positive_wins": 37
+      },
+      "before_ready.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "brier": 0.221575,
+        "constant_brier": 0.204462,
+        "auc": 0.4887,
+        "positive_wins": 36
+      },
+      "other.tanyao": {
+        "rows": 1474,
+        "positive": 329,
+        "brier": 0.185187,
+        "constant_brier": 0.173383,
+        "auc": 0.5574,
+        "positive_wins": 39
+      },
+      "own.yakuhai": {
+        "rows": 448,
+        "positive": 149,
+        "brier": 0.207736,
+        "constant_brier": 0.221974,
+        "auc": 0.6518,
+        "positive_wins": 55
+      },
+      "before_ready.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "brier": 0.200882,
+        "constant_brier": 0.207213,
+        "auc": 0.6032,
+        "positive_wins": 47
+      },
+      "other.yakuhai": {
+        "rows": 1474,
+        "positive": 418,
+        "brier": 0.181436,
+        "constant_brier": 0.203163,
+        "auc": 0.6739,
+        "positive_wins": 59
+      },
+      "own.toitoi": {
+        "rows": 424,
+        "positive": 8,
+        "brier": 0.018658,
+        "constant_brier": 0.018512,
+        "auc": 0.3501,
+        "positive_wins": 3
+      },
+      "before_ready.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "brier": 0.016452,
+        "constant_brier": 0.016344,
+        "auc": 0.2005,
+        "positive_wins": 3
+      },
+      "other.toitoi": {
+        "rows": 1435,
+        "positive": 17,
+        "brier": 0.01197,
+        "constant_brier": 0.011706,
+        "auc": 0.496,
+        "positive_wins": 3
+      },
+      "own.chiitoitsu": {
+        "rows": 339,
+        "positive": 7,
+        "brier": 0.020538,
+        "constant_brier": 0.020223,
+        "auc": 0.5138,
+        "positive_wins": 3
+      },
+      "before_ready.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "brier": 0.015924,
+        "constant_brier": 0.015621,
+        "auc": 0.369,
+        "positive_wins": 3
+      },
+      "other.chiitoitsu": {
+        "rows": 1238,
+        "positive": 40,
+        "brier": 0.03089,
+        "constant_brier": 0.031266,
+        "auc": 0.7085,
+        "positive_wins": 5
+      },
+      "own.kokushi": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.4e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 6e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.kokushi": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000394,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu": {
+        "rows": 446,
+        "positive": 13,
+        "brier": 0.028177,
+        "constant_brier": 0.028298,
+        "auc": 0.5481,
+        "positive_wins": 3
+      },
+      "before_ready.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "brier": 0.024124,
+        "constant_brier": 0.02405,
+        "auc": 0.4482,
+        "positive_wins": 3
+      },
+      "other.honitsu": {
+        "rows": 1466,
+        "positive": 27,
+        "brier": 0.018228,
+        "constant_brier": 0.018078,
+        "auc": 0.571,
+        "positive_wins": 3
+      },
+      "own.chinitsu": {
+        "rows": 367,
+        "positive": 2,
+        "brier": 0.005436,
+        "constant_brier": 0.00542,
+        "auc": 0.4959,
+        "positive_wins": 1
+      },
+      "before_ready.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "brier": 0.003082,
+        "constant_brier": 0.003077,
+        "auc": 0.1176,
+        "positive_wins": 1
+      },
+      "other.chinitsu": {
+        "rows": 1303,
+        "positive": 10,
+        "brier": 0.0077,
+        "constant_brier": 0.007616,
+        "auc": 0.4363,
+        "positive_wins": 1
+      },
+      "own.honitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 2.7e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 1.7e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.honitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000306,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.chinitsu_chiitoitsu": {
+        "rows": 339,
+        "positive": 0,
+        "brier": 1.6e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "before_ready.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "brier": 3e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "other.chinitsu_chiitoitsu": {
+        "rows": 1238,
+        "positive": 0,
+        "brier": 0.000249,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.honitsu_yakuhai": {
+        "rows": 446,
+        "positive": 7,
+        "brier": 0.015478,
+        "constant_brier": 0.015449,
+        "auc": 0.5532,
+        "positive_wins": 2
+      },
+      "before_ready.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "brier": 0.013545,
+        "constant_brier": 0.013511,
+        "auc": 0.4956,
+        "positive_wins": 2
+      },
+      "other.honitsu_yakuhai": {
+        "rows": 1466,
+        "positive": 18,
+        "brier": 0.012123,
+        "constant_brier": 0.012128,
+        "auc": 0.6506,
+        "positive_wins": 2
+      },
+      "own.pinfu": {
+        "rows": 448,
+        "positive": 86,
+        "brier": 0.160556,
+        "constant_brier": 0.155114,
+        "auc": 0.6096,
+        "positive_wins": 35
+      },
+      "own.outside": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 2.7e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.ittsu": {
+        "rows": 448,
+        "positive": 2,
+        "brier": 0.004486,
+        "constant_brier": 0.004444,
+        "auc": 0.3834,
+        "positive_wins": 1
+      },
+      "own.sanshoku_doujun": {
+        "rows": 448,
+        "positive": 7,
+        "brier": 0.015568,
+        "constant_brier": 0.015381,
+        "auc": 0.4208,
+        "positive_wins": 3
+      },
+      "own.sanshoku_doukou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 8e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.peikou": {
+        "rows": 448,
+        "positive": 21,
+        "brier": 0.044432,
+        "constant_brier": 0.044678,
+        "auc": 0.6749,
+        "positive_wins": 8
+      },
+      "own.sanankou": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 6.1e-05,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.shousangen": {
+        "rows": 448,
+        "positive": 3,
+        "brier": 0.006691,
+        "constant_brier": 0.006652,
+        "auc": 0.6951,
+        "positive_wins": 1
+      },
+      "own.yakuman": {
+        "rows": 448,
+        "positive": 0,
+        "brier": 3e-06,
+        "constant_brier": 0.0,
+        "positive_wins": 0
+      },
+      "own.tsumo": {
+        "rows": 448,
+        "positive": 135,
+        "brier": 0.222402,
+        "constant_brier": 0.210534,
+        "auc": 0.4408,
+        "positive_wins": 52
+      },
+      "distance.tanyao": {
+        "rows": 321,
+        "positive": 92,
+        "auc": 0.7648,
+        "positive_wins": 36
+      },
+      "distance.yakuhai": {
+        "rows": 365,
+        "positive": 107,
+        "auc": 0.7966,
+        "positive_wins": 47
+      },
+      "distance.toitoi": {
+        "rows": 361,
+        "positive": 6,
+        "auc": 0.9819,
+        "positive_wins": 3
+      },
+      "distance.chiitoitsu": {
+        "rows": 315,
+        "positive": 5,
+        "auc": 0.9106,
+        "positive_wins": 3
+      },
+      "distance.kokushi": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu": {
+        "rows": 365,
+        "positive": 9,
+        "auc": 0.9803,
+        "positive_wins": 3
+      },
+      "distance.chinitsu": {
+        "rows": 324,
+        "positive": 1,
+        "auc": 1.0,
+        "positive_wins": 1
+      },
+      "distance.honitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.chinitsu_chiitoitsu": {
+        "rows": 315,
+        "positive": 0,
+        "positive_wins": 0
+      },
+      "distance.honitsu_yakuhai": {
+        "rows": 365,
+        "positive": 5,
+        "auc": 0.9636,
+        "positive_wins": 2
+      },
+      "own.ready_1": {
+        "rows": 2107,
+        "positive": 263,
+        "brier": 0.049007,
+        "constant_brier": 0.109241,
+        "auc": 0.9419
+      },
+      "one_shanten.net.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.143673,
+        "constant_brier": 0.136437,
+        "auc": 0.564
+      },
+      "one_shanten.uniform.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133938,
+        "constant_brier": 0.136437,
+        "auc": 0.6117
+      },
+      "one_shanten.belief.ready_1": {
+        "rows": 638,
+        "positive": 104,
+        "brier": 0.133949,
+        "constant_brier": 0.136437,
+        "auc": 0.6162
+      },
+      "other.ready_1": {
+        "rows": 6192,
+        "positive": 612,
+        "brier": 0.070572,
+        "constant_brier": 0.089068,
+        "auc": 0.8513
+      },
+      "own.ready_2": {
+        "rows": 1940,
+        "positive": 294,
+        "brier": 0.075296,
+        "constant_brier": 0.12858,
+        "auc": 0.9027
+      },
+      "one_shanten.net.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.211232,
+        "constant_brier": 0.200039,
+        "auc": 0.5454
+      },
+      "one_shanten.uniform.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195266,
+        "constant_brier": 0.200039,
+        "auc": 0.6048
+      },
+      "one_shanten.belief.ready_2": {
+        "rows": 557,
+        "positive": 154,
+        "brier": 0.195339,
+        "constant_brier": 0.200039,
+        "auc": 0.6086
+      },
+      "other.ready_2": {
+        "rows": 5770,
+        "positive": 710,
+        "brier": 0.089358,
+        "constant_brier": 0.107909,
+        "auc": 0.8153
+      },
+      "own.ready_3": {
+        "rows": 1782,
+        "positive": 334,
+        "brier": 0.097322,
+        "constant_brier": 0.1523,
+        "auc": 0.8774
+      },
+      "one_shanten.net.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.249653,
+        "constant_brier": 0.238977,
+        "auc": 0.5584
+      },
+      "one_shanten.uniform.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.235371,
+        "constant_brier": 0.238977,
+        "auc": 0.5919
+      },
+      "one_shanten.belief.ready_3": {
+        "rows": 481,
+        "positive": 190,
+        "brier": 0.236317,
+        "constant_brier": 0.238977,
+        "auc": 0.5951
+      },
+      "other.ready_3": {
+        "rows": 5323,
+        "positive": 797,
+        "brier": 0.108736,
+        "constant_brier": 0.127309,
+        "auc": 0.7816
+      },
+      "other.han_mae": {
+        "rows": 1474,
+        "mean": 1.1542
+      },
+      "other.weighted_han_mae": {
+        "rows": 1474,
+        "mean": 1.1558
+      },
+      "other.points_mae": {
+        "rows": 1474,
+        "mean": 2792.9954
+      },
+      "other.fu_accuracy": {
+        "rows": 1474,
+        "mean": 0.6167
+      },
+      "other.fu_always_30": {
+        "rows": 1474,
+        "mean": 0.597
+      }
+    }
+  }
+]

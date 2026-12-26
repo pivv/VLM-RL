@@ -1,8 +1,38 @@
 # 마작 1대3 평가
 
-2026년 12월 23일 · [집계와 시드별 순위](mahjong-arena.json) · [새 훈련 실험](mahjong-training.md#병렬-수집과-가치-학습-실험-ag) · [이전 2대2 비교](mahjong-mahjax.md)
+2026년 12월 24일 · [집계와 시드별 순위](mahjong-arena.json) · [새 훈련 실험](mahjong-training.md#병렬-수집과-가치-학습-실험-ag) · [이전 2대2 비교](mahjong-mahjax.md)
 
-## 평가 대상과 결과
+## 웹 AI와 외부 네 모델의 416반장
+
+[첫 100반장과 좌석을 균등 배분한 104반장 집계](mahjong-arena-104.json) · [각 모델의 구조와 학습법](mahjong-methods.md)
+
+기존 지도학습 웹 AI와 각 상대가 52개 시작 패산에서 한 번씩 한 자리와 세 자리를 바꿔 가며 두었다. 총 104반장씩이고, 각 방향에서 한 자리의 최초 동·남·서·북을 13번씩 배정했다. 기존 세 상대는 첫 100반장에 4반장을 더했다. Miai B는 104반장을 새로 진행했다. 아래 예비 실험의 웹 AI 대국도 포함한다. MCTS와 Astra는 껐다. **신규 PPO L과 S는 이 대국에 참가하지 않았다.**
+
+| 대결 | 모델 | 평균 순위 | 1위율 | 2위율 | 3위율 | 4위율 | 화료율 | 방총률 | 참여 국 수 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MahJax | 웹 AI | 2.428 | 27.40% | 24.52% | 25.96% | 22.12% | 22.43% | 13.05% | 2,153 |
+| MahJax | MahJax PPO v0 | 2.572 | 22.60% | 25.48% | 24.04% | 27.88% | 20.79% | 12.57% | 2,179 |
+| Mortal-S42 | 웹 AI | 2.567 | 23.08% | 24.52% | 25.00% | 27.40% | 21.50% | 14.11% | 2,233 |
+| Mortal-S42 | Mortal-S42 | 2.433 | 26.92% | 25.48% | 25.00% | 22.60% | 22.06% | 12.62% | 2,235 |
+| Epsilon-Prism | 웹 AI | 2.620 | 23.56% | 18.75% | 29.81% | 27.88% | 21.62% | 13.25% | 2,280 |
+| Epsilon-Prism | Epsilon-Prism v760 | 2.380 | 26.44% | 31.25% | 20.19% | 22.12% | 20.68% | 10.75% | 2,224 |
+| Miai | 웹 AI | 2.558 | 24.04% | 23.56% | 25.00% | 27.40% | 21.94% | 12.99% | 2,224 |
+| Miai | Miai B v2613 | 2.442 | 25.96% | 26.44% | 25.00% | 22.60% | 21.10% | 12.41% | 2,256 |
+
+| 상대 | 웹 AI − 상대 평균 순위 | 95% 구간 |
+|---|---:|---:|
+| MahJax PPO v0 | -0.144 | [-0.356, +0.067] |
+| Mortal-S42 | +0.135 | [-0.058, +0.337] |
+| Epsilon-Prism v760 | +0.240 | [+0.019, +0.452] |
+| Miai B v2613 | +0.115 | [-0.106, +0.346] |
+
+순위율은 상대별로 모델이 맡은 208자리를 기준으로 계산했다. 참여 국 수는 모델이 맡은 각 자리에서 진행한 국 수의 합이다. 화료율과 방총률의 분모는 이 참여 국 수다. 더블 론의 경우 두 승자의 화료를 각각 세고 방총한 사람은 한 번만 센다. 유국만관 정산은 화료 횟수에서 제외했다. 대국 도중 울기와 연장 여부 등에 따라 이후 패산의 소비와 참여 국 수가 달라진다.
+
+평균 순위 차이가 음수이면 웹 AI가 앞선다. 같은 패산의 두 대국을 묶어 5,000회 복원 추출했다. 다중 검정 보정 전 Epsilon과의 차이만 구간 전체가 양수다. 웹 AI는 Epsilon전에서 화료율이 0.94%p 높았고 방총률도 2.50%p 높았다. 2위율은 12.50%p 낮았다. Miai전은 웹 AI의 4위율이 4.80%p 높았으나 평균 순위 차이의 구간에는 0이 포함된다. 모든 대국의 첫 패산과 정산을 다시 검증했다. 외부 모델 간 직접 대결은 포함하지 않는다.
+
+실행기는 `summary.json`에 한 자리씩 맡은 결과를, `all_seats.json`에 양쪽 배치의 모든 자리 통계를, `paired.json`에 같은 패산을 묶은 평균 순위 차이와 구간을 저장한다. 시드별로 양쪽 배치가 모두 재생을 통과한 뒤에 집계에 포함한다. [저장된 집계](mahjong-arena-104.json)에서는 `all_seats`에 위 표의 원자료가 있다.
+
+## 예비 실험과 구형 PPO
 
 **현 시점의 PPO는 외부 세 모델 모두에 크게 밀렸다.** 우리 쪽 한 자리가 같은 상대 셋과 대전한 24반장씩을 합치면 웹 AI는 1위 5회, 4위 8회, 평균 2.625위였다. PPO는 1위 0회, 4위 16회, 평균 3.542위였다. 세 상대를 같은 시드에 묶어서 비교하면 8개 시드 중 7개에서 웹 AI의 평균 순위가 앞섰다. 평균 격차는 0.917위, 시드 단위 표준오차는 0.265위다. 24개 결과가 모두 독립이라고 가정하지 않았다.
 
@@ -41,14 +71,16 @@
 
 ## 실행 방법
 
-로컬 Linux x86-64 CPU 평가용이다. 외부 플랫폼에 접속하지 않는다. 최초 설치에만 인터넷을 쓴다. 프로젝트 가상환경과 모델을 갖춘 뒤 [설치 스크립트](../scripts/mahjong_opponents.sh)를 사용한다. 모델별로 `all` 대신 `mahjax`, `mortal`, `epsilon`을 줄 수 있다. 배포처의 라이선스와 이용 조건을 따른다. 파일은 Git에서 제외한 `runs/refs/players`와 `runs/mahjax-weights`에 보관한다.
+로컬 Linux x86-64 CPU 평가용이다. 외부 플랫폼에 접속하지 않는다. 최초 설치에만 인터넷을 쓴다. 프로젝트 가상환경과 모델을 갖춘 뒤 [설치 스크립트](../scripts/mahjong_opponents.sh)를 사용한다. 모델별로 `all` 대신 `mahjax`, `mortal`, `epsilon`, `miai`를 줄 수 있다. 배포처의 라이선스와 이용 조건을 따른다. 파일은 Git에서 제외한 `runs/refs/players`와 `runs/mahjax-weights`에 보관한다.
 
 - MahJax는 공식 Python 0.4.1과 JAX 0.6.2, Flax 0.10.7 조합을 쓴다.
 - Mortal은 Rust 1.93으로 CPU용 libriichi를 빌드했다. 배포본에 없는 exe-wrapper는 임시 빌드 복사본에서만 제외했다.
+- [Miai Mahjong by nanomena](https://riichi.miai.moe/)는 [Mikiri v2613](https://github.com/nanomena/mikiri/releases/tag/v2613) 4인 가중치와 B 설정을 쓴다. B의 순위 가산점은 +45 / +15 / −15 / −45로 순위 사이 간격이 같다. 점수 차이도 반영한다. 각 국, 테이블, 좌석별로 독립된 MJAI 세션에 해당 좌석이 볼 수 있는 이벤트만 보낸다. 엔진과 가중치의 라이선스가 다르며 가중치에는 배포본의 `MODEL-LICENSE.txt`가 적용된다.
 - Prism은 JDK 21, CMake, Ninja, clang++, unzip이 필요하다. JAVA_HOME을 JDK 21 경로로 둔다. 공식 리뷰 JAR와 가중치를 쓰고 [DJL 포크](https://github.com/KoutaChan/djl-rocm/tree/44249bdaf5b4b223508abe49035fb1b92e9f3b4b)의 Linux CPU JNI만 별도로 빌드한다. 현재 머신에서는 로컬 JDK도 준비했다.
 
 ```bash
 bash scripts/mahjong_opponents.sh all
+bash scripts/mahjong_arena.sh miai --start 1000190000 --games 52 --workers 3 --out runs/mj-arena-miai
 bash scripts/mahjong_arena.sh epsilon --games 8 --workers 2 --out runs/mj-arena-epsilon
 ckpt=runs/mj-ppo-public_players_forecast_critic-v1/step-0096.pt
 bash scripts/mahjong_arena.sh mahjax --checkpoint "$ckpt" --games 8 --out runs/mj-arena-ppo96-mahjax

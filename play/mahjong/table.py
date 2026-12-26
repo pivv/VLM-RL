@@ -22,8 +22,10 @@ class Table(LocalDecisions):
         wall_transform=None,
         rules="tenhou",
         previous=EMPTY,
+        player_history=None,
     ):
         self.game_type = game_type
+        self.player_history = player_history
         game = MahjongGame(
             game_type, seed=seed, wall_transform=wall_transform, rules=rules
         )
@@ -50,6 +52,8 @@ class Table(LocalDecisions):
         self.honba = self.board.combo
         self.log = []
         self.advance([("init",)])
+        if self.player_history is not None:
+            self.player_history.begin(self.observation)
 
     def scores(self):
         return [int(s) * 100 for s in self.board.player_scores]
@@ -148,7 +152,24 @@ class Table(LocalDecisions):
             if choice.kind == "ron":
                 event["from"] = int(self._state.offer[2][0])
             self.log.append(event)
-        self.advance(self._responses(self._state.offer, self._events[index]))
+        before = len(self._state.history)
+        events = self._responses(self._state.offer, self._events[index])
+        if self.player_history is not None:
+            for move in self._state.history[before:]:
+                self.player_history.action(
+                    move, self.observation.remaining, self.observation.indicators
+                )
+        self.advance(events)
+        if self.player_history is not None and self.result is not None:
+            self.player_history.settle(
+                self.result,
+                {s: self.board.players[s].hand for s in self.result["tenpai"]},
+                deposits={
+                    s
+                    for s, p in enumerate(self.board.players)
+                    if p.is_reached and not p.is_ready_to_reach
+                },
+            )
 
     def describe(self, viewer):
         """None is restricted to dedicated all-model tables by the room."""

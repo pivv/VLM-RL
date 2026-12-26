@@ -1,0 +1,181 @@
+{
+  "counts": {
+    "structural_faces": 14920,
+    "removed_faces": 323,
+    "matches": 100,
+    "hands": 1072,
+    "decisions": 23409
+  },
+  "own_after_discard": [
+    {
+      "horizon": 1,
+      "observed": 21758,
+      "ended": 1651,
+      "ready": 2742,
+      "ready_from_ready": 1705,
+      "ready_from_noten": 1037,
+      "stayed_or_regained": 0.9994138335287222,
+      "became_ready": 0.05171553959704767
+    },
+    {
+      "horizon": 2,
+      "observed": 20028,
+      "ended": 3381,
+      "ready": 3115,
+      "ready_from_ready": 1287,
+      "ready_from_noten": 1828,
+      "stayed_or_regained": 0.9984484096198604,
+      "became_ready": 0.09755056299695822
+    },
+    {
+      "horizon": 3,
+      "observed": 18198,
+      "ended": 5211,
+      "ready": 3373,
+      "ready_from_ready": 936,
+      "ready_from_noten": 2437,
+      "stayed_or_regained": 0.997867803837953,
+      "became_ready": 0.14119351100811123
+    }
+  ],
+  "opponents": [
+    {
+      "horizon": 1,
+      "observed": 67450,
+      "ended": 2777,
+      "ready": 10327,
+      "ready_from_ready": 7571,
+      "ready_from_noten": 2756,
+      "stayed_or_regained": 0.9886393314181249,
+      "became_ready": 0.04609312282579609
+    },
+    {
+      "horizon": 2,
+      "observed": 62347,
+      "ended": 7880,
+      "ready": 10585,
+      "ready_from_ready": 5654,
+      "ready_from_noten": 4931,
+      "stayed_or_regained": 0.9815972222222222,
+      "became_ready": 0.08714015586618835
+    },
+    {
+      "horizon": 3,
+      "observed": 57004,
+      "ended": 13223,
+      "ready": 10782,
+      "ready_from_ready": 4157,
+      "ready_from_noten": 6625,
+      "stayed_or_regained": 0.974906191369606,
+      "became_ready": 0.125616230565036
+    }
+  ],
+  "web_opponents": [
+    {
+      "horizon": 1,
+      "observed": 44931,
+      "ended": 1887,
+      "ready": 6696,
+      "ready_from_ready": 4814,
+      "ready_from_noten": 1882,
+      "stayed_or_regained": 0.9824489795918367,
+      "became_ready": 0.04701356448752217
+    },
+    {
+      "horizon": 2,
+      "observed": 41509,
+      "ended": 5309,
+      "ready": 6843,
+      "ready_from_ready": 3521,
+      "ready_from_noten": 3322,
+      "stayed_or_regained": 0.9713103448275862,
+      "became_ready": 0.08768873403019745
+    },
+    {
+      "horizon": 3,
+      "observed": 37940,
+      "ended": 8878,
+      "ready": 6947,
+      "ready_from_ready": 2527,
+      "ready_from_noten": 4420,
+      "stayed_or_regained": 0.9601063829787234,
+      "became_ready": 0.1251840942562592
+    }
+  ],
+  "one_shanten": [
+    {
+      "horizon": 1,
+      "observed": 6333,
+      "with_call": 420,
+      "ready_with_call": 329,
+      "ready_without_call": 707,
+      "ready_both_ends": 1705,
+      "changed_wait": 81,
+      "changed_wait_with_call": 6,
+      "fixed_draw_hit": 0.13416316365999914,
+      "actual_ready": 0.16358755723985474,
+      "proxy_brier": 0.1331188873949745,
+      "constant_brier": 0.13682666835615198
+    },
+    {
+      "horizon": 2,
+      "observed": 5539,
+      "with_call": 638,
+      "ready_with_call": 513,
+      "ready_without_call": 1082,
+      "ready_both_ends": 1287,
+      "changed_wait": 103,
+      "changed_wait_with_call": 9,
+      "fixed_draw_hit": 0.2442741440637681,
+      "actual_ready": 0.2879581151832461,
+      "proxy_brier": 0.19842753911500144,
+      "constant_brier": 0.2050382390833585
+    },
+    {
+      "horizon": 3,
+      "observed": 4717,
+      "with_call": 718,
+      "ready_with_call": 579,
+      "ready_without_call": 1236,
+      "ready_both_ends": 936,
+      "changed_wait": 106,
+      "changed_wait_with_call": 13,
+      "fixed_draw_hit": 0.33487395610196724,
+      "actual_ready": 0.38477846088615647,
+      "proxy_brier": 0.2304369835986498,
+      "constant_brier": 0.23672399692423707
+    }
+  ],
+  "training": {
+    "actions.discard": 455612,
+    "offers.discard": 458462,
+    "actions.pass": 50723,
+    "offers.chi": 56217,
+    "offers.pass": 104840,
+    "call_offers.other": 79217,
+    "calls.other": 37458,
+    "actions.pon": 23223,
+    "offers.pon": 37096,
+    "actions.chi": 23421,
+    "call_offers.with_yaku": 7047,
+    "calls.with_yaku": 4913,
+    "actions.chakan": 1855,
+    "offers.chakan": 3586,
+    "offers.ron": 3707,
+    "rounds": 11796,
+    "offers.ankan": 1660,
+    "actions.ankan": 241,
+    "call_offers.no_yaku": 7967,
+    "calls.no_yaku": 4438,
+    "offers.yao9": 81,
+    "offers.daiminkan": 918,
+    "matches": 1024,
+    "offers.riichi": 3688,
+    "actions.daiminkan": 165,
+    "actions.tsumo": 1558,
+    "offers.tsumo": 1575,
+    "actions.ron": 3613,
+    "actions.riichi": 2850,
+    "actions.yao9": 41
+  }
+}

@@ -1,0 +1,228 @@
+"""One more own draw, with all 34 faces. No simulated policy or hidden wall."""
+
+import numpy as np
+
+from . import extra_routes as er
+from . import prospects
+from .constants import YAKUS
+from .shape import _available
+from .wt_batch import preview_scores
+
+SANANKOU = YAKUS.index("sanankou")
+
+# Regular discard tokens already have all 11 basic widths. Only fill their
+# row counterparts for calls and passes, which have no such discard token.
+BASIC = 2 * len(prospects.GOALS)
+ROUTES = BASIC + 2 * len(er.FAMILIES)
+CHECKED, WIDER, WIDTH, CHECKED_OPEN, RON, TSUMO = range(ROUTES, ROUTES + 6)
+FIELDS = ROUTES + 6
+
+
+# A 34x4 int16 table in replay. Two bit sets, a width gain, and five flags.
+FACE_FIELDS = len(prospects.GOALS) + len(er.FAMILIES) + 6
+
+
+def unpack(codes, dtype):
+    import torch
+
+    def bits(col, n):
+        return (codes[..., col, None] >> torch.arange(n, device=codes.device)) & 1
+
+    return torch.cat(
+        (
+            bits(0, len(prospects.GOALS)),
+            bits(1, len(er.FAMILIES)),
+            codes[..., 2:3] / 32,
+            bits(3, 5),
+        ),
+        -1,
+    ).to(dtype)
+
+
+def progress(hand, packed, winds, left, useful, faces=None):
+    """Independent structural goals. A single later discard may not suit them all."""
+    m = er.routes(hand, packed, *winds)
+    closer = (m[:34] >= 0) & (m[:34] < m[34]) & (m[34] > 0)
+    if faces is not None:
+        faces[:, 1] = (closer & (left[:, None] > 0)) @ (
+            1 << np.arange(len(er.FAMILIES))
+        )
+    also = ((useful >> np.arange(34, dtype=np.int64)) & 1).astype(bool)
+    return np.stack((left @ (closer & ~also[:, None]), left @ (closer & also[:, None])))
+
+
+def normalized(packed, unseen):
+    """Mass over unseen copies. Mean extra width conditional on an improvement."""
+    import torch
+
+    total = unseen[..., None].clamp_min(1)
+    return torch.cat(
+        (
+            packed[..., :ROUTES] / total,
+            packed[..., CHECKED : CHECKED + 1],
+            packed[..., WIDER : WIDER + 1] / total,
+            (packed[..., WIDTH] / packed[..., WIDER].clamp_min(1) / 32).unsqueeze(-1),
+            packed[..., CHECKED_OPEN : CHECKED_OPEN + 1],
+            packed[..., RON:] / total,
+        ),
+        -1,
+    )
+
+
+class Recovery:
+    """Short-lived caches shared by actions at one observed decision."""
+
+    def __init__(self, obs, seen, visible):
+        self.obs = obs
+        self.visible = visible
+        self.left = np.asarray([4 - n for n in visible], np.int16)
+        self.live = sum(1 << i for i, n in enumerate(visible) if n < 4)
+        self.pool = [
+            tuple(t for t in range(4 * f, 4 * f + 4) if t not in seen)
+            for f in range(34)
+        ]
+        self.winds = (obs.seat - obs.dealer) % 4, obs.round_index // 4
+        self.river = {t // 4 for t in obs.seats[obs.seat].discards}
+        self.legal = {}
+        self.boards = {}
+
+    def allows(self, packed, melds, hand, draw, cut, wait):
+        # Regular yaku only. The identity of a red five changes value but
+        # cannot create a yaku. Reuse identical results across discard orders.
+        from .yaku_distance import _preview
+
+        cards = list(hand)
+        cards.remove(next(t for t in cards if t // 4 == cut))
+        cards.append(self.pool[draw][0])
+        tile = self.pool[wait][int(wait == draw)]
+        key = packed, tuple(sorted(cards)), tile
+        if key not in self.legal:
+            if packed not in self.boards:
+                self.boards[packed] = _preview(self.obs, melds, False)
+            board = self.boards[packed]
+            seat = self.obs.seat
+            board.players[seat].hand = [*cards, tile]
+            # Only open hands with normal wins enter this branch. No special
+            # last-tile or kan win. Completing a triplet by ron can lose
+            # sanankou. Recheck that case, and apply furiten separately below.
+            value, *_, kinds = board.compute_best_agari(seat, tile, "tsumo")
+            ron = value > 0
+            if ron and SANANKOU in kinds:
+                ron = board.compute_best_agari(seat, tile, "ron")[0] > 0
+            self.legal[key] = (ron, value > 0)
+        return self.legal[key]
+
+    def describe(
+        self,
+        hand,
+        counts,
+        melds,
+        thrown,
+        shanten,
+        useful,
+        check_open,
+        basic=None,
+        faces=None,
+    ):
+        out = np.zeros(FIELDS, np.int16)
+        packed = er.pack_melds(melds)
+        if faces is not None:
+            faces[:, 3] = 1
+        if basic is not None:
+            for i, path in enumerate(prospects.routes(counts, **basic)):
+                if path.shanten > 0:
+                    mask = path.improving
+                    if faces is not None:
+                        remaining = mask & self.live
+                        while remaining:
+                            bit = remaining & -remaining
+                            remaining -= bit
+                            faces[bit.bit_length() - 1, 0] |= 1 << i
+                    out[i] = _available(mask & ~useful, self.visible)[1]
+                    out[i + len(prospects.GOALS)] = _available(
+                        mask & useful, self.visible
+                    )[1]
+        out[BASIC:ROUTES] = progress(
+            counts, packed, self.winds, self.left, useful, faces
+        ).ravel()
+        if shanten > 1:
+            return out
+        out[CHECKED] = 1
+        out[CHECKED_OPEN] = check_open
+        # For a ready hand measure switches, not winning draws. If none of
+        # the current waits can win, even that structural wait can be kept.
+        draws = self.live
+        if shanten:
+            draws &= useful
+        elif not check_open:
+            draws &= ~useful
+        masks = er.switch_waits(counts, draws)
+        scores = preview_scores(self.obs, counts, packed) if check_open else None
+        river = sum(1 << f for f in self.river.union(t // 4 for t in thrown))
+        base = (
+            0
+            if shanten
+            else sum(int(n) for i, n in enumerate(self.left) if useful >> i & 1)
+        )
+        best = {}
+        ron, tsumo = set(), set()
+        for d, c in zip(*masks.nonzero()):
+            d, c = int(d), int(c)
+            wait_mask = int(masks[d, c])
+            bits = wait_mask & self.live
+            can_ron = (
+                check_open and d not in ron and not (wait_mask & (river | (1 << c)))
+            )
+            width = 0
+            while bits:
+                bit = bits & -bits
+                bits -= bit
+                f = bit.bit_length() - 1
+                copies = int(self.left[f]) - (d == f)
+                if not copies:
+                    continue
+                width += copies
+                if check_open and (can_ron or d not in tsumo):
+                    if scores is None:
+                        paid, drawn = self.allows(packed, melds, hand, d, c, f)
+                    else:
+                        paid = int(scores[d, 35 + c]) & bit
+                        drawn = int(scores[d, 69 + c]) & bit
+                    if can_ron and paid:
+                        ron.add(d)
+                        can_ron = False
+                    if drawn:
+                        tsumo.add(d)
+            best[d] = max(best.get(d, 0), width)
+        if faces is not None:
+            faces[:, 3] |= 2 | (4 if check_open else 0)
+            for d in ron:
+                faces[d, 3] |= 8
+            for d in tsumo:
+                faces[d, 3] |= 16
+        for d, width in best.items():
+            if width > base:
+                if faces is not None:
+                    faces[d, 2] = width - base
+                out[WIDER] += self.left[d]
+                out[WIDTH] += self.left[d] * (width - base)
+        out[RON] = sum(int(self.left[d]) for d in ron)
+        out[TSUMO] = sum(int(self.left[d]) for d in tsumo)
+        return out
+
+
+# WU-only tagged alternative layout. Columns 0..2 hold total han, points
+# (hundreds), and number of unseen winning copies of the replacement face.
+RINSHAN = 64
+
+
+def replacement(useful, quotes):
+    from . import yaku_distance as yd
+
+    plan = np.zeros((34, 4), np.int16)
+    plan[:, 3] = RINSHAN | 1 | (((useful >> np.arange(34)) & 1) * 32)
+    for row in quotes:
+        f = (row[yd.WAIT] - 1) % 34
+        n = row[yd.UNSEEN]
+        plan[f, :3] += (n * row[yd.HAN], n * row[yd.POINTS], n)
+    return plan

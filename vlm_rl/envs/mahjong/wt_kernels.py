@@ -1,0 +1,214 @@
+"""Integer WT kernels shared by a CPU compatibility runner and CUDA rollout."""
+
+import ctypes
+import os
+import re
+import subprocess
+import tempfile
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).with_name("native")
+DP = ROOT / "mikiri" / "riichi" / "dp_distance"
+KERNEL = ROOT / "wt_features.cpp"
+NAMES = ("wt_local", "wt_finish", "wt_extra", "wt_future")
+
+
+@cache
+def targets():
+    from .shape import _targets
+    from .yaku_distance import _allowed
+
+    offsets = [0]
+    codes = []
+    for width in (9, 7):
+        for i, shapes in enumerate(_targets(width)):
+            simple, _, pungs = _allowed(width, i, ()).T
+            code = ((1 << shapes) - 1) @ (1 << (4 * np.arange(width)))
+            codes.append(code | (simple.astype(int) << 36) | (pungs.astype(int) << 37))
+            offsets.append(offsets[-1] + len(shapes))
+    return np.array(offsets, np.int32), np.concatenate(codes).astype(np.int64)
+
+
+@cache
+def _host():
+    with tempfile.TemporaryDirectory(prefix="wt-compat-") as tmp:
+        path = Path(tmp) / "batch.so"
+        subprocess.run(
+            [
+                os.environ.get("CXX", "c++"),
+                "-std=c++17",
+                "-O3",
+                "-march=native",
+                "-shared",
+                "-fPIC",
+                "-I",
+                ROOT,
+                KERNEL,
+                DP.with_suffix(".cpp"),
+                "-o",
+                path,
+            ],
+            check=True,
+        )
+        fn = ctypes.CDLL(str(path)).wt_batch
+    fn.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2
+    fn.restype = ctypes.c_int
+    return fn
+
+
+def _source():
+    # Keep the vendored DP unchanged. Use libcudacxx in place of host STL.
+    # Invalid rows are rejected before launch. A new failed invariant must
+    # fault the kernel rather than silently produce an ordinary training row.
+    src = DP.with_suffix(".hpp").read_text() + "\n" + DP.with_suffix(".cpp").read_text()
+    src = re.sub(r"^#(?:include|pragma).*", "", src, flags=re.MULTILINE)
+    src = re.sub(r'throw std::invalid_argument\("[^"]*"\);', "__trap();", src)
+    src = src.replace("std::memcpy", "memcpy").replace("std::", "cuda::std::")
+    return (
+        """
+#include <cuda/std/cstdint>
+#include <cuda/std/array>
+#include <cuda/std/__algorithm/any_of.h>
+#include <cuda/std/__algorithm/find.h>
+#include <cuda/std/__algorithm/clamp.h>
+#include <cuda/std/__algorithm/min.h>
+#include <cuda/std/__algorithm/max.h>
+using namespace cuda::std;
+"""
+        + src
+        + "\n"
+        + KERNEL.read_text().replace(
+            '#include "wt_preview.hpp"', (ROOT / "wt_preview.hpp").read_text()
+        )
+    )
+
+
+def _ok(result):
+    status, *out = result
+    if int(status):
+        raise RuntimeError(f"WT CUDA kernel failure {status!r}")
+    return out[0] if out else None
+
+
+@cache
+def compile_ptx(arch):
+    """Also usable offline for sm_80, before allocating a GPU."""
+    from importlib.metadata import distribution
+
+    from cuda.bindings import nvrtc
+
+    include = Path(distribution("nvidia-cuda-cccl").locate_file("nvidia/cu13/include"))
+    prog = _ok(nvrtc.nvrtcCreateProgram(_source().encode(), b"wt.cu", 0, [], []))
+    options = [
+        b"--std=c++17",
+        b"--device-as-default-execution-space",
+        f"--gpu-architecture=compute_{arch}".encode(),
+        f"-I{include}/cccl".encode(),
+        f"-I{include}".encode(),
+    ]
+    try:
+        (result,) = nvrtc.nvrtcCompileProgram(prog, len(options), options)
+        if int(result):
+            log = b" " * _ok(nvrtc.nvrtcGetProgramLogSize(prog))
+            _ok(nvrtc.nvrtcGetProgramLog(prog, log))
+            raise RuntimeError(log.decode())
+        data = b" " * _ok(nvrtc.nvrtcGetPTXSize(prog))
+        _ok(nvrtc.nvrtcGetPTX(prog, data))
+        return data
+    finally:
+        _ok(nvrtc.nvrtcDestroyProgram(prog))
+
+
+@cache
+def _gpu(device):
+    import torch
+    from cuda.bindings import driver
+
+    tables = [torch.from_numpy(x).to(device) for x in targets()]
+    major, minor = torch.cuda.get_device_capability(device)
+    module = _ok(driver.cuModuleLoadData(compile_ptx(major * 10 + minor)))
+    functions = {
+        name: _ok(driver.cuModuleGetFunction(module, name.encode())) for name in NAMES
+    }
+    return tables, functions
+
+
+def _future_to_host(draws, results):
+    """Only tenpai and one-away hands have a nonempty 34 x 105 preview."""
+    import torch
+
+    active = np.flatnonzero((results[:, 1] >> 34) <= 2)
+    shape = tuple(draws.shape)
+    if not len(active):
+        return np.broadcast_to(np.int64(0), shape)
+    # Avoid an extra kernel and index transfer for small, mostly active batches.
+    if len(active) * 2 >= len(draws) or len(draws) < 16:
+        return draws.cpu().numpy()
+    indices = torch.as_tensor(active, device=draws.device)
+    out = np.zeros(shape, dtype=np.int64)
+    out[active] = draws.index_select(0, indices).cpu().numpy()
+    return out
+
+
+def run(rows, n, device):
+    """The first n rows are 3k+1 continuations. Others need only Mikiri."""
+    total = len(rows)
+    if (
+        rows.shape != (total, 79)
+        or rows.dtype != np.int32
+        or not rows.flags.c_contiguous
+        or not 0 < n <= total
+    ):
+        raise ValueError("invalid WT kernel inputs")
+    if (
+        np.any((rows[:, :68] < 0) | (rows[:, :68] > 4))
+        or np.any((rows[:, 68:70] < 0) | (rows[:, 68:70] > 3))
+        or np.any((rows[:, 73] < 0) | (rows[:, 73] > 4))
+        or np.any(rows[:, :34].sum(1) != rows[:, 72])
+        or np.any(
+            rows[:, 72] + 3 * rows[:, 73] != np.where(np.arange(total) < n, 13, 14)
+        )
+    ):
+        raise ValueError("invalid WT hand size, wind or tile count")
+    if device == "cpu":
+        result = np.empty((n, 22), np.int64)
+        draws = np.zeros((n, 34, 105), np.int64)
+        extra = np.empty((total, 35, 16), np.int8)
+        args = (rows, *targets(), result, draws, extra)
+        if _host()(*(x.ctypes.data for x in args), n, total):
+            raise ValueError("invalid WT structural input")
+        return result, draws, extra
+    if device != "cuda":
+        raise ValueError(device)
+    import torch
+    from cuda.bindings import driver
+
+    index = torch.cuda.current_device()
+    tables, funcs = _gpu(index)
+    stream = torch.cuda.current_stream().cuda_stream
+
+    def launch(name, grid, *args):
+        values = tuple(v if isinstance(v, int) else v.data_ptr() for v in args)
+        types = tuple(
+            ctypes.c_int if isinstance(v, int) else ctypes.c_void_p for v in args
+        )
+        _ok(
+            driver.cuLaunchKernel(
+                funcs[name], grid, 1, 1, 32, 1, 1, 0, stream, (values, types), 0
+            )
+        )
+
+    hands = torch.from_numpy(rows).to(device)
+    groups = torch.empty((n, 4, 10, 5), dtype=torch.int64, device=device)
+    result = torch.empty((n, 22), dtype=torch.int64, device=device)
+    draws = torch.zeros((n, 34, 105), dtype=torch.int64, device=device)
+    extra = torch.empty((total, 35, 16), dtype=torch.int8, device=device)
+    launch("wt_local", n * 40, hands, *tables, groups)
+    launch("wt_finish", (n + 31) // 32, hands, groups, result, n)
+    launch("wt_future", n, hands, result, draws)
+    launch("wt_extra", (total + 31) // 32, hands, extra, total)
+    result = result.cpu().numpy()
+    return result, _future_to_host(draws, result), extra.cpu().numpy()

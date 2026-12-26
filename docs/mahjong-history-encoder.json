@@ -1,0 +1,5896 @@
+{
+  "mean_metrics": {
+    "tenpai": {
+      "empty": {
+        "auc": 0.860415,
+        "brier": 0.0665763
+      },
+      "stats": {
+        "auc": 0.8603757,
+        "brier": 0.0663293,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "pooled": {
+        "auc": 0.860402,
+        "brier": 0.0663351,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.8604003,
+        "brier": 0.0663384,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.8604123,
+        "brier": 0.0663521,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "events": {
+        "auc": 0.8603973,
+        "brier": 0.0663106,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "stats_swap": {
+        "auc": 0.8603803,
+        "brier": 0.066338
+      },
+      "pooled_swap": {
+        "auc": 0.8604277,
+        "brier": 0.0663295
+      },
+      "query_swap": {
+        "auc": 0.8604243,
+        "brier": 0.0663308
+      },
+      "facets_swap": {
+        "auc": 0.86043,
+        "brier": 0.0663479
+      },
+      "events_swap": {
+        "auc": 0.8604167,
+        "brier": 0.0663071
+      }
+    },
+    "push": {
+      "empty": {
+        "auc": 0.590078,
+        "brier": 0.2111075
+      },
+      "stats": {
+        "auc": 0.590174,
+        "brier": 0.2103761,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "pooled": {
+        "auc": 0.590165,
+        "brier": 0.2104731,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.5902507,
+        "brier": 0.2104771,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.5899977,
+        "brier": 0.2104418,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "events": {
+        "auc": 0.590072,
+        "brier": 0.2104293,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "stats_swap": {
+        "auc": 0.5897783,
+        "brier": 0.2104281
+      },
+      "pooled_swap": {
+        "auc": 0.590076,
+        "brier": 0.2104825
+      },
+      "query_swap": {
+        "auc": 0.590276,
+        "brier": 0.210477
+      },
+      "facets_swap": {
+        "auc": 0.5900513,
+        "brier": 0.2104329
+      },
+      "events_swap": {
+        "auc": 0.5900477,
+        "brier": 0.2104285
+      }
+    },
+    "open": {
+      "empty": {
+        "auc": 0.630882,
+        "brier": 0.1261743
+      },
+      "stats": {
+        "auc": 0.631106,
+        "brier": 0.1260591,
+        "swap_positive": 1,
+        "empty_positive": 0
+      },
+      "pooled": {
+        "auc": 0.63094,
+        "brier": 0.1260719,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "query": {
+        "auc": 0.6308977,
+        "brier": 0.1260728,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "facets": {
+        "auc": 0.6308837,
+        "brier": 0.1260731,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "events": {
+        "auc": 0.6310143,
+        "brier": 0.1260593,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "stats_swap": {
+        "auc": 0.6306517,
+        "brier": 0.1260872
+      },
+      "pooled_swap": {
+        "auc": 0.6308833,
+        "brier": 0.1260742
+      },
+      "query_swap": {
+        "auc": 0.630876,
+        "brier": 0.1260743
+      },
+      "facets_swap": {
+        "auc": 0.6308763,
+        "brier": 0.1260739
+      },
+      "events_swap": {
+        "auc": 0.6309493,
+        "brier": 0.1260638
+      }
+    },
+    "riichi": {
+      "empty": {
+        "auc": 0.647021,
+        "brier": 0.1283163
+      },
+      "stats": {
+        "auc": 0.6471077,
+        "brier": 0.1282537,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "pooled": {
+        "auc": 0.6470483,
+        "brier": 0.1282436,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.647058,
+        "brier": 0.1282415,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.64704,
+        "brier": 0.1282489,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "events": {
+        "auc": 0.6471473,
+        "brier": 0.1282346,
+        "swap_positive": 1,
+        "empty_positive": 2
+      },
+      "stats_swap": {
+        "auc": 0.6469753,
+        "brier": 0.1282405
+      },
+      "pooled_swap": {
+        "auc": 0.647017,
+        "brier": 0.1282468
+      },
+      "query_swap": {
+        "auc": 0.6470277,
+        "brier": 0.1282446
+      },
+      "facets_swap": {
+        "auc": 0.6470177,
+        "brier": 0.1282503
+      },
+      "events_swap": {
+        "auc": 0.6470863,
+        "brier": 0.1282391
+      }
+    },
+    "win": {
+      "empty": {
+        "auc": 0.7043077,
+        "brier": 0.147085
+      },
+      "stats": {
+        "auc": 0.70394,
+        "brier": 0.145979,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "pooled": {
+        "auc": 0.7042913,
+        "brier": 0.1459542,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "query": {
+        "auc": 0.7042673,
+        "brier": 0.1459629,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "facets": {
+        "auc": 0.7042693,
+        "brier": 0.1459437,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "events": {
+        "auc": 0.7042747,
+        "brier": 0.1458712,
+        "swap_positive": 1,
+        "empty_positive": 2
+      },
+      "stats_swap": {
+        "auc": 0.70393,
+        "brier": 0.1459936
+      },
+      "pooled_swap": {
+        "auc": 0.7042967,
+        "brier": 0.1459546
+      },
+      "query_swap": {
+        "auc": 0.7042733,
+        "brier": 0.1459631
+      },
+      "facets_swap": {
+        "auc": 0.7042623,
+        "brier": 0.1459453
+      },
+      "events_swap": {
+        "auc": 0.704285,
+        "brier": 0.1458666
+      }
+    },
+    "deal_in": {
+      "empty": {
+        "auc": 0.533979,
+        "brier": 0.1082445
+      },
+      "stats": {
+        "auc": 0.5341487,
+        "brier": 0.1081329,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "pooled": {
+        "auc": 0.5341627,
+        "brier": 0.1081222,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.534194,
+        "brier": 0.1081215,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.5341113,
+        "brier": 0.1081225,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "events": {
+        "auc": 0.5340483,
+        "brier": 0.1081216,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "stats_swap": {
+        "auc": 0.5336837,
+        "brier": 0.1081221
+      },
+      "pooled_swap": {
+        "auc": 0.533942,
+        "brier": 0.1081224
+      },
+      "query_swap": {
+        "auc": 0.533959,
+        "brier": 0.108122
+      },
+      "facets_swap": {
+        "auc": 0.5339673,
+        "brier": 0.1081233
+      },
+      "events_swap": {
+        "auc": 0.5339887,
+        "brier": 0.1081232
+      }
+    },
+    "win_8000": {
+      "empty": {
+        "auc": 0.645647,
+        "brier": 0.1987714
+      },
+      "stats": {
+        "auc": 0.6454693,
+        "brier": 0.197564,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "pooled": {
+        "auc": 0.6453657,
+        "brier": 0.1975937,
+        "swap_positive": 1,
+        "empty_positive": 2
+      },
+      "query": {
+        "auc": 0.6454013,
+        "brier": 0.1975653,
+        "swap_positive": 1,
+        "empty_positive": 2
+      },
+      "facets": {
+        "auc": 0.6455203,
+        "brier": 0.197518,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "events": {
+        "auc": 0.6454927,
+        "brier": 0.1975564,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "stats_swap": {
+        "auc": 0.645231,
+        "brier": 0.1975437
+      },
+      "pooled_swap": {
+        "auc": 0.6456463,
+        "brier": 0.1975494
+      },
+      "query_swap": {
+        "auc": 0.6455903,
+        "brier": 0.1975339
+      },
+      "facets_swap": {
+        "auc": 0.6457063,
+        "brier": 0.197491
+      },
+      "events_swap": {
+        "auc": 0.6457403,
+        "brier": 0.1975223
+      }
+    },
+    "chiitoi_win": {
+      "empty": {
+        "auc": 0.757086,
+        "brier": 0.0279066
+      },
+      "stats": {
+        "auc": 0.757345,
+        "brier": 0.0278064,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "pooled": {
+        "auc": 0.7569493,
+        "brier": 0.0277786,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.7570873,
+        "brier": 0.0277775,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.757082,
+        "brier": 0.0277809,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "events": {
+        "auc": 0.7576347,
+        "brier": 0.0277928,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "stats_swap": {
+        "auc": 0.757013,
+        "brier": 0.0277991
+      },
+      "pooled_swap": {
+        "auc": 0.7570147,
+        "brier": 0.0277761
+      },
+      "query_swap": {
+        "auc": 0.7569643,
+        "brier": 0.0277776
+      },
+      "facets_swap": {
+        "auc": 0.7570763,
+        "brier": 0.0277803
+      },
+      "events_swap": {
+        "auc": 0.7577213,
+        "brier": 0.0277932
+      }
+    },
+    "flush_win": {
+      "empty": {
+        "auc": 0.8425977,
+        "brier": 0.0484964
+      },
+      "stats": {
+        "auc": 0.84289,
+        "brier": 0.048393,
+        "swap_positive": 2,
+        "empty_positive": 0
+      },
+      "pooled": {
+        "auc": 0.8425433,
+        "brier": 0.0484414,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "query": {
+        "auc": 0.8425483,
+        "brier": 0.0484341,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "facets": {
+        "auc": 0.8425863,
+        "brier": 0.0484363,
+        "swap_positive": 0,
+        "empty_positive": 0
+      },
+      "events": {
+        "auc": 0.8430077,
+        "brier": 0.0484043,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "stats_swap": {
+        "auc": 0.842536,
+        "brier": 0.0484456
+      },
+      "pooled_swap": {
+        "auc": 0.842599,
+        "brier": 0.0484361
+      },
+      "query_swap": {
+        "auc": 0.8425983,
+        "brier": 0.0484315
+      },
+      "facets_swap": {
+        "auc": 0.8426253,
+        "brier": 0.0484354
+      },
+      "events_swap": {
+        "auc": 0.843007,
+        "brier": 0.0483997
+      }
+    },
+    "ryanmen": {
+      "empty": {
+        "auc": 0.6058127,
+        "brier": 0.243123
+      },
+      "stats": {
+        "auc": 0.60516,
+        "brier": 0.2415063,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "pooled": {
+        "auc": 0.6058053,
+        "brier": 0.2413267,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "query": {
+        "auc": 0.60595,
+        "brier": 0.2413002,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "facets": {
+        "auc": 0.6057183,
+        "brier": 0.2413672,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "events": {
+        "auc": 0.6064247,
+        "brier": 0.2413518,
+        "swap_positive": 0,
+        "empty_positive": 2
+      },
+      "stats_swap": {
+        "auc": 0.6057707,
+        "brier": 0.2414046
+      },
+      "pooled_swap": {
+        "auc": 0.6057913,
+        "brier": 0.2413347
+      },
+      "query_swap": {
+        "auc": 0.6059907,
+        "brier": 0.2412964
+      },
+      "facets_swap": {
+        "auc": 0.6058583,
+        "brier": 0.2413524
+      },
+      "events_swap": {
+        "auc": 0.606479,
+        "brier": 0.2413481
+      }
+    },
+    "tanki": {
+      "empty": {
+        "auc": 0.5671883,
+        "brier": 0.12427
+      },
+      "stats": {
+        "auc": 0.5667387,
+        "brier": 0.1239053,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "pooled": {
+        "auc": 0.567214,
+        "brier": 0.123861,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "query": {
+        "auc": 0.5668847,
+        "brier": 0.1238788,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "facets": {
+        "auc": 0.5671967,
+        "brier": 0.1238219,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "events": {
+        "auc": 0.5708813,
+        "brier": 0.1237486,
+        "swap_positive": 0,
+        "empty_positive": 1
+      },
+      "stats_swap": {
+        "auc": 0.5671777,
+        "brier": 0.1238948
+      },
+      "pooled_swap": {
+        "auc": 0.5672677,
+        "brier": 0.1238558
+      },
+      "query_swap": {
+        "auc": 0.566747,
+        "brier": 0.1238748
+      },
+      "facets_swap": {
+        "auc": 0.5673243,
+        "brier": 0.1238209
+      },
+      "events_swap": {
+        "auc": 0.5708583,
+        "brier": 0.1237409
+      }
+    },
+    "full_suji": {
+      "empty": {
+        "auc": 0.6062963,
+        "brier": 0.0839043
+      },
+      "stats": {
+        "auc": 0.6036807,
+        "brier": 0.0836359,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "pooled": {
+        "auc": 0.6062563,
+        "brier": 0.0835786,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "query": {
+        "auc": 0.606369,
+        "brier": 0.0835826,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "facets": {
+        "auc": 0.606212,
+        "brier": 0.0835896,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "events": {
+        "auc": 0.606668,
+        "brier": 0.0835664,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "stats_swap": {
+        "auc": 0.606823,
+        "brier": 0.0835897
+      },
+      "pooled_swap": {
+        "auc": 0.606241,
+        "brier": 0.0835756
+      },
+      "query_swap": {
+        "auc": 0.6061643,
+        "brier": 0.0835808
+      },
+      "facets_swap": {
+        "auc": 0.6064217,
+        "brier": 0.0835841
+      },
+      "events_swap": {
+        "auc": 0.6069047,
+        "brier": 0.083563
+      }
+    },
+    "wait": {
+      "empty": {
+        "auc": 0.5887557,
+        "brier": 0.0662796
+      },
+      "stats": {
+        "auc": 0.591188,
+        "brier": 0.066219,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "pooled": {
+        "auc": 0.591006,
+        "brier": 0.0662217,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "query": {
+        "auc": 0.5908503,
+        "brier": 0.0662227,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "facets": {
+        "auc": 0.5910093,
+        "brier": 0.06622,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "events": {
+        "auc": 0.591146,
+        "brier": 0.0662212,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "stats_swap": {
+        "auc": 0.591204,
+        "brier": 0.0662194
+      },
+      "pooled_swap": {
+        "auc": 0.5910053,
+        "brier": 0.066221
+      },
+      "query_swap": {
+        "auc": 0.5908327,
+        "brier": 0.0662227
+      },
+      "facets_swap": {
+        "auc": 0.5910493,
+        "brier": 0.0662193
+      },
+      "events_swap": {
+        "auc": 0.591168,
+        "brier": 0.0662208
+      }
+    },
+    "held": {
+      "empty": {
+        "auc": 0.6952847,
+        "brier": 0.183073
+      },
+      "stats": {
+        "auc": 0.697479,
+        "brier": 0.1824982,
+        "swap_positive": 2,
+        "empty_positive": 3
+      },
+      "pooled": {
+        "auc": 0.6975123,
+        "brier": 0.1824897,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "query": {
+        "auc": 0.697516,
+        "brier": 0.182489,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "facets": {
+        "auc": 0.6975203,
+        "brier": 0.1824869,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "events": {
+        "auc": 0.6976253,
+        "brier": 0.1824591,
+        "swap_positive": 0,
+        "empty_positive": 3
+      },
+      "stats_swap": {
+        "auc": 0.6973583,
+        "brier": 0.1825199
+      },
+      "pooled_swap": {
+        "auc": 0.6975043,
+        "brier": 0.1824913
+      },
+      "query_swap": {
+        "auc": 0.6975067,
+        "brier": 0.1824908
+      },
+      "facets_swap": {
+        "auc": 0.6975087,
+        "brier": 0.1824887
+      },
+      "events_swap": {
+        "auc": 0.6976327,
+        "brier": 0.1824578
+      }
+    }
+  },
+  "per_seed": [
+    {
+      "source": {
+        "games": 40634,
+        "fit": 1171,
+        "test": 559,
+        "tail": 70000,
+        "window": 32,
+        "people": 1470
+      },
+      "train_people": 505,
+      "test_people": 379,
+      "train_decisions": 40792,
+      "test_decisions": 19263,
+      "seed": 1222,
+      "width": 32,
+      "layers": 2,
+      "epochs": 3,
+      "window": 16,
+      "params": 58899,
+      "results": {
+        "tenpai": {
+          "rows": 17991,
+          "positive": 1732,
+          "scores": {
+            "empty": {
+              "auc": 0.860587,
+              "brier": 0.0661592
+            },
+            "stats": {
+              "auc": 0.860599,
+              "brier": 0.0661987,
+              "empty": {
+                "gain": -3.95e-05,
+                "person_ci": [
+                  -0.0001148,
+                  3.56e-05
+                ]
+              },
+              "swap": {
+                "gain": 2.9e-06,
+                "person_ci": [
+                  -3.14e-05,
+                  3.38e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.860552,
+              "brier": 0.0662091,
+              "empty": {
+                "gain": -5e-05,
+                "person_ci": [
+                  -0.0001219,
+                  2.31e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.12e-05,
+                "person_ci": [
+                  -1.92e-05,
+                  -2.4e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.860542,
+              "brier": 0.0662221,
+              "empty": {
+                "gain": -6.29e-05,
+                "person_ci": [
+                  -0.0001424,
+                  1.68e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.62e-05,
+                "person_ci": [
+                  -3.4e-05,
+                  1.6e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.860569,
+              "brier": 0.066245,
+              "empty": {
+                "gain": -8.58e-05,
+                "person_ci": [
+                  -0.0001915,
+                  2.18e-05
+                ]
+              },
+              "swap": {
+                "gain": -5.6e-06,
+                "person_ci": [
+                  -1.29e-05,
+                  1.8e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.860524,
+              "brier": 0.0661262,
+              "empty": {
+                "gain": 3.3e-05,
+                "person_ci": [
+                  -4.82e-05,
+                  0.0001145
+                ]
+              },
+              "swap": {
+                "gain": -1.26e-05,
+                "person_ci": [
+                  -2.43e-05,
+                  -1.3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.860493,
+              "brier": 0.0662016
+            },
+            "pooled_swap": {
+              "auc": 0.860584,
+              "brier": 0.0661979
+            },
+            "query_swap": {
+              "auc": 0.860578,
+              "brier": 0.0662059
+            },
+            "facets_swap": {
+              "auc": 0.860592,
+              "brier": 0.0662394
+            },
+            "events_swap": {
+              "auc": 0.860579,
+              "brier": 0.0661136
+            }
+          }
+        },
+        "push": {
+          "rows": 4489,
+          "positive": 1399,
+          "scores": {
+            "empty": {
+              "auc": 0.594365,
+              "brier": 0.2100975
+            },
+            "stats": {
+              "auc": 0.593546,
+              "brier": 0.209667,
+              "empty": {
+                "gain": 0.0004305,
+                "person_ci": [
+                  -0.0004767,
+                  0.0013481
+                ]
+              },
+              "swap": {
+                "gain": -3.42e-05,
+                "person_ci": [
+                  -0.0002722,
+                  0.0002096
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.594442,
+              "brier": 0.2096786,
+              "empty": {
+                "gain": 0.0004188,
+                "person_ci": [
+                  -0.0007193,
+                  0.001561
+                ]
+              },
+              "swap": {
+                "gain": 1.28e-05,
+                "person_ci": [
+                  -8.99e-05,
+                  0.000118
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.594789,
+              "brier": 0.2096968,
+              "empty": {
+                "gain": 0.0004006,
+                "person_ci": [
+                  -0.00082,
+                  0.0016388
+                ]
+              },
+              "swap": {
+                "gain": -7.1e-06,
+                "person_ci": [
+                  -0.0001901,
+                  0.0001765
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.594301,
+              "brier": 0.209604,
+              "empty": {
+                "gain": 0.0004935,
+                "person_ci": [
+                  -0.0004996,
+                  0.0014992
+                ]
+              },
+              "swap": {
+                "gain": 0.0,
+                "person_ci": [
+                  -5.27e-05,
+                  5.57e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.594361,
+              "brier": 0.2095875,
+              "empty": {
+                "gain": 0.00051,
+                "person_ci": [
+                  -0.000438,
+                  0.0014691
+                ]
+              },
+              "swap": {
+                "gain": 1e-07,
+                "person_ci": [
+                  -5.41e-05,
+                  5.43e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.59377,
+              "brier": 0.2096328
+            },
+            "pooled_swap": {
+              "auc": 0.594277,
+              "brier": 0.2096914
+            },
+            "query_swap": {
+              "auc": 0.594882,
+              "brier": 0.2096897
+            },
+            "facets_swap": {
+              "auc": 0.594282,
+              "brier": 0.209604
+            },
+            "events_swap": {
+              "auc": 0.594271,
+              "brier": 0.2095876
+            }
+          }
+        },
+        "open": {
+          "rows": 13102,
+          "positive": 2004,
+          "scores": {
+            "empty": {
+              "auc": 0.635907,
+              "brier": 0.1260432
+            },
+            "stats": {
+              "auc": 0.636069,
+              "brier": 0.1258399,
+              "empty": {
+                "gain": 0.0002032,
+                "person_ci": [
+                  -1.32e-05,
+                  0.0004131
+                ]
+              },
+              "swap": {
+                "gain": 4.76e-05,
+                "person_ci": [
+                  -3e-05,
+                  0.0001232
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.636101,
+              "brier": 0.1258638,
+              "empty": {
+                "gain": 0.0001793,
+                "person_ci": [
+                  -9.1e-05,
+                  0.0004412
+                ]
+              },
+              "swap": {
+                "gain": 5.4e-06,
+                "person_ci": [
+                  -9.2e-06,
+                  2e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.635968,
+              "brier": 0.1258667,
+              "empty": {
+                "gain": 0.0001765,
+                "person_ci": [
+                  -8.64e-05,
+                  0.0004319
+                ]
+              },
+              "swap": {
+                "gain": 3.5e-06,
+                "person_ci": [
+                  -8.5e-06,
+                  1.53e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.63597,
+              "brier": 0.1258647,
+              "empty": {
+                "gain": 0.0001785,
+                "person_ci": [
+                  -5.01e-05,
+                  0.0004026
+                ]
+              },
+              "swap": {
+                "gain": 2.4e-06,
+                "person_ci": [
+                  -1.13e-05,
+                  1.6e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.635932,
+              "brier": 0.1258534,
+              "empty": {
+                "gain": 0.0001898,
+                "person_ci": [
+                  -7.96e-05,
+                  0.0004585
+                ]
+              },
+              "swap": {
+                "gain": 7.3e-06,
+                "person_ci": [
+                  -4.9e-06,
+                  1.98e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.635705,
+              "brier": 0.1258876
+            },
+            "pooled_swap": {
+              "auc": 0.635934,
+              "brier": 0.1258692
+            },
+            "query_swap": {
+              "auc": 0.635893,
+              "brier": 0.1258702
+            },
+            "facets_swap": {
+              "auc": 0.635902,
+              "brier": 0.1258671
+            },
+            "events_swap": {
+              "auc": 0.635836,
+              "brier": 0.1258607
+            }
+          }
+        },
+        "riichi": {
+          "rows": 13102,
+          "positive": 2066,
+          "scores": {
+            "empty": {
+              "auc": 0.64802,
+              "brier": 0.1281417
+            },
+            "stats": {
+              "auc": 0.648215,
+              "brier": 0.1281303,
+              "empty": {
+                "gain": 1.15e-05,
+                "person_ci": [
+                  -2.18e-05,
+                  4.39e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.8e-06,
+                "person_ci": [
+                  -4.75e-05,
+                  4.02e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.648084,
+              "brier": 0.1281289,
+              "empty": {
+                "gain": 1.29e-05,
+                "person_ci": [
+                  -3.8e-06,
+                  2.96e-05
+                ]
+              },
+              "swap": {
+                "gain": 9.4e-06,
+                "person_ci": [
+                  -4.9e-06,
+                  2.29e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.648108,
+              "brier": 0.1281225,
+              "empty": {
+                "gain": 1.93e-05,
+                "person_ci": [
+                  -1.02e-05,
+                  4.88e-05
+                ]
+              },
+              "swap": {
+                "gain": 8.8e-06,
+                "person_ci": [
+                  -6.4e-06,
+                  2.34e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.648056,
+              "brier": 0.1281448,
+              "empty": {
+                "gain": -3.1e-06,
+                "person_ci": [
+                  -1.15e-05,
+                  5.2e-06
+                ]
+              },
+              "swap": {
+                "gain": 2.8e-06,
+                "person_ci": [
+                  -3.8e-06,
+                  9.6e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.648454,
+              "brier": 0.1280977,
+              "empty": {
+                "gain": 4.4e-05,
+                "person_ci": [
+                  1.92e-05,
+                  7.06e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.85e-05,
+                "person_ci": [
+                  4.4e-06,
+                  3.18e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.648025,
+              "brier": 0.1281284
+            },
+            "pooled_swap": {
+              "auc": 0.647987,
+              "brier": 0.1281383
+            },
+            "query_swap": {
+              "auc": 0.648012,
+              "brier": 0.1281313
+            },
+            "facets_swap": {
+              "auc": 0.648002,
+              "brier": 0.1281476
+            },
+            "events_swap": {
+              "auc": 0.648231,
+              "brier": 0.1281162
+            }
+          }
+        },
+        "win": {
+          "rows": 19263,
+          "positive": 3873,
+          "scores": {
+            "empty": {
+              "auc": 0.705126,
+              "brier": 0.1472989
+            },
+            "stats": {
+              "auc": 0.705141,
+              "brier": 0.1458615,
+              "empty": {
+                "gain": 0.0014374,
+                "person_ci": [
+                  0.0010097,
+                  0.0018935
+                ]
+              },
+              "swap": {
+                "gain": 0.0001321,
+                "person_ci": [
+                  -2.8e-05,
+                  0.00029
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.705143,
+              "brier": 0.1459106,
+              "empty": {
+                "gain": 0.0013883,
+                "person_ci": [
+                  0.0010051,
+                  0.0017913
+                ]
+              },
+              "swap": {
+                "gain": -1.7e-05,
+                "person_ci": [
+                  -4.23e-05,
+                  7.6e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.705076,
+              "brier": 0.1459348,
+              "empty": {
+                "gain": 0.0013641,
+                "person_ci": [
+                  0.0009884,
+                  0.0017554
+                ]
+              },
+              "swap": {
+                "gain": -4.17e-05,
+                "person_ci": [
+                  -8.01e-05,
+                  -3.2e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.705038,
+              "brier": 0.1458355,
+              "empty": {
+                "gain": 0.0014633,
+                "person_ci": [
+                  0.0009956,
+                  0.0019685
+                ]
+              },
+              "swap": {
+                "gain": 8.8e-06,
+                "person_ci": [
+                  -1.68e-05,
+                  3.45e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.705099,
+              "brier": 0.1457688,
+              "empty": {
+                "gain": 0.0015301,
+                "person_ci": [
+                  0.0010651,
+                  0.0020025
+                ]
+              },
+              "swap": {
+                "gain": -2.01e-05,
+                "person_ci": [
+                  -4.24e-05,
+                  1.7e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.704446,
+              "brier": 0.1459936
+            },
+            "pooled_swap": {
+              "auc": 0.705185,
+              "brier": 0.1458937
+            },
+            "query_swap": {
+              "auc": 0.705189,
+              "brier": 0.1458931
+            },
+            "facets_swap": {
+              "auc": 0.705035,
+              "brier": 0.1458443
+            },
+            "events_swap": {
+              "auc": 0.705179,
+              "brier": 0.1457487
+            }
+          }
+        },
+        "deal_in": {
+          "rows": 19263,
+          "positive": 2376,
+          "scores": {
+            "empty": {
+              "auc": 0.535279,
+              "brier": 0.1080555
+            },
+            "stats": {
+              "auc": 0.536103,
+              "brier": 0.1080435,
+              "empty": {
+                "gain": 1.2e-05,
+                "person_ci": [
+                  -2.49e-05,
+                  4.89e-05
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -1.72e-05,
+                  2.09e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.53568,
+              "brier": 0.1080467,
+              "empty": {
+                "gain": 8.8e-06,
+                "person_ci": [
+                  -8.7e-06,
+                  2.67e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.8e-06,
+                "person_ci": [
+                  -1.92e-05,
+                  2.31e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.535791,
+              "brier": 0.108043,
+              "empty": {
+                "gain": 1.25e-05,
+                "person_ci": [
+                  -6.8e-06,
+                  3.32e-05
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -1.79e-05,
+                  2.42e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.535567,
+              "brier": 0.1080475,
+              "empty": {
+                "gain": 8.1e-06,
+                "person_ci": [
+                  -2.53e-05,
+                  4.22e-05
+                ]
+              },
+              "swap": {
+                "gain": 8e-07,
+                "person_ci": [
+                  -9.7e-06,
+                  1.15e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.535361,
+              "brier": 0.1080461,
+              "empty": {
+                "gain": 9.4e-06,
+                "person_ci": [
+                  -1.19e-05,
+                  3.19e-05
+                ]
+              },
+              "swap": {
+                "gain": 4e-07,
+                "person_ci": [
+                  -4.7e-06,
+                  5.6e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.535311,
+              "brier": 0.1080456
+            },
+            "pooled_swap": {
+              "auc": 0.535101,
+              "brier": 0.1080486
+            },
+            "query_swap": {
+              "auc": 0.535287,
+              "brier": 0.1080452
+            },
+            "facets_swap": {
+              "auc": 0.535247,
+              "brier": 0.1080483
+            },
+            "events_swap": {
+              "auc": 0.535376,
+              "brier": 0.1080465
+            }
+          }
+        },
+        "win_8000": {
+          "rows": 3873,
+          "positive": 1146,
+          "scores": {
+            "empty": {
+              "auc": 0.646629,
+              "brier": 0.1992766
+            },
+            "stats": {
+              "auc": 0.646352,
+              "brier": 0.1974542,
+              "empty": {
+                "gain": 0.0018224,
+                "person_ci": [
+                  0.0006963,
+                  0.0030446
+                ]
+              },
+              "swap": {
+                "gain": -3.89e-05,
+                "person_ci": [
+                  -0.0004436,
+                  0.0003593
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.646215,
+              "brier": 0.1975892,
+              "empty": {
+                "gain": 0.0016875,
+                "person_ci": [
+                  0.0008074,
+                  0.0026127
+                ]
+              },
+              "swap": {
+                "gain": -6.68e-05,
+                "person_ci": [
+                  -0.0001354,
+                  8e-07
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.646298,
+              "brier": 0.1975219,
+              "empty": {
+                "gain": 0.0017547,
+                "person_ci": [
+                  0.0008477,
+                  0.0027512
+                ]
+              },
+              "swap": {
+                "gain": -6.48e-05,
+                "person_ci": [
+                  -0.0001754,
+                  4.45e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.646449,
+              "brier": 0.1974007,
+              "empty": {
+                "gain": 0.0018759,
+                "person_ci": [
+                  0.0007922,
+                  0.0030086
+                ]
+              },
+              "swap": {
+                "gain": -3.27e-05,
+                "person_ci": [
+                  -0.0001087,
+                  4e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.646797,
+              "brier": 0.197367,
+              "empty": {
+                "gain": 0.0019096,
+                "person_ci": [
+                  0.0008874,
+                  0.0029854
+                ]
+              },
+              "swap": {
+                "gain": -3.42e-05,
+                "person_ci": [
+                  -9.38e-05,
+                  2.15e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.646048,
+              "brier": 0.1974152
+            },
+            "pooled_swap": {
+              "auc": 0.646574,
+              "brier": 0.1975224
+            },
+            "query_swap": {
+              "auc": 0.646631,
+              "brier": 0.1974571
+            },
+            "facets_swap": {
+              "auc": 0.646653,
+              "brier": 0.1973679
+            },
+            "events_swap": {
+              "auc": 0.647084,
+              "brier": 0.1973328
+            }
+          }
+        },
+        "chiitoi_win": {
+          "rows": 3873,
+          "positive": 113,
+          "scores": {
+            "empty": {
+              "auc": 0.776603,
+              "brier": 0.0280896
+            },
+            "stats": {
+              "auc": 0.778314,
+              "brier": 0.0278087,
+              "empty": {
+                "gain": 0.0002809,
+                "person_ci": [
+                  7.38e-05,
+                  0.0004818
+                ]
+              },
+              "swap": {
+                "gain": -2.51e-05,
+                "person_ci": [
+                  -9.65e-05,
+                  4.07e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.775878,
+              "brier": 0.0277376,
+              "empty": {
+                "gain": 0.0003521,
+                "person_ci": [
+                  5.49e-05,
+                  0.0006426
+                ]
+              },
+              "swap": {
+                "gain": -9.5e-06,
+                "person_ci": [
+                  -2.93e-05,
+                  1.09e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.776273,
+              "brier": 0.0277344,
+              "empty": {
+                "gain": 0.0003553,
+                "person_ci": [
+                  5.91e-05,
+                  0.0006426
+                ]
+              },
+              "swap": {
+                "gain": -1.2e-06,
+                "person_ci": [
+                  -1.58e-05,
+                  1.38e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.776539,
+              "brier": 0.0277406,
+              "empty": {
+                "gain": 0.000349,
+                "person_ci": [
+                  6.95e-05,
+                  0.0006253
+                ]
+              },
+              "swap": {
+                "gain": -3.6e-06,
+                "person_ci": [
+                  -1.38e-05,
+                  5.3e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.776287,
+              "brier": 0.0277743,
+              "empty": {
+                "gain": 0.0003153,
+                "person_ci": [
+                  8.67e-05,
+                  0.0005392
+                ]
+              },
+              "swap": {
+                "gain": -3e-06,
+                "person_ci": [
+                  -1.24e-05,
+                  6.3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.77593,
+              "brier": 0.0277836
+            },
+            "pooled_swap": {
+              "auc": 0.776302,
+              "brier": 0.0277281
+            },
+            "query_swap": {
+              "auc": 0.776064,
+              "brier": 0.0277332
+            },
+            "facets_swap": {
+              "auc": 0.776633,
+              "brier": 0.027737
+            },
+            "events_swap": {
+              "auc": 0.777125,
+              "brier": 0.0277713
+            }
+          }
+        },
+        "flush_win": {
+          "rows": 3873,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.842654,
+              "brier": 0.0485409
+            },
+            "stats": {
+              "auc": 0.841939,
+              "brier": 0.0484914,
+              "empty": {
+                "gain": 4.95e-05,
+                "person_ci": [
+                  -0.0001548,
+                  0.0002502
+                ]
+              },
+              "swap": {
+                "gain": -0.0001132,
+                "person_ci": [
+                  -0.0001801,
+                  -4.41e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.84262,
+              "brier": 0.0484238,
+              "empty": {
+                "gain": 0.000117,
+                "person_ci": [
+                  -9.13e-05,
+                  0.000328
+                ]
+              },
+              "swap": {
+                "gain": -3.9e-06,
+                "person_ci": [
+                  -2.2e-05,
+                  1.7e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.842728,
+              "brier": 0.0484121,
+              "empty": {
+                "gain": 0.0001287,
+                "person_ci": [
+                  -7.62e-05,
+                  0.0003407
+                ]
+              },
+              "swap": {
+                "gain": -4.7e-06,
+                "person_ci": [
+                  -5.92e-05,
+                  5.49e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.842677,
+              "brier": 0.048415,
+              "empty": {
+                "gain": 0.0001259,
+                "person_ci": [
+                  -9.4e-05,
+                  0.0003489
+                ]
+              },
+              "swap": {
+                "gain": 7.4e-06,
+                "person_ci": [
+                  -4.4e-06,
+                  2.26e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.843261,
+              "brier": 0.0483646,
+              "empty": {
+                "gain": 0.0001763,
+                "person_ci": [
+                  2e-07,
+                  0.0003625
+                ]
+              },
+              "swap": {
+                "gain": 3.1e-06,
+                "person_ci": [
+                  -1.08e-05,
+                  1.79e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.842718,
+              "brier": 0.0483782
+            },
+            "pooled_swap": {
+              "auc": 0.842693,
+              "brier": 0.0484199
+            },
+            "query_swap": {
+              "auc": 0.842753,
+              "brier": 0.0484075
+            },
+            "facets_swap": {
+              "auc": 0.842623,
+              "brier": 0.0484224
+            },
+            "events_swap": {
+              "auc": 0.843224,
+              "brier": 0.0483677
+            }
+          }
+        },
+        "ryanmen": {
+          "rows": 3004,
+          "positive": 1418,
+          "scores": {
+            "empty": {
+              "auc": 0.605425,
+              "brier": 0.2419005
+            },
+            "stats": {
+              "auc": 0.606426,
+              "brier": 0.2412918,
+              "empty": {
+                "gain": 0.0006087,
+                "person_ci": [
+                  -0.0005466,
+                  0.0018006
+                ]
+              },
+              "swap": {
+                "gain": 0.0003935,
+                "person_ci": [
+                  -5.09e-05,
+                  0.0008594
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.605282,
+              "brier": 0.2414391,
+              "empty": {
+                "gain": 0.0004614,
+                "person_ci": [
+                  -0.0003217,
+                  0.0012342
+                ]
+              },
+              "swap": {
+                "gain": -1.72e-05,
+                "person_ci": [
+                  -8.23e-05,
+                  4.79e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.60506,
+              "brier": 0.2415063,
+              "empty": {
+                "gain": 0.0003942,
+                "person_ci": [
+                  -0.0004592,
+                  0.0012382
+                ]
+              },
+              "swap": {
+                "gain": -8.77e-05,
+                "person_ci": [
+                  -0.0002375,
+                  6.63e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.605379,
+              "brier": 0.2414587,
+              "empty": {
+                "gain": 0.0004418,
+                "person_ci": [
+                  -0.0005938,
+                  0.0014633
+                ]
+              },
+              "swap": {
+                "gain": -1.83e-05,
+                "person_ci": [
+                  -8.65e-05,
+                  4.64e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.606251,
+              "brier": 0.2414007,
+              "empty": {
+                "gain": 0.0004998,
+                "person_ci": [
+                  -0.0004713,
+                  0.001421
+                ]
+              },
+              "swap": {
+                "gain": -8.2e-06,
+                "person_ci": [
+                  -7.52e-05,
+                  6.09e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.604637,
+              "brier": 0.2416853
+            },
+            "pooled_swap": {
+              "auc": 0.605364,
+              "brier": 0.2414219
+            },
+            "query_swap": {
+              "auc": 0.605519,
+              "brier": 0.2414185
+            },
+            "facets_swap": {
+              "auc": 0.605492,
+              "brier": 0.2414405
+            },
+            "events_swap": {
+              "auc": 0.606393,
+              "brier": 0.2413925
+            }
+          }
+        },
+        "tanki": {
+          "rows": 3004,
+          "positive": 438,
+          "scores": {
+            "empty": {
+              "auc": 0.561903,
+              "brier": 0.1239893
+            },
+            "stats": {
+              "auc": 0.561648,
+              "brier": 0.1240219,
+              "empty": {
+                "gain": -3.26e-05,
+                "person_ci": [
+                  -0.0001281,
+                  7.14e-05
+                ]
+              },
+              "swap": {
+                "gain": -5.1e-06,
+                "person_ci": [
+                  -6.65e-05,
+                  5.46e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.561798,
+              "brier": 0.1241283,
+              "empty": {
+                "gain": -0.0001389,
+                "person_ci": [
+                  -0.0003685,
+                  0.0001007
+                ]
+              },
+              "swap": {
+                "gain": -2.2e-06,
+                "person_ci": [
+                  -2.4e-05,
+                  1.99e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.562174,
+              "brier": 0.1240974,
+              "empty": {
+                "gain": -0.0001081,
+                "person_ci": [
+                  -0.0003272,
+                  0.0001235
+                ]
+              },
+              "swap": {
+                "gain": -2e-06,
+                "person_ci": [
+                  -4.24e-05,
+                  3.83e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.561783,
+              "brier": 0.1240515,
+              "empty": {
+                "gain": -6.22e-05,
+                "person_ci": [
+                  -0.0001921,
+                  7.62e-05
+                ]
+              },
+              "swap": {
+                "gain": 3e-07,
+                "person_ci": [
+                  -1.41e-05,
+                  1.55e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.567548,
+              "brier": 0.1239719,
+              "empty": {
+                "gain": 1.74e-05,
+                "person_ci": [
+                  -0.0004052,
+                  0.0004663
+                ]
+              },
+              "swap": {
+                "gain": -4.82e-05,
+                "person_ci": [
+                  -8.37e-05,
+                  -1.05e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.561698,
+              "brier": 0.1240168
+            },
+            "pooled_swap": {
+              "auc": 0.562106,
+              "brier": 0.1241261
+            },
+            "query_swap": {
+              "auc": 0.562373,
+              "brier": 0.1240954
+            },
+            "facets_swap": {
+              "auc": 0.561989,
+              "brier": 0.1240519
+            },
+            "events_swap": {
+              "auc": 0.568829,
+              "brier": 0.1239237
+            }
+          }
+        },
+        "full_suji": {
+          "rows": 2444,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.610491,
+              "brier": 0.0838452
+            },
+            "stats": {
+              "auc": 0.607981,
+              "brier": 0.0835756,
+              "empty": {
+                "gain": 0.0002696,
+                "person_ci": [
+                  1.64e-05,
+                  0.0005271
+                ]
+              },
+              "swap": {
+                "gain": -5.72e-05,
+                "person_ci": [
+                  -0.0001466,
+                  3.13e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.6105,
+              "brier": 0.0834928,
+              "empty": {
+                "gain": 0.0003525,
+                "person_ci": [
+                  8.1e-05,
+                  0.0006458
+                ]
+              },
+              "swap": {
+                "gain": -1.8e-06,
+                "person_ci": [
+                  -1.98e-05,
+                  1.63e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.61028,
+              "brier": 0.0835119,
+              "empty": {
+                "gain": 0.0003333,
+                "person_ci": [
+                  7.77e-05,
+                  0.0006025
+                ]
+              },
+              "swap": {
+                "gain": -6e-06,
+                "person_ci": [
+                  -4.88e-05,
+                  4.07e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.610415,
+              "brier": 0.0835073,
+              "empty": {
+                "gain": 0.0003379,
+                "person_ci": [
+                  7.21e-05,
+                  0.000621
+                ]
+              },
+              "swap": {
+                "gain": -5.7e-06,
+                "person_ci": [
+                  -1.73e-05,
+                  7.1e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.610163,
+              "brier": 0.083527,
+              "empty": {
+                "gain": 0.0003182,
+                "person_ci": [
+                  6.26e-05,
+                  0.0005894
+                ]
+              },
+              "swap": {
+                "gain": -1.8e-06,
+                "person_ci": [
+                  -1.56e-05,
+                  1.17e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.61073,
+              "brier": 0.0835184
+            },
+            "pooled_swap": {
+              "auc": 0.610253,
+              "brier": 0.0834909
+            },
+            "query_swap": {
+              "auc": 0.610086,
+              "brier": 0.083506
+            },
+            "facets_swap": {
+              "auc": 0.610652,
+              "brier": 0.0835016
+            },
+            "events_swap": {
+              "auc": 0.610414,
+              "brier": 0.0835252
+            }
+          }
+        },
+        "wait": {
+          "rows": 70575,
+          "positive": 5066,
+          "scores": {
+            "empty": {
+              "auc": 0.588331,
+              "brier": 0.0662785
+            },
+            "stats": {
+              "auc": 0.590632,
+              "brier": 0.0662195,
+              "empty": {
+                "gain": 5.9e-05,
+                "person_ci": [
+                  3.49e-05,
+                  8.44e-05
+                ]
+              },
+              "swap": {
+                "gain": -3.1e-06,
+                "person_ci": [
+                  -1.17e-05,
+                  5.9e-06
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.590848,
+              "brier": 0.0662133,
+              "empty": {
+                "gain": 6.52e-05,
+                "person_ci": [
+                  3.21e-05,
+                  9.99e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.4e-06,
+                "person_ci": [
+                  -4.9e-06,
+                  2e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.590638,
+              "brier": 0.066215,
+              "empty": {
+                "gain": 6.36e-05,
+                "person_ci": [
+                  3.09e-05,
+                  9.69e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.3e-06,
+                "person_ci": [
+                  -3.9e-06,
+                  6.8e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.590659,
+              "brier": 0.0662176,
+              "empty": {
+                "gain": 6.09e-05,
+                "person_ci": [
+                  3.13e-05,
+                  9.25e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.2e-06,
+                "person_ci": [
+                  -3.8e-06,
+                  1.3e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.59106,
+              "brier": 0.0662171,
+              "empty": {
+                "gain": 6.14e-05,
+                "person_ci": [
+                  3.16e-05,
+                  9.25e-05
+                ]
+              },
+              "swap": {
+                "gain": -7e-07,
+                "person_ci": [
+                  -2.8e-06,
+                  1.4e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.591011,
+              "brier": 0.0662164
+            },
+            "pooled_swap": {
+              "auc": 0.590886,
+              "brier": 0.0662119
+            },
+            "query_swap": {
+              "auc": 0.590554,
+              "brier": 0.0662163
+            },
+            "facets_swap": {
+              "auc": 0.590735,
+              "brier": 0.0662164
+            },
+            "events_swap": {
+              "auc": 0.591129,
+              "brier": 0.0662164
+            }
+          }
+        },
+        "held": {
+          "rows": 654942,
+          "positive": 183107,
+          "scores": {
+            "empty": {
+              "auc": 0.694873,
+              "brier": 0.183222
+            },
+            "stats": {
+              "auc": 0.695865,
+              "brier": 0.1827991,
+              "empty": {
+                "gain": 0.0004229,
+                "person_ci": [
+                  0.0003752,
+                  0.0004735
+                ]
+              },
+              "swap": {
+                "gain": 2.08e-05,
+                "person_ci": [
+                  6.1e-06,
+                  3.45e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.695759,
+              "brier": 0.1828096,
+              "empty": {
+                "gain": 0.0004124,
+                "person_ci": [
+                  0.00036,
+                  0.0004663
+                ]
+              },
+              "swap": {
+                "gain": 1.7e-06,
+                "person_ci": [
+                  -3e-06,
+                  6.3e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.695774,
+              "brier": 0.1828072,
+              "empty": {
+                "gain": 0.0004148,
+                "person_ci": [
+                  0.0003639,
+                  0.0004679
+                ]
+              },
+              "swap": {
+                "gain": 3.5e-06,
+                "person_ci": [
+                  -1.8e-06,
+                  8.1e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.695775,
+              "brier": 0.1828004,
+              "empty": {
+                "gain": 0.0004215,
+                "person_ci": [
+                  0.0003666,
+                  0.0004785
+                ]
+              },
+              "swap": {
+                "gain": 3.1e-06,
+                "person_ci": [
+                  -1e-06,
+                  6.8e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.695961,
+              "brier": 0.1827422,
+              "empty": {
+                "gain": 0.0004798,
+                "person_ci": [
+                  0.0004199,
+                  0.0005398
+                ]
+              },
+              "swap": {
+                "gain": 0.0,
+                "person_ci": [
+                  -4.4e-06,
+                  4.3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.695755,
+              "brier": 0.1828199
+            },
+            "pooled_swap": {
+              "auc": 0.695752,
+              "brier": 0.1828113
+            },
+            "query_swap": {
+              "auc": 0.695757,
+              "brier": 0.1828107
+            },
+            "facets_swap": {
+              "auc": 0.695758,
+              "brier": 0.1828035
+            },
+            "events_swap": {
+              "auc": 0.69596,
+              "brier": 0.1827422
+            }
+          }
+        }
+      }
+    },
+    {
+      "source": {
+        "games": 40634,
+        "fit": 1171,
+        "test": 559,
+        "tail": 70000,
+        "window": 32,
+        "people": 1470
+      },
+      "train_people": 505,
+      "test_people": 379,
+      "train_decisions": 40792,
+      "test_decisions": 19263,
+      "seed": 1223,
+      "width": 32,
+      "layers": 2,
+      "epochs": 3,
+      "window": 16,
+      "params": 58899,
+      "results": {
+        "tenpai": {
+          "rows": 17991,
+          "positive": 1732,
+          "scores": {
+            "empty": {
+              "auc": 0.861907,
+              "brier": 0.066982
+            },
+            "stats": {
+              "auc": 0.861753,
+              "brier": 0.0662376,
+              "empty": {
+                "gain": 0.0007444,
+                "person_ci": [
+                  0.000431,
+                  0.0010582
+                ]
+              },
+              "swap": {
+                "gain": 1.88e-05,
+                "person_ci": [
+                  -6.81e-05,
+                  0.0001178
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.861912,
+              "brier": 0.0662122,
+              "empty": {
+                "gain": 0.0007698,
+                "person_ci": [
+                  0.0004372,
+                  0.0010958
+                ]
+              },
+              "swap": {
+                "gain": -3e-06,
+                "person_ci": [
+                  -1.79e-05,
+                  1.31e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.861915,
+              "brier": 0.0662129,
+              "empty": {
+                "gain": 0.0007691,
+                "person_ci": [
+                  0.0004386,
+                  0.0010945
+                ]
+              },
+              "swap": {
+                "gain": -2.4e-06,
+                "person_ci": [
+                  -1.73e-05,
+                  1.34e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.861915,
+              "brier": 0.0662269,
+              "empty": {
+                "gain": 0.0007551,
+                "person_ci": [
+                  0.0004439,
+                  0.0010614
+                ]
+              },
+              "swap": {
+                "gain": -7e-06,
+                "person_ci": [
+                  -2.41e-05,
+                  9.7e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.861895,
+              "brier": 0.0662206,
+              "empty": {
+                "gain": 0.0007614,
+                "person_ci": [
+                  0.0004384,
+                  0.0010779
+                ]
+              },
+              "swap": {
+                "gain": 3e-06,
+                "person_ci": [
+                  -1.53e-05,
+                  2.15e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.861889,
+              "brier": 0.0662564
+            },
+            "pooled_swap": {
+              "auc": 0.861946,
+              "brier": 0.0662093
+            },
+            "query_swap": {
+              "auc": 0.861938,
+              "brier": 0.0662106
+            },
+            "facets_swap": {
+              "auc": 0.861941,
+              "brier": 0.0662199
+            },
+            "events_swap": {
+              "auc": 0.8619,
+              "brier": 0.0662236
+            }
+          }
+        },
+        "push": {
+          "rows": 4489,
+          "positive": 1399,
+          "scores": {
+            "empty": {
+              "auc": 0.590127,
+              "brier": 0.210879
+            },
+            "stats": {
+              "auc": 0.589596,
+              "brier": 0.2110067,
+              "empty": {
+                "gain": -0.0001277,
+                "person_ci": [
+                  -0.000669,
+                  0.0004115
+                ]
+              },
+              "swap": {
+                "gain": -1.49e-05,
+                "person_ci": [
+                  -0.0001767,
+                  0.0001539
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.59017,
+              "brier": 0.2110622,
+              "empty": {
+                "gain": -0.0001832,
+                "person_ci": [
+                  -0.0008721,
+                  0.0005031
+                ]
+              },
+              "swap": {
+                "gain": 8e-06,
+                "person_ci": [
+                  -2.39e-05,
+                  4.23e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.590168,
+              "brier": 0.2110615,
+              "empty": {
+                "gain": -0.0001825,
+                "person_ci": [
+                  -0.0008713,
+                  0.0005025
+                ]
+              },
+              "swap": {
+                "gain": 5.3e-06,
+                "person_ci": [
+                  -2.52e-05,
+                  3.76e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.590147,
+              "brier": 0.2109926,
+              "empty": {
+                "gain": -0.0001135,
+                "person_ci": [
+                  -0.0007213,
+                  0.0004871
+                ]
+              },
+              "swap": {
+                "gain": 1.27e-05,
+                "person_ci": [
+                  -2.1e-05,
+                  4.41e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.590113,
+              "brier": 0.2110115,
+              "empty": {
+                "gain": -0.0001325,
+                "person_ci": [
+                  -0.000767,
+                  0.0005065
+                ]
+              },
+              "swap": {
+                "gain": 3e-06,
+                "person_ci": [
+                  -2.82e-05,
+                  3.31e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.589843,
+              "brier": 0.2109918
+            },
+            "pooled_swap": {
+              "auc": 0.590106,
+              "brier": 0.2110702
+            },
+            "query_swap": {
+              "auc": 0.590108,
+              "brier": 0.2110668
+            },
+            "facets_swap": {
+              "auc": 0.590076,
+              "brier": 0.2110053
+            },
+            "events_swap": {
+              "auc": 0.590072,
+              "brier": 0.2110145
+            }
+          }
+        },
+        "open": {
+          "rows": 13102,
+          "positive": 2004,
+          "scores": {
+            "empty": {
+              "auc": 0.625284,
+              "brier": 0.1264567
+            },
+            "stats": {
+              "auc": 0.625545,
+              "brier": 0.1263309,
+              "empty": {
+                "gain": 0.0001258,
+                "person_ci": [
+                  -5.75e-05,
+                  0.0003186
+                ]
+              },
+              "swap": {
+                "gain": 2.16e-05,
+                "person_ci": [
+                  -3.59e-05,
+                  7.86e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.625257,
+              "brier": 0.1263354,
+              "empty": {
+                "gain": 0.0001213,
+                "person_ci": [
+                  -3.89e-05,
+                  0.0002825
+                ]
+              },
+              "swap": {
+                "gain": -4e-07,
+                "person_ci": [
+                  -7.1e-06,
+                  6.2e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.625262,
+              "brier": 0.1263352,
+              "empty": {
+                "gain": 0.0001215,
+                "person_ci": [
+                  -3.95e-05,
+                  0.000283
+                ]
+              },
+              "swap": {
+                "gain": -9e-07,
+                "person_ci": [
+                  -7e-06,
+                  4.8e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.625241,
+              "brier": 0.1263354,
+              "empty": {
+                "gain": 0.0001213,
+                "person_ci": [
+                  -4.25e-05,
+                  0.0002837
+                ]
+              },
+              "swap": {
+                "gain": -4e-07,
+                "person_ci": [
+                  -7.6e-06,
+                  6.9e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.625658,
+              "brier": 0.1263048,
+              "empty": {
+                "gain": 0.0001519,
+                "person_ci": [
+                  -2.26e-05,
+                  0.0003234
+                ]
+              },
+              "swap": {
+                "gain": 5.7e-06,
+                "person_ci": [
+                  -8.7e-06,
+                  2.03e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.624858,
+              "brier": 0.1263525
+            },
+            "pooled_swap": {
+              "auc": 0.625269,
+              "brier": 0.126335
+            },
+            "query_swap": {
+              "auc": 0.625285,
+              "brier": 0.1263342
+            },
+            "facets_swap": {
+              "auc": 0.62528,
+              "brier": 0.126335
+            },
+            "events_swap": {
+              "auc": 0.625557,
+              "brier": 0.1263104
+            }
+          }
+        },
+        "riichi": {
+          "rows": 13102,
+          "positive": 2066,
+          "scores": {
+            "empty": {
+              "auc": 0.644074,
+              "brier": 0.1285059
+            },
+            "stats": {
+              "auc": 0.644087,
+              "brier": 0.1285023,
+              "empty": {
+                "gain": 3.5e-06,
+                "person_ci": [
+                  -3.49e-05,
+                  4.06e-05
+                ]
+              },
+              "swap": {
+                "gain": -6.9e-06,
+                "person_ci": [
+                  -4.01e-05,
+                  2.37e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.6441,
+              "brier": 0.1284993,
+              "empty": {
+                "gain": 6.5e-06,
+                "person_ci": [
+                  -2.77e-05,
+                  4.15e-05
+                ]
+              },
+              "swap": {
+                "gain": 3.1e-06,
+                "person_ci": [
+                  -4.2e-06,
+                  1.03e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.644107,
+              "brier": 0.1284989,
+              "empty": {
+                "gain": 6.9e-06,
+                "person_ci": [
+                  -2.76e-05,
+                  4.2e-05
+                ]
+              },
+              "swap": {
+                "gain": 3.5e-06,
+                "person_ci": [
+                  -3.6e-06,
+                  1.07e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.644076,
+              "brier": 0.128502,
+              "empty": {
+                "gain": 3.8e-06,
+                "person_ci": [
+                  -1.83e-05,
+                  2.68e-05
+                ]
+              },
+              "swap": {
+                "gain": 6e-07,
+                "person_ci": [
+                  -1.6e-06,
+                  2.8e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.644025,
+              "brier": 0.1285031,
+              "empty": {
+                "gain": 2.8e-06,
+                "person_ci": [
+                  -2.71e-05,
+                  3.34e-05
+                ]
+              },
+              "swap": {
+                "gain": -5e-07,
+                "person_ci": [
+                  -7.7e-06,
+                  6.4e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.644086,
+              "brier": 0.1284954
+            },
+            "pooled_swap": {
+              "auc": 0.64407,
+              "brier": 0.1285024
+            },
+            "query_swap": {
+              "auc": 0.64407,
+              "brier": 0.1285025
+            },
+            "facets_swap": {
+              "auc": 0.644075,
+              "brier": 0.1285026
+            },
+            "events_swap": {
+              "auc": 0.644025,
+              "brier": 0.1285025
+            }
+          }
+        },
+        "win": {
+          "rows": 19263,
+          "positive": 3873,
+          "scores": {
+            "empty": {
+              "auc": 0.703412,
+              "brier": 0.1459206
+            },
+            "stats": {
+              "auc": 0.703392,
+              "brier": 0.1459083,
+              "empty": {
+                "gain": 1.23e-05,
+                "person_ci": [
+                  -7.58e-05,
+                  9.78e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.64e-05,
+                "person_ci": [
+                  -3e-06,
+                  3.61e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.703397,
+              "brier": 0.145918,
+              "empty": {
+                "gain": 2.6e-06,
+                "person_ci": [
+                  -8.94e-05,
+                  8.89e-05
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -6.7e-06,
+                  1.12e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.703389,
+              "brier": 0.1459187,
+              "empty": {
+                "gain": 2e-06,
+                "person_ci": [
+                  -8.96e-05,
+                  8.78e-05
+                ]
+              },
+              "swap": {
+                "gain": 9e-07,
+                "person_ci": [
+                  -7e-06,
+                  9e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.703407,
+              "brier": 0.1459281,
+              "empty": {
+                "gain": -7.4e-06,
+                "person_ci": [
+                  -0.0001161,
+                  9.44e-05
+                ]
+              },
+              "swap": {
+                "gain": -5e-07,
+                "person_ci": [
+                  -6.2e-06,
+                  5.1e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.703361,
+              "brier": 0.1458718,
+              "empty": {
+                "gain": 4.89e-05,
+                "person_ci": [
+                  -3.97e-05,
+                  0.0001319
+                ]
+              },
+              "swap": {
+                "gain": 1.55e-05,
+                "person_ci": [
+                  1.4e-06,
+                  3.02e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.703357,
+              "brier": 0.1459247
+            },
+            "pooled_swap": {
+              "auc": 0.703403,
+              "brier": 0.1459202
+            },
+            "query_swap": {
+              "auc": 0.703409,
+              "brier": 0.1459196
+            },
+            "facets_swap": {
+              "auc": 0.70342,
+              "brier": 0.1459276
+            },
+            "events_swap": {
+              "auc": 0.703265,
+              "brier": 0.1458873
+            }
+          }
+        },
+        "deal_in": {
+          "rows": 19263,
+          "positive": 2376,
+          "scores": {
+            "empty": {
+              "auc": 0.534497,
+              "brier": 0.1085698
+            },
+            "stats": {
+              "auc": 0.533734,
+              "brier": 0.1082486,
+              "empty": {
+                "gain": 0.0003211,
+                "person_ci": [
+                  0.0001592,
+                  0.0004801
+                ]
+              },
+              "swap": {
+                "gain": -2.85e-05,
+                "person_ci": [
+                  -8.82e-05,
+                  2.92e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.534426,
+              "brier": 0.1082167,
+              "empty": {
+                "gain": 0.000353,
+                "person_ci": [
+                  0.0002081,
+                  0.0004996
+                ]
+              },
+              "swap": {
+                "gain": -2.8e-06,
+                "person_ci": [
+                  -9.5e-06,
+                  3.3e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.534408,
+              "brier": 0.1082171,
+              "empty": {
+                "gain": 0.0003526,
+                "person_ci": [
+                  0.0002084,
+                  0.0004984
+                ]
+              },
+              "swap": {
+                "gain": -2.7e-06,
+                "person_ci": [
+                  -9e-06,
+                  3.3e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.534463,
+              "brier": 0.1082106,
+              "empty": {
+                "gain": 0.0003592,
+                "person_ci": [
+                  0.0002072,
+                  0.000511
+                ]
+              },
+              "swap": {
+                "gain": -2e-07,
+                "person_ci": [
+                  -8.4e-06,
+                  7.8e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.534507,
+              "brier": 0.1082186,
+              "empty": {
+                "gain": 0.0003511,
+                "person_ci": [
+                  0.0002123,
+                  0.0004903
+                ]
+              },
+              "swap": {
+                "gain": 4.3e-06,
+                "person_ci": [
+                  -2.3e-06,
+                  1.04e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.533686,
+              "brier": 0.1082202
+            },
+            "pooled_swap": {
+              "auc": 0.534589,
+              "brier": 0.1082139
+            },
+            "query_swap": {
+              "auc": 0.534556,
+              "brier": 0.1082145
+            },
+            "facets_swap": {
+              "auc": 0.534531,
+              "brier": 0.1082104
+            },
+            "events_swap": {
+              "auc": 0.534333,
+              "brier": 0.1082229
+            }
+          }
+        },
+        "win_8000": {
+          "rows": 3873,
+          "positive": 1146,
+          "scores": {
+            "empty": {
+              "auc": 0.644407,
+              "brier": 0.1979838
+            },
+            "stats": {
+              "auc": 0.644396,
+              "brier": 0.1977518,
+              "empty": {
+                "gain": 0.000232,
+                "person_ci": [
+                  -0.0001647,
+                  0.000606
+                ]
+              },
+              "swap": {
+                "gain": -9e-07,
+                "person_ci": [
+                  -9.57e-05,
+                  9.72e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.644462,
+              "brier": 0.1977201,
+              "empty": {
+                "gain": 0.0002637,
+                "person_ci": [
+                  -0.0001864,
+                  0.0006945
+                ]
+              },
+              "swap": {
+                "gain": 1.83e-05,
+                "person_ci": [
+                  1.3e-06,
+                  3.75e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.644461,
+              "brier": 0.1977203,
+              "empty": {
+                "gain": 0.0002635,
+                "person_ci": [
+                  -0.0001857,
+                  0.0006933
+                ]
+              },
+              "swap": {
+                "gain": 1.92e-05,
+                "person_ci": [
+                  2.3e-06,
+                  3.86e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.644484,
+              "brier": 0.1977273,
+              "empty": {
+                "gain": 0.0002565,
+                "person_ci": [
+                  -0.0001378,
+                  0.0006366
+                ]
+              },
+              "swap": {
+                "gain": 1.86e-05,
+                "person_ci": [
+                  -1e-06,
+                  3.93e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.644209,
+              "brier": 0.1977979,
+              "empty": {
+                "gain": 0.0001859,
+                "person_ci": [
+                  -0.0002534,
+                  0.0006145
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -3.52e-05,
+                  3.92e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.644441,
+              "brier": 0.197751
+            },
+            "pooled_swap": {
+              "auc": 0.644362,
+              "brier": 0.1977385
+            },
+            "query_swap": {
+              "auc": 0.644352,
+              "brier": 0.1977395
+            },
+            "facets_swap": {
+              "auc": 0.644369,
+              "brier": 0.1977459
+            },
+            "events_swap": {
+              "auc": 0.644213,
+              "brier": 0.1978001
+            }
+          }
+        },
+        "chiitoi_win": {
+          "rows": 3873,
+          "positive": 113,
+          "scores": {
+            "empty": {
+              "auc": 0.757788,
+              "brier": 0.0278293
+            },
+            "stats": {
+              "auc": 0.757033,
+              "brier": 0.0278102,
+              "empty": {
+                "gain": 1.91e-05,
+                "person_ci": [
+                  -3e-05,
+                  7.08e-05
+                ]
+              },
+              "swap": {
+                "gain": 4.7e-06,
+                "person_ci": [
+                  -1.26e-05,
+                  2.36e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.75804,
+              "brier": 0.027804,
+              "empty": {
+                "gain": 2.53e-05,
+                "person_ci": [
+                  -6.04e-05,
+                  0.0001142
+                ]
+              },
+              "swap": {
+                "gain": 1.3e-06,
+                "person_ci": [
+                  -2.6e-06,
+                  4.9e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.758014,
+              "brier": 0.0278037,
+              "empty": {
+                "gain": 2.56e-05,
+                "person_ci": [
+                  -6.02e-05,
+                  0.0001145
+                ]
+              },
+              "swap": {
+                "gain": 1.5e-06,
+                "person_ci": [
+                  -2.2e-06,
+                  5.1e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.757873,
+              "brier": 0.027804,
+              "empty": {
+                "gain": 2.52e-05,
+                "person_ci": [
+                  -5e-05,
+                  0.0001037
+                ]
+              },
+              "swap": {
+                "gain": 2e-06,
+                "person_ci": [
+                  -1.4e-06,
+                  5.7e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.759301,
+              "brier": 0.0278109,
+              "empty": {
+                "gain": 1.84e-05,
+                "person_ci": [
+                  -8.13e-05,
+                  0.0001236
+                ]
+              },
+              "swap": {
+                "gain": 3.5e-06,
+                "person_ci": [
+                  -4e-07,
+                  7.6e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.758214,
+              "brier": 0.0278148
+            },
+            "pooled_swap": {
+              "auc": 0.757925,
+              "brier": 0.0278053
+            },
+            "query_swap": {
+              "auc": 0.757903,
+              "brier": 0.0278052
+            },
+            "facets_swap": {
+              "auc": 0.757746,
+              "brier": 0.027806
+            },
+            "events_swap": {
+              "auc": 0.75881,
+              "brier": 0.0278144
+            }
+          }
+        },
+        "flush_win": {
+          "rows": 3873,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.841757,
+              "brier": 0.0485134
+            },
+            "stats": {
+              "auc": 0.842762,
+              "brier": 0.0483452,
+              "empty": {
+                "gain": 0.0001682,
+                "person_ci": [
+                  -0.0001318,
+                  0.0004598
+                ]
+              },
+              "swap": {
+                "gain": 0.000163,
+                "person_ci": [
+                  7.83e-05,
+                  0.0002458
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.841663,
+              "brier": 0.0484683,
+              "empty": {
+                "gain": 4.5e-05,
+                "person_ci": [
+                  -0.0003246,
+                  0.0004001
+                ]
+              },
+              "swap": {
+                "gain": -7.1e-06,
+                "person_ci": [
+                  -2.67e-05,
+                  6.2e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.841674,
+              "brier": 0.0484694,
+              "empty": {
+                "gain": 4.4e-05,
+                "person_ci": [
+                  -0.0003258,
+                  0.0004
+                ]
+              },
+              "swap": {
+                "gain": -8.2e-06,
+                "person_ci": [
+                  -2.79e-05,
+                  5e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.841725,
+              "brier": 0.0484656,
+              "empty": {
+                "gain": 4.78e-05,
+                "person_ci": [
+                  -0.000322,
+                  0.0004024
+                ]
+              },
+              "swap": {
+                "gain": -3.2e-06,
+                "person_ci": [
+                  -2.34e-05,
+                  1.37e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.842614,
+              "brier": 0.04842,
+              "empty": {
+                "gain": 9.34e-05,
+                "person_ci": [
+                  -0.0002302,
+                  0.0004127
+                ]
+              },
+              "swap": {
+                "gain": -8.2e-06,
+                "person_ci": [
+                  -2.88e-05,
+                  7.8e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.841499,
+              "brier": 0.0485082
+            },
+            "pooled_swap": {
+              "auc": 0.841706,
+              "brier": 0.0484613
+            },
+            "query_swap": {
+              "auc": 0.841699,
+              "brier": 0.0484612
+            },
+            "facets_swap": {
+              "auc": 0.841784,
+              "brier": 0.0484624
+            },
+            "events_swap": {
+              "auc": 0.842605,
+              "brier": 0.0484118
+            }
+          }
+        },
+        "ryanmen": {
+          "rows": 3004,
+          "positive": 1418,
+          "scores": {
+            "empty": {
+              "auc": 0.603874,
+              "brier": 0.2435212
+            },
+            "stats": {
+              "auc": 0.602701,
+              "brier": 0.2420432,
+              "empty": {
+                "gain": 0.001478,
+                "person_ci": [
+                  0.0002898,
+                  0.0026502
+                ]
+              },
+              "swap": {
+                "gain": -0.0002783,
+                "person_ci": [
+                  -0.000572,
+                  -8.2e-06
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.603994,
+              "brier": 0.2417076,
+              "empty": {
+                "gain": 0.0018135,
+                "person_ci": [
+                  0.0002536,
+                  0.003372
+                ]
+              },
+              "swap": {
+                "gain": 3.55e-05,
+                "person_ci": [
+                  -4.65e-05,
+                  0.0001169
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.603996,
+              "brier": 0.2417076,
+              "empty": {
+                "gain": 0.0018136,
+                "person_ci": [
+                  0.0002567,
+                  0.0033681
+                ]
+              },
+              "swap": {
+                "gain": 3.58e-05,
+                "person_ci": [
+                  -4.65e-05,
+                  0.0001176
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.603839,
+              "brier": 0.2417351,
+              "empty": {
+                "gain": 0.0017861,
+                "person_ci": [
+                  0.0003234,
+                  0.0032416
+                ]
+              },
+              "swap": {
+                "gain": -4.8e-06,
+                "person_ci": [
+                  -9.4e-05,
+                  9.32e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.604739,
+              "brier": 0.2417186,
+              "empty": {
+                "gain": 0.0018025,
+                "person_ci": [
+                  0.0002654,
+                  0.0033251
+                ]
+              },
+              "swap": {
+                "gain": -4.21e-05,
+                "person_ci": [
+                  -0.0001753,
+                  8.91e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.60398,
+              "brier": 0.2417649
+            },
+            "pooled_swap": {
+              "auc": 0.603787,
+              "brier": 0.2417431
+            },
+            "query_swap": {
+              "auc": 0.603788,
+              "brier": 0.2417434
+            },
+            "facets_swap": {
+              "auc": 0.603919,
+              "brier": 0.2417303
+            },
+            "events_swap": {
+              "auc": 0.604873,
+              "brier": 0.2416766
+            }
+          }
+        },
+        "tanki": {
+          "rows": 3004,
+          "positive": 438,
+          "scores": {
+            "empty": {
+              "auc": 0.578708,
+              "brier": 0.1234421
+            },
+            "stats": {
+              "auc": 0.579005,
+              "brier": 0.1235058,
+              "empty": {
+                "gain": -6.37e-05,
+                "person_ci": [
+                  -0.0003067,
+                  0.0002051
+                ]
+              },
+              "swap": {
+                "gain": -4.1e-06,
+                "person_ci": [
+                  -0.0001201,
+                  0.0001111
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.578647,
+              "brier": 0.1234995,
+              "empty": {
+                "gain": -5.74e-05,
+                "person_ci": [
+                  -0.000273,
+                  0.0001769
+                ]
+              },
+              "swap": {
+                "gain": 5.9e-06,
+                "person_ci": [
+                  -9.2e-06,
+                  2.11e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.578645,
+              "brier": 0.1234995,
+              "empty": {
+                "gain": -5.74e-05,
+                "person_ci": [
+                  -0.0002717,
+                  0.0001756
+                ]
+              },
+              "swap": {
+                "gain": 5.3e-06,
+                "person_ci": [
+                  -1.04e-05,
+                  2.1e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.578676,
+              "brier": 0.1234883,
+              "empty": {
+                "gain": -4.62e-05,
+                "person_ci": [
+                  -0.0002444,
+                  0.0001703
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -6.8e-06,
+                  1.15e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.579531,
+              "brier": 0.1234751,
+              "empty": {
+                "gain": -3.31e-05,
+                "person_ci": [
+                  -0.0002263,
+                  0.0001796
+                ]
+              },
+              "swap": {
+                "gain": 3.1e-06,
+                "person_ci": [
+                  -1.24e-05,
+                  1.82e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.578052,
+              "brier": 0.1235017
+            },
+            "pooled_swap": {
+              "auc": 0.578546,
+              "brier": 0.1235054
+            },
+            "query_swap": {
+              "auc": 0.578562,
+              "brier": 0.1235047
+            },
+            "facets_swap": {
+              "auc": 0.578625,
+              "brier": 0.1234904
+            },
+            "events_swap": {
+              "auc": 0.579408,
+              "brier": 0.1234782
+            }
+          }
+        },
+        "full_suji": {
+          "rows": 2444,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.591562,
+              "brier": 0.0843159
+            },
+            "stats": {
+              "auc": 0.588498,
+              "brier": 0.0840071,
+              "empty": {
+                "gain": 0.0003089,
+                "person_ci": [
+                  1.11e-05,
+                  0.0006195
+                ]
+              },
+              "swap": {
+                "gain": -5.13e-05,
+                "person_ci": [
+                  -0.0001622,
+                  5.62e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.591348,
+              "brier": 0.083943,
+              "empty": {
+                "gain": 0.0003729,
+                "person_ci": [
+                  8.07e-05,
+                  0.0006923
+                ]
+              },
+              "swap": {
+                "gain": -3.2e-06,
+                "person_ci": [
+                  -1.82e-05,
+                  1.18e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.591424,
+              "brier": 0.0839422,
+              "empty": {
+                "gain": 0.0003737,
+                "person_ci": [
+                  8.01e-05,
+                  0.0006944
+                ]
+              },
+              "swap": {
+                "gain": -2.6e-06,
+                "person_ci": [
+                  -1.72e-05,
+                  1.16e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.591495,
+              "brier": 0.0839557,
+              "empty": {
+                "gain": 0.0003602,
+                "person_ci": [
+                  7.9e-05,
+                  0.0006663
+                ]
+              },
+              "swap": {
+                "gain": -4.9e-06,
+                "person_ci": [
+                  -1.76e-05,
+                  6.6e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.592699,
+              "brier": 0.0838996,
+              "empty": {
+                "gain": 0.0004163,
+                "person_ci": [
+                  6.31e-05,
+                  0.000809
+                ]
+              },
+              "swap": {
+                "gain": -9.5e-06,
+                "person_ci": [
+                  -3.16e-05,
+                  1.23e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.592271,
+              "brier": 0.0839557
+            },
+            "pooled_swap": {
+              "auc": 0.591642,
+              "brier": 0.0839398
+            },
+            "query_swap": {
+              "auc": 0.591674,
+              "brier": 0.0839396
+            },
+            "facets_swap": {
+              "auc": 0.591701,
+              "brier": 0.0839508
+            },
+            "events_swap": {
+              "auc": 0.593282,
+              "brier": 0.0838901
+            }
+          }
+        },
+        "wait": {
+          "rows": 70575,
+          "positive": 5066,
+          "scores": {
+            "empty": {
+              "auc": 0.58956,
+              "brier": 0.0662923
+            },
+            "stats": {
+              "auc": 0.59282,
+              "brier": 0.0662155,
+              "empty": {
+                "gain": 7.68e-05,
+                "person_ci": [
+                  4.46e-05,
+                  0.0001109
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -1.07e-05,
+                  1.42e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.592894,
+              "brier": 0.0662197,
+              "empty": {
+                "gain": 7.26e-05,
+                "person_ci": [
+                  3.66e-05,
+                  0.000111
+                ]
+              },
+              "swap": {
+                "gain": -1e-07,
+                "person_ci": [
+                  -1.8e-06,
+                  1.5e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.592879,
+              "brier": 0.0662198,
+              "empty": {
+                "gain": 7.25e-05,
+                "person_ci": [
+                  3.65e-05,
+                  0.0001105
+                ]
+              },
+              "swap": {
+                "gain": 0.0,
+                "person_ci": [
+                  -1.6e-06,
+                  1.6e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.592923,
+              "brier": 0.0662138,
+              "empty": {
+                "gain": 7.85e-05,
+                "person_ci": [
+                  4.43e-05,
+                  0.000116
+                ]
+              },
+              "swap": {
+                "gain": 1.2e-06,
+                "person_ci": [
+                  -7e-07,
+                  3e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.593009,
+              "brier": 0.0662158,
+              "empty": {
+                "gain": 7.65e-05,
+                "person_ci": [
+                  4.16e-05,
+                  0.0001135
+                ]
+              },
+              "swap": {
+                "gain": 4e-07,
+                "person_ci": [
+                  -2.1e-06,
+                  2.9e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.592794,
+              "brier": 0.0662177
+            },
+            "pooled_swap": {
+              "auc": 0.59283,
+              "brier": 0.0662196
+            },
+            "query_swap": {
+              "auc": 0.592812,
+              "brier": 0.0662198
+            },
+            "facets_swap": {
+              "auc": 0.592827,
+              "brier": 0.0662149
+            },
+            "events_swap": {
+              "auc": 0.592938,
+              "brier": 0.0662162
+            }
+          }
+        },
+        "held": {
+          "rows": 654942,
+          "positive": 183107,
+          "scores": {
+            "empty": {
+              "auc": 0.695299,
+              "brier": 0.1831854
+            },
+            "stats": {
+              "auc": 0.699005,
+              "brier": 0.1822253,
+              "empty": {
+                "gain": 0.0009601,
+                "person_ci": [
+                  0.0008832,
+                  0.0010356
+                ]
+              },
+              "swap": {
+                "gain": 4.77e-05,
+                "person_ci": [
+                  2.14e-05,
+                  7.34e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.699154,
+              "brier": 0.1821996,
+              "empty": {
+                "gain": 0.0009858,
+                "person_ci": [
+                  0.0009072,
+                  0.0010605
+                ]
+              },
+              "swap": {
+                "gain": 1.9e-06,
+                "person_ci": [
+                  -2e-06,
+                  5.7e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.699151,
+              "brier": 0.1821999,
+              "empty": {
+                "gain": 0.0009854,
+                "person_ci": [
+                  0.0009069,
+                  0.0010602
+                ]
+              },
+              "swap": {
+                "gain": 1.4e-06,
+                "person_ci": [
+                  -2.4e-06,
+                  5.1e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.699142,
+              "brier": 0.1822018,
+              "empty": {
+                "gain": 0.0009836,
+                "person_ci": [
+                  0.0009063,
+                  0.0010575
+                ]
+              },
+              "swap": {
+                "gain": -2e-07,
+                "person_ci": [
+                  -4.5e-06,
+                  4e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.699243,
+              "brier": 0.1821837,
+              "empty": {
+                "gain": 0.0010016,
+                "person_ci": [
+                  0.0009258,
+                  0.0010725
+                ]
+              },
+              "swap": {
+                "gain": -4.1e-06,
+                "person_ci": [
+                  -9.7e-06,
+                  1.7e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.698752,
+              "brier": 0.1822729
+            },
+            "pooled_swap": {
+              "auc": 0.699146,
+              "brier": 0.1822015
+            },
+            "query_swap": {
+              "auc": 0.699145,
+              "brier": 0.1822013
+            },
+            "facets_swap": {
+              "auc": 0.699142,
+              "brier": 0.1822016
+            },
+            "events_swap": {
+              "auc": 0.699268,
+              "brier": 0.1821796
+            }
+          }
+        }
+      }
+    },
+    {
+      "source": {
+        "games": 40634,
+        "fit": 1171,
+        "test": 559,
+        "tail": 70000,
+        "window": 32,
+        "people": 1470
+      },
+      "train_people": 505,
+      "test_people": 379,
+      "train_decisions": 40792,
+      "test_decisions": 19263,
+      "seed": 1224,
+      "width": 32,
+      "layers": 2,
+      "epochs": 3,
+      "window": 16,
+      "params": 58899,
+      "results": {
+        "tenpai": {
+          "rows": 17991,
+          "positive": 1732,
+          "scores": {
+            "empty": {
+              "auc": 0.858751,
+              "brier": 0.0665878
+            },
+            "stats": {
+              "auc": 0.858775,
+              "brier": 0.0665517,
+              "empty": {
+                "gain": 3.6e-05,
+                "person_ci": [
+                  -2.29e-05,
+                  9.33e-05
+                ]
+              },
+              "swap": {
+                "gain": 4.2e-06,
+                "person_ci": [
+                  -1.07e-05,
+                  1.95e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.858742,
+              "brier": 0.0665839,
+              "empty": {
+                "gain": 3.9e-06,
+                "person_ci": [
+                  -3.5e-06,
+                  1.11e-05
+                ]
+              },
+              "swap": {
+                "gain": -2.7e-06,
+                "person_ci": [
+                  -5.9e-06,
+                  6e-07
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.858744,
+              "brier": 0.0665802,
+              "empty": {
+                "gain": 7.6e-06,
+                "person_ci": [
+                  -6e-06,
+                  2.03e-05
+                ]
+              },
+              "swap": {
+                "gain": -4.1e-06,
+                "person_ci": [
+                  -8.6e-06,
+                  2e-07
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.858753,
+              "brier": 0.0665844,
+              "empty": {
+                "gain": 3.4e-06,
+                "person_ci": [
+                  -4e-07,
+                  7e-06
+                ]
+              },
+              "swap": {
+                "gain": 0.0,
+                "person_ci": [
+                  -2.4e-06,
+                  2.5e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.858773,
+              "brier": 0.0665851,
+              "empty": {
+                "gain": 2.7e-06,
+                "person_ci": [
+                  -9e-07,
+                  6.5e-06
+                ]
+              },
+              "swap": {
+                "gain": -1e-06,
+                "person_ci": [
+                  -4.1e-06,
+                  2e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.858759,
+              "brier": 0.066556
+            },
+            "pooled_swap": {
+              "auc": 0.858753,
+              "brier": 0.0665812
+            },
+            "query_swap": {
+              "auc": 0.858757,
+              "brier": 0.066576
+            },
+            "facets_swap": {
+              "auc": 0.858757,
+              "brier": 0.0665844
+            },
+            "events_swap": {
+              "auc": 0.858771,
+              "brier": 0.0665841
+            }
+          }
+        },
+        "push": {
+          "rows": 4489,
+          "positive": 1399,
+          "scores": {
+            "empty": {
+              "auc": 0.585742,
+              "brier": 0.2123459
+            },
+            "stats": {
+              "auc": 0.58738,
+              "brier": 0.2104547,
+              "empty": {
+                "gain": 0.0018911,
+                "person_ci": [
+                  0.0007639,
+                  0.0030013
+                ]
+              },
+              "swap": {
+                "gain": 0.0002051,
+                "person_ci": [
+                  -0.0001415,
+                  0.0005321
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.585883,
+              "brier": 0.2106785,
+              "empty": {
+                "gain": 0.0016674,
+                "person_ci": [
+                  0.0006707,
+                  0.0026431
+                ]
+              },
+              "swap": {
+                "gain": 7.5e-06,
+                "person_ci": [
+                  -4.97e-05,
+                  6.18e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.585795,
+              "brier": 0.2106731,
+              "empty": {
+                "gain": 0.0016728,
+                "person_ci": [
+                  0.0006727,
+                  0.0026584
+                ]
+              },
+              "swap": {
+                "gain": 1.5e-06,
+                "person_ci": [
+                  -5.85e-05,
+                  5.62e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.585545,
+              "brier": 0.2107287,
+              "empty": {
+                "gain": 0.0016171,
+                "person_ci": [
+                  0.0006353,
+                  0.0025831
+                ]
+              },
+              "swap": {
+                "gain": -3.94e-05,
+                "person_ci": [
+                  -9.04e-05,
+                  1.37e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.585742,
+              "brier": 0.2106889,
+              "empty": {
+                "gain": 0.001657,
+                "person_ci": [
+                  0.0006262,
+                  0.0026611
+                ]
+              },
+              "swap": {
+                "gain": -5.7e-06,
+                "person_ci": [
+                  -4.89e-05,
+                  3.66e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.585722,
+              "brier": 0.2106598
+            },
+            "pooled_swap": {
+              "auc": 0.585845,
+              "brier": 0.210686
+            },
+            "query_swap": {
+              "auc": 0.585838,
+              "brier": 0.2106746
+            },
+            "facets_swap": {
+              "auc": 0.585796,
+              "brier": 0.2106894
+            },
+            "events_swap": {
+              "auc": 0.5858,
+              "brier": 0.2106833
+            }
+          }
+        },
+        "open": {
+          "rows": 13102,
+          "positive": 2004,
+          "scores": {
+            "empty": {
+              "auc": 0.631455,
+              "brier": 0.1260229
+            },
+            "stats": {
+              "auc": 0.631704,
+              "brier": 0.1260066,
+              "empty": {
+                "gain": 1.63e-05,
+                "person_ci": [
+                  -2e-07,
+                  3.37e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.49e-05,
+                "person_ci": [
+                  1.2e-06,
+                  2.79e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.631462,
+              "brier": 0.1260165,
+              "empty": {
+                "gain": 6.3e-06,
+                "person_ci": [
+                  -1.47e-05,
+                  2.85e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.9e-06,
+                "person_ci": [
+                  -1.9e-06,
+                  5.7e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.631463,
+              "brier": 0.1260166,
+              "empty": {
+                "gain": 6.2e-06,
+                "person_ci": [
+                  -1.37e-05,
+                  2.74e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.9e-06,
+                "person_ci": [
+                  -1.9e-06,
+                  5.5e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.63144,
+              "brier": 0.1260191,
+              "empty": {
+                "gain": 3.8e-06,
+                "person_ci": [
+                  -1.14e-05,
+                  1.92e-05
+                ]
+              },
+              "swap": {
+                "gain": 4e-07,
+                "person_ci": [
+                  -1.4e-06,
+                  2.2e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.631453,
+              "brier": 0.1260198,
+              "empty": {
+                "gain": 3e-06,
+                "person_ci": [
+                  -7.3e-06,
+                  1.36e-05
+                ]
+              },
+              "swap": {
+                "gain": 5e-07,
+                "person_ci": [
+                  -8e-07,
+                  1.7e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.631392,
+              "brier": 0.1260215
+            },
+            "pooled_swap": {
+              "auc": 0.631447,
+              "brier": 0.1260185
+            },
+            "query_swap": {
+              "auc": 0.63145,
+              "brier": 0.1260185
+            },
+            "facets_swap": {
+              "auc": 0.631447,
+              "brier": 0.1260195
+            },
+            "events_swap": {
+              "auc": 0.631455,
+              "brier": 0.1260203
+            }
+          }
+        },
+        "riichi": {
+          "rows": 13102,
+          "positive": 2066,
+          "scores": {
+            "empty": {
+              "auc": 0.648969,
+              "brier": 0.1283013
+            },
+            "stats": {
+              "auc": 0.649021,
+              "brier": 0.1281286,
+              "empty": {
+                "gain": 0.0001727,
+                "person_ci": [
+                  -2.47e-05,
+                  0.0003795
+                ]
+              },
+              "swap": {
+                "gain": -3.08e-05,
+                "person_ci": [
+                  -0.0001242,
+                  5.84e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.648961,
+              "brier": 0.1281026,
+              "empty": {
+                "gain": 0.0001987,
+                "person_ci": [
+                  1.21e-05,
+                  0.000392
+                ]
+              },
+              "swap": {
+                "gain": -2.8e-06,
+                "person_ci": [
+                  -1.14e-05,
+                  6e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.648959,
+              "brier": 0.128103,
+              "empty": {
+                "gain": 0.0001983,
+                "person_ci": [
+                  9.6e-06,
+                  0.0003912
+                ]
+              },
+              "swap": {
+                "gain": -3e-06,
+                "person_ci": [
+                  -1.19e-05,
+                  6e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.648988,
+              "brier": 0.1281,
+              "empty": {
+                "gain": 0.0002013,
+                "person_ci": [
+                  -5.4e-06,
+                  0.0004106
+                ]
+              },
+              "swap": {
+                "gain": 6e-07,
+                "person_ci": [
+                  -1.14e-05,
+                  1.37e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.648963,
+              "brier": 0.1281031,
+              "empty": {
+                "gain": 0.0001983,
+                "person_ci": [
+                  2.1e-06,
+                  0.0003989
+                ]
+              },
+              "swap": {
+                "gain": -4.4e-06,
+                "person_ci": [
+                  -1.33e-05,
+                  4.1e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.648815,
+              "brier": 0.1280978
+            },
+            "pooled_swap": {
+              "auc": 0.648994,
+              "brier": 0.1280998
+            },
+            "query_swap": {
+              "auc": 0.649001,
+              "brier": 0.1281
+            },
+            "facets_swap": {
+              "auc": 0.648976,
+              "brier": 0.1281006
+            },
+            "events_swap": {
+              "auc": 0.649003,
+              "brier": 0.1280987
+            }
+          }
+        },
+        "win": {
+          "rows": 19263,
+          "positive": 3873,
+          "scores": {
+            "empty": {
+              "auc": 0.704385,
+              "brier": 0.1480356
+            },
+            "stats": {
+              "auc": 0.703287,
+              "brier": 0.1461671,
+              "empty": {
+                "gain": 0.0018684,
+                "person_ci": [
+                  0.0012607,
+                  0.0024484
+                ]
+              },
+              "swap": {
+                "gain": -0.0001045,
+                "person_ci": [
+                  -0.0002744,
+                  7.11e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.704334,
+              "brier": 0.1460341,
+              "empty": {
+                "gain": 0.0020014,
+                "person_ci": [
+                  0.0014098,
+                  0.002581
+                ]
+              },
+              "swap": {
+                "gain": 1.58e-05,
+                "person_ci": [
+                  -6e-06,
+                  3.81e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.704337,
+              "brier": 0.1460352,
+              "empty": {
+                "gain": 0.0020004,
+                "person_ci": [
+                  0.0014183,
+                  0.0025747
+                ]
+              },
+              "swap": {
+                "gain": 4.15e-05,
+                "person_ci": [
+                  -1.86e-05,
+                  0.0001023
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.704363,
+              "brier": 0.1460675,
+              "empty": {
+                "gain": 0.001968,
+                "person_ci": [
+                  0.0013368,
+                  0.0025836
+                ]
+              },
+              "swap": {
+                "gain": -3.6e-06,
+                "person_ci": [
+                  -3.65e-05,
+                  2.66e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.704364,
+              "brier": 0.145973,
+              "empty": {
+                "gain": 0.0020626,
+                "person_ci": [
+                  0.001495,
+                  0.0026138
+                ]
+              },
+              "swap": {
+                "gain": -9.3e-06,
+                "person_ci": [
+                  -4.06e-05,
+                  2.23e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.703987,
+              "brier": 0.1460626
+            },
+            "pooled_swap": {
+              "auc": 0.704302,
+              "brier": 0.14605
+            },
+            "query_swap": {
+              "auc": 0.704222,
+              "brier": 0.1460767
+            },
+            "facets_swap": {
+              "auc": 0.704332,
+              "brier": 0.1460639
+            },
+            "events_swap": {
+              "auc": 0.704411,
+              "brier": 0.1459637
+            }
+          }
+        },
+        "deal_in": {
+          "rows": 19263,
+          "positive": 2376,
+          "scores": {
+            "empty": {
+              "auc": 0.532161,
+              "brier": 0.1081082
+            },
+            "stats": {
+              "auc": 0.532609,
+              "brier": 0.1081066,
+              "empty": {
+                "gain": 1.6e-06,
+                "person_ci": [
+                  -2.62e-05,
+                  2.94e-05
+                ]
+              },
+              "swap": {
+                "gain": -6.1e-06,
+                "person_ci": [
+                  -3.61e-05,
+                  2.34e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.532382,
+              "brier": 0.1081033,
+              "empty": {
+                "gain": 4.9e-06,
+                "person_ci": [
+                  -2.1e-06,
+                  1.14e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.3e-06,
+                "person_ci": [
+                  -5.8e-06,
+                  8.3e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.532383,
+              "brier": 0.1081043,
+              "empty": {
+                "gain": 3.9e-06,
+                "person_ci": [
+                  -3.9e-06,
+                  1.09e-05
+                ]
+              },
+              "swap": {
+                "gain": 1.9e-06,
+                "person_ci": [
+                  -5.8e-06,
+                  9.3e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.532304,
+              "brier": 0.1081094,
+              "empty": {
+                "gain": -1.2e-06,
+                "person_ci": [
+                  -6.3e-06,
+                  3.7e-06
+                ]
+              },
+              "swap": {
+                "gain": 1.9e-06,
+                "person_ci": [
+                  -6e-07,
+                  4.2e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.532277,
+              "brier": 0.1081002,
+              "empty": {
+                "gain": 8e-06,
+                "person_ci": [
+                  9e-07,
+                  1.54e-05
+                ]
+              },
+              "swap": {
+                "gain": -0.0,
+                "person_ci": [
+                  -2.4e-06,
+                  2.3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.532054,
+              "brier": 0.1081005
+            },
+            "pooled_swap": {
+              "auc": 0.532136,
+              "brier": 0.1081046
+            },
+            "query_swap": {
+              "auc": 0.532034,
+              "brier": 0.1081062
+            },
+            "facets_swap": {
+              "auc": 0.532124,
+              "brier": 0.1081113
+            },
+            "events_swap": {
+              "auc": 0.532257,
+              "brier": 0.1081001
+            }
+          }
+        },
+        "win_8000": {
+          "rows": 3873,
+          "positive": 1146,
+          "scores": {
+            "empty": {
+              "auc": 0.645905,
+              "brier": 0.1990539
+            },
+            "stats": {
+              "auc": 0.64566,
+              "brier": 0.1974861,
+              "empty": {
+                "gain": 0.0015678,
+                "person_ci": [
+                  0.0004745,
+                  0.002757
+                ]
+              },
+              "swap": {
+                "gain": -2.11e-05,
+                "person_ci": [
+                  -0.000417,
+                  0.0003625
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.64542,
+              "brier": 0.1974717,
+              "empty": {
+                "gain": 0.0015822,
+                "person_ci": [
+                  0.0003818,
+                  0.0028852
+                ]
+              },
+              "swap": {
+                "gain": -8.45e-05,
+                "person_ci": [
+                  -0.0001546,
+                  -1.93e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.645445,
+              "brier": 0.1974538,
+              "empty": {
+                "gain": 0.0016001,
+                "person_ci": [
+                  0.0004152,
+                  0.0028963
+                ]
+              },
+              "swap": {
+                "gain": -4.87e-05,
+                "person_ci": [
+                  -0.0001666,
+                  7.32e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.645628,
+              "brier": 0.1974259,
+              "empty": {
+                "gain": 0.001628,
+                "person_ci": [
+                  0.0004625,
+                  0.0028675
+                ]
+              },
+              "swap": {
+                "gain": -6.67e-05,
+                "person_ci": [
+                  -0.0001514,
+                  1.08e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.645472,
+              "brier": 0.1975044,
+              "empty": {
+                "gain": 0.0015495,
+                "person_ci": [
+                  0.0003607,
+                  0.0028378
+                ]
+              },
+              "swap": {
+                "gain": -7.04e-05,
+                "person_ci": [
+                  -0.000152,
+                  1.3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.645204,
+              "brier": 0.197465
+            },
+            "pooled_swap": {
+              "auc": 0.646003,
+              "brier": 0.1973872
+            },
+            "query_swap": {
+              "auc": 0.645788,
+              "brier": 0.1974051
+            },
+            "facets_swap": {
+              "auc": 0.646097,
+              "brier": 0.1973591
+            },
+            "events_swap": {
+              "auc": 0.645924,
+              "brier": 0.197434
+            }
+          }
+        },
+        "chiitoi_win": {
+          "rows": 3873,
+          "positive": 113,
+          "scores": {
+            "empty": {
+              "auc": 0.736867,
+              "brier": 0.0278009
+            },
+            "stats": {
+              "auc": 0.736688,
+              "brier": 0.0278003,
+              "empty": {
+                "gain": 6e-07,
+                "person_ci": [
+                  -3.8e-06,
+                  5.4e-06
+                ]
+              },
+              "swap": {
+                "gain": -1.4e-06,
+                "person_ci": [
+                  -4.2e-06,
+                  1.1e-06
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.73693,
+              "brier": 0.0277941,
+              "empty": {
+                "gain": 6.7e-06,
+                "person_ci": [
+                  -1.42e-05,
+                  2.87e-05
+                ]
+              },
+              "swap": {
+                "gain": 8e-07,
+                "person_ci": [
+                  -7e-07,
+                  2.2e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.736975,
+              "brier": 0.0277944,
+              "empty": {
+                "gain": 6.5e-06,
+                "person_ci": [
+                  -1.55e-05,
+                  2.97e-05
+                ]
+              },
+              "swap": {
+                "gain": -0.0,
+                "person_ci": [
+                  -2.8e-06,
+                  2e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.736834,
+              "brier": 0.0277982,
+              "empty": {
+                "gain": 2.7e-06,
+                "person_ci": [
+                  -5.5e-06,
+                  1.14e-05
+                ]
+              },
+              "swap": {
+                "gain": -2e-07,
+                "person_ci": [
+                  -1e-06,
+                  5e-07
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.737316,
+              "brier": 0.0277931,
+              "empty": {
+                "gain": 7.8e-06,
+                "person_ci": [
+                  -1.23e-05,
+                  2.96e-05
+                ]
+              },
+              "swap": {
+                "gain": 9e-07,
+                "person_ci": [
+                  -2e-07,
+                  2e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.736895,
+              "brier": 0.0277989
+            },
+            "pooled_swap": {
+              "auc": 0.736817,
+              "brier": 0.027795
+            },
+            "query_swap": {
+              "auc": 0.736926,
+              "brier": 0.0277943
+            },
+            "facets_swap": {
+              "auc": 0.73685,
+              "brier": 0.027798
+            },
+            "events_swap": {
+              "auc": 0.737229,
+              "brier": 0.027794
+            }
+          }
+        },
+        "flush_win": {
+          "rows": 3873,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.843382,
+              "brier": 0.0484348
+            },
+            "stats": {
+              "auc": 0.843969,
+              "brier": 0.0483424,
+              "empty": {
+                "gain": 9.24e-05,
+                "person_ci": [
+                  -0.0001228,
+                  0.0003051
+                ]
+              },
+              "swap": {
+                "gain": 0.000108,
+                "person_ci": [
+                  4.92e-05,
+                  0.0001655
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.843347,
+              "brier": 0.0484321,
+              "empty": {
+                "gain": 2.7e-06,
+                "person_ci": [
+                  -0.0002918,
+                  0.0002795
+                ]
+              },
+              "swap": {
+                "gain": -5e-06,
+                "person_ci": [
+                  -2.35e-05,
+                  1.03e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.843243,
+              "brier": 0.0484208,
+              "empty": {
+                "gain": 1.41e-05,
+                "person_ci": [
+                  -0.0002588,
+                  0.0002726
+                ]
+              },
+              "swap": {
+                "gain": 5e-06,
+                "person_ci": [
+                  -3.08e-05,
+                  4.24e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.843357,
+              "brier": 0.0484282,
+              "empty": {
+                "gain": 6.7e-06,
+                "person_ci": [
+                  -0.0002746,
+                  0.0002707
+                ]
+              },
+              "swap": {
+                "gain": -6.7e-06,
+                "person_ci": [
+                  -2.34e-05,
+                  8.3e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.843148,
+              "brier": 0.0484284,
+              "empty": {
+                "gain": 6.4e-06,
+                "person_ci": [
+                  -0.0002633,
+                  0.000261
+                ]
+              },
+              "swap": {
+                "gain": -8.8e-06,
+                "person_ci": [
+                  -2.43e-05,
+                  3e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.843391,
+              "brier": 0.0484504
+            },
+            "pooled_swap": {
+              "auc": 0.843398,
+              "brier": 0.0484271
+            },
+            "query_swap": {
+              "auc": 0.843343,
+              "brier": 0.0484257
+            },
+            "facets_swap": {
+              "auc": 0.843469,
+              "brier": 0.0484215
+            },
+            "events_swap": {
+              "auc": 0.843192,
+              "brier": 0.0484196
+            }
+          }
+        },
+        "ryanmen": {
+          "rows": 3004,
+          "positive": 1418,
+          "scores": {
+            "empty": {
+              "auc": 0.608139,
+              "brier": 0.2439474
+            },
+            "stats": {
+              "auc": 0.606353,
+              "brier": 0.2411839,
+              "empty": {
+                "gain": 0.0027635,
+                "person_ci": [
+                  0.001164,
+                  0.0043529
+                ]
+              },
+              "swap": {
+                "gain": -0.0004202,
+                "person_ci": [
+                  -0.0008336,
+                  -3.62e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.60814,
+              "brier": 0.2408335,
+              "empty": {
+                "gain": 0.0031139,
+                "person_ci": [
+                  0.0015783,
+                  0.0047037
+                ]
+              },
+              "swap": {
+                "gain": 5.6e-06,
+                "person_ci": [
+                  -8.15e-05,
+                  9.35e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.608794,
+              "brier": 0.2406866,
+              "empty": {
+                "gain": 0.0032609,
+                "person_ci": [
+                  0.0016462,
+                  0.004914
+                ]
+              },
+              "swap": {
+                "gain": 4.07e-05,
+                "person_ci": [
+                  -0.0001799,
+                  0.0002681
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.607937,
+              "brier": 0.2409078,
+              "empty": {
+                "gain": 0.0030397,
+                "person_ci": [
+                  0.0015409,
+                  0.0045773
+                ]
+              },
+              "swap": {
+                "gain": -2.15e-05,
+                "person_ci": [
+                  -0.000125,
+                  8.78e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.608284,
+              "brier": 0.2409362,
+              "empty": {
+                "gain": 0.0030112,
+                "person_ci": [
+                  0.0015739,
+                  0.0045103
+                ]
+              },
+              "swap": {
+                "gain": 3.9e-05,
+                "person_ci": [
+                  -7.47e-05,
+                  0.0001639
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.608695,
+              "brier": 0.2407637
+            },
+            "pooled_swap": {
+              "auc": 0.608223,
+              "brier": 0.2408391
+            },
+            "query_swap": {
+              "auc": 0.608665,
+              "brier": 0.2407273
+            },
+            "facets_swap": {
+              "auc": 0.608164,
+              "brier": 0.2408863
+            },
+            "events_swap": {
+              "auc": 0.608171,
+              "brier": 0.2409752
+            }
+          }
+        },
+        "tanki": {
+          "rows": 3004,
+          "positive": 438,
+          "scores": {
+            "empty": {
+              "auc": 0.560954,
+              "brier": 0.1253786
+            },
+            "stats": {
+              "auc": 0.559563,
+              "brier": 0.1241881,
+              "empty": {
+                "gain": 0.0011905,
+                "person_ci": [
+                  0.0006242,
+                  0.0017187
+                ]
+              },
+              "swap": {
+                "gain": -2.21e-05,
+                "person_ci": [
+                  -0.0002022,
+                  0.0001593
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.561197,
+              "brier": 0.1239551,
+              "empty": {
+                "gain": 0.0014235,
+                "person_ci": [
+                  0.0006861,
+                  0.0020935
+                ]
+              },
+              "swap": {
+                "gain": -1.93e-05,
+                "person_ci": [
+                  -5.42e-05,
+                  1.6e-05
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.559835,
+              "brier": 0.1240394,
+              "empty": {
+                "gain": 0.0013392,
+                "person_ci": [
+                  0.0006117,
+                  0.0020136
+                ]
+              },
+              "swap": {
+                "gain": -1.52e-05,
+                "person_ci": [
+                  -0.0001079,
+                  7.83e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.561131,
+              "brier": 0.1239259,
+              "empty": {
+                "gain": 0.0014527,
+                "person_ci": [
+                  0.0006989,
+                  0.0021453
+                ]
+              },
+              "swap": {
+                "gain": -5.7e-06,
+                "person_ci": [
+                  -5.31e-05,
+                  4.03e-05
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.565565,
+              "brier": 0.1237988,
+              "empty": {
+                "gain": 0.0015798,
+                "person_ci": [
+                  0.0008211,
+                  0.0022807
+                ]
+              },
+              "swap": {
+                "gain": 2.22e-05,
+                "person_ci": [
+                  -2.71e-05,
+                  7.21e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.561783,
+              "brier": 0.1241659
+            },
+            "pooled_swap": {
+              "auc": 0.561151,
+              "brier": 0.1239359
+            },
+            "query_swap": {
+              "auc": 0.559306,
+              "brier": 0.1240243
+            },
+            "facets_swap": {
+              "auc": 0.561359,
+              "brier": 0.1239203
+            },
+            "events_swap": {
+              "auc": 0.564338,
+              "brier": 0.1238209
+            }
+          }
+        },
+        "full_suji": {
+          "rows": 2444,
+          "positive": 230,
+          "scores": {
+            "empty": {
+              "auc": 0.616836,
+              "brier": 0.0835519
+            },
+            "stats": {
+              "auc": 0.614563,
+              "brier": 0.0833249,
+              "empty": {
+                "gain": 0.000227,
+                "person_ci": [
+                  2.57e-05,
+                  0.0004383
+                ]
+              },
+              "swap": {
+                "gain": -2.98e-05,
+                "person_ci": [
+                  -0.0001126,
+                  5.33e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.616921,
+              "brier": 0.0833001,
+              "empty": {
+                "gain": 0.0002518,
+                "person_ci": [
+                  7.14e-05,
+                  0.0004408
+                ]
+              },
+              "swap": {
+                "gain": -4e-06,
+                "person_ci": [
+                  -1.42e-05,
+                  6.2e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.617403,
+              "brier": 0.0832937,
+              "empty": {
+                "gain": 0.0002582,
+                "person_ci": [
+                  7.46e-05,
+                  0.0004494
+                ]
+              },
+              "swap": {
+                "gain": 3.1e-06,
+                "person_ci": [
+                  -1.99e-05,
+                  2.89e-05
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.616726,
+              "brier": 0.0833059,
+              "empty": {
+                "gain": 0.000246,
+                "person_ci": [
+                  6.64e-05,
+                  0.0004357
+                ]
+              },
+              "swap": {
+                "gain": -6.1e-06,
+                "person_ci": [
+                  -1.53e-05,
+                  2.1e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.617142,
+              "brier": 0.0832727,
+              "empty": {
+                "gain": 0.0002792,
+                "person_ci": [
+                  7.89e-05,
+                  0.0004933
+                ]
+              },
+              "swap": {
+                "gain": 1e-06,
+                "person_ci": [
+                  -1.04e-05,
+                  1.23e-05
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.617468,
+              "brier": 0.0832951
+            },
+            "pooled_swap": {
+              "auc": 0.616828,
+              "brier": 0.0832961
+            },
+            "query_swap": {
+              "auc": 0.616733,
+              "brier": 0.0832968
+            },
+            "facets_swap": {
+              "auc": 0.616912,
+              "brier": 0.0832998
+            },
+            "events_swap": {
+              "auc": 0.617018,
+              "brier": 0.0832737
+            }
+          }
+        },
+        "wait": {
+          "rows": 70575,
+          "positive": 5066,
+          "scores": {
+            "empty": {
+              "auc": 0.588376,
+              "brier": 0.0662681
+            },
+            "stats": {
+              "auc": 0.590112,
+              "brier": 0.0662219,
+              "empty": {
+                "gain": 4.63e-05,
+                "person_ci": [
+                  2.66e-05,
+                  6.51e-05
+                ]
+              },
+              "swap": {
+                "gain": 2.2e-06,
+                "person_ci": [
+                  -3.4e-06,
+                  8.4e-06
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.589276,
+              "brier": 0.0662321,
+              "empty": {
+                "gain": 3.61e-05,
+                "person_ci": [
+                  7.2e-06,
+                  6.63e-05
+                ]
+              },
+              "swap": {
+                "gain": -6e-07,
+                "person_ci": [
+                  -2.6e-06,
+                  1.4e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.589034,
+              "brier": 0.0662334,
+              "empty": {
+                "gain": 3.47e-05,
+                "person_ci": [
+                  6.5e-06,
+                  6.42e-05
+                ]
+              },
+              "swap": {
+                "gain": -1.4e-06,
+                "person_ci": [
+                  -6.2e-06,
+                  3.2e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.589446,
+              "brier": 0.0662286,
+              "empty": {
+                "gain": 3.96e-05,
+                "person_ci": [
+                  1.25e-05,
+                  6.74e-05
+                ]
+              },
+              "swap": {
+                "gain": -2e-06,
+                "person_ci": [
+                  -4e-06,
+                  -2e-07
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.589369,
+              "brier": 0.0662308,
+              "empty": {
+                "gain": 3.73e-05,
+                "person_ci": [
+                  9.4e-06,
+                  6.49e-05
+                ]
+              },
+              "swap": {
+                "gain": -9e-07,
+                "person_ci": [
+                  -3.1e-06,
+                  1.2e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.589807,
+              "brier": 0.0662241
+            },
+            "pooled_swap": {
+              "auc": 0.5893,
+              "brier": 0.0662314
+            },
+            "query_swap": {
+              "auc": 0.589132,
+              "brier": 0.066232
+            },
+            "facets_swap": {
+              "auc": 0.589586,
+              "brier": 0.0662266
+            },
+            "events_swap": {
+              "auc": 0.589437,
+              "brier": 0.0662299
+            }
+          }
+        },
+        "held": {
+          "rows": 654942,
+          "positive": 183107,
+          "scores": {
+            "empty": {
+              "auc": 0.695682,
+              "brier": 0.1828115
+            },
+            "stats": {
+              "auc": 0.697567,
+              "brier": 0.1824702,
+              "empty": {
+                "gain": 0.0003413,
+                "person_ci": [
+                  0.0002943,
+                  0.0003886
+                ]
+              },
+              "swap": {
+                "gain": -3.3e-06,
+                "person_ci": [
+                  -1.74e-05,
+                  1.04e-05
+                ]
+              }
+            },
+            "pooled": {
+              "auc": 0.697624,
+              "brier": 0.1824598,
+              "empty": {
+                "gain": 0.0003517,
+                "person_ci": [
+                  0.0003049,
+                  0.0003981
+                ]
+              },
+              "swap": {
+                "gain": 1.4e-06,
+                "person_ci": [
+                  -1.3e-06,
+                  3.9e-06
+                ]
+              }
+            },
+            "query": {
+              "auc": 0.697623,
+              "brier": 0.18246,
+              "empty": {
+                "gain": 0.0003515,
+                "person_ci": [
+                  0.0003045,
+                  0.0003978
+                ]
+              },
+              "swap": {
+                "gain": 5e-07,
+                "person_ci": [
+                  -3.2e-06,
+                  4.2e-06
+                ]
+              }
+            },
+            "facets": {
+              "auc": 0.697644,
+              "brier": 0.1824584,
+              "empty": {
+                "gain": 0.0003531,
+                "person_ci": [
+                  0.0003041,
+                  0.0004016
+                ]
+              },
+              "swap": {
+                "gain": 2.7e-06,
+                "person_ci": [
+                  -1.3e-06,
+                  6.7e-06
+                ]
+              }
+            },
+            "events": {
+              "auc": 0.697672,
+              "brier": 0.1824513,
+              "empty": {
+                "gain": 0.0003602,
+                "person_ci": [
+                  0.0003142,
+                  0.0004062
+                ]
+              },
+              "swap": {
+                "gain": 2e-07,
+                "person_ci": [
+                  -2.2e-06,
+                  2.4e-06
+                ]
+              }
+            },
+            "stats_swap": {
+              "auc": 0.697568,
+              "brier": 0.1824669
+            },
+            "pooled_swap": {
+              "auc": 0.697615,
+              "brier": 0.1824612
+            },
+            "query_swap": {
+              "auc": 0.697618,
+              "brier": 0.1824605
+            },
+            "facets_swap": {
+              "auc": 0.697626,
+              "brier": 0.1824611
+            },
+            "events_swap": {
+              "auc": 0.69767,
+              "brier": 0.1824515
+            }
+          }
+        }
+      }
+    }
+  ]
+}

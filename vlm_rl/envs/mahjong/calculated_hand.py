@@ -1,0 +1,129 @@
+"""WS. Public calculations for each option, without a private sequence model."""
+
+import torch
+from torch import nn
+
+from . import action_payments, overtake, placement
+from . import hand_forecast as hf
+from . import wait_profiles as wp
+from . import yaku_distance as yd
+from .hand_observer import route_options
+
+# Same 15 fields as the held-out discard probe. No weights from the probe.
+SCALES = (4, 1, 1, 3, 1, 17, 68, 8, 32, 8, 32, 1, 4, 1, 8)
+# Fixed discard, quote available, weighted han and points, legal wait overlap
+# with each rival's discard distribution, per-rival ron and two pao exposures.
+FACTS = len(SCALES) + 4 + 3 + 9 + wp.WIDTH + overtake.FIELDS
+INPUTS = FACTS + 1  # calibrated probability, on discards only
+
+
+@torch.no_grad()
+def calculate(
+    state,
+    choices,
+    info,
+    rows,
+    codes,
+    players,
+    risk,
+    pao,
+    targets,
+    facts,
+    row_evidence,
+    *,
+    resolved=False,
+):
+    """Reduce repeated quotes to a single record for each actual discard.
+
+    Multiple possible post-call discards stay in the action outcome reader.
+    Zero mass is explicitly unknown, never a zero-point win.
+    """
+    if resolved:
+        # WU selected one cut per option before collection. Tell the fixed-
+        # wait reducers it is resolved, retaining the face in the raw reader.
+        rows = rows.clone()
+        rows[..., yd.FOLLOWUP] = 0
+    n = choices.size(1)
+    parent = rows[..., yd.PARENT, None]
+    known, possible, _, ron = hf.evidence(rows, n)
+    active = known.squeeze(-1) & (choices[..., 0] != 0)
+    cut = active & (choices[..., 0] == 1)
+
+    def reduce(values):
+        total = values.new_zeros(len(rows), n + 1, values.size(-1))
+        total.scatter_add_(1, parent.expand_as(values), values)
+        return total[:, 1:]
+
+    fixed = (rows[..., yd.FOLLOWUP] == 0) & (rows[..., yd.KNOWN] != 0)
+    shape = torch.cat(
+        (
+            rows[..., [yd.SHANTEN, yd.CLOSED, yd.REACHED, yd.YAKUHAI, yd.FURITEN]],
+            rows[..., yd.IMPROVING : yd.IMMEDIATE],
+        ),
+        -1,
+    ).float()
+    mode = rows[..., yd.MODE]
+    # Equal weight per *legal* win method and live copy, conditional on a
+    # fixed wait. This does not estimate the probability of receiving a ron.
+    weight = (
+        rows[..., yd.UNSEEN].float() * fixed * ((mode == yd.RON) | (mode == yd.TSUMO))
+    )
+    totals = reduce(
+        torch.cat(
+            (
+                shape * fixed[..., None],
+                fixed[..., None],
+                weight[..., None],
+                rows[..., [yd.HAN, yd.POINTS]] * weight[..., None],
+            ),
+            -1,
+        )
+    )
+    shape, repeats, mass, sums = totals.split((11, 1, 1, 2), -1)
+    board = torch.stack((state[:, 19], state[:, 4:8].sum(1), state[:, 8]), -1)
+    x = torch.cat(
+        (
+            shape / repeats.clamp_min(1),
+            board[:, None].expand(-1, n, -1),
+            info[..., -1:],
+        ),
+        -1,
+    )
+    x = (x / x.new_tensor(SCALES)).masked_fill(~cut[..., None], 0)
+    han, points = (sums / mass.clamp_min(1)).unbind(-1)
+    points = points * 100
+    quote = torch.stack((cut, mass.squeeze(-1) > 0, han / 13, points / 8000), -1)
+    overlap = ron.float() @ players.discards[..., : hf.FACES].float().transpose(1, 2)
+    exposure = action_payments.exposures(
+        choices, risk, pao, players.conditional()[..., 0]
+    )
+    flips = overtake.candidate_features(
+        rows, targets, None, active, choices, facts, row_evidence=row_evidence
+    )
+    profile = wp.unpack(codes, state.dtype).masked_fill(~active[..., None], 0)
+    fields = torch.cat((x, quote, overlap, exposure.flatten(2), profile, flips), -1)
+    return fields, active, cut, possible, han, points
+
+
+class CalculatedInput(nn.Module):
+    """Each tower projects the same frozen inputs using its own weights."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.project = nn.Linear(INPUTS + placement.FEATURES + 3, width, bias=False)
+        self.reach = nn.Linear(width, width, bias=False)
+        nn.init.xavier_uniform_(self.project.weight, gain=0.2)
+
+    def forward(self, values, ranks, opened, choices, inventory):
+        call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
+        ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
+        inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
+        delta = self.project(inputs.detach())
+        if self.reach is None:
+            # WU keeps pass and riichi on their own decision rows.
+            cut = (choices[..., 0] == 1) & (choices[..., 1] != 1)
+            slots = (choices[..., 2:3] - 1).clamp_min(0)
+            tiles = delta.new_zeros(len(delta), inventory.size(1), delta.size(-1))
+            tiles.scatter_add_(1, slots.expand_as(delta), delta * cut[..., None])
+            return tiles, delta * (~cut)[..., None]
+        return route_options(delta, choices, inventory, self.reach)

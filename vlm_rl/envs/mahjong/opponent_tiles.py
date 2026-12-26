@@ -1,0 +1,479 @@
+"""Private, seat-conditioned queries over a shared public event memory.
+
+34 faces are output coordinates. They are never additional public events.
+No hidden tile IDs, synthetic slots or knowledge of the live wall is required.
+"""
+
+from math import comb, log
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from . import table_context as tc
+from . import turn_forecast as tf
+from .constants import PAD_HAND
+from .prospects import GOALS
+from .response_decoder import CARDINALITY
+from .scoring import Scoring
+from .yaku_distance import ROUTES, _counts, distances, suit_routes
+
+FACES, COPIES = 34, 5
+
+
+def random_hand_log_probs():
+    """Hypergeometric reference, indexed by unseen pool, melds, unseen copies.
+
+    Assume a uniform unseen pool only for the initial estimate. Learned
+    residual logits capture selection, e.g. an opponent collecting one suit.
+    """
+    table = torch.full((137, 5, COPIES, COPIES), -torch.inf)
+    for melds in range(5):
+        size = 13 - 3 * melds
+        for total in range(size, 137):
+            for left in range(min(COPIES, total + 1)):
+                for k in range(max(0, size - total + left), min(left, size) + 1):
+                    table[total, melds, left, k] = log(
+                        comb(left, k) * comb(total - left, size - k) / comb(total, size)
+                    )
+    return table
+
+
+# 0, 1, 2, 3+ shanten or incompatible with existing melds. A route
+# describes the concealed hand now, not the final yaku or inferred intention.
+BINS = 5
+ROUTE_LOGITS = len(GOALS) * BINS
+# WJ shares the existing tenpai logit for zero. Predict 1..5 and 6+ if not ready.
+SHANTEN_BINS = 6
+
+
+def route_targets(obs, seat, concealed):
+    exposed = obs.seats[seat].melds
+    fixed = _counts({t for *_, group in exposed for t in group})
+    opened = any(k != "ankan" for k, *_ in exposed)
+    chi = any(k == "chi" for k, *_ in exposed)
+    winds = (27 + (seat - obs.dealer) % 4, 27 + obs.round_index // 4)
+    valuable = tuple(sorted({*winds, 31, 32, 33}))
+    base = distances(
+        concealed,
+        fixed,
+        valuable,
+        chi=chi,
+        open_simple=not opened or not (obs.game_type & 4),
+    )
+    flush = suit_routes(concealed, fixed, valuable, opened)
+    values = list(base)
+    for start in range(0, len(flush), 2 * len(ROUTES)):
+        for j in (start, start + 2):
+            values.append(flush[j] if flush[j + 1] else -1)
+    return [min(3, d) if d >= 0 else 4 for d in values]
+
+
+def seat_history_mask(events, heads, *, queries=False):
+    """Run four independent history reads in a batch. Round and dora are shared.
+
+    The sequence is round, four seats, then dora and history. Global tokens
+    never mix seat events back into another seat in the next encoder layer.
+    Public counts (including how many tiles are left) remain table-wide.
+    """
+    ids = events[..., 5].masked_fill(events[..., 6] == 0, -1)
+    fixed = torch.arange(-1, 4, device=events.device).expand(len(events), -1)
+    owner = torch.cat((fixed, ids), -1)
+    reader = fixed[:, 1:].repeat_interleave(FACES, 1) if queries else owner
+    blocked = (reader[:, :, None] != owner[:, None, :]) & (owner[:, None, :] >= 0)
+    return blocked.repeat_interleave(heads, 0)
+
+
+class TileReader(nn.Module):
+    def __init__(
+        self,
+        width,
+        kinds,
+        *,
+        opponent_shanten=False,
+        turn_forecasts=False,
+        reader_width=32,
+    ):
+        super().__init__()
+        self.discard, self.riichi, self.chi, self.daiminkan, self.chakan = (
+            kinds.index(k) for k in ("discard", "riichi", "chi", "daiminkan", "chakan")
+        )
+        f = torch.arange(FACES)
+        near = f[:, None] + torch.arange(-2, 3)
+        valid = (near == f[:, None]) | (
+            (f[:, None] < 27) & (near // 9 == f[:, None] // 9)
+        )
+        self.register_buffer(
+            "indices", near.masked_fill(~valid, FACES), persistent=False
+        )
+        self.register_buffer(
+            "dora",
+            torch.tensor([Scoring.compute_dora_tile_type(i * 4) for i in range(FACES)]),
+            persistent=False,
+        )
+        self.register_buffer("suits", F.one_hot(f // 9, 4).float(), persistent=False)
+        # suit, rank, red, dora multiplier, unseen at -2..+2, discard number, called
+        self.annotate = nn.Linear(14, width, bias=False)
+        nn.init.zeros_(self.annotate.weight)
+        dim = min(width, reader_width)
+        self.face = nn.Linear(width, dim)
+        self.player = nn.Linear(width, dim)
+        self.local = nn.Linear(5 + 3 + 2, dim, bias=False)
+        self.memory = nn.Linear(width, dim)
+        self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
+        self.face_mix = None
+        self.register_parameter("seat_summary", None)
+        self.private_read = None
+        self.norm = nn.LayerNorm(dim)
+        self.register_buffer("prior", random_hand_log_probs(), persistent=False)
+        self.size = nn.Linear(1, width, bias=False)
+        nn.init.zeros_(self.size.weight)
+        self.opponent_shanten = opponent_shanten
+        self.turn_forecasts = turn_forecasts
+        self.early_hand = False
+        self.seat_focus = False
+        self.context = None
+        self.final_read = None
+        self.table_read = None
+        self.local_supervision = False
+        self.routes = nn.Linear(
+            width,
+            tf.WIDTH
+            if turn_forecasts
+            else SHANTEN_BINS
+            if opponent_shanten
+            else ROUTE_LOGITS,
+        )
+        self.count = nn.Linear(dim, COPIES)
+        nn.init.zeros_(self.count.weight)
+        nn.init.zeros_(self.count.bias)
+        self.adjust = nn.Linear(dim, 1, bias=False)
+        self.belief = nn.Linear(FACES, width, bias=False)
+        nn.init.zeros_(self.adjust.weight)
+        nn.init.zeros_(self.belief.weight)
+
+    def enable_face_mix(self):
+        dim = self.read.embed_dim
+        self.face_mix = nn.MultiheadAttention(dim, 4, batch_first=True)
+        self.mix_norm = nn.LayerNorm(dim)
+
+    def mix_faces(self, queries):
+        # Fold the seat into the batch axis. A public prediction must never
+        # mix with one of the three private, blocker-aware estimates.
+        x = queries.flatten(0, 1)
+        update = self.face_mix(x, x, x, need_weights=False)[0]
+        return self.mix_norm(x + update).reshape_as(queries)
+
+    def joint_faces(self, query, public, padding, events, hand, hand_padding):
+        """Self attention over faces and history, then read only rival rows.
+
+        Public rows never read any 34-face block. Each face block can read
+        itself and its own history. In particular, our public projection
+        cannot see private counts through a rival block or a shared event.
+        """
+        heads = self.read.num_heads
+        group = query.size(2)
+        n = 4 * group
+        tokens = torch.cat((query.flatten(1, 2), public), 1)
+        if hasattr(self, "token_input"):
+            tokens = self.token_input(tokens)
+        seat = torch.arange(4, device=tokens.device).repeat_interleave(group)
+        different = seat[:, None] != seat[None, :]
+        blocked = seat_history_mask(events, 1)
+        # The four seat rows of the existing mask also specify exactly
+        # which public keys each block of face tokens is allowed to use.
+        faces = torch.cat(
+            (
+                different.expand(len(tokens), -1, -1),
+                blocked[:, 1:5].repeat_interleave(group, 1),
+            ),
+            2,
+        )
+        mask = torch.cat((faces, F.pad(blocked, (n, 0), value=True)), 1)
+        mask |= F.pad(padding, (n, 0))[:, None, :]
+        delta = self.read(
+            tokens,
+            tokens,
+            tokens,
+            attn_mask=mask.repeat_interleave(heads, 0),
+            need_weights=False,
+        )[0]
+        encoded = self.norm(tokens + delta)
+        own = encoded[:, :group, :].unsqueeze(1)
+        local = encoded[:, group:n].unflatten(1, (3, group))
+        # Only the three rivals need outputs. Use the same rows for Q/K/V
+        # on the prefix, with full public and private evidence in K/V.
+        private = self.memory(hand)
+        if hasattr(self, "token_input"):
+            private = self.token_input(private)
+        seq = torch.cat((encoded[:, group:], private), 1)
+        allowed = torch.cat((padding, hand_padding), 1)
+        cross_seat = F.pad(different[group:, group:], (0, allowed.size(1)))
+        updated = tc.attend_prefix(
+            self.private_read,
+            seq,
+            F.pad(allowed, (3 * group, 0)),
+            3 * group,
+            mask=cross_seat,
+        )
+        other = self.private_norm(updated).reshape_as(local)
+        return own, local, other
+
+    def use_private_read(self, width):
+        # WC: all 136 queries read public facts in parallel. Only the
+        # opponents' 102 queries get a second read over owned physical tiles.
+        dim = self.read.embed_dim
+        self.private_read = nn.MultiheadAttention(dim, 4, batch_first=True)
+        self.private_norm = nn.LayerNorm(dim)
+        self.summary = nn.Linear(dim, width, bias=False)
+
+    def window(self, seen):
+        """Fraction unseen. -1 outside the suit, 0 for all copies visible."""
+        return F.pad(1 - seen, (0, 1), value=-1)[:, self.indices]
+
+    def facts(self, ids, seen, dora):
+        face = (ids - 1) % FACES
+        batch = torch.arange(len(ids), device=ids.device)[:, None]
+        fields = torch.cat(
+            (
+                self.suits[face],
+                ((face % 9 + 1) / 9).unsqueeze(-1),
+                (ids > FACES).unsqueeze(-1),
+                dora.gather(1, face).unsqueeze(-1),
+                self.window(seen)[batch, face],
+            ),
+            -1,
+        )
+        return fields.masked_fill((ids == 0).unsqueeze(-1), 0)
+
+    def public_fields(self, events):
+        """Rebuild public counts even for a hypothetical post-discard view."""
+        role, seat = events[..., 0], events[..., 5]
+        ids = events[..., 1:5]
+        thrown = (role == self.discard) | (role == self.riichi)
+        calls = (role >= self.chi) & (role <= self.daiminkan)
+        # A claimed discard stays in its original river. Count only new tiles
+        # of the meld. An added kan contributes just the fourth copy.
+        pos = torch.arange(4, device=ids.device)
+        duplicate = calls[..., None] & (pos == events[..., 7:8] - 2)
+        duplicate |= (role[..., None] == self.chakan) & (pos > 0)
+        include = (ids != 0) & ~duplicate
+        face = (ids - 1) % FACES
+        counts = self.suits.new_zeros(len(ids), FACES)
+        counts.scatter_add_(1, face.flatten(1), include.flatten(1).to(counts.dtype))
+        dora = torch.zeros_like(counts).scatter_add_(
+            1, self.dora[face[..., 0]], (role == 2).to(counts.dtype)
+        )
+        # Mark the preceding discard only after the claim becomes public.
+        called = thrown & F.pad(calls[:, 1:], (0, 1))
+        seats = torch.arange(4, device=ids.device)
+        index = ((seat[..., None] == seats) & thrown[..., None]).cumsum(1)
+        ordinal = index.gather(-1, seat[..., None]).squeeze(-1) * thrown
+        facts = self.facts(ids.flatten(1), counts / 4, dora)
+        facts = facts.reshape(*ids.shape, -1).sum(2)
+        return torch.cat(
+            (facts, (ordinal / 24).unsqueeze(-1), called.unsqueeze(-1)), -1
+        ), (dora, counts / 4)
+
+    def public(self, events):
+        fields, facts = self.public_fields(events)
+        return self.annotate(fields), facts
+
+    def meld_counts(self, events):
+        """Every set occupies three slots. Added kans upgrade a prior pon."""
+        role = events[..., 0]
+        new = (role >= self.chi) & (role < self.chakan)
+        if events.size(-1) > CARDINALITY:
+            new &= events[..., CARDINALITY] > 0
+        return role.new_zeros(len(events), 4).scatter_add_(
+            1, events[..., 5], new.long()
+        )
+
+    def local_fields(self, seen):
+        # Sequence support for the queried win tile: left, middle or right.
+        # This is an upper bound. A blocked sequence does not exclude
+        # single/pair waits, seven pairs or thirteen orphans.
+        window = self.window(seen)
+        need = window[..., [0, 1, 3, 4]].clamp_min(0)
+        sequences = torch.stack(
+            (
+                need[..., 0] * need[..., 1],
+                need[..., 1] * need[..., 2],
+                need[..., 2] * need[..., 3],
+            ),
+            -1,
+        )
+        return torch.cat(
+            (window, sequences, (window[..., 2:3] > 0), (window[..., 2:3] >= 0.5)), -1
+        )
+
+    def actor_fields(self, counts, pred, ids):
+        """[B, hand, 5 offsets, 23 fields]. Zeros outside the suit or at padding."""
+        # A legal, exhausted face still has P(count=0)=1. Missing offsets have
+        # an all-zero vector. The last three fields are P(ready) P(wait|ready).
+        p = counts.detach().softmax(-1)
+        q = pred.detach()[..., :35].sigmoid()
+        waiting = q[..., :1] * q[..., 1:]
+        by_face = torch.cat((p.transpose(1, 2).flatten(2), waiting.transpose(1, 2)), -1)
+        batch = torch.arange(len(ids), device=ids.device)[:, None, None]
+        fields = F.pad(by_face, (0, 0, 0, 1))[batch, self.indices[(ids - 1) % FACES]]
+        return fields.masked_fill((ids == 0)[..., None, None], 0)
+
+    def forward(
+        self,
+        players,
+        state,
+        tokens,
+        public,
+        facts,
+        face_embedding,
+        roles=None,
+        *,
+        return_queries=False,
+    ):
+        if self.early_hand and self.final_read is not None:
+            raise ValueError(
+                "early private attention and final read are separate experiments"
+            )
+        dora, public_seen = facts
+        seen = state[:, 54:88]
+        ids = tokens[:, :PAD_HAND, 1]
+        hand = face_embedding(ids) + self.annotate(
+            F.pad(self.facts(ids, seen, dora), (0, 2))
+        )
+        # Public memory already contains the table CLS and all river/meld
+        # events. Add private keys only after the public predictions.
+        kv = self.memory(public)
+        prefix = 5 if self.private_read is not None else 1
+        padding = F.pad(tokens[:, PAD_HAND:, 0] == 0, (prefix, 0))
+        face = face_embedding.weight[1 : 1 + FACES]
+        if roles is not None:
+            face_tag, hand_tag = roles
+            face = face + face_tag
+            hand = hand + hand_tag
+        face = self.face(face)
+
+        def face_tokens(seats, visible):
+            query = (
+                self.player(seats)[:, :, None]
+                + (face + self.local(self.local_fields(visible)))[:, None]
+            )
+            if self.final_read is not None:
+                # Self is the public observer. Only the other seats start with
+                # our concealed blockers in their local tile/neighbour counts.
+                correction = self.local(
+                    self.local_fields(seen) - self.local_fields(public_seen)
+                )
+                query = torch.cat((query[:, :1], query[:, 1:] + correction[:, None]), 1)
+            return query
+
+        def read(seats, visible, keys, mask, *, private_first=False):
+            query = face_tokens(seats, visible)
+            if private_first:
+                # Opponent queries can condition their very first read of
+                # the river on private blockers. Never mix seats in attention.
+                q = (
+                    query[:, 1:]
+                    + self.local(
+                        self.local_fields(seen) - self.local_fields(public_seen)
+                    )[:, None]
+                ).flatten(1, 2)
+                private = self.memory(hand)
+                delta = self.private_read(
+                    q, private, private, key_padding_mask=ids == 0, need_weights=False
+                )[0]
+                rival = self.private_norm(q + delta).reshape_as(query[:, 1:])
+                query = torch.cat((query[:, :1], rival), 1)
+            q = query.flatten(1, 2)
+            focused = (
+                seat_history_mask(
+                    tokens[:, PAD_HAND:], self.read.num_heads, queries=True
+                )
+                if self.seat_focus
+                else None
+            )
+            delta = self.read(
+                q,
+                keys,
+                keys,
+                key_padding_mask=mask,
+                attn_mask=focused,
+                need_weights=False,
+            )[0]
+            return self.norm(q + delta).reshape_as(query)
+
+        # Slice out the private keys entirely for self. Masking them only
+        # after the backbone would leak their content through attention.
+        if self.final_read == "unified":
+            q = face_tokens(players, public_seen)
+            if self.seat_summary is not None:
+                # Same learned seed for every seat. The public seat identifies
+                # the speaker. The last row has no face ID or tile count prior.
+                summary = self.player(players)[:, :, None] + self.seat_summary
+                q = torch.cat((q, summary), 2)
+            own, local, other = self.joint_faces(
+                q,
+                kv,
+                padding,
+                tokens[:, PAD_HAND:],
+                hand,
+                ids == 0,
+            )
+        elif self.private_read is None:
+            own = read(players[:, :1], public_seen, kv, padding)
+            other = read(
+                players[:, 1:],
+                seen,
+                torch.cat((kv, self.memory(hand)), 1),
+                torch.cat((padding, ids == 0), 1),
+            )
+        elif self.early_hand:
+            shared = read(players, public_seen, kv, padding, private_first=True)
+            own, other = shared[:, :1], shared[:, 1:]
+        else:
+            shared = read(players, public_seen, kv, padding)
+            own = shared[:, :1]
+            local = shared[:, 1:]
+            if self.final_read is None:
+                difference = self.local_fields(seen) - self.local_fields(public_seen)
+                local = local + self.local(difference)[:, None]
+            q = local.flatten(1, 2)
+            private = self.memory(hand)
+            keys, pad = private, ids == 0
+            if self.final_read == "joint":
+                keys = torch.cat((kv, private), 1)
+                pad = torch.cat((padding, pad), 1)
+            delta = self.private_read(
+                q, keys, keys, key_padding_mask=pad, need_weights=False
+            )[0]
+            if self.table_read is not None:
+                table = self.table_read(
+                    q, kv, kv, key_padding_mask=padding, need_weights=False
+                )[0]
+                delta = (delta + table) * 0.5
+            other = self.private_norm(q + delta).reshape_as(shared[:, 1:])
+        x = torch.cat((own, other), 1)
+        if self.face_mix is not None:
+            x = self.mix_faces(x)
+            other = x[:, 1:]
+        summaries = x[:, :, FACES] if self.seat_summary is not None else None
+        x = x[:, :, :FACES]
+        other = x[:, 1:]
+        limits = torch.cat((public_seen[:, None], seen[:, None].expand(-1, 3, -1)), 1)
+        n = torch.arange(COPIES, device=ids.device)
+        left = (4 - 4 * limits).round().long()
+        melds = self.meld_counts(tokens[:, PAD_HAND:])
+        prior = self.prior[left.sum(-1, keepdim=True), melds[..., None], left]
+        count = self.count(x) + prior
+        expected = (count[:, 1:].detach().softmax(-1) * n).sum(-1)
+        estimate = self.belief(expected / 4)
+        if self.private_read is not None:
+            pooled = summaries[:, 1:] if summaries is not None else other.mean(2)
+            estimate = estimate + self.summary(pooled)
+        result = count, self.adjust(other).squeeze(-1), estimate
+        if self.local_supervision and return_queries:
+            # The prior already enforces visible copy limits. Only the local
+            # representation can receive gradients from this intermediate loss.
+            initial = self.count(local[:, :, :FACES]) + prior[:, 1:]
+            return (*result, x, summaries, local, initial)
+        return (*result, x, summaries) if return_queries else result

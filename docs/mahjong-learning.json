@@ -1,0 +1,1386 @@
+{
+  "date": "2026-12-23",
+  "fixed": {
+    "start": 1000300000,
+    "seeds": 128
+  },
+  "first_hands": {
+    "start": 1000300128,
+    "hands_per_stage": 32
+  },
+  "training": {
+    "runs/mj-early-16-J": {
+      "config": {
+        "out": "runs/mj-early-16-J",
+        "seed": 1222,
+        "updates": 8,
+        "batch": 2,
+        "epochs": 2,
+        "minibatch": 128,
+        "gae_lambda": 0.8,
+        "value_lambda": 0.95,
+        "value_head": "hlgauss",
+        "final_lr": 3e-05,
+        "entropy_coef": 0.03,
+        "final_entropy": 0.005,
+        "compact_replay": true,
+        "league_size": 4,
+        "suit_swap": true,
+        "save_every": 4,
+        "width": 96,
+        "layers": 4,
+        "public_layers": 2,
+        "critic_layers": 3,
+        "tile_safety": true,
+        "branches_per_match": 2,
+        "branch_repeats": 2,
+        "branch_weight": 0.1,
+        "architecture": "public_players_forecast_critic",
+        "opponent_points": true,
+        "action_tokens": true,
+        "yaku_features": true,
+        "strategy_slots": 0,
+        "opponent_history": true,
+        "lr": 0.0003,
+        "device": "cpu",
+        "threads": 1,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "curriculum_version": "v3",
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 32768,
+        "replay_steps": 4,
+        "replay_batch": 64,
+        "structured_aux": true,
+        "match_format": true
+      },
+      "trained_updates": 8,
+      "costs": {
+        "env_steps": 12222,
+        "matches": 16,
+        "branch_steps": 4856,
+        "branch_rollouts": 128,
+        "branch_pairs": 32,
+        "branch_kind.pressure": 10,
+        "branch_alt_better": 7,
+        "branch_ties": 17,
+        "branch_kind.tsumo": 5,
+        "branch_kind.pon": 2,
+        "branch_kind.ron": 4,
+        "rollout_seconds": 455.37808962515555,
+        "ppo_seconds": 666.4243769301102,
+        "replay_seconds": 22.770868880674243,
+        "ppo_steps": 9751,
+        "branch_kind.defense": 3,
+        "branch_kind.chi": 7,
+        "branch_kind.tenpai": 1
+      },
+      "stages": {
+        "yaku": 3,
+        "defense": 1,
+        "normal": 4
+      }
+    },
+    "runs/mj-early-16-I": {
+      "config": {
+        "out": "runs/mj-early-16-I",
+        "seed": 1222,
+        "updates": 8,
+        "batch": 2,
+        "epochs": 2,
+        "minibatch": 128,
+        "gae_lambda": 0.8,
+        "value_lambda": 0.95,
+        "value_head": "hlgauss",
+        "final_lr": 3e-05,
+        "entropy_coef": 0.03,
+        "final_entropy": 0.005,
+        "compact_replay": true,
+        "league_size": 4,
+        "suit_swap": true,
+        "save_every": 4,
+        "width": 96,
+        "layers": 4,
+        "public_layers": 2,
+        "critic_layers": 3,
+        "tile_safety": true,
+        "architecture": "public_players_forecast_critic",
+        "opponent_points": true,
+        "action_tokens": true,
+        "yaku_features": true,
+        "strategy_slots": 0,
+        "opponent_history": true,
+        "lr": 0.0003,
+        "device": "cpu",
+        "threads": 1,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "curriculum_version": "v3",
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 32768,
+        "replay_steps": 4,
+        "replay_batch": 64,
+        "structured_aux": true,
+        "match_format": true
+      },
+      "trained_updates": 8,
+      "costs": {
+        "env_steps": 12840,
+        "matches": 16,
+        "rollout_seconds": 403.5537113819737,
+        "ppo_seconds": 714.6403633819427,
+        "replay_seconds": 23.238144924631342,
+        "ppo_steps": 10227
+      },
+      "stages": {
+        "yaku": 3,
+        "defense": 1,
+        "normal": 4
+      }
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v1": {
+      "config": {
+        "out": "runs/mj-ppo-public_players_forecast_critic-v1",
+        "seed": 1222,
+        "updates": 128,
+        "batch": 8,
+        "epochs": 2,
+        "minibatch": 256,
+        "gae_lambda": 0.95,
+        "save_every": 8,
+        "width": 32,
+        "layers": 3,
+        "architecture": "public_players_forecast_critic",
+        "opponent_points": true,
+        "action_tokens": true,
+        "yaku_features": true,
+        "strategy_slots": 0,
+        "opponent_history": true,
+        "lr": 0.0007,
+        "device": "cpu",
+        "threads": 2,
+        "eval_seeds": 0,
+        "eval_start": 1000000000,
+        "long": true,
+        "opponent_aux": 0.1,
+        "curriculum": true,
+        "shuffle_opening": false,
+        "hand_shape": true,
+        "round_rewards": true,
+        "call_aux": 0.1,
+        "aux_replay": 32768,
+        "replay_steps": 32,
+        "replay_batch": 128,
+        "structured_aux": true,
+        "match_format": true
+      },
+      "trained_updates": 96,
+      "costs": {
+        "env_steps": 201641,
+        "matches": 768,
+        "ppo_steps": 181590
+      },
+      "stages": {
+        "tenpai": 48,
+        "one_away": 48
+      }
+    }
+  },
+  "checkpoints": {
+    "runs/mj-early-16-J/step-0000.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 78,
+          "prob": 0.5590785362272181
+        },
+        "chi": {
+          "count": 128,
+          "selected": 49,
+          "prob": 0.5394156926777214
+        },
+        "pon": {
+          "count": 127,
+          "selected": 19,
+          "prob": 0.4926314055919647
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 50,
+          "prob": 0.3235412084512294
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 22,
+          "prob": 0.1636124863624573
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 22,
+          "prob": 0.49599117413163185
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 28,
+          "prob": 0.1446607852667834
+        },
+        "defense": {
+          "count": 128,
+          "selected": 14,
+          "prob": 0.10100242454791442
+        },
+        "ron": {
+          "count": 72,
+          "selected": 26,
+          "prob": 0.4981457189553314
+        }
+      },
+      "normal": {
+        "discards": 2271,
+        "min_shanten": 1580,
+        "offer_yao9": 1,
+        "take_yao9": 0,
+        "offer_chi": 286,
+        "take_chi": 76,
+        "offer_pon": 147,
+        "take_pon": 26,
+        "offer_daiminkan": 7,
+        "take_daiminkan": 0,
+        "offer_ankan": 32,
+        "take_ankan": 2,
+        "offer_chakan": 3,
+        "take_chakan": 3,
+        "offer_ron": 1,
+        "take_ron": 0,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 4,
+        "wins": 0,
+        "winning_hands": 0
+      },
+      "one_away": {
+        "discards": 2224,
+        "min_shanten": 1458,
+        "offer_ankan": 59,
+        "take_ankan": 5,
+        "offer_chi": 335,
+        "take_chi": 66,
+        "offer_pon": 159,
+        "take_pon": 27,
+        "offer_ron": 7,
+        "take_ron": 2,
+        "offer_daiminkan": 21,
+        "take_daiminkan": 0,
+        "offer_chakan": 4,
+        "take_chakan": 4,
+        "offer_tsumo": 5,
+        "take_tsumo": 2,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 13,
+        "wins": 4,
+        "winning_hands": 4
+      },
+      "tenpai": {
+        "discards": 1673,
+        "min_shanten": 1130,
+        "offer_ankan": 73,
+        "take_ankan": 4,
+        "offer_tsumo": 14,
+        "take_tsumo": 6,
+        "offer_pon": 116,
+        "take_pon": 13,
+        "offer_ron": 18,
+        "take_ron": 8,
+        "offer_chi": 234,
+        "take_chi": 52,
+        "offer_daiminkan": 13,
+        "take_daiminkan": 0,
+        "offer_chakan": 2,
+        "take_chakan": 2,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 46,
+        "wins": 14,
+        "winning_hands": 14
+      },
+      "checkpoint_sha256": "41c4122ab6238c50c55a6b9d60adc2a4858b9d0fa74a72378ba79830e43d8611"
+    },
+    "runs/mj-early-16-J/step-0004.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 70,
+          "prob": 0.5590919737632458
+        },
+        "chi": {
+          "count": 128,
+          "selected": 128,
+          "prob": 0.5850746668875217
+        },
+        "pon": {
+          "count": 127,
+          "selected": 127,
+          "prob": 0.5400109061105983
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 55,
+          "prob": 0.3262356510238042
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 112,
+          "prob": 0.1775127894282341
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.5747800927077021
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 101,
+          "prob": 0.15594157866672076
+        },
+        "defense": {
+          "count": 128,
+          "selected": 8,
+          "prob": 0.10109173017553985
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.5641748772727119
+        }
+      },
+      "normal": {
+        "discards": 2363,
+        "min_shanten": 1701,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_chi": 180,
+        "take_chi": 180,
+        "offer_pon": 124,
+        "take_pon": 124,
+        "offer_chakan": 15,
+        "take_chakan": 15,
+        "offer_ankan": 2,
+        "take_ankan": 2,
+        "offer_ron": 4,
+        "take_ron": 4,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 27,
+        "wins": 4,
+        "winning_hands": 4
+      },
+      "one_away": {
+        "discards": 1770,
+        "min_shanten": 1275,
+        "offer_ankan": 14,
+        "take_ankan": 14,
+        "offer_chi": 161,
+        "take_chi": 161,
+        "offer_pon": 90,
+        "take_pon": 90,
+        "offer_ron": 15,
+        "take_ron": 15,
+        "offer_tsumo": 5,
+        "take_tsumo": 5,
+        "offer_chakan": 15,
+        "take_chakan": 15,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 50,
+        "wins": 20,
+        "winning_hands": 19
+      },
+      "tenpai": {
+        "discards": 399,
+        "min_shanten": 347,
+        "offer_ankan": 8,
+        "take_ankan": 8,
+        "offer_pon": 21,
+        "take_pon": 21,
+        "offer_tsumo": 8,
+        "take_tsumo": 8,
+        "offer_chi": 29,
+        "take_chi": 29,
+        "offer_ron": 23,
+        "take_ron": 23,
+        "offer_chakan": 3,
+        "take_chakan": 3,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 78,
+        "wins": 31,
+        "winning_hands": 29
+      },
+      "checkpoint_sha256": "46e6b674a825f277736e1a16d43df33328431396b72ffda69669b25823b7cd14"
+    },
+    "runs/mj-early-16-J/step-0008.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 71,
+          "prob": 0.559181503760509
+        },
+        "chi": {
+          "count": 128,
+          "selected": 128,
+          "prob": 0.5821855887770653
+        },
+        "pon": {
+          "count": 127,
+          "selected": 127,
+          "prob": 0.5358994640703276
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 59,
+          "prob": 0.3278476380639606
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 125,
+          "prob": 0.19193550795316697
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.5817860301051822
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 113,
+          "prob": 0.16885271846456865
+        },
+        "defense": {
+          "count": 128,
+          "selected": 9,
+          "prob": 0.10089844069443643
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.563906112478839
+        }
+      },
+      "normal": {
+        "discards": 2381,
+        "min_shanten": 1611,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_chi": 183,
+        "take_chi": 183,
+        "offer_pon": 116,
+        "take_pon": 116,
+        "offer_chakan": 13,
+        "take_chakan": 13,
+        "offer_ankan": 2,
+        "take_ankan": 2,
+        "offer_ron": 7,
+        "take_ron": 7,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 25,
+        "wins": 7,
+        "winning_hands": 7
+      },
+      "one_away": {
+        "discards": 1477,
+        "min_shanten": 1033,
+        "offer_ankan": 12,
+        "take_ankan": 12,
+        "offer_chi": 127,
+        "take_chi": 127,
+        "offer_pon": 70,
+        "take_pon": 70,
+        "offer_ron": 17,
+        "take_ron": 17,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_chakan": 9,
+        "take_chakan": 9,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 44,
+        "wins": 21,
+        "winning_hands": 21
+      },
+      "tenpai": {
+        "discards": 316,
+        "min_shanten": 280,
+        "offer_ankan": 7,
+        "take_ankan": 7,
+        "offer_pon": 18,
+        "take_pon": 18,
+        "offer_chi": 24,
+        "take_chi": 24,
+        "offer_tsumo": 7,
+        "take_tsumo": 7,
+        "offer_ron": 21,
+        "take_ron": 21,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 88,
+        "wins": 28,
+        "winning_hands": 26
+      },
+      "vs_initial": {
+        "greedy": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": false,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": 73100,
+            "wins": 6,
+            "deal_ins": 3,
+            "points_per_seat": 285.546875
+          },
+          "initial": {
+            "points": -74100,
+            "deal_ins": 2,
+            "wins": 1,
+            "points_per_seat": -289.453125
+          },
+          "gap": 575.0,
+          "bootstrap_95": [
+            321.09375,
+            802.34375
+          ]
+        },
+        "sampled": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": true,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": 3000,
+            "wins": 1,
+            "deal_ins": 1,
+            "points_per_seat": 11.71875
+          },
+          "initial": {
+            "points": -3000,
+            "wins": 1,
+            "deal_ins": 1,
+            "points_per_seat": -11.71875
+          },
+          "gap": 23.4375,
+          "bootstrap_95": [
+            0.0,
+            70.3125
+          ]
+        }
+      },
+      "checkpoint_sha256": "aa00d09b28fb35cea568c520906c300327238695d2f480e8de74b597618131a7"
+    },
+    "runs/mj-early-16-I/step-0004.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 73,
+          "prob": 0.5585507449940739
+        },
+        "chi": {
+          "count": 128,
+          "selected": 89,
+          "prob": 0.547025237698108
+        },
+        "pon": {
+          "count": 127,
+          "selected": 11,
+          "prob": 0.4879731829241505
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 63,
+          "prob": 0.32483315367310767
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 68,
+          "prob": 0.1703078355193138
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.5292499416640827
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 69,
+          "prob": 0.15039430453186542
+        },
+        "defense": {
+          "count": 128,
+          "selected": 14,
+          "prob": 0.10138323367573321
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.5355578809976578
+        }
+      },
+      "normal": {
+        "discards": 2375,
+        "min_shanten": 1651,
+        "offer_yao9": 1,
+        "take_yao9": 0,
+        "offer_chi": 262,
+        "take_chi": 150,
+        "offer_pon": 136,
+        "take_pon": 7,
+        "offer_daiminkan": 9,
+        "take_daiminkan": 0,
+        "offer_ankan": 3,
+        "take_ankan": 3,
+        "offer_chakan": 1,
+        "take_chakan": 1,
+        "offer_tsumo": 1,
+        "take_tsumo": 1,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 7,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "one_away": {
+        "discards": 1774,
+        "min_shanten": 1157,
+        "offer_ankan": 20,
+        "take_ankan": 7,
+        "offer_chi": 217,
+        "take_chi": 96,
+        "offer_pon": 138,
+        "take_pon": 3,
+        "offer_daiminkan": 21,
+        "take_daiminkan": 2,
+        "offer_ron": 10,
+        "take_ron": 10,
+        "offer_tsumo": 3,
+        "take_tsumo": 3,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 26,
+        "wins": 13,
+        "winning_hands": 13
+      },
+      "tenpai": {
+        "discards": 618,
+        "min_shanten": 469,
+        "offer_ankan": 8,
+        "take_ankan": 7,
+        "offer_pon": 46,
+        "take_pon": 17,
+        "offer_tsumo": 9,
+        "take_tsumo": 9,
+        "offer_chi": 56,
+        "take_chi": 44,
+        "offer_ron": 21,
+        "take_ron": 21,
+        "offer_daiminkan": 5,
+        "take_daiminkan": 0,
+        "offer_chakan": 2,
+        "take_chakan": 2,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 67,
+        "wins": 30,
+        "winning_hands": 28
+      },
+      "checkpoint_sha256": "ecf0e40c5f38a3f06ee7ca2f862558f609e9501d7b22e485b177ab54777a29fe"
+    },
+    "runs/mj-early-16-I/step-0008.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 76,
+          "prob": 0.5588630800827955
+        },
+        "chi": {
+          "count": 128,
+          "selected": 87,
+          "prob": 0.5466416906565428
+        },
+        "pon": {
+          "count": 127,
+          "selected": 4,
+          "prob": 0.48296490335089015
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 58,
+          "prob": 0.3251449035273658
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 80,
+          "prob": 0.1734650799036026
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.5314587184361049
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 91,
+          "prob": 0.15450761519965872
+        },
+        "defense": {
+          "count": 128,
+          "selected": 11,
+          "prob": 0.10130236181430519
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.5352287689844767
+        }
+      },
+      "normal": {
+        "discards": 2328,
+        "min_shanten": 1623,
+        "offer_yao9": 1,
+        "take_yao9": 0,
+        "offer_chi": 277,
+        "take_chi": 129,
+        "offer_pon": 141,
+        "take_pon": 4,
+        "offer_daiminkan": 8,
+        "take_daiminkan": 1,
+        "offer_ankan": 10,
+        "take_ankan": 4,
+        "offer_ron": 1,
+        "take_ron": 1,
+        "offer_chakan": 1,
+        "take_chakan": 0,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 5,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "one_away": {
+        "discards": 1684,
+        "min_shanten": 1113,
+        "offer_ankan": 23,
+        "take_ankan": 12,
+        "offer_chi": 221,
+        "take_chi": 90,
+        "offer_pon": 116,
+        "take_pon": 3,
+        "offer_daiminkan": 17,
+        "take_daiminkan": 1,
+        "offer_ron": 13,
+        "take_ron": 13,
+        "offer_tsumo": 2,
+        "take_tsumo": 2,
+        "offer_chakan": 1,
+        "take_chakan": 1,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 28,
+        "wins": 15,
+        "winning_hands": 15
+      },
+      "tenpai": {
+        "discards": 878,
+        "min_shanten": 659,
+        "offer_ankan": 15,
+        "take_ankan": 7,
+        "offer_pon": 51,
+        "take_pon": 7,
+        "offer_tsumo": 7,
+        "take_tsumo": 7,
+        "offer_chi": 94,
+        "take_chi": 66,
+        "offer_ron": 19,
+        "take_ron": 19,
+        "offer_daiminkan": 7,
+        "take_daiminkan": 0,
+        "offer_chakan": 2,
+        "take_chakan": 2,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 71,
+        "wins": 26,
+        "winning_hands": 24
+      },
+      "vs_initial": {
+        "greedy": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": false,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": 28600,
+            "wins": 2,
+            "points_per_seat": 111.71875,
+            "deal_ins": 0
+          },
+          "initial": {
+            "points": -35600,
+            "deal_ins": 2,
+            "points_per_seat": -139.0625,
+            "wins": 0
+          },
+          "gap": 250.78125,
+          "bootstrap_95": [
+            59.375,
+            575.78125
+          ]
+        },
+        "sampled": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": true,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": -3400,
+            "wins": 0,
+            "deal_ins": 0,
+            "points_per_seat": -13.28125
+          },
+          "initial": {
+            "points": 3400,
+            "wins": 2,
+            "deal_ins": 1,
+            "points_per_seat": 13.28125
+          },
+          "gap": -26.5625,
+          "bootstrap_95": [
+            -84.375,
+            31.25
+          ]
+        }
+      },
+      "checkpoint_sha256": "31b5eb0905b9efa06b1cf0e5744ad874a426d5dd0f51b68700c6fd3b5ce48ff0"
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v1/step-0000.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 62,
+          "prob": 0.5575927290906254
+        },
+        "chi": {
+          "count": 128,
+          "selected": 14,
+          "prob": 0.5327580119483173
+        },
+        "pon": {
+          "count": 127,
+          "selected": 30,
+          "prob": 0.494389576705422
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 32,
+          "prob": 0.3213010354647561
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 5,
+          "prob": 0.16081908440589904
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 13,
+          "prob": 0.4952384904026985
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 5,
+          "prob": 0.14131577622837724
+        },
+        "defense": {
+          "count": 128,
+          "selected": 11,
+          "prob": 0.10153038566932082
+        },
+        "ron": {
+          "count": 72,
+          "selected": 26,
+          "prob": 0.4983963312374221
+        }
+      },
+      "normal": {
+        "discards": 2192,
+        "min_shanten": 1392,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_pon": 121,
+        "take_pon": 6,
+        "offer_chi": 300,
+        "take_chi": 19,
+        "offer_daiminkan": 7,
+        "take_daiminkan": 2,
+        "offer_ankan": 8,
+        "take_ankan": 1,
+        "offer_chakan": 2,
+        "take_chakan": 2,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 1,
+        "wins": 0,
+        "winning_hands": 0
+      },
+      "one_away": {
+        "discards": 2233,
+        "min_shanten": 1332,
+        "offer_ankan": 91,
+        "take_ankan": 4,
+        "offer_chi": 299,
+        "take_chi": 24,
+        "offer_pon": 139,
+        "take_pon": 16,
+        "offer_daiminkan": 19,
+        "take_daiminkan": 14,
+        "offer_ron": 2,
+        "take_ron": 0,
+        "offer_tsumo": 2,
+        "take_tsumo": 1,
+        "offer_chakan": 3,
+        "take_chakan": 3,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 5,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "tenpai": {
+        "discards": 2238,
+        "min_shanten": 1343,
+        "offer_ankan": 107,
+        "take_ankan": 7,
+        "offer_chi": 300,
+        "take_chi": 19,
+        "offer_pon": 118,
+        "take_pon": 11,
+        "offer_ron": 6,
+        "take_ron": 0,
+        "offer_tsumo": 9,
+        "take_tsumo": 1,
+        "offer_daiminkan": 20,
+        "take_daiminkan": 9,
+        "offer_chakan": 4,
+        "take_chakan": 4,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 14,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "checkpoint_sha256": "2cff8f02b919f9ed256d769ce5278b9524ebacd0ebee0b240f04cb4b008e544b"
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v1/step-0032.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 52,
+          "prob": 0.5569087989055194
+        },
+        "chi": {
+          "count": 128,
+          "selected": 0,
+          "prob": 0.3594588921405375
+        },
+        "pon": {
+          "count": 127,
+          "selected": 0,
+          "prob": 0.3709332776351238
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 55,
+          "prob": 0.44062601999631
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 125,
+          "prob": 0.9616340942382813
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.9755556168300765
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 113,
+          "prob": 0.9551158299488304
+        },
+        "defense": {
+          "count": 128,
+          "selected": 8,
+          "prob": 0.09514072038382437
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.9476614793141683
+        }
+      },
+      "normal": {
+        "discards": 2138,
+        "min_shanten": 1216,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_chi": 257,
+        "take_chi": 0,
+        "offer_pon": 115,
+        "take_pon": 3,
+        "offer_ankan": 23,
+        "take_ankan": 0,
+        "offer_daiminkan": 3,
+        "take_daiminkan": 1,
+        "offer_ron": 1,
+        "take_ron": 1,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 1,
+        "wins": 1,
+        "winning_hands": 1
+      },
+      "one_away": {
+        "discards": 1059,
+        "min_shanten": 627,
+        "offer_ankan": 53,
+        "take_ankan": 2,
+        "offer_pon": 68,
+        "take_pon": 4,
+        "offer_chi": 167,
+        "take_chi": 2,
+        "offer_ron": 19,
+        "take_ron": 19,
+        "offer_daiminkan": 12,
+        "take_daiminkan": 1,
+        "offer_tsumo": 5,
+        "take_tsumo": 5,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 38,
+        "wins": 24,
+        "winning_hands": 24
+      },
+      "tenpai": {
+        "discards": 107,
+        "min_shanten": 105,
+        "offer_ankan": 7,
+        "take_ankan": 3,
+        "offer_pon": 7,
+        "take_pon": 0,
+        "offer_chi": 15,
+        "take_chi": 0,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_ron": 13,
+        "take_ron": 13,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 101,
+        "wins": 17,
+        "winning_hands": 16
+      },
+      "checkpoint_sha256": "7ec889c37d3d8ff5c1dde9a8516bd1aced29353e48885efb7ae79a7c53b93a54"
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v1/step-0064.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 108,
+          "prob": 0.6766811571060083
+        },
+        "chi": {
+          "count": 128,
+          "selected": 0,
+          "prob": 0.18064065142243635
+        },
+        "pon": {
+          "count": 127,
+          "selected": 8,
+          "prob": 0.22780589389754094
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 120,
+          "prob": 0.6971125108382058
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 125,
+          "prob": 0.9757951922416687
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.983183995953628
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 113,
+          "prob": 0.9722252377366598
+        },
+        "defense": {
+          "count": 128,
+          "selected": 21,
+          "prob": 0.099404032025177
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.9725887237323655
+        }
+      },
+      "normal": {
+        "discards": 1920,
+        "min_shanten": 1729,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_chi": 304,
+        "take_chi": 1,
+        "offer_pon": 158,
+        "take_pon": 5,
+        "offer_daiminkan": 6,
+        "take_daiminkan": 0,
+        "offer_ankan": 9,
+        "take_ankan": 0,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_ron": 9,
+        "take_ron": 9,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 27,
+        "wins": 13,
+        "winning_hands": 13
+      },
+      "one_away": {
+        "discards": 743,
+        "min_shanten": 711,
+        "offer_ankan": 45,
+        "take_ankan": 0,
+        "offer_pon": 67,
+        "take_pon": 0,
+        "offer_chi": 110,
+        "take_chi": 0,
+        "offer_ron": 20,
+        "take_ron": 20,
+        "offer_daiminkan": 11,
+        "take_daiminkan": 0,
+        "offer_tsumo": 11,
+        "take_tsumo": 11,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 63,
+        "wins": 31,
+        "winning_hands": 31
+      },
+      "tenpai": {
+        "discards": 102,
+        "min_shanten": 102,
+        "offer_ankan": 7,
+        "take_ankan": 0,
+        "offer_pon": 6,
+        "take_pon": 0,
+        "offer_chi": 16,
+        "take_chi": 0,
+        "offer_tsumo": 3,
+        "take_tsumo": 3,
+        "offer_ron": 10,
+        "take_ron": 10,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 102,
+        "wins": 13,
+        "winning_hands": 13
+      },
+      "checkpoint_sha256": "1535565804fea7768f2f1393d41a26e1e2206f0cdb138615223a5ffe8248184d"
+    },
+    "runs/mj-ppo-public_players_forecast_critic-v1/step-0096.pt": {
+      "fixed": {
+        "normal": {
+          "count": 117,
+          "selected": 82,
+          "prob": 0.6628418457813752
+        },
+        "chi": {
+          "count": 128,
+          "selected": 1,
+          "prob": 0.22961550202671788
+        },
+        "pon": {
+          "count": 127,
+          "selected": 14,
+          "prob": 0.2633140339391438
+        },
+        "one_away": {
+          "count": 126,
+          "selected": 126,
+          "prob": 0.9505458232902345
+        },
+        "tenpai": {
+          "count": 125,
+          "selected": 125,
+          "prob": 0.9866056041717529
+        },
+        "tsumo": {
+          "count": 56,
+          "selected": 56,
+          "prob": 0.9935234135815075
+        },
+        "tenpai_from_hand": {
+          "count": 113,
+          "selected": 113,
+          "prob": 0.982664702212916
+        },
+        "defense": {
+          "count": 128,
+          "selected": 16,
+          "prob": 0.10247437962175354
+        },
+        "ron": {
+          "count": 72,
+          "selected": 72,
+          "prob": 0.969697843823168
+        }
+      },
+      "normal": {
+        "discards": 1900,
+        "min_shanten": 1361,
+        "offer_yao9": 1,
+        "take_yao9": 1,
+        "offer_chi": 256,
+        "take_chi": 11,
+        "offer_pon": 131,
+        "take_pon": 25,
+        "offer_daiminkan": 3,
+        "take_daiminkan": 1,
+        "offer_chakan": 5,
+        "take_chakan": 3,
+        "offer_ankan": 7,
+        "take_ankan": 1,
+        "offer_tsumo": 5,
+        "take_tsumo": 5,
+        "offer_ron": 11,
+        "take_ron": 11,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 25,
+        "wins": 16,
+        "winning_hands": 16
+      },
+      "one_away": {
+        "discards": 641,
+        "min_shanten": 641,
+        "offer_ankan": 28,
+        "take_ankan": 1,
+        "offer_pon": 54,
+        "take_pon": 7,
+        "offer_chi": 96,
+        "take_chi": 3,
+        "offer_daiminkan": 10,
+        "take_daiminkan": 1,
+        "offer_ron": 24,
+        "take_ron": 24,
+        "offer_tsumo": 8,
+        "take_tsumo": 8,
+        "offer_chakan": 1,
+        "take_chakan": 1,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 74,
+        "wins": 32,
+        "winning_hands": 32
+      },
+      "tenpai": {
+        "discards": 102,
+        "min_shanten": 102,
+        "offer_ankan": 7,
+        "take_ankan": 0,
+        "offer_pon": 8,
+        "take_pon": 0,
+        "offer_chi": 16,
+        "take_chi": 0,
+        "offer_tsumo": 4,
+        "take_tsumo": 4,
+        "offer_ron": 10,
+        "take_ron": 10,
+        "offer_daiminkan": 1,
+        "take_daiminkan": 0,
+        "hands": 32,
+        "seat_hands": 128,
+        "ready_after_discard": 102,
+        "wins": 14,
+        "winning_hands": 14
+      },
+      "vs_initial": {
+        "greedy": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": false,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": 228700,
+            "wins": 39,
+            "deal_ins": 9,
+            "points_per_seat": 893.359375
+          },
+          "initial": {
+            "points": -258700,
+            "deal_ins": 17,
+            "points_per_seat": -1010.546875,
+            "wins": 0
+          },
+          "gap": 1903.90625,
+          "bootstrap_95": [
+            1450.76171875,
+            2414.121093749999
+          ]
+        },
+        "sampled": {
+          "pairs": 64,
+          "start": 1000301000,
+          "sample": true,
+          "seat_hands_each": 256,
+          "policy": {
+            "points": 100200,
+            "wins": 19,
+            "deal_ins": 3,
+            "points_per_seat": 391.40625
+          },
+          "initial": {
+            "points": -111200,
+            "deal_ins": 9,
+            "points_per_seat": -434.375,
+            "wins": 0
+          },
+          "gap": 825.78125,
+          "bootstrap_95": [
+            442.9296875,
+            1287.5195312499998
+          ]
+        }
+      },
+      "checkpoint_sha256": "894ccdac48a500015dc7e0010df86ea50737323c24aea6ff70b1e0a60f6e7bf9"
+    }
+  }
+}

@@ -113,7 +113,7 @@ def compare(policies, start, walls):
             logits = model.action_logits([tables[k].observation for k in keys])
             for key, row in zip(keys, logits, strict=True):
                 choices = tables[key].choices
-                actions[key] = choose_greedy(choices, row[: len(choices)])
+                actions[key] = choose_greedy(choices, row[: len(choices)], model)
         for key, action in actions.items():
             wall, order = key
             t = tables[key]

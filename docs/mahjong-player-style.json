@@ -1,0 +1,1656 @@
+{
+  "links": {
+    "all": 1959250,
+    "mode_00a9": 1049221
+  },
+  "tail": 70000,
+  "corpus": {
+    "hanchan": 44901,
+    "skipped": 4267,
+    "fit": 1171,
+    "test": 559,
+    "total_people": 1470,
+    "fit_people": 505,
+    "test_people": 379
+  },
+  "train_fraction": 0.25,
+  "holdout_quarter": {
+    "train": {
+      "matches": 1024,
+      "roster": 477,
+      "respondents": 476,
+      "with_50": 220,
+      "with_100": 105,
+      "offers": 31607,
+      "calls": 5264,
+      "full_profiles": 30145
+    },
+    "test": {
+      "matches": 559,
+      "roster": 379,
+      "respondents": 378,
+      "with_50": 129,
+      "with_100": 45,
+      "offers": 17056,
+      "calls": 2870,
+      "full_profiles": 16083
+    },
+    "epochs": 5,
+    "seeds": [
+      {
+        "seed": 1222,
+        "brier": {
+          "empty": 0.1089016,
+          "pool16.actual": 0.1088036,
+          "pool16.rotate": 0.1088633,
+          "pool128.actual": 0.1088271,
+          "pool128.rotate": 0.1089189,
+          "query128.actual": 0.1085781,
+          "query128.rotate": 0.1087176
+        }
+      },
+      {
+        "seed": 1223,
+        "brier": {
+          "empty": 0.1084156,
+          "pool16.actual": 0.108289,
+          "pool16.rotate": 0.1083185,
+          "pool128.actual": 0.1082961,
+          "pool128.rotate": 0.1083714,
+          "query128.actual": 0.108208,
+          "query128.rotate": 0.1083376
+        }
+      },
+      {
+        "seed": 1224,
+        "brier": {
+          "empty": 0.1083942,
+          "pool16.actual": 0.1083775,
+          "pool16.rotate": 0.1084314,
+          "pool128.actual": 0.108345,
+          "pool128.rotate": 0.1083788,
+          "query128.actual": 0.1085141,
+          "query128.rotate": 0.1085739
+        }
+      }
+    ],
+    "overlap": 0,
+    "scores": {
+      "empty": {
+        "auc": 0.790701,
+        "brier": 0.1080406
+      },
+      "pool16.actual": {
+        "auc": 0.791284,
+        "brier": 0.1079774
+      },
+      "pool16.rotate": {
+        "auc": 0.79071,
+        "brier": 0.1080259
+      },
+      "pool128.actual": {
+        "auc": 0.791278,
+        "brier": 0.1079656
+      },
+      "pool128.rotate": {
+        "auc": 0.790742,
+        "brier": 0.1080326
+      },
+      "query128.actual": {
+        "auc": 0.792014,
+        "brier": 0.1079236
+      },
+      "query128.rotate": {
+        "auc": 0.79106,
+        "brier": 0.108032
+      }
+    },
+    "contrasts": {
+      "pool16.actual vs empty": {
+        "brier_reduction": 6.32e-05,
+        "person_ci": [
+          -8.7e-06,
+          0.0001387
+        ],
+        "match_ci": [
+          -7.4e-06,
+          0.0001275
+        ],
+        "equal_players": {
+          "brier_reduction": -1.25e-05,
+          "person_ci": [
+            -0.0001115,
+            8.9e-05
+          ],
+          "person_sd": 0.0010179
+        }
+      },
+      "pool16.actual vs pool16.rotate": {
+        "brier_reduction": 4.85e-05,
+        "person_ci": [
+          -3.66e-05,
+          0.00013
+        ],
+        "match_ci": [
+          -3.66e-05,
+          0.0001324
+        ],
+        "equal_players": {
+          "brier_reduction": 1.06e-05,
+          "person_ci": [
+            -0.0001243,
+            0.0001373
+          ],
+          "person_sd": 0.0013327
+        }
+      },
+      "pool128.actual vs empty": {
+        "brier_reduction": 7.5e-05,
+        "person_ci": [
+          1.89e-05,
+          0.0001346
+        ],
+        "match_ci": [
+          2.31e-05,
+          0.0001267
+        ],
+        "equal_players": {
+          "brier_reduction": 5.37e-05,
+          "person_ci": [
+            -2.34e-05,
+            0.0001301
+          ],
+          "person_sd": 0.0007714
+        }
+      },
+      "pool128.actual vs pool128.rotate": {
+        "brier_reduction": 6.7e-05,
+        "person_ci": [
+          3.02e-05,
+          0.0001037
+        ],
+        "match_ci": [
+          3.63e-05,
+          9.63e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 4.82e-05,
+          "person_ci": [
+            -2.4e-06,
+            0.0001013
+          ],
+          "person_sd": 0.0005093
+        }
+      },
+      "pool128.actual vs pool16.actual": {
+        "brier_reduction": 1.18e-05,
+        "person_ci": [
+          -5.24e-05,
+          7.8e-05
+        ],
+        "match_ci": [
+          -4.71e-05,
+          7.33e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 6.62e-05,
+          "person_ci": [
+            -2.41e-05,
+            0.0001494
+          ],
+          "person_sd": 0.0008793
+        }
+      },
+      "query128.actual vs empty": {
+        "brier_reduction": 0.0001171,
+        "person_ci": [
+          -5.19e-05,
+          0.000283
+        ],
+        "match_ci": [
+          -6e-05,
+          0.0002855
+        ],
+        "equal_players": {
+          "brier_reduction": 0.000166,
+          "person_ci": [
+            -9.07e-05,
+            0.0004263
+          ],
+          "person_sd": 0.0024997
+        }
+      },
+      "query128.actual vs query128.rotate": {
+        "brier_reduction": 0.0001084,
+        "person_ci": [
+          3.58e-05,
+          0.0001804
+        ],
+        "match_ci": [
+          4.22e-05,
+          0.0001781
+        ],
+        "equal_players": {
+          "brier_reduction": 8.08e-05,
+          "person_ci": [
+            -4.45e-05,
+            0.0002022
+          ],
+          "person_sd": 0.0012232
+        }
+      },
+      "query128.actual vs pool128.actual": {
+        "brier_reduction": 4.2e-05,
+        "person_ci": [
+          -0.000142,
+          0.0002289
+        ],
+        "match_ci": [
+          -0.0001405,
+          0.0002261
+        ],
+        "equal_players": {
+          "brier_reduction": 0.0001123,
+          "person_ci": [
+            -0.0001602,
+            0.0003979
+          ],
+          "person_sd": 0.0027107
+        }
+      }
+    }
+  },
+  "holdout_all": {
+    "train": {
+      "matches": 1024,
+      "roster": 477,
+      "respondents": 476,
+      "with_50": 220,
+      "with_100": 105,
+      "offers": 31607,
+      "calls": 5264,
+      "full_profiles": 30145
+    },
+    "test": {
+      "matches": 559,
+      "roster": 379,
+      "respondents": 379,
+      "with_50": 305,
+      "with_100": 222,
+      "offers": 68476,
+      "calls": 11548,
+      "full_profiles": 64760
+    },
+    "epochs": 5,
+    "seeds": [
+      {
+        "seed": 1222,
+        "brier": {
+          "empty": 0.1122911,
+          "pool16.actual": 0.1121146,
+          "pool16.rotate": 0.1121637,
+          "pool128.actual": 0.1121132,
+          "pool128.rotate": 0.1121857,
+          "query128.actual": 0.11219,
+          "query128.rotate": 0.1122836
+        }
+      },
+      {
+        "seed": 1223,
+        "brier": {
+          "empty": 0.112256,
+          "pool16.actual": 0.1121096,
+          "pool16.rotate": 0.1121377,
+          "pool128.actual": 0.1121298,
+          "pool128.rotate": 0.1121981,
+          "query128.actual": 0.1121414,
+          "query128.rotate": 0.1122335
+        }
+      },
+      {
+        "seed": 1224,
+        "brier": {
+          "empty": 0.1121531,
+          "pool16.actual": 0.1122458,
+          "pool16.rotate": 0.1122907,
+          "pool128.actual": 0.1121799,
+          "pool128.rotate": 0.1122144,
+          "query128.actual": 0.1124162,
+          "query128.rotate": 0.1125437
+        }
+      }
+    ],
+    "overlap": 0,
+    "scores": {
+      "empty": {
+        "auc": 0.774507,
+        "brier": 0.111702
+      },
+      "pool16.actual": {
+        "auc": 0.774908,
+        "brier": 0.1116473
+      },
+      "pool16.rotate": {
+        "auc": 0.774462,
+        "brier": 0.1116872
+      },
+      "pool128.actual": {
+        "auc": 0.775052,
+        "brier": 0.1116215
+      },
+      "pool128.rotate": {
+        "auc": 0.774477,
+        "brier": 0.1116794
+      },
+      "query128.actual": {
+        "auc": 0.775244,
+        "brier": 0.1117404
+      },
+      "query128.rotate": {
+        "auc": 0.774332,
+        "brier": 0.1118441
+      }
+    },
+    "contrasts": {
+      "pool16.actual vs empty": {
+        "brier_reduction": 5.47e-05,
+        "person_ci": [
+          1.31e-05,
+          9.72e-05
+        ],
+        "match_ci": [
+          1.68e-05,
+          9.3e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 3.75e-05,
+          "person_ci": [
+            -1.32e-05,
+            8.95e-05
+          ],
+          "person_sd": 0.0005179
+        }
+      },
+      "pool16.actual vs pool16.rotate": {
+        "brier_reduction": 3.99e-05,
+        "person_ci": [
+          -1.07e-05,
+          8.97e-05
+        ],
+        "match_ci": [
+          -7.1e-06,
+          9.02e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 2.28e-05,
+          "person_ci": [
+            -4.32e-05,
+            8.68e-05
+          ],
+          "person_sd": 0.0006335
+        }
+      },
+      "pool128.actual vs empty": {
+        "brier_reduction": 8.05e-05,
+        "person_ci": [
+          4.17e-05,
+          0.0001271
+        ],
+        "match_ci": [
+          5.08e-05,
+          0.0001103
+        ],
+        "equal_players": {
+          "brier_reduction": 7.99e-05,
+          "person_ci": [
+            3.87e-05,
+            0.0001236
+          ],
+          "person_sd": 0.0004338
+        }
+      },
+      "pool128.actual vs pool128.rotate": {
+        "brier_reduction": 5.79e-05,
+        "person_ci": [
+          3.38e-05,
+          8.28e-05
+        ],
+        "match_ci": [
+          4.05e-05,
+          7.65e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 4.36e-05,
+          "person_ci": [
+            1.56e-05,
+            7.15e-05
+          ],
+          "person_sd": 0.0002764
+        }
+      },
+      "pool128.actual vs pool16.actual": {
+        "brier_reduction": 2.58e-05,
+        "person_ci": [
+          -8.9e-06,
+          6.16e-05
+        ],
+        "match_ci": [
+          -9.1e-06,
+          5.58e-05
+        ],
+        "equal_players": {
+          "brier_reduction": 4.25e-05,
+          "person_ci": [
+            -5.1e-06,
+            8.98e-05
+          ],
+          "person_sd": 0.0004641
+        }
+      },
+      "query128.actual vs empty": {
+        "brier_reduction": -3.84e-05,
+        "person_ci": [
+          -0.000121,
+          4.6e-05
+        ],
+        "match_ci": [
+          -0.0001298,
+          4.81e-05
+        ],
+        "equal_players": {
+          "brier_reduction": -8.44e-05,
+          "person_ci": [
+            -0.0002123,
+            4.08e-05
+          ],
+          "person_sd": 0.0013034
+        }
+      },
+      "query128.actual vs query128.rotate": {
+        "brier_reduction": 0.0001037,
+        "person_ci": [
+          5.77e-05,
+          0.000149
+        ],
+        "match_ci": [
+          6.51e-05,
+          0.0001451
+        ],
+        "equal_players": {
+          "brier_reduction": 0.0001032,
+          "person_ci": [
+            4.37e-05,
+            0.0001599
+          ],
+          "person_sd": 0.0005916
+        }
+      },
+      "query128.actual vs pool128.actual": {
+        "brier_reduction": -0.0001189,
+        "person_ci": [
+          -0.0002122,
+          -2.8e-05
+        ],
+        "match_ci": [
+          -0.000216,
+          -2.36e-05
+        ],
+        "equal_players": {
+          "brier_reduction": -0.0001644,
+          "person_ci": [
+            -0.0003027,
+            -3.14e-05
+          ],
+          "person_sd": 0.0014075
+        }
+      }
+    }
+  },
+  "length_sweep": {
+    "epochs": 5,
+    "seeds": [
+      1222,
+      1223,
+      1224
+    ],
+    "test_fraction": 1.0,
+    "controlled": {
+      "1": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.775615,
+        "base_brier": 0.1120706,
+        "brier": 0.1120808,
+        "vs_empty": {
+          "brier_reduction": -1.02e-05,
+          "person_ci": [
+            -6.25e-05,
+            4.82e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 1.67e-05,
+            "person_ci": [
+              -5.41e-05,
+              9.54e-05
+            ],
+            "person_sd": 0.0007063
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": -3.2e-06,
+          "person_ci": [
+            -5.5e-05,
+            5.06e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 5.43e-05,
+            "person_ci": [
+              -3.88e-05,
+              0.0001501
+            ],
+            "person_sd": 0.0009265
+          }
+        }
+      },
+      "4": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.775764,
+        "base_brier": 0.1120706,
+        "brier": 0.1120525,
+        "vs_empty": {
+          "brier_reduction": 1.81e-05,
+          "person_ci": [
+            -4.26e-05,
+            7.85e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 2.82e-05,
+            "person_ci": [
+              -4.15e-05,
+              9.78e-05
+            ],
+            "person_sd": 0.0006845
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": -4.5e-06,
+          "person_ci": [
+            -4.94e-05,
+            4.19e-05
+          ],
+          "equal_players": {
+            "brier_reduction": -7.1e-06,
+            "person_ci": [
+              -7.81e-05,
+              6.2e-05
+            ],
+            "person_sd": 0.0006593
+          }
+        }
+      },
+      "8": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.775935,
+        "base_brier": 0.1120706,
+        "brier": 0.1120395,
+        "vs_empty": {
+          "brier_reduction": 3.11e-05,
+          "person_ci": [
+            -3.37e-05,
+            9.3e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 2.83e-05,
+            "person_ci": [
+              -5.17e-05,
+              0.0001083
+            ],
+            "person_sd": 0.0007735
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 1.67e-05,
+          "person_ci": [
+            -2.22e-05,
+            5.86e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 2e-07,
+            "person_ci": [
+              -5.97e-05,
+              6.06e-05
+            ],
+            "person_sd": 0.0005763
+          }
+        }
+      },
+      "16": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776015,
+        "base_brier": 0.1120706,
+        "brier": 0.1120239,
+        "vs_empty": {
+          "brier_reduction": 4.67e-05,
+          "person_ci": [
+            -1.3e-05,
+            0.0001073
+          ],
+          "equal_players": {
+            "brier_reduction": 4.4e-05,
+            "person_ci": [
+              -3.15e-05,
+              0.0001169
+            ],
+            "person_sd": 0.0007402
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 1.57e-05,
+          "person_ci": [
+            -1.59e-05,
+            4.8e-05
+          ],
+          "equal_players": {
+            "brier_reduction": -3.3e-06,
+            "person_ci": [
+              -4.5e-05,
+              4.17e-05
+            ],
+            "person_sd": 0.0004048
+          }
+        }
+      },
+      "32": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776061,
+        "base_brier": 0.1120706,
+        "brier": 0.1120118,
+        "vs_empty": {
+          "brier_reduction": 5.88e-05,
+          "person_ci": [
+            -1.3e-06,
+            0.0001215
+          ],
+          "equal_players": {
+            "brier_reduction": 4.63e-05,
+            "person_ci": [
+              -3.39e-05,
+              0.000122
+            ],
+            "person_sd": 0.0007577
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 3.77e-05,
+          "person_ci": [
+            1.15e-05,
+            6.41e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 1.35e-05,
+            "person_ci": [
+              -2.08e-05,
+              4.82e-05
+            ],
+            "person_sd": 0.0003194
+          }
+        }
+      },
+      "64": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776099,
+        "base_brier": 0.1120706,
+        "brier": 0.1120105,
+        "vs_empty": {
+          "brier_reduction": 6.01e-05,
+          "person_ci": [
+            -1.7e-06,
+            0.0001231
+          ],
+          "equal_players": {
+            "brier_reduction": 5.21e-05,
+            "person_ci": [
+              -2.54e-05,
+              0.0001239
+            ],
+            "person_sd": 0.0007405
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 4.38e-05,
+          "person_ci": [
+            2.26e-05,
+            6.41e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 2.48e-05,
+            "person_ci": [
+              -2.2e-06,
+              5.14e-05
+            ],
+            "person_sd": 0.0002525
+          }
+        }
+      },
+      "128": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776135,
+        "base_brier": 0.1120706,
+        "brier": 0.1120085,
+        "vs_empty": {
+          "brier_reduction": 6.2e-05,
+          "person_ci": [
+            6e-07,
+            0.0001254
+          ],
+          "equal_players": {
+            "brier_reduction": 6.61e-05,
+            "person_ci": [
+              -1.14e-05,
+              0.0001406
+            ],
+            "person_sd": 0.0007361
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 4.35e-05,
+          "person_ci": [
+            2.51e-05,
+            6.2e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 3.73e-05,
+            "person_ci": [
+              1.49e-05,
+              6.08e-05
+            ],
+            "person_sd": 0.0002121
+          }
+        }
+      }
+    },
+    "frequency_curve": {
+      "1": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.775739,
+        "base_brier": 0.1120706,
+        "brier": 0.1120557,
+        "vs_empty": {
+          "brier_reduction": 1.49e-05,
+          "person_ci": [
+            -4.63e-05,
+            7.75e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 1.91e-05,
+            "person_ci": [
+              -6.39e-05,
+              9.72e-05
+            ],
+            "person_sd": 0.0007661
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 2.3e-06,
+          "person_ci": [
+            -3.59e-05,
+            4.01e-05
+          ],
+          "equal_players": {
+            "brier_reduction": -2.1e-06,
+            "person_ci": [
+              -7.71e-05,
+              7.76e-05
+            ],
+            "person_sd": 0.0007276
+          }
+        }
+      },
+      "4": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.775801,
+        "base_brier": 0.1120706,
+        "brier": 0.1120426,
+        "vs_empty": {
+          "brier_reduction": 2.8e-05,
+          "person_ci": [
+            -3.75e-05,
+            9.42e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 4.58e-05,
+            "person_ci": [
+              -4.75e-05,
+              0.0001349
+            ],
+            "person_sd": 0.0008597
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 1.41e-05,
+          "person_ci": [
+            -3.7e-05,
+            6.49e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 1e-06,
+            "person_ci": [
+              -8.8e-05,
+              9.75e-05
+            ],
+            "person_sd": 0.000891
+          }
+        }
+      },
+      "8": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776062,
+        "base_brier": 0.1120706,
+        "brier": 0.1120383,
+        "vs_empty": {
+          "brier_reduction": 3.23e-05,
+          "person_ci": [
+            -3.48e-05,
+            9.92e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 9.9e-06,
+            "person_ci": [
+              -8.89e-05,
+              0.0001003
+            ],
+            "person_sd": 0.0008949
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 4.69e-05,
+          "person_ci": [
+            -1.01e-05,
+            0.0001058
+          ],
+          "equal_players": {
+            "brier_reduction": 2e-07,
+            "person_ci": [
+              -8.89e-05,
+              9.11e-05
+            ],
+            "person_sd": 0.0008565
+          }
+        }
+      },
+      "16": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.776689,
+        "base_brier": 0.1120706,
+        "brier": 0.112016,
+        "vs_empty": {
+          "brier_reduction": 5.46e-05,
+          "person_ci": [
+            -4.25e-05,
+            0.0001579
+          ],
+          "equal_players": {
+            "brier_reduction": -1.01e-05,
+            "person_ci": [
+              -0.0001618,
+              0.0001288
+            ],
+            "person_sd": 0.0013473
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.0001563,
+          "person_ci": [
+            2.4e-05,
+            0.0002796
+          ],
+          "equal_players": {
+            "brier_reduction": 7.98e-05,
+            "person_ci": [
+              -8.6e-05,
+              0.0002515
+            ],
+            "person_sd": 0.0015637
+          }
+        }
+      },
+      "32": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.777554,
+        "base_brier": 0.1120706,
+        "brier": 0.1119518,
+        "vs_empty": {
+          "brier_reduction": 0.0001188,
+          "person_ci": [
+            -9.6e-06,
+            0.0002526
+          ],
+          "equal_players": {
+            "brier_reduction": -2.38e-05,
+            "person_ci": [
+              -0.0001894,
+              0.0001476
+            ],
+            "person_sd": 0.001589
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.0003352,
+          "person_ci": [
+            0.0001594,
+            0.0005074
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0002684,
+            "person_ci": [
+              4.01e-05,
+              0.0005057
+            ],
+            "person_sd": 0.0022258
+          }
+        }
+      },
+      "64": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.779051,
+        "base_brier": 0.1120706,
+        "brier": 0.1118653,
+        "vs_empty": {
+          "brier_reduction": 0.0002053,
+          "person_ci": [
+            4.47e-05,
+            0.0003779
+          ],
+          "equal_players": {
+            "brier_reduction": 7.37e-05,
+            "person_ci": [
+              -0.0001351,
+              0.0002802
+            ],
+            "person_sd": 0.0019797
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.00057,
+          "person_ci": [
+            0.0003608,
+            0.0007903
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0005508,
+            "person_ci": [
+              0.0002586,
+              0.00085
+            ],
+            "person_sd": 0.0028465
+          }
+        }
+      },
+      "128": {
+        "opportunities": 61034,
+        "people": 340,
+        "calls": 10360,
+        "base_auc": 0.775756,
+        "auc": 0.780238,
+        "base_brier": 0.1120706,
+        "brier": 0.1118207,
+        "vs_empty": {
+          "brier_reduction": 0.0002498,
+          "person_ci": [
+            4.64e-05,
+            0.0004681
+          ],
+          "equal_players": {
+            "brier_reduction": 8.81e-05,
+            "person_ci": [
+              -0.0001764,
+              0.0003537
+            ],
+            "person_sd": 0.0025179
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.0007327,
+          "person_ci": [
+            0.0004786,
+            0.0009941
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0006786,
+            "person_ci": [
+              0.0003336,
+              0.0010583
+            ],
+            "person_sd": 0.0033525
+          }
+        }
+      }
+    },
+    "frequency_within_match": {
+      "0-0": {
+        "opportunities": 6692,
+        "people": 376,
+        "calls": 1056,
+        "base_auc": 0.786691,
+        "auc": 0.786691,
+        "base_brier": 0.1044405,
+        "brier": 0.1044405,
+        "vs_empty": {
+          "brier_reduction": 0.0,
+          "person_ci": [
+            -0.0,
+            0.0
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0,
+            "person_ci": [
+              -0.0,
+              0.0
+            ],
+            "person_sd": 0.0
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 5e-07,
+          "person_ci": [
+            -2.5e-06,
+            4.1e-06
+          ],
+          "equal_players": {
+            "brier_reduction": -2e-07,
+            "person_ci": [
+              -1.5e-06,
+              9e-07
+            ],
+            "person_sd": 1.19e-05
+          }
+        }
+      },
+      "1-1": {
+        "opportunities": 6625,
+        "people": 374,
+        "calls": 1045,
+        "base_auc": 0.779442,
+        "auc": 0.779937,
+        "base_brier": 0.1049189,
+        "brier": 0.1048384,
+        "vs_empty": {
+          "brier_reduction": 8.05e-05,
+          "person_ci": [
+            -8.45e-05,
+            0.0002358
+          ],
+          "equal_players": {
+            "brier_reduction": 6.57e-05,
+            "person_ci": [
+              -0.0001706,
+              0.0002957
+            ],
+            "person_sd": 0.0023157
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 8.65e-05,
+          "person_ci": [
+            -2.96e-05,
+            0.0002048
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0001117,
+            "person_ci": [
+              -5.84e-05,
+              0.0002794
+            ],
+            "person_sd": 0.0016591
+          }
+        }
+      },
+      "2-3": {
+        "opportunities": 12991,
+        "people": 379,
+        "calls": 2138,
+        "base_auc": 0.784877,
+        "auc": 0.785033,
+        "base_brier": 0.1069578,
+        "brier": 0.1068147,
+        "vs_empty": {
+          "brier_reduction": 0.0001431,
+          "person_ci": [
+            3.51e-05,
+            0.0002596
+          ],
+          "equal_players": {
+            "brier_reduction": 0.000148,
+            "person_ci": [
+              -2.76e-05,
+              0.0003237
+            ],
+            "person_sd": 0.0017198
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 7.02e-05,
+          "person_ci": [
+            -2.16e-05,
+            0.0001592
+          ],
+          "equal_players": {
+            "brier_reduction": 8.2e-05,
+            "person_ci": [
+              -5.04e-05,
+              0.0002188
+            ],
+            "person_sd": 0.0013228
+          }
+        }
+      },
+      "4-7": {
+        "opportunities": 24597,
+        "people": 378,
+        "calls": 4182,
+        "base_auc": 0.773599,
+        "auc": 0.774129,
+        "base_brier": 0.1131504,
+        "brier": 0.1130835,
+        "vs_empty": {
+          "brier_reduction": 6.69e-05,
+          "person_ci": [
+            -2.49e-05,
+            0.0001598
+          ],
+          "equal_players": {
+            "brier_reduction": 4.72e-05,
+            "person_ci": [
+              -9.42e-05,
+              0.0001885
+            ],
+            "person_sd": 0.0014454
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 6.14e-05,
+          "person_ci": [
+            -7.2e-06,
+            0.0001285
+          ],
+          "equal_players": {
+            "brier_reduction": 5.9e-05,
+            "person_ci": [
+              -5.21e-05,
+              0.0001805
+            ],
+            "person_sd": 0.0011751
+          }
+        }
+      },
+      "8-16": {
+        "opportunities": 17571,
+        "people": 362,
+        "calls": 3127,
+        "base_auc": 0.762305,
+        "auc": 0.763311,
+        "base_brier": 0.1185053,
+        "brier": 0.1183846,
+        "vs_empty": {
+          "brier_reduction": 0.0001207,
+          "person_ci": [
+            -9.3e-06,
+            0.0002517
+          ],
+          "equal_players": {
+            "brier_reduction": 3.36e-05,
+            "person_ci": [
+              -0.0001432,
+              0.0002011
+            ],
+            "person_sd": 0.0016558
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.0001869,
+          "person_ci": [
+            4.19e-05,
+            0.000331
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0001343,
+            "person_ci": [
+              -8.4e-05,
+              0.0003448
+            ],
+            "person_sd": 0.002096
+          }
+        }
+      },
+      "1-16": {
+        "opportunities": 61784,
+        "people": 379,
+        "calls": 10492,
+        "base_auc": 0.773237,
+        "auc": 0.773838,
+        "base_brier": 0.1124886,
+        "brier": 0.1123889,
+        "vs_empty": {
+          "brier_reduction": 9.97e-05,
+          "person_ci": [
+            3.31e-05,
+            0.0001692
+          ],
+          "equal_players": {
+            "brier_reduction": 9.97e-05,
+            "person_ci": [
+              1.55e-05,
+              0.0001857
+            ],
+            "person_sd": 0.0008782
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 0.0001017,
+          "person_ci": [
+            4.3e-05,
+            0.0001573
+          ],
+          "equal_players": {
+            "brier_reduction": 8.16e-05,
+            "person_ci": [
+              -1.1e-06,
+              0.0001621
+            ],
+            "person_sd": 0.0008146
+          }
+        }
+      }
+    },
+    "frequency_vs_offset": {
+      "opportunities": 61034,
+      "people": 340,
+      "calls": 10360,
+      "base_auc": 0.775755,
+      "auc": 0.780238,
+      "base_brier": 0.1120454,
+      "brier": 0.1118207,
+      "vs_empty": {
+        "brier_reduction": 0.0002247,
+        "person_ci": [
+          2.35e-05,
+          0.0004393
+        ],
+        "equal_players": {
+          "brier_reduction": 4.78e-05,
+          "person_ci": [
+            -0.0002067,
+            0.0003065
+          ],
+          "person_sd": 0.0023706
+        }
+      },
+      "vs_rotate": {
+        "brier_reduction": 0.0007327,
+        "person_ci": [
+          0.0004786,
+          0.0009941
+        ],
+        "equal_players": {
+          "brier_reduction": 0.0006786,
+          "person_ci": [
+            0.0003336,
+            0.0010583
+          ],
+          "person_sd": 0.0033525
+        }
+      }
+    },
+    "frequency_vs_pool": {
+      "opportunities": 61034,
+      "people": 340,
+      "calls": 10360,
+      "base_auc": 0.776135,
+      "auc": 0.780238,
+      "base_brier": 0.1120085,
+      "brier": 0.1118207,
+      "vs_empty": {
+        "brier_reduction": 0.0001878,
+        "person_ci": [
+          -1.1e-06,
+          0.0003887
+        ],
+        "equal_players": {
+          "brier_reduction": 2.21e-05,
+          "person_ci": [
+            -0.0002118,
+            0.000266
+          ],
+          "person_sd": 0.0022121
+        }
+      },
+      "vs_rotate": {
+        "brier_reduction": 0.0007327,
+        "person_ci": [
+          0.0004786,
+          0.0009941
+        ],
+        "equal_players": {
+          "brier_reduction": 0.0006786,
+          "person_ci": [
+            0.0003336,
+            0.0010583
+          ],
+          "person_sd": 0.0033525
+        }
+      }
+    },
+    "past_call_groups": {
+      "low_max": 0.3046875,
+      "high_min": 0.3828125,
+      "low": {
+        "offers": 16941,
+        "people": 184,
+        "actual": 0.14131397008895874,
+        "predicted": {
+          "empty": 0.16749076545238495,
+          "1": 0.1637757420539856,
+          "4": 0.16213828325271606,
+          "8": 0.16160696744918823,
+          "16": 0.16155733168125153,
+          "32": 0.16141706705093384,
+          "64": 0.16135525703430176,
+          "128": 0.16126073896884918,
+          "offset_128": 0.16278353351677508,
+          "rate_128": 0.14494118952347784
+        }
+      },
+      "high": {
+        "offers": 16944,
+        "people": 176,
+        "actual": 0.18997874855995178,
+        "predicted": {
+          "empty": 0.17852456867694855,
+          "1": 0.1757771074771881,
+          "4": 0.17478570342063904,
+          "8": 0.17436906695365906,
+          "16": 0.17432841658592224,
+          "32": 0.17422445118427277,
+          "64": 0.17419467866420746,
+          "128": 0.1742480844259262,
+          "offset_128": 0.1736593949005555,
+          "rate_128": 0.19512551701387992
+        }
+      }
+    },
+    "within_match": {
+      "0-0": {
+        "opportunities": 6692,
+        "people": 376,
+        "calls": 1056,
+        "base_auc": 0.786691,
+        "auc": 0.786691,
+        "base_brier": 0.1044405,
+        "brier": 0.1044405,
+        "vs_empty": {
+          "brier_reduction": -0.0,
+          "person_ci": [
+            -0.0,
+            0.0
+          ],
+          "equal_players": {
+            "brier_reduction": -0.0,
+            "person_ci": [
+              -0.0,
+              0.0
+            ],
+            "person_sd": 0.0
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 1e-07,
+          "person_ci": [
+            -7e-07,
+            1.1e-06
+          ],
+          "equal_players": {
+            "brier_reduction": -1e-07,
+            "person_ci": [
+              -4e-07,
+              3e-07
+            ],
+            "person_sd": 3.5e-06
+          }
+        }
+      },
+      "1-1": {
+        "opportunities": 6625,
+        "people": 374,
+        "calls": 1045,
+        "base_auc": 0.779442,
+        "auc": 0.779436,
+        "base_brier": 0.1049189,
+        "brier": 0.1048615,
+        "vs_empty": {
+          "brier_reduction": 5.74e-05,
+          "person_ci": [
+            -0.0001008,
+            0.00021
+          ],
+          "equal_players": {
+            "brier_reduction": -1.64e-05,
+            "person_ci": [
+              -0.0002223,
+              0.0001874
+            ],
+            "person_sd": 0.0020816
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 9.98e-05,
+          "person_ci": [
+            -1.99e-05,
+            0.000232
+          ],
+          "equal_players": {
+            "brier_reduction": 0.0001287,
+            "person_ci": [
+              -4.73e-05,
+              0.0003073
+            ],
+            "person_sd": 0.00175
+          }
+        }
+      },
+      "2-3": {
+        "opportunities": 12991,
+        "people": 379,
+        "calls": 2138,
+        "base_auc": 0.784877,
+        "auc": 0.784991,
+        "base_brier": 0.1069578,
+        "brier": 0.1068871,
+        "vs_empty": {
+          "brier_reduction": 7.07e-05,
+          "person_ci": [
+            -5.41e-05,
+            0.0001935
+          ],
+          "equal_players": {
+            "brier_reduction": 5.99e-05,
+            "person_ci": [
+              -0.0001469,
+              0.000275
+            ],
+            "person_sd": 0.0020866
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 1.92e-05,
+          "person_ci": [
+            -8.19e-05,
+            0.0001162
+          ],
+          "equal_players": {
+            "brier_reduction": -1.17e-05,
+            "person_ci": [
+              -0.0001448,
+              0.0001255
+            ],
+            "person_sd": 0.0013098
+          }
+        }
+      },
+      "4-7": {
+        "opportunities": 24597,
+        "people": 378,
+        "calls": 4182,
+        "base_auc": 0.773599,
+        "auc": 0.774063,
+        "base_brier": 0.1131504,
+        "brier": 0.1130648,
+        "vs_empty": {
+          "brier_reduction": 8.56e-05,
+          "person_ci": [
+            -5.3e-06,
+            0.0001759
+          ],
+          "equal_players": {
+            "brier_reduction": 7.01e-05,
+            "person_ci": [
+              -6.66e-05,
+              0.000204
+            ],
+            "person_sd": 0.0013915
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 8.02e-05,
+          "person_ci": [
+            2.27e-05,
+            0.0001328
+          ],
+          "equal_players": {
+            "brier_reduction": 4.65e-05,
+            "person_ci": [
+              -4.91e-05,
+              0.0001428
+            ],
+            "person_sd": 0.0009846
+          }
+        }
+      },
+      "8-16": {
+        "opportunities": 17571,
+        "people": 362,
+        "calls": 3127,
+        "base_auc": 0.762305,
+        "auc": 0.762591,
+        "base_brier": 0.1185053,
+        "brier": 0.1184455,
+        "vs_empty": {
+          "brier_reduction": 5.97e-05,
+          "person_ci": [
+            -3.09e-05,
+            0.000154
+          ],
+          "equal_players": {
+            "brier_reduction": 2.02e-05,
+            "person_ci": [
+              -0.0001151,
+              0.0001507
+            ],
+            "person_sd": 0.0013086
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 4.46e-05,
+          "person_ci": [
+            -9.8e-06,
+            0.0001004
+          ],
+          "equal_players": {
+            "brier_reduction": 2.68e-05,
+            "person_ci": [
+              -7.09e-05,
+              0.0001316
+            ],
+            "person_sd": 0.0009973
+          }
+        }
+      },
+      "1-16": {
+        "opportunities": 61784,
+        "people": 379,
+        "calls": 10492,
+        "base_auc": 0.773237,
+        "auc": 0.773503,
+        "base_brier": 0.1124886,
+        "brier": 0.1124165,
+        "vs_empty": {
+          "brier_reduction": 7.21e-05,
+          "person_ci": [
+            9.6e-06,
+            0.0001392
+          ],
+          "equal_players": {
+            "brier_reduction": 7.03e-05,
+            "person_ci": [
+              -1.26e-05,
+              0.0001553
+            ],
+            "person_sd": 0.0008351
+          }
+        },
+        "vs_rotate": {
+          "brier_reduction": 5.93e-05,
+          "person_ci": [
+            2.06e-05,
+            9.91e-05
+          ],
+          "equal_players": {
+            "brier_reduction": 3.1e-05,
+            "person_ci": [
+              -2.63e-05,
+              8.54e-05
+            ],
+            "person_sd": 0.0005548
+          }
+        }
+      }
+    }
+  }
+}

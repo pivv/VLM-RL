@@ -9,8 +9,8 @@ recipe="${2:-v2}"
 action="${3:-train}"
 width="${4:-32}"
 extra=("${@:5}")
-if [[ "$action" != train && "$action" != resume ]]; then
-    echo "Usage: bash scripts/mahjong_cuda.sh [architecture] [v1|v2|v3] [train|resume] [width] [--experiment A..G] [--workers N]" >&2
+if [[ "$action" != train && "$action" != resume && "$action" != extend ]]; then
+    echo "Usage: bash scripts/mahjong_cuda.sh [architecture] [v1|v2|v3] [train|resume|extend] [width] [--experiment A..Q] [--grp-checkpoint PATH] [--workers N]" >&2
     exit 2
 fi
 if [[ -e /sys/class/misc/dxg && ! -e /dev/dxg ]]; then

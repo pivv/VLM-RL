@@ -29,10 +29,8 @@ def lineups(index):
         yield order[-seat:] + order[:-seat]
 
 
-def load(path):
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    cfg = checkpoint["config"]
-    p = MahjongPolicy(
+def policy_from_config(cfg):
+    return MahjongPolicy(
         cfg["width"],
         cfg["layers"],
         hand_shape=cfg.get("hand_shape", False),
@@ -46,8 +44,84 @@ def load(path):
         action_tokens=cfg.get("action_tokens", False),
         yaku_features=cfg.get("yaku_features", False),
         value_head=cfg.get("value_head", "mse"),
+        tile_safety=cfg.get("tile_safety", False),
+        tile_context=cfg.get("tile_context", False),
+        yaku_widths=cfg.get("yaku_widths", False),
+        discard_context=cfg.get("discard_context", False),
+        call_routes=cfg.get("call_routes", False),
+        opponent_tiles=cfg.get("opponent_tiles", False),
+        public_layers=cfg.get("public_layers", 1),
+        **{
+            k: cfg[k]
+            for k in (
+                "hand_observer_layers",
+                "hand_observer_width",
+                "reader_width",
+                "seat_focus",
+                "final_read",
+                "local_supervision",
+                "direct_yaku",
+                "river_counts",
+                "river_context",
+                "whole_waits",
+                "action_payments",
+                "score_routes",
+                "face_memory",
+                "token_roles",
+                "decision_tokens",
+                "draw_gate_layer",
+                "calculated_hand",
+                "hand_table",
+                "hand_table_mode",
+                "hand_late_context",
+                "observer_face_self",
+                "compact_waits",
+                "hand_melds",
+                "draw_recovery",
+                "table_details",
+                "table_reads",
+                "table_fusion",
+                "table_self",
+            )
+            if k in cfg
+        },
+        separate_public=cfg.get("separate_public", False),
+        opponent_yaku=cfg.get("opponent_yaku", False),
+        rank_forecast=cfg.get("rank_forecast", False),
+        rank_utility=cfg.get("rank_utility"),
+        rank_targets=cfg.get("rank_targets", False),
+        # A running trainer may have imported an older policy before loading
+        # the first league opponent. Forward only flags the checkpoint uses.
+        **{
+            key: True
+            for key in (
+                "defense_targets",
+                "extended_plans",
+                "grouped_responses",
+                "action_critic",
+                "mirror_towers",
+                "rank_changes",
+                "table_context",
+                "tile_heads",
+                "pooled_value",
+                "no_prediction_bias",
+                "independent_hand",
+                "wait_profiles",
+                "opponent_shanten",
+                "turn_forecasts",
+            )
+            if cfg.get(key)
+        },
+        **({"call_head": cfg["call_head"]} if cfg.get("call_head") else {}),
+        critic_layers=cfg.get("critic_layers"),
         match_format=cfg.get("match_format", False),
     )
+
+
+def load(path):
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    cfg = checkpoint["config"]
+    p = policy_from_config(cfg)
     p.load_state_dict(checkpoint["policy"])
     return p.eval().requires_grad_(False)
 

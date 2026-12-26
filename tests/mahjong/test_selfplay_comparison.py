@@ -8,13 +8,26 @@ import torch
 
 from experiments.mahjong_curriculum import deal_near_ready
 from experiments.mahjong_ppo import minibatch_update, play
-from experiments.mahjong_vs_sl import choose_greedy
+from experiments.mahjong_vs_sl import choose_greedy, training_counts
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong.board import MahjongBoard
 from vlm_rl.envs.mahjong.env import Choice
 from vlm_rl.envs.mahjong.hands import ORPHANS, waits
 from vlm_rl.envs.mahjong.policy import MahjongPolicy, encode
 from vlm_rl.envs.mahjong.shape import distance
+
+
+def test_web_duel_separates_match_count_and_training_seed_range():
+    plain = {"config": {"seed": 1222, "batch": 8}, "iteration": 96}
+    assert training_counts(plain) == (768, 1222 + 768)
+    curriculum = {
+        "config": {**plain["config"], "drill_batch": 32},
+        "iteration": 388,
+        "self_grp": {"seen": 1024},
+    }
+    assert training_counts(curriculum) == (1024, 1222 + 388 * 32)
+    curriculum["config"]["yaku_extra"] = 16
+    assert training_counts(curriculum) == (1024, 1222 + 388 * 48)
 
 
 def test_kuikae_must_leave_a_legal_discard():

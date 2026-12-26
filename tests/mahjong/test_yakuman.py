@@ -68,3 +68,29 @@ def test_stacking_and_counted_limit():
     ).tolist() == [0, 960, -960, 0]
     assert b.compute_value("yaku", [6, 3, 4, 1]) == 13
     assert b.compute_basic_score(13, 30) == (80, 5)
+
+
+@pytest.mark.parametrize("seat", [0, 3])
+@pytest.mark.parametrize("rules,multiple", [("tenhou", 2), ("majsoul", 3)])
+def test_first_draw_uses_highest_yakuman_in_either_decomposition_order(
+    monkeypatch, seat, rules, multiple
+):
+    b = MahjongBoard(rules=rules)
+    p = b.players[seat]
+    p.is_first = True
+    # 222333444m can be three triplets or three copies of 234m.
+    p.hand = physical(triplets(1, 2, 3, 30) + [31, 31])
+    forms = b.acquire_agaris(seat)
+    assert sorted(len(form[1]) for form in forms) == [1, 4]
+    for order in (forms, forms[::-1]):
+        monkeypatch.setattr(b, "acquire_agaris", lambda _, order=order: order)
+        value, fu, _, style, _, ids = b.compute_best_agari(seat, p.hand[-1], "tsumo")
+        assert (style, value) == ("yakuman", 13 * multiple)
+        assert {YAKUS[i] for i in ids} == {
+            "tenhou" if seat == 0 else "chihou",
+            "suuankou tanki",
+        }
+        base, _ = b.compute_basic_score(value, fu)
+        delta = b.compute_score(seat, seat, base, True)
+        assert delta[seat] * 100 == (48000 if seat == 0 else 32000) * multiple
+        assert sum(delta) == 0

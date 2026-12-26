@@ -75,3 +75,19 @@ def test_actual_abort_has_no_score_transfer_and_keeps_dealer_and_deposits():
             "scenario.kokushi_13.yao9.takes": 1,
         }
     )
+
+
+def test_focus_counter_tracks_the_seeded_pair_not_later_calls():
+    from .test_open_yaku import pon_offer
+
+    start = YakuStart()
+    start.seat, start.shape, start.focus = 1, "pon_dragon", (31, 31)
+    counts = Counter()
+    dragon, other = pon_offer(31), pon_offer(3)
+    start.log_choice(counts, dragon.observation, dragon.choices[0])
+    start.log_choice(counts, dragon.observation, dragon.choices[1])
+    start.log_choice(counts, dragon.observation, dragon.choices[1], learner=False)
+    start.log_choice(counts, other.observation, other.choices[1])
+    assert counts["scenario.pon_dragon.pon.offers"] == 4
+    assert counts["scenario.pon_dragon.pon.focus_offers"] == 2
+    assert counts["scenario.pon_dragon.pon.focus_takes"] == 1
