@@ -72,12 +72,21 @@ class Table(LocalDecisions):
                 seat, _, offer = s.game.get_next_state(
                     self.board, events, transition=transition
                 )
-                transition = None
             if seat >= 0:
                 self.turn = seat
                 s.offer = offer
                 self.observation, self._events = decision_view(
-                    self.board, seat, offer, s.history, s.previous
+                    self.board,
+                    seat,
+                    offer,
+                    s.history,
+                    s.previous,
+                    ready=transition.draw.ready
+                    if transition is not None
+                    and transition.draw is not None
+                    and seat == transition.draw.seat
+                    and offer[0] == "defg"
+                    else None,
                 )
                 self.choices = self.observation.choices
                 return

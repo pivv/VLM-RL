@@ -185,6 +185,13 @@ def current_codes(obs):
 
 
 def current_batch(batch, tokens, choices, host_rows, rows):
+    values = standing_inputs(batch, tokens, choices, host_rows)
+    return standing_table(
+        rows, *(torch.as_tensor(a, device=rows.device) for a in values)
+    )
+
+
+def standing_inputs(batch, tokens, choices, host_rows):
     """Reuse the exact standing shape when a discard returns to it.
 
     Only discarding the actual draw, or passing a reaction without a
@@ -212,16 +219,15 @@ def current_batch(batch, tokens, choices, host_rows, rows):
     fallback = np.zeros((n, 3, FACES), np.int16)
     for i in np.flatnonzero(~use):
         fallback[i] = current_codes(batch[i])
-    result = torch.as_tensor(fallback, device=rows.device)
-    if not use.any():
-        return result
-    indices = torch.as_tensor(
-        lanes * rows.size(1) + match.argmax(1), device=rows.device
-    )
+    return fallback, lanes * host_rows.shape[1] + match.argmax(1), use
+
+
+def standing_table(rows, result, indices, use):
+    n = rows.shape[0]
     ref = rows.flatten(0, 1).index_select(0, indices)
     faces = torch.arange(FACES, device=rows.device)
     return torch.where(
-        torch.as_tensor(use, device=rows.device)[:, None, None],
+        use[:, None, None],
         torch.stack(
             (
                 ref[:, yd.SHANTEN, None].expand(-1, FACES),

@@ -385,6 +385,8 @@ def encode_batch(model, observations):
                 row = cache.assembled.get(id(obs)) if cache else None
                 if row is None:
                     row = model.encode(obs, followups=cuts)
+                elif row.offer != 3:
+                    row = cache.packed.resolve(obs, row, cuts)
                 if check:
                     checks.append((obs, cuts, row))
                 return row

@@ -252,14 +252,14 @@ def turn_batch(before, device):
     """Rule-only batch. The WU feature cache never sees the hidden hands."""
     if (
         before.ndim != 2
-        or before.shape[1] != 76
+        or before.shape[1] != 185
         or before.dtype != np.int32
         or not before.flags.c_contiguous
     ):
         raise ValueError("invalid WU turn batch")
     n = len(before)
     if device == "cpu":
-        after = np.zeros((n, 384), np.int32)
+        after = np.zeros((n, 448), np.int32)
         fn = _module().wu_turns
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
         fn.restype = None
@@ -270,8 +270,10 @@ def turn_batch(before, device):
     import torch
 
     _, launch = _launcher()
-    after = torch.zeros((n, 384), dtype=torch.int32, device=device)
-    launch("wu_turns", (n + 31) // 32, torch.from_numpy(before).to(device), after, n)
+    after = torch.zeros((n, 448), dtype=torch.int32, device=device)
+    launch(
+        "wu_turns", n, torch.from_numpy(before).to(device, non_blocking=True), after, n
+    )
     return after.cpu().numpy()
 
 
@@ -325,8 +327,8 @@ def run(rows, n, device, history, discard=None):
     profile = timer is not None and timer.phase is not None
     if profile:
         timer.mark(tables[0])
-    hands = torch.from_numpy(rows).to(device)
-    events = torch.from_numpy(history).to(device)
+    hands = torch.from_numpy(rows).to(device, non_blocking=True)
+    events = torch.from_numpy(history).to(device, non_blocking=True)
     if profile:
         timer.mark(hands, "feature_upload")
     groups = torch.empty((n, 4, 10, 5), dtype=torch.int64, device=device)
@@ -353,13 +355,22 @@ def run(rows, n, device, history, discard=None):
         timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")
     sizes = n, total, lanes
     if discard is not None:
-        valid = discard.archive()
+        valid = discard.start_archive()
+        if valid.all():
+            discard.finish_archive()
+            if profile:
+                timer.mark(hands, "feature_download")
+            # Every observation is already complete. No host reductions are read.
+            return None, None, (None, None, None)
         if valid.any():
             buffer, sizes = discard.compact(
                 rows, n, (result, quotes, tokens, extra, safety), valid
             )
     host = buffer.cpu()
+    if discard is not None:
+        discard.finish_archive()
     if profile:
+        timer.native["reduction_bytes"] += host.numel() * host.element_size()
         timer.mark(hands, "feature_download")
     result, quotes, tokens, extra, safety = _output_views(host, *sizes)
     return (

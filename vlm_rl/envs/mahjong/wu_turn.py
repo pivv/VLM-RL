@@ -30,6 +30,10 @@ class Transition:
     furiten: bool
     ron: int
     claims: list
+    draw: object = None
+    meld: object = None
+    settlement: object = None
+    exhaustive: object = None
 
     def validate(self):
         """Test/preflight only. Compare all physical candidates, including order."""
@@ -91,7 +95,7 @@ def _unpack(table, tile, row):
         waiting.append(bit.bit_length() - 1)
         wait -= bit
     claims = []
-    for kind, other, called, *tiles in row[20:].reshape(-1, 7)[: row[19]].tolist():
+    for kind, other, called, *tiles in row[20:384].reshape(-1, 7)[: row[19]].tolist():
         k = {5: "chi", 6: "pon", 7: "daiminkan"}[kind]
         s = (seat + other) % 4
         if not claims or claims[-1][1:3] != (k, s):
@@ -110,54 +114,290 @@ def _unpack(table, tile, row):
     )
 
 
+@dataclass
+class Draw:
+    seat: int
+    tile: int
+    hand: list
+    reach: bool
+    nine: bool
+    tsumo: bool
+    ankan: list
+    added: int
+    ready: list
+    check: bool
+
+    def offers(self, b, seat, tile):
+        p = b.players[seat]
+        if seat != self.seat or tile != self.tile or self.hand != p.hand:
+            raise ValueError("stale WU draw")
+        ankan = [(seat, -1, list(range(f * 4, f * 4 + 4))) for f in self.ankan]
+        chakan = []
+        for i, pon in enumerate(p.pons):
+            j = (self.added >> (4 * i)) & 15
+            if j:
+                chakan.append(
+                    (p.pons_from_who[i], p.pons_called[i], pon + [self.hand[j - 1]])
+                )
+        if self.check:
+            allowed = b.remain_tile_num > 0 and b.num_kan < 4
+            a = (
+                (
+                    b.compute_reach_ankan_availables(seat, tile)
+                    if p.is_reached
+                    else b.compute_ankan_availables(seat)
+                )
+                if allowed
+                else []
+            )
+            c = (
+                b.compute_chakan_availables(seat)
+                if allowed and not p.is_reached
+                else []
+            )
+            expected = (
+                [
+                    int(b.compute_hand_is_tenpai(p.hand[:i] + p.hand[i + 1 :]))
+                    for i in range(len(p.hand))
+                ]
+                if self.reach
+                else [0] * len(p.hand)
+            )
+            if (ankan, chakan, self.nine, self.reach, self.tsumo, self.ready) != (
+                a,
+                c,
+                b.check_yao9(seat),
+                b.check_reach_available(seat),
+                tile // 4 in p.waiting_type,
+                expected,
+            ):
+                raise ValueError("WU draw candidates differ from scalar engine")
+        return ankan, chakan
+
+
+@dataclass
+class Meld:
+    event: tuple
+    hand: list
+    forbidden: list
+    waiting: list
+    furiten: bool
+    check: bool
+
+
+def _faces(pair):
+    x = int(pair[0]) | (int(pair[1]) << 17)
+    while x:
+        bit = x & -x
+        yield bit.bit_length() - 1
+        x -= bit
+
+
+def _intent(table, index):
+    c = table.choices[index]
+    b = table.board
+    if b.play_mode != "self_play":
+        return None
+    if table._state.offer[0] == "agari":
+        pending = table._state.game.events
+        if not pending or pending[0][0] != "agari":
+            wins = table._state.accepted_wins + tuple(table._events[index])
+            if wins and not (len(wins) == 3 and not b.rules.triple_ron):
+                return 10, -1, wins
+    if c.kind in ("discard", "riichi"):
+        return 1, 1 if b.remain_tile_num else -1, 0
+    if c.kind == "pass":
+        # Only a run of notifications before the next draw is automatic.
+        # A claim or a pending ron returns control to the policy first.
+        offset = 0
+        for event in table._state.game.events:
+            if event[0] == "tuvw":
+                return 2, (event[1] - table.turn) % 4, offset
+            if event[0] == "dora":
+                offset += 1
+            elif event[0] != "reach":
+                break
+        return None
+    kind = {"chi": 5, "pon": 6, "daiminkan": 7, "ankan": 8, "chakan": 9}.get(c.kind)
+    if not kind:
+        return None
+    offset = (kind == 8) + (kind >= 8 and b.players[table.turn].last_minkanned)
+    return kind, 0 if kind >= 7 else -1, offset
+
+
+def _packet(t, a, intent, x):
+    b = t.board
+    p = b.players[t.turn]
+    game = t._state.game
+    kind, nxt, offset = intent
+    if kind == 10:
+        wins = offset
+        n = len(b.dora_indicators)
+        x[76] = 10
+        x[95:101] = t.turn, b.oya, b.combo, b.reach_stick, len(wins), n
+        x[101 : 101 + n] = game.mahjong_tiles[game.tile_index : game.tile_index + n]
+        for j, (_, seat, (source, _, fu, style, types, values)) in enumerate(wins):
+            q = b.players[seat]
+            liable = q.pao_who
+            split = (
+                8000
+                * sum(
+                    int(v) // 13
+                    for k, v in zip(types, values, strict=True)
+                    if k in (39, 49)
+                )
+                if b.rules.split_liability and liable >= 0
+                else -1
+            )
+            cards = []
+            if q.is_reached and style == "yaku":
+                cards = list(q.hand)
+                if source != seat:
+                    cards.append(b.agari_tile)
+                cards.extend(t for meld in q.ankans for t in meld)
+            if len(cards) > 18:
+                raise ValueError("bad WU scoring hand")
+            start = 107 + j * 26
+            x[start : start + 8] = (
+                seat,
+                source,
+                liable,
+                split,
+                sum(values),
+                style == "yakuman",
+                fu,
+                len(cards),
+            )
+            x[start + 8 : start + 8 + len(cards)] = cards
+        return
+    if kind == 1 and b.remain_tile_num == 0:
+        from .hands import ORPHANS
+
+        x[95:97] = t.turn, b.oya
+        x[106] = sum(
+            1 << i
+            for i, q in enumerate(b.players)
+            if not q.is_called_by_other
+            and all(tile // 4 in ORPHANS for tile in q.thrown)
+        )
+    x[0:4] = (
+        t.choices[a].tiles[0] if kind == 1 else -1,
+        p.last_tsumoed,
+        b.remain_tile_num,
+        b.num_kan,
+    )
+    x[6:8] = _mask(k // 4 for k in p.thrown)
+    reached = blocked = 0
+    for i in range(4):
+        other = b.players[(t.turn + i) % 4]
+        if other.is_reached:
+            reached |= 1 << i
+        if other.is_furiten or other.is_temp_furiten:
+            blocked |= 1 << i
+        if kind != 1 and i != nxt and i != 0:
+            continue
+        x[8 + i * 2 : 10 + i * 2] = _mask(other.waiting_type)
+        size = len(other.hand)
+        if size > 14:
+            raise ValueError("invalid concealed hand size")
+        x[16 + i] = size
+        x[20 + i * 14 : 20 + i * 14 + size] = other.hand
+    x[4:6] = reached, blocked
+    x[76] = kind
+    if kind >= 5:
+        _, called, tiles = t._events[a][0][3]
+        x[77] = called
+        x[78 : 78 + len(tiles)] = tiles
+    x[82:84] = nxt, offset
+    if nxt < 0:
+        return
+    wall = game.mahjong_tiles[game.tile_index : game.tile_index + 3]
+    if len(wall) <= offset:
+        raise ValueError("exhausted wall in WU draw")
+    x[84 : 84 + len(wall)] = wall
+    seat = (t.turn + nxt) % 4
+    q = b.players[seat]
+    closed = b.check_player_is_menzen(seat) and kind not in (7, 9)
+    pons = [pon[0] // 4 for pon in q.pons if kind != 9 or pon[0] // 4 != x[78] // 4]
+    x[87:91] = closed, q.is_first and kind < 5, b.player_scores[seat], len(pons)
+    x[91 : 91 + len(pons)] = pons
+
+
+def _decode(t, a, intent, row, check):
+    kind, nxt, _ = intent
+    if not row[0]:
+        raise ValueError("invalid WU transition")
+    if kind == 1:
+        turn = _unpack(t, t.choices[a].tiles[0], row)
+        if check:
+            turn.validate()
+    else:
+        turn = Transition(t.board, t.turn, -1, False, [], [], False, 0, [])
+    hand = row[385 : 385 + int(row[384])].tolist()
+    if row[401]:
+        turn.draw = Draw(
+            (t.turn + nxt) % 4,
+            int(row[401]) - 1,
+            hand,
+            bool(row[402]),
+            bool(row[403]),
+            bool(row[404]),
+            list(_faces(row[405:407])),
+            int(row[407]),
+            row[408 : 408 + len(hand)].tolist(),
+            check,
+        )
+    if kind == 1 and not t.board.remain_tile_num:
+        turn.exhaustive = (bool(row[422]), row[423:427].astype(np.int64), check)
+    if kind == 10:
+        turn.settlement = (row[427:].reshape(3, 7).astype(np.int64), check)
+    elif kind >= 5:
+        banned = [(f - 1) * 4 + i for f in row[399:401].tolist() if f for i in range(4)]
+        turn.meld = Meld(
+            t._events[a][0],
+            hand[:-1] if turn.draw else hand,
+            banned,
+            list(_faces(row[4:6])),
+            bool(row[2]),
+            check,
+        )
+    return turn
+
+
 @latency.timed("environment")
 def prepare(tables, actions, *, backend=None):
-    """Keep the scalar engine available for Web, blind play and old policies."""
+    """Compile actions and any subsequent automatic draws as one private batch."""
     from .wt_batch import backend_settings
     from .wt_kernels import turn_batch
 
     device, check = backend or backend_settings()
     if not device:
         return {}
-    jobs = []
-    for t, a in zip(tables, actions, strict=True):
-        if (
-            t.choices[a].kind in ("discard", "riichi")
-            and t.board.play_mode == "self_play"
-        ):
-            jobs.append((t, t.choices[a].tiles[0]))
+    jobs = [
+        (t, a, intent)
+        for t, a in zip(tables, actions, strict=True)
+        if (intent := _intent(t, a)) is not None
+    ]
     if not jobs:
         return {}
-    inputs = np.zeros((len(jobs), 76), np.int32)
-    for x, (t, tile) in zip(inputs, jobs, strict=True):
-        b = t.board
-        p = b.players[t.turn]
-        x[:4] = tile, p.last_tsumoed, b.remain_tile_num, b.num_kan
-        x[6:8] = _mask(k // 4 for k in p.thrown)
-        reached = blocked = 0
-        for i in range(4):
-            other = b.players[(t.turn + i) % 4]
-            if other.is_reached:
-                reached |= 1 << i
-            if other.is_furiten or other.is_temp_furiten:
-                blocked |= 1 << i
-            x[8 + i * 2 : 10 + i * 2] = _mask(other.waiting_type)
-            size = len(other.hand)
-            if size > 14:
-                raise ValueError("invalid concealed hand size")
-            x[16 + i] = size
-            x[20 + i * 14 : 20 + i * 14 + size] = other.hand
-        x[4:6] = reached, blocked
+    inputs = np.zeros((len(jobs), 185), np.int32)
+    for x, (t, a, intent) in zip(inputs, jobs, strict=True):
+        _packet(t, a, intent, x)
     rows = turn_batch(inputs, device)
-    result = {}
-    for (table, tile), row in zip(jobs, rows, strict=True):
-        turn = _unpack(table, tile, row)
-        if check:
-            turn.validate()
-        result[id(table)] = turn
+    result = {
+        id(t): _decode(t, a, intent, row, check)
+        for (t, a, intent), row in zip(jobs, rows, strict=True)
+    }
     timer = latency.current()
     if timer and timer.phase:
-        timer.native["turns"] += len(result)
+        timer.native["turns"] += sum(v.tile >= 0 for v in result.values())
+        timer.native["payments"] += sum(
+            v.settlement is not None for v in result.values()
+        )
+        timer.native["draw_prices"] += sum(
+            v.exhaustive is not None for v in result.values()
+        )
+        timer.native["melds"] += sum(v.meld is not None for v in result.values())
     return result
 
 

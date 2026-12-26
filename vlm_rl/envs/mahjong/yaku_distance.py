@@ -369,9 +369,41 @@ def features(
     nagashi = (
         extended and not any(me.called) and all(t // 4 in ORPHANS for t in me.discards)
     )
+    # A single priced wait need not force all other alternatives through
+    # the scorer. Keep the original actor cut and the actual outcome offset.
+    native = (
+        batch.packed
+        if (
+            draw_masks
+            and batch is not None
+            and choice_draws is not None
+            and ippatsu_quotes is not None
+            and followups is not None
+        )
+        else None
+    )
     for i, choice in enumerate(obs.choices):
         if not choices[i, 0]:
             continue
+        if native is not None and id(obs) in native.common:
+            ready = native.continuation(obs, i, followups)
+            if ready is not None:
+                row, plan = ready
+                rows.append(row)
+                saved = plan.copy()
+                saved[0] = len(rows)
+                choice_draws.append(saved)
+                ippatsu_quotes.append((0, 0))
+                if draw_faces is not None and (
+                    (
+                        choice.kind == "discard"
+                        and obs.drawn
+                        and choice.tiles[0] == obs.hand[-1]
+                    )
+                    or (choice.kind == "pass" and not obs.drawn and i not in followups)
+                ):
+                    draw_faces[:] = native.common[id(obs)].draw_faces
+                continue
         width = IMMEDIATE if plans else WIDTH
         size = (
             EXTENDED_END

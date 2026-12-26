@@ -111,9 +111,21 @@ def timing(row):
     native = row.get("native", {})
     if views := native.get("views"):
         text += (
-            f"\n    자체 커널  타패 입력 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"
+            f"\n    자체 커널  타패 입력·응답 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"
+            f"  응답 {native.get('replies', 0):,}건"
             f"  GPU 직접 입력 {native.get('direct', 0):,}건  타패 전이 {native.get('turns', 0):,}건"
         )
+        text += (
+            f"  쯔모 {native.get('draws', 0):,}건  부로·깡 {native.get('melds', 0):,}건"
+            f"  화료 지급 {native.get('payments', 0):,}건  유국 계산 {native.get('draw_prices', 0):,}건"
+            f"\n    정밀 채점 등 추가 처리 {native.get('partial', 0):,}건"
+            f"  기존 입력 조립 {views - native.get('assembled', 0) - native.get('partial', 0):,}건"
+        )
+        if "archive_bytes" in native:
+            text += (
+                f"  배치당 GPU→CPU 보관 {native['archive_bytes'] / n / 2**20:.2f} MiB"
+                f"  피처 복원 {native.get('reduction_bytes', 0) / n / 2**20:.2f} MiB"
+            )
     if "feature_upload" in row["towers"]:
         parts = "  ".join(
             f"{label} {elapsed * 1000 / n:.1f}ms"

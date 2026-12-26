@@ -60,8 +60,13 @@ def pack(batch, host_choices, choices, outcomes):
     padded sizes. All parent lookups and special-token routing are batched,
     without reading a tensor back from the GPU.
     """
-    device = choices.device
-    n, actions = choices.shape[:2]
+    width, arrays = host_pack(batch, host_choices, outcomes.size(1))
+    tensors = (torch.as_tensor(a, device=choices.device) for a in arrays)
+    return route(choices, outcomes, width, *tensors)
+
+
+def host_pack(batch, host_choices, outcome_count):
+    n, actions = host_choices.shape[:2]
     risks = np.zeros((n, actions, call_preview.RISK_WIDTH), np.float32)
     branches = np.zeros((n, 2), np.int64)
     capacity = max(
@@ -72,7 +77,7 @@ def pack(batch, host_choices, choices, outcomes):
     )
     plans = np.zeros((n, capacity, 34, 4), np.int16)
     ends = np.zeros((n, capacity), np.int64)
-    ippatsu = np.zeros((n, outcomes.size(1), 2), np.int16)
+    ippatsu = np.zeros((n, outcome_count, 2), np.int16)
     for i, obs in enumerate(batch):
         rows = obs.choice_draws
         if rows is None or not len(rows) or rows[-1, 0] != len(obs.outcomes):
@@ -113,10 +118,13 @@ def pack(batch, host_choices, choices, outcomes):
     kind, declaration = host_choices[:, :, :2].transpose(2, 0, 1)
     counts = np.count_nonzero((kind > 1) | ((kind == 1) & (declaration == 1)), axis=1)
     width = int((counts + (branches[:, 0] != 0)).max())
-    risks, plans, ends, branches, ippatsu = (
-        torch.as_tensor(a, device=device)
-        for a in (risks, plans, ends, branches, ippatsu)
-    )
+    return width, (risks, plans, ends, branches, ippatsu)
+
+
+def route(choices, outcomes, width, risks, plans, ends, branches, ippatsu):
+    device = choices.device
+    n, actions = choices.shape[:2]
+    capacity = plans.shape[1]
     active = ends > 0
     parents = outcomes[:, :, yaku_distance.PARENT].gather(1, (ends - 1).clamp_min(0))
     targets = choices[:, :, 2]

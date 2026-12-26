@@ -117,7 +117,7 @@ def preflight(args, mark=print):
     print(
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
-    print(f"WU 자체 엔진  타패 전이·입력 커널 {features}  이벤트·정산 CPU")
+    print(f"WU 자체 엔진  타패·울기·쯔모·지급 커널 {features}  이벤트·특수 채점 CPU")
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
     mark("검사용 모델과 타패·울기 국면 생성")

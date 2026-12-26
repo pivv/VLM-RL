@@ -122,9 +122,11 @@ class MahjongGame:
             )
         return (*event, *(None,) * (4 - len(event)))
 
-    def _settle(self, board):
+    def _settle(self, board, transition=None):
         self.events = board.process_agari(
-            self.event_agaris, settlements=self.settlements
+            self.event_agaris,
+            settlements=self.settlements,
+            native=transition.settlement if transition else None,
         )
         self.event_agaris.clear()
 
@@ -155,14 +157,26 @@ class MahjongGame:
                 self.settlements = {}
             if kind == "defg" and transition is not None:
                 offers = mahjong_board.process_defg(event, transition=transition)
-                transition = None
+            elif kind == "n" and transition is not None and transition.meld is not None:
+                offers = mahjong_board.process_n(event, meld=transition.meld)
+            elif (
+                kind == "tuvw"
+                and transition is not None
+                and transition.draw is not None
+            ):
+                offers = mahjong_board.process_tuvw(event, draw=transition.draw)
+                from . import latency
+
+                timer = latency.current()
+                if timer and timer.phase:
+                    timer.native["draws"] += 1
             else:
                 offers = getattr(mahjong_board, "process_" + kind)(event)
             if kind not in NOTIFICATIONS:
                 self.events = offers
 
         if simulated and self.event_agaris and not self.events:
-            self._settle(mahjong_board)
+            self._settle(mahjong_board, transition)
         if not self.events:
             return -1, mahjong_board, ("",)
         offer = self.events.pop(0)

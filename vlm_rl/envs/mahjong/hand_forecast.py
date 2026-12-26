@@ -942,7 +942,7 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
     return parts
 
 
-def selected(pred, obs, actions):
+def selected_tensor(pred, obs, actions):
     """Keep only pre-update probabilities for the chosen actions."""
     index = torch.arange(len(obs), device=actions.device), actions
     features = pred.features[index]
@@ -973,6 +973,11 @@ def selected(pred, obs, actions):
             ),
             -1,
         )
+    return packed
+
+
+def selected(pred, obs, actions):
+    packed = selected_tensor(pred, obs, actions)
     return {
         id(o): row
         for o, row in zip(obs, packed.cpu().numpy(), strict=True)

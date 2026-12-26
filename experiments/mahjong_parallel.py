@@ -24,8 +24,9 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False):
     if actor_only:
         logits = model.action_logits(obs)
     else:
+        inputs = model._inputs(obs)
         output = model(
-            model._inputs(obs),
+            inputs,
             **(
                 {
                     "forecast_predictions": True,
@@ -44,40 +45,85 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False):
     if actor_only:
         return [(a,) for a in actions.tolist()]
     log_probs = lp.gather(1, actions[:, None]).flatten()
-    pred = (
-        hand_forecast.selected(
+    forecast_rows = (
+        hand_forecast.selected_tensor(
             output[-2 if forecast == "defense" else -1], obs, actions
         )
         if forecast
-        else {}
+        else None
     )
+    risk = policy_best = q_best = None
     if forecast in ("risk", "defense"):
-        # Existing opponent logits only. The worker filters public safe tiles.
         p = output[2]
         danger = (
             p[:, :, :1].sigmoid()
             * p[:, :, 1 + opponents.FACES : opponents.TARGET_SHAPE[1]].sigmoid()
         )
         if forecast == "defense":
-            safe = torch.as_tensor(np.stack([o.safety.T for o in obs]), device=p.device)
-            risk = danger.masked_fill(safe != 0, 0).sum(1).cpu().numpy()
+            if getattr(model, "decision_tokens", False) and getattr(
+                model, "tile_safety", False
+            ):
+                safe = inputs[8].transpose(1, 2)
+            else:
+                safe = torch.as_tensor(
+                    np.stack([o.safety.T for o in obs]), device=p.device
+                )
+            danger = danger.masked_fill(safe != 0, 0)
             q = output[-1].masked_fill(~logits.isfinite(), -torch.inf)
-            signals = zip(
-                risk, logits.argmax(-1).tolist(), q.argmax(-1).tolist(), strict=True
+            policy_best = logits.argmax(-1)
+            q_best = q.argmax(-1)
+        risk = danger.sum(1)
+    return _host_results(
+        obs, actions, log_probs, values, forecast_rows, risk, policy_best, q_best
+    )
+
+
+def _copy_results(fields):
+    # Start with wider elements for correct alignment even on odd-sized batches.
+    order = sorted(
+        (i for i, x in enumerate(fields) if x is not None),
+        key=lambda i: fields[i].element_size(),
+        reverse=True,
+    )
+    # A one-element strided column is already "contiguous" to PyTorch.
+    # Append a unit-stride axis before the dtype view for final single-table batches.
+    raw = torch.cat(
+        [fields[i].reshape(-1).unsqueeze(-1).view(torch.uint8).flatten() for i in order]
+    ).cpu()
+    host = [None] * len(fields)
+    offset = 0
+    for i in order:
+        x = fields[i]
+        n = x.numel() * x.element_size()
+        host[i] = raw[offset : offset + n].view(x.dtype).reshape(x.shape)
+        offset += n
+    return host
+
+
+def _host_results(
+    obs, actions, log_probs, values, forecasts, risk, policy_best, q_best
+):
+    # One batched copy for the CPU event/label consumer. Keep the source
+    # precision and integer indices, including when AMP or double is enabled.
+    fields = (actions, log_probs, values, forecasts, risk, policy_best, q_best)
+    if actions.is_cuda:
+        fields = _copy_results(fields)
+    actions, log_probs, values, forecasts, risk, policy_best, q_best = fields
+    forecasts = forecasts.numpy() if forecasts is not None else None
+    risk = risk.numpy() if risk is not None else None
+    if policy_best is not None:
+        policy_best, q_best = policy_best.tolist(), q_best.tolist()
+    rows = []
+    for i, o in enumerate(obs):
+        row = forecasts[i] if forecasts is not None and len(o.choices) > 1 else None
+        if risk is not None:
+            signal = (
+                risk[i] if policy_best is None else (risk[i], policy_best[i], q_best[i])
             )
-        else:
-            signals = danger.sum(1).cpu().numpy()
-        pred = {
-            id(o): (pred.get(id(o)), row) for o, row in zip(obs, signals, strict=True)
-        }
+            row = (row, signal)
+        rows.append(row)
     return list(
-        zip(
-            actions.tolist(),
-            log_probs.tolist(),
-            values.tolist(),
-            [pred.get(id(o)) for o in obs],
-            strict=True,
-        )
+        zip(actions.tolist(), log_probs.tolist(), values.tolist(), rows, strict=True)
     )
 
 

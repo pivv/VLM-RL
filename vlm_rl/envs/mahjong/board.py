@@ -460,7 +460,7 @@ class MahjongBoard(Calls, Features, Scoring):
         )
         self.owari_points = owari_points
 
-    def process_n(self, event_n):
+    def process_n(self, event_n, *, meld=None):
         _, meld_type, iplayer, (meld_from_who, meld_called, meld_tiles) = event_n
 
         if self.play_mode == "log_play":  # data acquire
@@ -532,9 +532,16 @@ class MahjongBoard(Calls, Features, Scoring):
             self.play_mode not in ["blind_play", "virtual_play"]
             or iplayer == self.my_player
         ):
-            self.remove_meld_tiles_from_player_hand(
-                iplayer, meld_type, meld_from_who, meld_called, meld_tiles
-            )
+            if meld is None or meld.check:
+                self.remove_meld_tiles_from_player_hand(
+                    iplayer, meld_type, meld_from_who, meld_called, meld_tiles
+                )
+            if meld is not None:
+                if meld.event != event_n or (
+                    meld.check and self.players[iplayer].hand != meld.hand
+                ):
+                    raise ValueError("stale or incorrect WU meld")
+                self.players[iplayer].hand = meld.hand
         self.add_meld_tiles_to_player(
             iplayer, meld_type, meld_from_who, meld_called, meld_tiles
         )
@@ -542,7 +549,9 @@ class MahjongBoard(Calls, Features, Scoring):
         if self.check_pao(iplayer, meld_type, meld_from_who, meld_tiles):
             self.players[iplayer].pao_who = meld_from_who
         self.agari_tile = meld_tiles[-1]
-        if meld_type == "pon":
+        if meld is not None and meld_type in ("chi", "pon"):
+            self.players[iplayer].tiles_cannot_be_thrown = meld.forbidden
+        elif meld_type == "pon":
             base = meld_tiles[0] // 4
             self.players[iplayer].tiles_cannot_be_thrown = [
                 base * 4 + t for t in range(4)
@@ -641,8 +650,20 @@ class MahjongBoard(Calls, Features, Scoring):
                 self.play_mode not in ["blind_play", "virtual_play"]
                 or iplayer == self.my_player
             ) and not self.players[iplayer].is_reached:
-                self.acquire_waiting_tile_types(iplayer)
-                self.players[iplayer].is_furiten = self.check_player_is_furiten(iplayer)
+                if meld is None or meld.check:
+                    self.acquire_waiting_tile_types(iplayer)
+                    self.players[iplayer].is_furiten = self.check_player_is_furiten(
+                        iplayer
+                    )
+                    if meld is not None and (
+                        self.players[iplayer].waiting_type != meld.waiting
+                        or self.players[iplayer].is_furiten != meld.furiten
+                    ):
+                        raise ValueError("WU kan wait mismatch")
+                else:
+                    self.players[iplayer].waiting_type = meld.waiting
+                    self._waiting_prices(iplayer)
+                    self.players[iplayer].is_furiten = meld.furiten
         if meld_type in ["daiminkan", "chakan"]:
             self.players[iplayer].last_minkanned = True
         else:
@@ -696,7 +717,7 @@ class MahjongBoard(Calls, Features, Scoring):
 
         return next_processes
 
-    def process_tuvw(self, event_tuvw):
+    def process_tuvw(self, event_tuvw, *, draw=None):
         _, iplayer, new_tile = event_tuvw
 
         if (
@@ -722,7 +743,11 @@ class MahjongBoard(Calls, Features, Scoring):
         self.remain_tile_num -= 1
         self.agari_tile = new_tile
         self.players[iplayer].tiles_cannot_be_thrown = []
-        self.players[iplayer].is_reach_available = self.check_reach_available(iplayer)
+        if draw is not None:
+            ankan_availables, chakan_availables = draw.offers(self, iplayer, new_tile)
+        self.players[iplayer].is_reach_available = (
+            draw.reach if draw is not None else self.check_reach_available(iplayer)
+        )
 
         if self.play_mode == "log_play":  # data acquire
             # 1. add late hand info
@@ -789,35 +814,36 @@ class MahjongBoard(Calls, Features, Scoring):
                     if not self.players[iplayer].last_rinshan
                     else "rinshan_tsumo"
                 )
-                agari_availables = self.compute_agari_availables(
-                    iplayer, iplayer, new_tile, agari_type
+                agari_availables = (
+                    self.compute_agari_availables(
+                        iplayer, iplayer, new_tile, agari_type
+                    )
+                    if draw is None or draw.tsumo
+                    else []
                 )
                 if len(agari_availables) > 0:
                     next_processes.append(("agari", iplayer, agari_availables[0]))
                 # yao9
-                if self.check_yao9(iplayer):
+                if self.check_yao9(iplayer) if draw is None else draw.nine:
                     next_processes.append(("ryuukyoku", "yao9", iplayer))
                 # n
                 if self.remain_tile_num > 0 and self.num_kan < 4:
-                    if self.players[iplayer].is_reached:
-                        ankan_availables = self.compute_reach_ankan_availables(
-                            iplayer, new_tile
+                    if draw is None:
+                        reached = self.players[iplayer].is_reached
+                        ankan_availables = (
+                            self.compute_reach_ankan_availables(iplayer, new_tile)
+                            if reached
+                            else self.compute_ankan_availables(iplayer)
                         )
-                        if len(ankan_availables) > 0:
-                            next_processes.append(
-                                ("n", "ankan", iplayer, ankan_availables)
-                            )
-                    else:
-                        ankan_availables = self.compute_ankan_availables(iplayer)
-                        if len(ankan_availables) > 0:
-                            next_processes.append(
-                                ("n", "ankan", iplayer, ankan_availables)
-                            )
-                        chakan_availables = self.compute_chakan_availables(iplayer)
-                        if len(chakan_availables) > 0:
-                            next_processes.append(
-                                ("n", "chakan", iplayer, chakan_availables)
-                            )
+                        chakan_availables = (
+                            [] if reached else self.compute_chakan_availables(iplayer)
+                        )
+                    if ankan_availables:
+                        next_processes.append(("n", "ankan", iplayer, ankan_availables))
+                    if chakan_availables:
+                        next_processes.append(
+                            ("n", "chakan", iplayer, chakan_availables)
+                        )
             elif self.play_mode == "virtual_play" and iplayer != self.my_player:
                 assert not self.players[iplayer].last_rinshan
                 next_processes.append(("agari", iplayer, (iplayer, "tsumo")))
@@ -978,17 +1004,30 @@ class MahjongBoard(Calls, Features, Scoring):
                 next_processes.append(("ryuukyoku", "kan4"))
             # ryuukyoku, nm
             if self.remain_tile_num == 0:  # ryuukyoku
-                nm_players = self.compute_nm_players()
-                if len(nm_players) > 0:
-                    ryuukyoku_scores = self.compute_nm_scores(nm_players)
-                    next_processes.append(("ryuukyoku", "nm", ryuukyoku_scores))
-                else:
-                    if self.play_mode not in ["blind_play", "virtual_play"]:
-                        tenpai_players = self.compute_tenpai_players()
-                        ryuukyoku_scores = self.compute_ryuukyoku_scores(tenpai_players)
-                        next_processes.append(("ryuukyoku", "", ryuukyoku_scores))
+                draw = transition.exhaustive if transition is not None else None
+                if draw is None or draw[2]:
+                    nm_players = self.compute_nm_players()
+                    if len(nm_players) > 0:
+                        ryuukyoku_scores = self.compute_nm_scores(nm_players)
+                        next_processes.append(("ryuukyoku", "nm", ryuukyoku_scores))
                     else:
-                        next_processes.append(("ryuukyoku", ""))
+                        if self.play_mode not in ["blind_play", "virtual_play"]:
+                            tenpai_players = self.compute_tenpai_players()
+                            ryuukyoku_scores = self.compute_ryuukyoku_scores(
+                                tenpai_players
+                            )
+                            next_processes.append(("ryuukyoku", "", ryuukyoku_scores))
+                        else:
+                            next_processes.append(("ryuukyoku", ""))
+                    if draw is not None and (
+                        bool(nm_players) != draw[0]
+                        or not np.array_equal(ryuukyoku_scores, draw[1])
+                    ):
+                        raise ValueError("WU exhaustive draw payment mismatch")
+                else:
+                    next_processes.append(
+                        ("ryuukyoku", "nm" if draw[0] else "", draw[1])
+                    )
             # n
             if transition is not None:
                 next_processes.extend(transition.claims)
@@ -1128,7 +1167,7 @@ class MahjongBoard(Calls, Features, Scoring):
             or np.min(scores) < 0
         )
 
-    def process_agari(self, event_agaris, *, settlements=None):
+    def process_agari(self, event_agaris, *, settlements=None, native=None):
         # who, from_who, fu, yaku_style, yaku_types, yaku_values, uradora_indicators are used
 
         if self.play_mode == "log_play":  # data acquire
@@ -1192,6 +1231,8 @@ class MahjongBoard(Calls, Features, Scoring):
                     uradora_indicators,
                 ) = event_agari
 
+                quote = native[0][iagari] if native is not None else None
+                verify = native is not None and native[1]
                 if iplayer == self.oya:
                     chin_is_agari = True
 
@@ -1207,12 +1248,19 @@ class MahjongBoard(Calls, Features, Scoring):
                             for tile in self.uradora_indicators
                         ]
                         if self.players[iplayer].is_reached and yaku_style == "yaku":
-                            if iplayer != agari_from_who:  # ron / chakan
-                                self.players[iplayer].hand.append(self.agari_tile)
-                            _num_dora, num_uradora, _num_akadora = (
-                                self.compute_player_dora_num(iplayer)
-                            )
-                            del self.players[iplayer].hand[-1]
+                            if quote is None or verify:
+                                if iplayer != agari_from_who:  # ron / chakan
+                                    self.players[iplayer].hand.append(self.agari_tile)
+                                _num_dora, num_uradora, _num_akadora = (
+                                    self.compute_player_dora_num(iplayer)
+                                )
+                                del self.players[iplayer].hand[-1]
+                                if verify and num_uradora != quote[6]:
+                                    raise ValueError("WU ura count mismatch")
+                            else:
+                                num_uradora = int(quote[6])
+                                if iplayer == agari_from_who:
+                                    del self.players[iplayer].hand[-1]
                             if num_uradora > 0:
                                 assert 53 not in yaku_types
                                 yaku_types = yaku_types[:]
@@ -1226,23 +1274,38 @@ class MahjongBoard(Calls, Features, Scoring):
                     value = self.compute_value(yaku_style, yaku_values)
                     basic_score, _ = self.compute_basic_score(value, fu)
 
-                round_scores = self.win_payments(
-                    iplayer,
-                    agari_from_who,
-                    basic_score,
-                    yaku_types,
-                    yaku_values,
-                    first=iagari == 0,
-                )
+                if quote is None or verify:
+                    round_scores = self.win_payments(
+                        iplayer,
+                        agari_from_who,
+                        basic_score,
+                        yaku_types,
+                        yaku_values,
+                        first=iagari == 0,
+                    )
+
+                    if verify and (
+                        round(basic_score * 100) != quote[4]
+                        or not np.array_equal(round_scores, quote[:4])
+                    ):
+                        raise ValueError("WU settlement mismatch")
+                else:
+                    basic_score = int(quote[4]) / 100
+                    round_scores = quote[:4]
 
                 # Save the final scoring inputs, after ura and before clearing
                 # the sticks. In a double ron only the first win gets bonuses.
                 if settlements is not None and self.play_mode == "self_play":
                     han = int(sum(yaku_values))
                     yakuman = yaku_style == "yakuman"
-                    _, limit = self.compute_basic_score(
-                        self.compute_value(yaku_style, yaku_values), fu
-                    )
+                    if quote is None or verify:
+                        _, limit = self.compute_basic_score(
+                            self.compute_value(yaku_style, yaku_values), fu
+                        )
+                        if verify and limit != quote[5]:
+                            raise ValueError("WU score limit mismatch")
+                    else:
+                        limit = int(quote[5])
                     honba = 300 * self.combo if iagari == 0 else 0
                     pot = 1000 * self.reach_stick if iagari == 0 else 0
                     received = int(round_scores[iplayer]) * 100

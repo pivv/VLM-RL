@@ -23,7 +23,7 @@ if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-
         "$py" -m pip install -e .
     fi
 fi
-if [[ "${1:-}" == train || "${1:-}" == pack ]]; then
+if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == compat ]]; then
     if [[ -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
         py=.venv-cuda/bin/python
         if [[ ! -x "$py" ]]; then
@@ -37,5 +37,9 @@ if [[ "${1:-}" == train || "${1:-}" == pack ]]; then
             "$py" -m pip install -e '.[wt-cuda]'
         fi
     fi
+fi
+if [[ "${1:-}" == compat ]]; then
+    shift
+    exec "$py" -u -m experiments.mahjong_wu_compat "$@"
 fi
 exec "$py" -u -m experiments.mahjong_wu "$@"

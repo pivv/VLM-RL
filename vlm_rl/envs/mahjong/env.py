@@ -113,7 +113,7 @@ def public_seat(player):
     )
 
 
-def options(board, seat, offer):
+def options(board, seat, offer, *, ready=None):
     """Map compact action indices to public choices and private input events."""
     if offer is None:
         return
@@ -125,8 +125,10 @@ def options(board, seat, offer):
                 continue
             discard = ("defg", seat, tile, None)
             yield Choice("discard", (int(tile),)), [discard]
-            if player.is_reach_available and board.compute_hand_is_tenpai(
-                hand[:i] + hand[i + 1 :]
+            if player.is_reach_available and (
+                ready[i]
+                if ready is not None
+                else board.compute_hand_is_tenpai(hand[:i] + hand[i + 1 :])
             ):
                 yield Choice("riichi", (int(tile),)), [("reach", seat, 1), discard]
         return
@@ -150,11 +152,13 @@ def random_opponent(obs: Observation, rng: Random) -> int:
     return rng.randrange(len(obs.choices))
 
 
-def decision_view(board: MahjongBoard, seat: int, offer, history=(), previous=EMPTY):
+def decision_view(
+    board: MahjongBoard, seat: int, offer, history=(), previous=EMPTY, *, ready=None
+):
     """Expose only the acting seat's information. Keep events in the adapter."""
     if seat not in range(4) or board.players[seat].hand is None:
         raise ValueError("expected a seat with a known hand")
-    choices = tuple(options(board, seat, offer))
+    choices = tuple(options(board, seat, offer, ready=ready))
     win = None
     if offer and offer[0] == "agari" and len(offer[2]) == 6:
         source, basic, fu, style, types, values = offer[2]

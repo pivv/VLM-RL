@@ -1,11 +1,23 @@
 // Private rule state. Never share these buffers with the observer, actor or critic.
-// The Python event queue remains responsible for response order and settlement.
+// Results are conditional on the response queue reaching the specified event.
+// A ron/claim may supersede the prospective draw. Never consume the wall early.
 namespace wu_turn {
 using wt::Bits;
 using wt::one;
+struct Winner {
+    int seat, source, liable, split, han, yakuman, fu, count, tiles[18];
+};
+struct Payment {
+    int delta[4], basic, limit, ura;
+};
 struct Board {
     int tile, drawn, live, kans, reached, blocked, river[2], waits[4][2];
     int size[4], hand[4][14]; // seat 0 acts, then clockwise
+    int kind, called, tiles[4];       // 1 discard, 2 pass, 5..9 meld
+    int next, offset, wall[3];       // next seat, number of pending dora, wall prefix
+    int closed, first, points, npon, pon[4];
+    int seat, dealer, honba, sticks, wins, nura, ura[5], nagashi;
+    Winner winners[3];
 };
 struct Claim {
     int kind, seat, called, tiles[4];
@@ -13,9 +25,13 @@ struct Claim {
 struct After {
     int valid, drawn, furiten, ron, waits[2], hand[13], count;
     Claim claims[52]; // <=3*4 pon/kan and <=3*4*4 chi (actually <=32 chi in 13 tiles)
+    int nheld, held[14], forbidden[2], tile, reach, nine, tsumo, ankan[2], added;
+    int ready[14];
+    int nagashi, transfer[4];
+    Payment winners[3];
 };
-static_assert(sizeof(Board)==76*sizeof(int));
-static_assert(sizeof(After)==384*sizeof(int));
+static_assert(sizeof(Board)==185*sizeof(int));
+static_assert(sizeof(After)==448*sizeof(int));
 
 inline Bits bits(const int* limbs) {
     return Bits(limbs[0]) | (Bits(limbs[1])<<17);
@@ -57,7 +73,7 @@ inline bool allowed(const Board& v, const int* run, int f, int called) {
     return false;
 }
 
-inline void play(const Board& v, After& o) {
+inline void discard(const Board& v, After& o) {
     if (v.tile<0 || v.tile>=136 || v.size[0]%3!=2) return;
     for (int s=0; s<4; ++s) if (v.size[s]<1 || v.size[s]>(s ? 13 : 14)) return;
     int f=v.tile/4, n=0, h[34]={};
@@ -133,14 +149,201 @@ inline void play(const Board& v, After& o) {
     }
     o.valid=1;
 }
+
+inline Bits waiting(int* h, int n, bool first) {
+    Bits found=0;
+    for (int f=0; f<34; ++f) if (h[f]<4) {
+        ++h[f];
+        bool ok=complete(h, n+1);
+        --h[f];
+        if (ok) {
+            found|=one<<f;
+            if (first) break;
+        }
+    }
+    return found;
+}
+
+// Integer point arithmetic, rounding each payer up to hundreds independently.
+// Pao can apply to the full hand or just the liable yakuman. Sticks and
+// honba are awarded once, to the first accepting winner in response order.
+inline void pay(const Board& b, const Winner& w, int base, int liable, bool first, Payment& p) {
+    bool ron=w.source!=w.seat;
+    bool split=ron && liable>=0 && w.source!=liable;
+    bool dealer=b.dealer==w.seat;
+    for(int s=0;s<4;++s) {
+        if(s==w.seat) continue;
+        int amount=0;
+        if (ron || liable>=0) {
+            if(s!=w.source && s!=liable) continue;
+            amount=(base*((dealer?6:4)/(split?2:1))+99)/100;
+            if(first && s==(liable>=0?liable:w.source)) amount+=3*b.honba;
+        } else {
+            amount=(base*((dealer || b.dealer==s)?2:1)+99)/100;
+            if(first) amount+=b.honba;
+        }
+        p.delta[s]-=amount;
+        p.delta[w.seat]+=amount;
+    }
+    if(first) p.delta[w.seat]+=10*b.sticks;
+}
+
+inline void settle(const Board& b, After& o) {
+    if(b.wins<1 || b.wins>3 || b.nura>5) return;
+    for(int j=0;j<b.wins;++j) {
+        const auto& w=b.winners[j];
+        auto& p=o.winners[j];
+        if (w.seat<0 || w.seat>=4 || w.count>18 || w.han<1) return;
+        for(int d=0;d<b.nura;++d) {
+            int f=wu::dora(b.ura[d]);
+            for(int k=0;k<w.count;++k) p.ura+=w.tiles[k]/4==f;
+        }
+        int h=w.han+p.ura;
+        if(w.yakuman || h>=13) { p.basic=8000*(w.yakuman?h/13:1); p.limit=5; }
+        else if(h>=11) { p.basic=6000; p.limit=4; }
+        else if(h>=8) { p.basic=4000; p.limit=3; }
+        else if(h>=6) { p.basic=3000; p.limit=2; }
+        else {
+            int raw=h==5?2001:w.fu*(1<<(h+2));
+            p.limit=raw>2000;
+            p.basic=p.limit?2000:raw;
+        }
+        if(w.liable>=0 && w.split>=0 && w.split<p.basic) {
+            pay(b,w,p.basic-w.split,-1,false,p);
+            pay(b,w,w.split,w.liable,j==0,p);
+        } else pay(b,w,p.basic,w.liable,j==0,p);
+    }
+    o.valid=1;
+}
+
+inline void exhaustive(const Board& b, After& o) {
+    // Relative ready masks come from the post-discard hand. Settlement uses
+    // absolute seats. A last-discard ron still supersedes this provisional draw.
+    int ready=0,n=0;
+    for(int i=0;i<4;++i) if (i?bits(b.waits[i]):bits(o.waits)) {
+        ready|=1<<((b.seat+i)%4);
+        ++n;
+    }
+    o.nagashi=b.nagashi;
+    if(!((wt::orphans>>(b.tile/4))&1)) o.nagashi&=~(1<<b.seat);
+    if(o.nagashi) {
+        for(int i=0;i<4;++i) if((o.nagashi>>i)&1)
+            for(int s=0;s<4;++s) if(i!=s) {
+                int cost=(i==b.dealer || s==b.dealer)?40:20;
+                o.transfer[s]-=cost;
+                o.transfer[i]+=cost;
+            }
+    } else if(n && n<4)
+        for(int s=0;s<4;++s) o.transfer[s]=(ready>>s)&1 ? 30/n : -30/(4-n);
+}
+
+inline void advance(const Board& v, After& o) {
+    if (v.kind==10) { settle(v,o); return; }
+    if (v.kind==1) {
+        discard(v,o);
+        if (o.valid && !v.live) exhaustive(v,o);
+        if (!o.valid || o.count || !v.live) return;
+    } else if (v.kind==2) o.valid=1;
+    int h[34]={};
+    Bits w=0;
+    if (v.kind>=5) {
+        int size=v.kind<=6 ? 3 : 4;
+        if (v.kind>9 || v.called>=size || v.called < -1) return;
+        for (int j=0; j<v.size[0]; ++j) {
+            int tile=v.hand[0][j];
+            bool used=false;
+            for (int k=v.kind==9 ? 3 : 0; k<size; ++k)
+                used|=k!=v.called && tile==v.tiles[k];
+            if (!used) {
+                if (tile<0 || tile>=136 || o.nheld>=13) return;
+                o.held[o.nheld++]=tile;
+                ++h[tile/4];
+            }
+        }
+        int used=v.kind==9 ? 1 : size-(v.called>=0);
+        if (o.nheld!=v.size[0]-used) return;
+        if (v.kind<=6) {
+            if (v.called<0) return;
+            int f=v.tiles[v.called]/4;
+            o.forbidden[0]=f+1;
+            if (v.kind==5 && v.called==0 && f%9<=5) o.forbidden[1]=f+4;
+            if (v.kind==5 && v.called==2 && f%9>=3) o.forbidden[1]=f-2;
+            o.valid=1;
+            return;
+        }
+        w=v.reached&1 ? bits(v.waits[0]) : waiting(h,o.nheld,false);
+        o.waits[0]=w&131071; o.waits[1]=w>>17;
+        o.furiten=(w&bits(v.river))!=0;
+        o.valid=1;
+    } else if (v.next>=0) {
+        if (v.next>=4 || v.size[v.next]>14) { o.valid=0; return; }
+        w=bits(v.waits[v.next]);
+        for (int j=0; j<v.size[v.next]; ++j) {
+            int tile=v.hand[v.next][j];
+            if (tile<0 || tile>=136) { o.valid=0; return; }
+            o.held[o.nheld++]=tile;
+            ++h[tile/4];
+        }
+    }
+    if (v.next<0 || v.offset<0) return;
+    if (o.nheld>=14 || v.offset>2) { o.valid=0; return; }
+    int tile=v.wall[v.offset];
+    if (tile<0 || tile>=136) { o.valid=0; return; }
+    o.tile=tile+1;
+    o.held[o.nheld++]=tile;
+    ++h[tile/4];
+    o.tsumo=(w>>(tile/4))&1;
+    bool reached=(v.reached>>v.next)&1;
+    int live=v.live-1;
+    o.reach=live>=4 && !reached && v.closed && v.points>=10;
+    int orphans=0;
+    for (int f=0; f<34; ++f) orphans+=((wt::orphans>>f)&1) && h[f];
+    o.nine=v.first && orphans>=9;
+    if (live<=0 || v.kans+(v.kind>=7)>=4) return;
+    Bits concealed=0;
+    for (int f=0; f<34; ++f) if (h[f]==4) {
+        if (reached) {
+            if (tile/4!=f) continue;
+            h[f]-=4;
+            bool allowed=true;
+            for (int t=0;t<34;++t) if ((w>>t)&1) {
+                ++h[t]; allowed &= complete(h,o.nheld-4); --h[t];
+            }
+            h[f]+=4;
+            if (!allowed) continue;
+        }
+        concealed|=one<<f;
+    }
+    o.ankan[0]=concealed&131071; o.ankan[1]=concealed>>17;
+    if (!reached) for (int i=0; i<v.npon; ++i)
+        for (int j=0; j<o.nheld; ++j) if (o.held[j]/4==v.pon[i]) {
+            o.added |= (j+1)<<(4*i);
+            break;
+        }
+}
+
+// Preserve physical order, including the drawn red five. One warp per table
+// lets all 14 potential riichi cuts check the post-cut waits concurrently.
+inline void ready_cut(After& o, int j) {
+    if (!o.reach || j>=o.nheld) return;
+    int h[34]={};
+    for (int i=0; i<o.nheld; ++i) if (i!=j) ++h[o.held[i]/4];
+    o.ready[j]=waiting(h,o.nheld-1,true)!=0;
+}
 } // namespace wu_turn
 #ifdef __CUDACC_RTC__
 extern "C" __global__ void wu_turns(const wu_turn::Board* before, wu_turn::After* after,int n) {
-    int i=blockIdx.x*blockDim.x+threadIdx.x;
-    if (i<n) wu_turn::play(before[i],after[i]);
+    int i=blockIdx.x;
+    if (i>=n) return;
+    if (!threadIdx.x) wu_turn::advance(before[i],after[i]);
+    __syncwarp();
+    wu_turn::ready_cut(after[i],threadIdx.x);
 }
 #else
 extern "C" void wu_turns(const wu_turn::Board* before, wu_turn::After* after,int n) {
-    for (int i=0; i<n; ++i) wu_turn::play(before[i],after[i]);
+    for (int i=0; i<n; ++i) {
+        wu_turn::advance(before[i],after[i]);
+        for(int j=0;j<14;++j) wu_turn::ready_cut(after[i],j);
+    }
 }
 #endif

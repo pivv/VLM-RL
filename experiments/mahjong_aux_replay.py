@@ -2,14 +2,15 @@
 
 import json
 import zlib
+from collections import deque
 from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
 
 from vlm_rl.envs.mahjong import open_yaku, opponents
-from vlm_rl.envs.mahjong.call_preview import RISK_WIDTH
 from vlm_rl.envs.mahjong import turn_forecast as tf
+from vlm_rl.envs.mahjong.call_preview import RISK_WIDTH
 from vlm_rl.envs.mahjong.policy import KINDS, Encoded
 
 
@@ -44,11 +45,15 @@ def narrow(obs):
     # The policy pads these two integer tables into int64 before embedding.
     # Reject overflow instead of silently aliasing a future feature.
     def pack(a, dtype):
+        if a.dtype == dtype:
+            return a
         b = a.astype(dtype, copy=False)
         if not np.array_equal(a, b):
             raise OverflowError("observation exceeds compact representation")
         return b
 
+    if obs.tokens.dtype == np.uint8 and obs.choices.dtype == np.int16:
+        return obs
     return replace(
         obs, tokens=pack(obs.tokens, np.uint8), choices=pack(obs.choices, np.int16)
     )
@@ -135,17 +140,29 @@ class AuxiliaryReplay:
         self.cursor = (self.cursor + 1) % self.capacity
 
     def collect(self, paths, supervision):
-        # Resolve transient identities once, while the rollout is still alive.
-        # Encoded observations and labels own their arrays and are read only.
+        # A WU update may contain >1M decisions for a 32K ring. No draw
+        # occurs inside collect(). Compress/tag only the surviving suffix,
+        # retaining the exact physical slots (including the RNG index order).
+        tail = deque(maxlen=self.capacity)
+        count = 0
         for path in paths:
             for step in path.steps:
                 key = id(step.obs)
-                self.add(
-                    Example(
-                        step.obs, supervision.get(key), supervision.get(("open", key))
-                    ),
-                    risk_error=supervision.get(("risk_error", key), False),
-                )
+                defense = supervision.get(key)
+                opened = supervision.get(("open", key))
+                if defense is not None or opened is not None:
+                    count += 1
+                    tail.append((step.obs, defense, opened))
+        if count > self.capacity:
+            self.cursor = (self.cursor + count) % self.capacity
+            # The entire ring is overwritten. Reserve unfilled slots so
+            # the first retained row can start anywhere, even on update 1.
+            self.rows = [None] * self.capacity
+        for obs, defense, opened in tail:
+            self.add(
+                Example(obs, defense, opened),
+                risk_error=supervision.get(("risk_error", id(obs)), False),
+            )
 
     def probabilities(self, *, focus_ron=False):
         if not self.rows:

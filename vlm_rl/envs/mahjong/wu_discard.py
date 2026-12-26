@@ -1,38 +1,47 @@
-"""WU ordinary discard assembly. Host and CUDA use the same native function.
+"""WU discard and response assembly. Host and CUDA use the same native function.
 
-Packets are public observation data, never engine snapshots. The native
-decision is atomic. A non-ordinary lane takes the existing full encoder.
+Packets are public observation data, never engine snapshots. The preview actor
+selects one of the native continuations for each legal chi/pon or draw pass.
 """
 
 import ctypes
+from functools import lru_cache
 
 import numpy as np
 
 from . import latency
 
 # Keep in sync with the static assertions in native/wu_discard.hpp.
-VIEW = 106
+VIEW = 113
+REPLY = 385
 EVENT = 10
-ROW = 6820
+ROW = 6988
+
+
+@lru_cache(maxsize=16)
+def _copy_stream(device):
+    import torch
+
+    return torch.cuda.Stream(device=device)
 
 
 def _packet(obs, cuts, before):
     from .hands import ORPHANS
     from .policy import KINDS
+    from .rules import rules_for
     from .scoring import Scoring
 
     hand = obs.hand
     actions = obs.choices
+    if before is None or not 1 <= len(hand) <= 14 or len(obs.indicators) > 5:
+        return None
     if (
-        before is None
-        or not 1 <= len(actions) <= 14
-        or not 1 <= len(hand) <= 14
-        or len(obs.indicators) > 5
-        or obs.remaining < 5
+        not cuts
         or obs.seats[obs.seat].reached
+        or len(actions) > 14
         or any(c.kind != "discard" for c in actions)
     ):
-        return None
+        actions = ()
     if any(len(c.tiles) != 1 or c.tiles[0] not in hand for c in actions):
         return None
     ids = [c.tiles[0] for c in actions]
@@ -62,6 +71,7 @@ def _packet(obs, cuts, before):
         return None
     seats = obs.seats[obs.seat :] + obs.seats[: obs.seat]
     riichi, alive, sets, bonuses, rivers, declarations = [], [], [], [], [], []
+    pungs = [0] * 4
     for i, seat in enumerate(seats):
         if not seen.issuperset(seat.discards):
             return None
@@ -87,6 +97,7 @@ def _packet(obs, cuts, before):
         if not seen.issuperset(visible):
             return None
         groups = {tiles[0] // 4 for k, _, _, tiles in seat.melds if k != "chi"}
+        pungs[i] = sum(1 << (f - 27) for f in groups if f >= 27)
         winds = (27 + (i + obs.seat - obs.dealer) % 4, 27 + obs.round_index // 4)
         sets.append(sum(f in groups for f in (*winds, 31, 32, 33)))
         bonus = [Scoring.compute_dora_tile_type(t) for t in obs.indicators]
@@ -126,7 +137,65 @@ def _packet(obs, cuts, before):
         *([0] * (14 - len(ids))),
         *(cuts[t // 4] for t in ids),
         *([0] * (14 - len(ids))),
+        rules_for(obs.rules).double_yakuman,
+        *pungs,
     ), events
+
+
+def _replies(obs, lane, after, before, plan):
+    """Map physical greedy cuts to structural work, retaining red/plain IDs."""
+    from .extra_routes import pack_melds
+    from .policy import FACE, PLAIN_FACE, RESPONSES
+
+    me = obs.seats[obs.seat]
+    if (
+        obs.choices[0].kind != "pass"
+        or me.reached
+        or len(obs.choices) > 14
+        or any(
+            a.kind not in ("pass", "chi", "pon", "ankan", "chakan", "daiminkan")
+            for a in obs.choices
+        )
+    ):
+        return []
+    melds = [(kind, tiles) for kind, _, _, tiles in me.melds]
+    faces = PLAIN_FACE if obs.game_type & 2 else FACE
+    followups = dict(plan)
+    result = []
+    seen = set()
+    for a, c in enumerate(obs.choices):
+        key = c.kind, tuple(sorted(faces[t] for t in c.tiles))
+        if key in seen:
+            # The policy masks indistinguishable copies but keeps their
+            # original option metadata and physical action offsets.
+            continue
+        seen.add(key)
+        kind = 2 if not a else 3 + RESPONSES.index(c.kind)
+        packed = pack_melds(melds + ([(c.kind, c.tiles)] if a else []))
+        jobs = after.get((lane, packed), {})
+        if a in followups:
+            tiles = [d.tiles[0] for d in followups[a].choices]
+        else:
+            tiles = [-1]
+        if not tiles or (not a and len(obs.hand) % 3 == 2 and a not in followups):
+            return []
+        for tile in tiles:
+            j = jobs.get(tile // 4)
+            if j is None or (tile >= 0 and (lane, packed) not in before):
+                return []
+            result.append(
+                (
+                    a,
+                    kind,
+                    j,
+                    before[lane, packed] if tile >= 0 else j,
+                    tile,
+                    len(c.tiles),
+                    *c.tiles,
+                    *([0] * (4 - len(c.tiles))),
+                )
+            )
+    return result
 
 
 class Discards:
@@ -146,10 +215,15 @@ class Discards:
             if any(j is not None and (j != 0 or len(o.choices) != 1) for j, o in plan)
         }
         by_meld = {}
-        if projected:
+        first = {}
+        responses = {
+            i for i, o in enumerate(observations) if o.choices[0].kind == "pass"
+        }
+        if projected or responses:
             for i in range(n):
                 job = jobs[i]
-                if job[-2] in projected and job[-1] >= 0:
+                if job[-2] in projected or job[-2] in responses:
+                    first.setdefault(job[-2], i)
                     by_meld.setdefault((job[-2], job[1]), {})[job[-1]] = i
         for lane in projected:
             for j, post in self.planned[lane]:
@@ -165,16 +239,33 @@ class Discards:
         self.size = self.lanes + len(self.posts)
         self.views = np.zeros((self.size, VIEW), np.int32)
         packets = {}
+        work = []
+        self.selection = {}
         for i, obs in enumerate(observations):
-            if cuts := cache.discard_rows.get(id(obs)):
+            cuts = cache.discard_rows.get(id(obs))
+            index = first.get(i)
+            if cuts:
                 melds = jobs[next(iter(cuts.values()))][1]
-                packet = _packet(obs, cuts, before.get((i, melds)))
-                if packet is not None:
-                    self.views[i], packets[i] = packet
+                index = before.get((i, melds))
+            packet = _packet(obs, cuts, index)
+            if packet is None:
+                continue
+            view, packets[i] = packet
+            begin = len(work)
+            if i in responses:
+                options = _replies(obs, i, by_meld, before, self.planned[i])
+                if options:
+                    self.selection[id(obs)] = {
+                        (r[0], r[4]): begin + j for j, r in enumerate(options)
+                    }
+                    work.extend(options)
+            self.views[i] = (*view, begin, len(work))
+        self.jobs = np.asarray(work or [(0,) * 10], np.int32)
         for i, (post, cuts, index) in enumerate(self.posts, self.lanes):
             packet = _packet(post, cuts, index)
             if packet is not None:
-                self.views[i], packets[i] = packet
+                view, packets[i] = packet
+                self.views[i] = (*view, 0, 0)
         self.stride = max([1] + [len(x) for x in packets.values()])
         self.width = 19 + max(
             [0] + [sum(1 if e[0] == 9 else e[5] for e in x) for x in packets.values()]
@@ -183,14 +274,16 @@ class Discards:
         for i, rows in packets.items():
             if rows:
                 self.events[i, : len(rows)] = rows
+        self.offset = self.size * (ROW + self.width * 12)
+        self.total = self.offset + len(work) * REPLY
         self.device = None
         self.remap = None
 
     def cpu(self, module, hands, safety, tokens, extra):
         fn = module.wu_discard
         fn.restype = None
-        fn.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_int] * 3
-        self.raw = np.zeros((self.size, ROW + self.width * 12), np.int16)
+        fn.argtypes = [ctypes.c_void_p] * 10 + [ctypes.c_int] * 3
+        self.raw = np.zeros(self.total, np.int16)
         args = (
             self.views,
             self.events,
@@ -199,7 +292,9 @@ class Discards:
             tokens,
             extra,
             self.raw,
-            self.raw.reshape(-1)[self.size * ROW :],
+            self.raw[self.size * ROW :],
+            self.jobs,
+            self.raw[self.offset :],
         )
         fn(*(a.ctypes.data for a in args), self.stride, self.width, self.size)
 
@@ -207,31 +302,62 @@ class Discards:
         import torch
 
         device = hands.device
-        self.device = torch.zeros(
-            self.size * (ROW + self.width * 12), device=device, dtype=torch.int16
-        )
+        self.device = torch.zeros(self.total, device=device, dtype=torch.int16)
         launch(
             "wu_discard",
             (self.size + 31) // 32,
-            torch.from_numpy(self.views).to(device),
-            torch.from_numpy(self.events).to(device),
+            torch.from_numpy(self.views).to(device, non_blocking=True),
+            torch.from_numpy(self.events).to(device, non_blocking=True),
             hands,
             safety,
             tokens,
             extra,
             self.device,
             self.device[self.size * ROW :],
+            torch.from_numpy(self.jobs).to(device, non_blocking=True),
+            self.device[self.offset :],
             self.stride,
             self.width,
             self.size,
         )
+
+    def start_archive(self):
+        """Bound host staging to this batch. Hand it off only after the copy event.
+
+        Read only a per-lane validity bit first. The full raw transfer can
+        then overlap selection/packing of the exception rows. Never wait on
+        unrelated CUDA work in another worker or hold pinned memory in PPO.
+        """
+        import torch
+
+        src = self.device
+        stream = torch.cuda.current_stream(src.device)
+        flags = src[: self.size * ROW].view(self.size, ROW)[: self.lanes, 374].ne(0)
+        mask = torch.empty_like(flags, device="cpu", pin_memory=True)
+        mask.copy_(flags, non_blocking=True)
+        ready = stream.record_event()
+        staging = torch.empty_like(src, device="cpu", pin_memory=True)
+        copy_stream = _copy_stream(src.device)
+        copy_stream.wait_event(ready)
+        with torch.cuda.stream(copy_stream):
+            staging.copy_(src, non_blocking=True)
+            src.record_stream(copy_stream)
+            self._transfer = (staging, copy_stream.record_event())
+        ready.synchronize()
+        return mask.numpy()
+
+    def finish_archive(self):
+        staging, done = self._transfer
+        done.synchronize()
+        self.raw = staging.numpy()
+        self._transfer = None
 
     def archive(self):
         # The collector also needs a CPU archive for replay, checkpointing
         # and the rule engine. Don't hold a device allocation per trajectory.
         self.raw = self.device.cpu().numpy()
         return (
-            self.raw[: self.size * ROW].reshape(self.size, ROW)[: self.lanes, 374] > 0
+            self.raw[: self.size * ROW].reshape(self.size, ROW)[: self.lanes, 374] != 0
         )
 
     def compact(self, rows, n, outputs, valid):
@@ -259,40 +385,59 @@ class Discards:
 
     @latency.timed("encode")
     def restore(self, observations):
-        from .decision_risk import pao
-        from .policy import Encoded
+        from .policy import KINDS, Encoded
 
         rows = self.raw.reshape(-1)[: self.size * ROW].reshape(self.size, ROW)
-        events = self.raw.reshape(-1)[self.size * ROW :].reshape(
+        events = self.raw.reshape(-1)[self.size * ROW : self.offset].reshape(
             self.size, self.width, 12
         )
-        valid = rows[:, 374] > 0
+        valid = rows[:, 374] != 0
         self.valid = valid[: self.lanes]
+        self.replies = self.raw.reshape(-1)[self.offset :].reshape(-1, REPLY)
+        self.common = {}
+        self.partial = {}
         self.indices = {}
+        self.chosen = {}
         timer = latency.current()
         if timer and timer.phase:
+            if self.device is not None and self.device.is_cuda:
+                timer.native["archive_bytes"] += self.raw.nbytes
             timer.native["views"] += self.size
             timer.native["assembled"] += int(valid.sum())
+            timer.native["replies"] += int((rows[:, 374] < 0).sum())
+            timer.native["partial"] += int(((~valid) & (rows[:, 375] > 0)).sum())
         out = {}
-        for i in np.flatnonzero(valid):
+        for i in np.flatnonzero(rows[:, 375] > 0):
             obs = observations[i] if i < self.lanes else self.posts[i - self.lanes][0]
             x = rows[i]
             a = len(obs.choices)
             k, length = map(int, x[374:376])
             f = x[:374].view(np.float32)
             state = f[:89].copy()
-            self.indices[id(state)] = i
+            if k > 0 or (k < 0 and not obs.drawn and len(obs.hand) % 3 == 1):
+                self.indices[id(state)] = i
             situation = np.zeros(98, np.float32)
             situation[:14] = f[173:]
-            if any(len(s.melds) >= 2 for s in obs.seats):
-                situation[14:] = pao(obs, state[54:88]).ravel()
+            situation[14:] = x[6820:].view(np.float32)
             waits = np.zeros((4 + a, 34), np.int16)
             waits[:4] = x[1382:1518].reshape(4, 34)
-            out[id(obs)] = Encoded(
+            if k == 0 and self.views[i, 11] > 0:
+                # Only a subset of the cuts produces scoring quotes.
+                lines = x[1654:4902].reshape(14, 232)
+                plans = x[4902:6820].reshape(14, 137)
+                self.partial[id(obs)] = {
+                    int(r[0]) - 1: (r, p)
+                    for r, p in zip(lines, plans, strict=True)
+                    if r[0]
+                }
+            dest = out if k else self.common
+            response = k < 0
+            k = max(0, k)
+            dest[id(obs)] = Encoded(
                 state,
                 events[i, :length].astype(np.int64),
                 x[376:530].reshape(14, 11)[:a].astype(np.int64),
-                3,
+                KINDS.index(obs.choices[1].kind) if response else 3,
                 f[89:173].reshape(14, 6).copy(),
                 None,
                 x[530:1328].reshape(14, 57)[:a].copy(),
@@ -303,10 +448,57 @@ class Discards:
                 situation,
                 waits,
                 x[1518:1654].reshape(34, 4).copy(),
-                x[4902:].reshape(14, 137)[:k].copy(),
+                x[4902:6820].reshape(14, 137)[:k].copy(),
                 ippatsu_quotes=np.zeros((k, 2), np.int16),
             )
         return out
+
+    def continuation(self, obs, action, cuts):
+        """Return a single unpriced option on a mixed tenpai decision."""
+        key = id(obs)
+        if key in self.partial:
+            return self.partial[key].get(action)
+        if key in self.selection:
+            index = self.selection[key].get((action, cuts.get(action, -1)))
+            if index is not None:
+                data = self.replies[index]
+                if data[0]:
+                    return data[:232], data[232:369]
+        return None
+
+    def resolve(self, obs, row, cuts):
+        """Select already-priced continuations without averaging illegal cuts."""
+        from dataclasses import replace
+
+        table = self.selection[id(obs)]
+        active = np.flatnonzero(row.choices[:, 0])
+        ids = [table[a, cuts.get(a, -1)] for a in active]
+        if id(row.state) in self.indices:
+            self.chosen[self.indices[id(row.state)]] = ids
+        selected = self.replies[ids]
+        plans = selected[:, 232:369]
+        plans[:, 0] = np.arange(1, len(ids) + 1)
+        quotes = row.rank_quotes.copy()
+        quotes[active, -16:] = selected[:, 369:]
+        if len(active) != len(obs.choices):
+            from .policy import FACE, PLAIN_FACE
+
+            faces = PLAIN_FACE if obs.game_type & 2 else FACE
+            for i in np.flatnonzero(row.choices[:, 0] == 0):
+                c = obs.choices[i]
+                quotes[i, -16 : -16 + len(c.tiles)] = [faces[t] for t in c.tiles]
+                quotes[i, -3:] = (
+                    c.kind in ("chi", "pon"),
+                    c.kind in ("ankan", "daiminkan", "chakan"),
+                    any(seat.ippatsu for seat in obs.seats),
+                )
+        return replace(
+            row,
+            rank_quotes=quotes,
+            outcomes=selected[:, :232].copy(),
+            choice_draws=plans.copy(),
+            ippatsu_quotes=np.zeros((len(ids), 2), np.int16),
+        )
 
     def attach(self, batch, check):
         """Attach by identity, including the smaller, differently ordered preview batch."""
@@ -324,7 +516,7 @@ class Discards:
         slots = {}
         for i, o in enumerate(batch):
             index = self.indices.get(id(o.state))
-            if index is None or o.situation[14:].any():
+            if index is None:
                 continue
             # A no-draw post-call state has no standing hand. Otherwise
             # the drawn tile must be among the eligible physical discards.
@@ -335,7 +527,9 @@ class Discards:
             return batch
         if not isinstance(batch, Batch):
             batch = Batch(batch, ())
-        batch.packed_discard = Packed(raw, self.width, slots, batch, self.size)
+        batch.packed_discard = Packed(
+            raw, self.width, slots, batch, self.size, self.chosen
+        )
         batch.verify_discard = check
         return batch
 
@@ -343,7 +537,7 @@ class Discards:
 class Packed:
     """One-shot, batch-owned tensor views. Never part of a PPO observation."""
 
-    def __init__(self, raw, width, slots, batch, packed_size):
+    def __init__(self, raw, width, slots, batch, packed_size, chosen):
         self.states = tuple(o.state for o in batch)
         self.raw = raw
         self.width = width
@@ -351,6 +545,9 @@ class Packed:
         self.packed_size = packed_size
         self.lanes = list(slots)
         self.source = list(slots.values())
+        self.responses = [
+            (i, chosen[j]) for i, j in enumerate(self.source) if j in chosen
+        ]
 
     def take(self, model, batch):
         import torch
@@ -382,19 +579,64 @@ class Packed:
 
         x = take(self.raw[: self.packed_size * ROW].view(self.packed_size, ROW))
         public = take(
-            self.raw[self.packed_size * ROW :].view(self.packed_size, self.width, 12)[
-                :, :h
-            ]
+            self.raw[
+                self.packed_size * ROW : self.packed_size * (ROW + self.width * 12)
+            ].view(self.packed_size, self.width, 12)[:, :h]
         ).long()
         f = x[:, :374].view(torch.float32)
         b = len(self.lanes)
         choices = x[:, 376:530].reshape(b, 14, 11)[:, :a].long()
         outcomes = x[:, 1654:4902].reshape(b, 14, 232)[:, :k].long()
-        plans = x[:, 4902:].reshape(b, 14, 137)[:, :k, 1:].reshape(b, k, 34, 4)
+        plans = x[:, 4902:6820].reshape(b, 14, 137)[:, :k, 1:].reshape(b, k, 34, 4)
+        offer = choices.new_full((b,), 3)
+        quotes = f.new_zeros((b, a, 33))
+        risks = f.new_zeros((b, a, 13))
+        special = choices.new_zeros((b, 0))
+        if self.responses:
+            # Upload only indices, risks and physical option metadata.
+            # The 34 draws and 232 fields per continuation stay on device.
+            from .wu_transfer import _transfer
+
+            width = max(len(ids) for _, ids in self.responses)
+            mapping = np.full((len(self.responses), k + 1), -1, np.int64)
+            projected = np.zeros((len(self.responses), a, 29), np.float32)
+            for j, (i, ids) in enumerate(self.responses):
+                mapping[j, 0] = i
+                mapping[j, 1 : len(ids) + 1] = ids
+                count = len(host[i].choices)
+                projected[j, :count, 13:] = host[i].rank_quotes[:, -16:]
+                if host[i].followup_risk is not None:
+                    projected[j, :count, :13] = host[i].followup_risk
+            mapping, projected = _transfer((mapping, projected), device)
+            loc = mapping[:, 0]
+            ids = mapping[:, 1:]
+            bank = self.raw[self.packed_size * (ROW + self.width * 12) :].view(
+                -1, REPLY
+            )
+            selected = bank[ids.clamp_min(0)].masked_fill_((ids < 0)[..., None], 0)
+            outcomes.index_copy_(0, loc, selected[:, :, :232].long())
+            plans = plans.clone()
+            plans.index_copy_(
+                0, loc, selected[:, :, 233:369].reshape(len(loc), k, 34, 4)
+            )
+            quotes[:, :, -16:].index_copy_(0, loc, projected[:, :, 13:])
+            risks.index_copy_(0, loc, projected[:, :, :13])
+            special = choices.new_zeros((b, width))
+            special.index_copy_(0, loc, selected[:, :width, 0].long())
+            offer.index_copy_(0, loc, choices.index_select(0, loc)[:, 1, 0] + 2)
         # Each assembled continuation has one outcome, but red and drawn
         # copies keep their original physical choice index. Zero means padding.
         slots = choices[:, :, 2].gather(1, (outcomes[:, :, 0] - 1).clamp_min(0))
         slots = slots.masked_fill(outcomes[:, :, 0] == 0, 0)
+        if self.responses:
+            from .table_context import HAND_CAPACITY
+
+            parents = selected[:, :, 0].long()
+            slots.index_copy_(
+                0,
+                loc,
+                (1 + HAND_CAPACITY + torch.arange(k, device=device)) * (parents > 0),
+            )
         drawn = public[:, :14, 7].argmax(1) + 1
         which = (slots == drawn[:, None]).long().argmax(1)
         ref = outcomes[torch.arange(b, device=device), which]
@@ -407,27 +649,27 @@ class Packed:
             ),
             1,
         ).short()
-        nodraw = ~public[:, :14, 7].bool().any(1)
+        nodraw = ~public[:, :14, 7].bool().any(1) & (offer == 3)
         current.masked_fill_(nodraw[:, None, None], 0)
         current[:, 0].masked_fill_(nodraw[:, None], -1)
         out = (
             f[:, :89],
             public,
             choices,
-            choices.new_full((b,), 3),
+            offer,
             f[:, 89:173].reshape(b, 14, 6),
             x[:, 1328:1340].reshape(b, 4, 3).byte(),
             x[:, 530:1328].reshape(b, 14, 57)[:, :a].long(),
             outcomes,
             x[:, 1340:1382].reshape(b, 14, 3).byte(),
-            f.new_zeros((b, a, 33)),
-            torch.nn.functional.pad(f[:, 173:], (0, 84)),
+            quotes,
+            torch.cat((f[:, 173:], x[:, 6820:].view(torch.float32)), 1),
             x[:, 1518:1654].reshape(b, 34, 4),
             x.new_zeros((b, a)),
             current,
             x[:, 1382:1518].reshape(b, 4, 34),
-            f.new_zeros((b, a, 13)),
-            choices.new_zeros((b, 0)),
+            risks,
+            special,
             plans,
             slots,
             choices.new_zeros((b, 2)),

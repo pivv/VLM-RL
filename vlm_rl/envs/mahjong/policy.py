@@ -162,44 +162,56 @@ def encode(
         raise ValueError("expected a live Mahjong decision")
     faces = PLAIN_FACE if obs.game_type & 2 else FACE
     drawn = obs.hand[-1] if obs.drawn else None
-    seen = set(obs.hand) | set(obs.indicators)
     hand = {tile: i + 1 for i, tile in enumerate(obs.hand)}
-    # Token = role, up to four tile faces, relative player, age, flags, source.
-    tokens = np.zeros((PAD_HAND + len(obs.indicators) + len(obs.history), 9), np.int64)
-    for i, tile in enumerate(obs.hand):
-        tokens[i] = (1, faces[tile], 0, 0, 0, 0, 0, tile == drawn, 0)
-    for i, tile in enumerate(obs.indicators, PAD_HAND):
-        tokens[i] = (2, faces[tile], 0, 0, 0, 0, 0, 0, 0)
-    for age, move in enumerate(reversed(obs.history), 1):
-        seen.update(move.tiles)
-        row = tokens[-age]
-        row[0] = KINDS.index(move.kind)
-        row[1 : 1 + len(move.tiles)] = [faces[t] for t in move.tiles]
-        row[5:] = (
-            (move.seat - obs.seat) % 4,
-            age,
-            1 if move.drawn else 2 + move.called if move.called >= 0 else 0,
-            (move.source - obs.seat) % 4 if move.source >= 0 else 0,
+    common = None
+    if decision_tokens:
+        from .wt_batch import prepared
+
+        batch = prepared()
+        if batch is not None and batch.packed is not None:
+            common = batch.packed.common.get(id(obs))
+    if common is not None:
+        tokens, state = common.tokens, common.state
+    else:
+        seen = set(obs.hand) | set(obs.indicators)
+        # Token = role, up to four tile faces, relative player, age, flags, source.
+        tokens = np.zeros(
+            (PAD_HAND + len(obs.indicators) + len(obs.history), 9), np.int64
         )
-    state = np.zeros(GLOBAL if match_format else GLOBAL - 1, np.float32)
-    if match_format:
-        state[88] = bool(obs.game_type & 8)
-    for i in range(4):
-        seat = (i + obs.seat) % 4
-        state[i] = (obs.scores[seat] - 250) / 250
-        state[i + 4] = obs.seats[seat].reached
-        state[i + 8] = seat == obs.dealer
-        state[i + 12] = seat == 0
-    state[16:20] = (
-        obs.round_index / 12,
-        obs.honba / 5,
-        obs.sticks / 4,
-        obs.remaining / 70,
-    )
-    for t in obs.hand:
-        state[20 + t // 4] += 0.25
-    for t in seen:
-        state[54 + t // 4] += 0.25
+        for i, tile in enumerate(obs.hand):
+            tokens[i] = (1, faces[tile], 0, 0, 0, 0, 0, tile == drawn, 0)
+        for i, tile in enumerate(obs.indicators, PAD_HAND):
+            tokens[i] = (2, faces[tile], 0, 0, 0, 0, 0, 0, 0)
+        for age, move in enumerate(reversed(obs.history), 1):
+            seen.update(move.tiles)
+            row = tokens[-age]
+            row[0] = KINDS.index(move.kind)
+            row[1 : 1 + len(move.tiles)] = [faces[t] for t in move.tiles]
+            row[5:] = (
+                (move.seat - obs.seat) % 4,
+                age,
+                1 if move.drawn else 2 + move.called if move.called >= 0 else 0,
+                (move.source - obs.seat) % 4 if move.source >= 0 else 0,
+            )
+        state = np.zeros(GLOBAL if match_format else GLOBAL - 1, np.float32)
+        if match_format:
+            state[88] = bool(obs.game_type & 8)
+        for i in range(4):
+            seat = (i + obs.seat) % 4
+            state[i] = (obs.scores[seat] - 250) / 250
+            state[i + 4] = obs.seats[seat].reached
+            state[i + 8] = seat == obs.dealer
+            state[i + 12] = seat == 0
+        state[16:20] = (
+            obs.round_index / 12,
+            obs.honba / 5,
+            obs.sticks / 4,
+            obs.remaining / 70,
+        )
+        for t in obs.hand:
+            state[20 + t // 4] += 0.25
+        for t in seen:
+            state[54 + t // 4] += 0.25
 
     # One representative per visible action. A red five or a different
     # discard source remains a separate choice. Zero denotes a padded action.
@@ -236,7 +248,13 @@ def encode(
         if obs.choices[0].kind == "pass"
         else KINDS.index("discard")
     )
-    safety = public_safety(obs) if tile_safety or discard_context else None
+    safety = (
+        common.safety
+        if common is not None
+        else public_safety(obs)
+        if tile_safety or discard_context
+        else None
+    )
     draw_faces = np.zeros((34, 4), np.int16) if draw_recovery else None
     choice_draws = [] if decision_tokens else None
     ippatsu_quotes = [] if decision_tokens else None
@@ -264,7 +282,8 @@ def encode(
         delta = placement.riichi_deltas(obs, choices, outcomes, rank_utility)
         quotes = np.concatenate((quotes, delta), axis=1)
     if grouped_responses:
-        tokens = response_decoder.expand_events(tokens, obs.history)
+        if common is None:
+            tokens = response_decoder.expand_events(tokens, obs.history)
         quotes = np.concatenate(
             (quotes, response_decoder.option_facts(obs, faces)), axis=1
         )
@@ -304,10 +323,16 @@ def encode(
         else None,
         candidates,
         outcomes,
-        riichi_features(obs) if riichi_context else None,
+        common.riichi
+        if common is not None
+        else riichi_features(obs)
+        if riichi_context
+        else None,
         safety if tile_safety else None,
         quotes,
-        (
+        common.situation
+        if common is not None
+        else (
             np.concatenate(
                 (table_facts(obs), decision_risk.pao(obs, state[54:88]).reshape(-1))
             )
@@ -1432,7 +1457,7 @@ class MahjongPolicy(DiscreteActorCritic):
         )
 
     @latency.timed("inputs")
-    def _inputs(self, observations):
+    def _inputs(self, observations, *, fused_upload=True):
         if self.decision_tokens:
             from .wt_batch import encode_batch
 
@@ -1453,7 +1478,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 ready = packed.take(self, observations)
                 if ready is not None:
                     if observations.verify_discard:
-                        reference = self._inputs(list(observations))
+                        reference = self._inputs(list(observations), fused_upload=False)
                         for actual, expected in zip(ready, reference, strict=True):
                             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
                     return preview_reuse.attach(ready, observations)
@@ -1462,7 +1487,23 @@ class MahjongPolicy(DiscreteActorCritic):
                 o if isinstance(o, Encoded) else self.encode(o) for o in observations
             ]
 
+        target = self.state.weight.device
+        fused = (
+            fused_upload
+            and self.decision_tokens
+            and target.type == "cuda"
+            and self.compact_waits
+            and self.draw_recovery
+            and self.turn_forecasts
+            and self.whole_waits
+            and not self.opponent_history
+        )
+        staging = "cpu" if fused else target
+
         def pad(rows, dtype=np.int64):
+            if fused and dtype == np.int64:
+                # Keep compact replay arrays narrow until the GPU gather.
+                dtype = np.result_type(*(x.dtype for x in rows))
             a = np.zeros((len(rows), max(map(len, rows)), rows[0].shape[1]), dtype)
             for i, row in enumerate(rows):
                 a[i, : len(row)] = row
@@ -1485,7 +1526,7 @@ class MahjongPolicy(DiscreteActorCritic):
         host_tokens = pad([o.tokens for o in batch])
         host_choices = pad(choices)
         inputs = tuple(
-            torch.as_tensor(a, device=self.state.weight.device)
+            torch.as_tensor(a, device=staging)
             for a in (
                 np.stack([o.state for o in batch]),
                 host_tokens,
@@ -1495,9 +1536,7 @@ class MahjongPolicy(DiscreteActorCritic):
         )
         if self.shape_projection is not None:
             inputs += (
-                torch.as_tensor(
-                    np.stack([o.shape for o in batch]), device=self.state.weight.device
-                ),
+                torch.as_tensor(np.stack([o.shape for o in batch]), device=staging),
             )
         if self.opponent_history:
             seats = 4 if self.public_players else 3
@@ -1508,16 +1547,14 @@ class MahjongPolicy(DiscreteActorCritic):
             inputs += (
                 torch.as_tensor(
                     np.stack([o.previous for o in batch]),
-                    device=self.state.weight.device,
+                    device=staging,
                 ),
             )
         if self.riichi_context:
             if any(o.riichi is None for o in batch):
                 raise ValueError("encode observations with riichi_context enabled")
             inputs += (
-                torch.as_tensor(
-                    np.stack([o.riichi for o in batch]), device=self.state.weight.device
-                ),
+                torch.as_tensor(np.stack([o.riichi for o in batch]), device=staging),
             )
         if self.actions is not None:
             if any(o.candidates is None for o in batch):
@@ -1533,9 +1570,7 @@ class MahjongPolicy(DiscreteActorCritic):
             ):
                 raise ValueError("encode observations with yaku widths enabled")
             inputs += (
-                torch.as_tensor(
-                    pad([o.candidates for o in batch]), device=self.state.weight.device
-                ),
+                torch.as_tensor(pad([o.candidates for o in batch]), device=staging),
             )
         if self.yaku_features:
             if any(o.outcomes is None for o in batch):
@@ -1560,13 +1595,11 @@ class MahjongPolicy(DiscreteActorCritic):
             ):
                 raise ValueError("encode observations with call routes enabled")
             host_rows = pad([o.outcomes for o in batch])
-            outcomes = torch.as_tensor(host_rows, device=self.state.weight.device)
+            outcomes = torch.as_tensor(host_rows, device=staging)
             inputs += (outcomes,)
         if self.tile_safety:
             inputs += (
-                torch.as_tensor(
-                    np.stack([o.safety for o in batch]), device=self.state.weight.device
-                ),
+                torch.as_tensor(np.stack([o.safety for o in batch]), device=staging),
             )
         if self.rank_forecast:
             if any(o.rank_quotes is None for o in batch):
@@ -1574,7 +1607,7 @@ class MahjongPolicy(DiscreteActorCritic):
             inputs += (
                 torch.as_tensor(
                     pad([o.rank_quotes for o in batch], np.float32),
-                    device=self.state.weight.device,
+                    device=staging,
                 ),
             )
         if self.extended_plans:
@@ -1583,7 +1616,7 @@ class MahjongPolicy(DiscreteActorCritic):
             inputs += (
                 torch.as_tensor(
                     np.stack([o.situation for o in batch]),
-                    device=self.state.weight.device,
+                    device=staging,
                 ),
             )
         if self.draw_recovery and (self.face_memory or self.hand_table):
@@ -1592,13 +1625,18 @@ class MahjongPolicy(DiscreteActorCritic):
             inputs += (
                 torch.as_tensor(
                     np.stack([o.draw_faces for o in batch]),
-                    device=self.state.weight.device,
+                    device=staging,
                 ),
             )
         if self.wait_profiles:
             if any(o.wait_codes is None for o in batch):
                 raise ValueError("missing WI river and wait data")
             codes = pad([o.wait_codes for o in batch], np.int16)
+            if fused:
+                from .wu_transfer import upload
+
+                ready = upload(batch, inputs, codes, target)
+                return preview_reuse.attach(ready, observations)
             device = self.state.weight.device
             if self.compact_waits:
                 # Collapse options before transfer. Keep each seat's public
