@@ -58,7 +58,7 @@ class Table(LocalDecisions):
     def scores(self):
         return [int(s) * 100 for s in self.board.player_scores]
 
-    def advance(self, events):
+    def advance(self, events, *, transition=None):
         s = self._state
         draw = None
         while True:
@@ -66,7 +66,13 @@ class Table(LocalDecisions):
             # supersede a queued draw even when the wall is empty.
             if events and events[0][0] == "ryuukyoku":
                 draw = events[0][1] or "exhaustive"
-            seat, _, offer = s.game.get_next_state(self.board, events)
+            if transition is None:
+                seat, _, offer = s.game.get_next_state(self.board, events)
+            else:
+                seat, _, offer = s.game.get_next_state(
+                    self.board, events, transition=transition
+                )
+                transition = None
             if seat >= 0:
                 self.turn = seat
                 s.offer = offer
@@ -136,7 +142,7 @@ class Table(LocalDecisions):
             raise RuntimeError("model proposed an illegal event")
         return self._events.index(events)
 
-    def play(self, index):
+    def play(self, index, *, transition=None):
         if self.phase != "play" or not self.valid_action(index):
             raise ValueError("선택할 수 없는 행동입니다.")
         choice = self.choices[index]
@@ -159,7 +165,7 @@ class Table(LocalDecisions):
                 self.player_history.action(
                     move, self.observation.remaining, self.observation.indicators
                 )
-        self.advance(events)
+        self.advance(events, transition=transition)
         if self.player_history is not None and self.result is not None:
             self.player_history.settle(
                 self.result,

@@ -34,7 +34,7 @@ def preflight(args, mark=print):
     from experiments.mahjong_decision_drills import decision_table
     from experiments.mahjong_mixed import policy_from_config
     from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import wt_kernels
+    from vlm_rl.envs.mahjong import wt_kernels, wu_turn
     from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
     if not shutil.which(os.environ.get("CXX", "c++")):
@@ -117,6 +117,7 @@ def preflight(args, mark=print):
     print(
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
+    print(f"WU 자체 엔진  타패 전이·입력 커널 {features}  이벤트·정산 CPU")
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
     mark("검사용 모델과 타패·울기 국면 생성")
@@ -137,6 +138,11 @@ def preflight(args, mark=print):
                     mark(prefix + "입력 계산 시작")
                     with wt_kernels.trace(lambda message, p=prefix: mark(p + message)):
                         inputs = model._inputs(views)
+                    mark(prefix + "자체 엔진 타패·후리텐·울기 대조")
+                    probe = [Table((), plan.seed + i, 169) for i in range(8)]
+                    probes = [t for t in probe if t.choices[0].kind == "discard"]
+                    if not wu_turn.prepare(probes, [0] * len(probes)):
+                        raise ValueError("no WU discard transitions tested")
                     mark(prefix + "Actor·Critic 순전파")
                     outputs = model(inputs, action_values=True)
                     if any(torch.isnan(t).any() for t in outputs):

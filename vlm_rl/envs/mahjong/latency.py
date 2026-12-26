@@ -55,6 +55,7 @@ class Timer:
         self.steps = 0
         self.spans = []
         self.towers = Counter()
+        self.native = Counter()
 
     def switch(self, stage):
         now = perf_counter()
@@ -106,6 +107,7 @@ class Timer:
             "p95_ms": ordered[ceil(len(ordered) * 0.95) - 1] * 1000 if ordered else 0,
             "wall": dict(self.seconds),
             "towers": dict(self.towers),
+            "native": dict(self.native),
         }
 
     def finish(self):

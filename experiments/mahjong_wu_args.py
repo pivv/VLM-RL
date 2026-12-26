@@ -37,11 +37,6 @@ def options(parser):
         choices=[1, 10],
         help="multiply only the large profile's 912,000 practice hands",
     )
-    parser.add_argument(
-        "--jax-tables",
-        choices=["gpu", "cpu"],
-        help="optional MahJax tables for normal games",
-    )
     for name, value in DEFAULTS.items():
         parser.add_argument(
             "--" + name.replace("_", "-"), type=int, help=f"default {value}"
@@ -73,6 +68,11 @@ def architecture(data):
 def settings(args, count, saved=None):
     """Persist logical batches across restarts even when fewer workers return."""
     saved = saved or {}
+    if saved.get("jax_tables"):
+        raise ValueError(
+            "This run used the optional MahJax validation engine. "
+            "Resume with its original revision or choose a new WU output directory."
+        )
     arch = architecture(saved.get("arch", {}))
     for key in arch:
         if (value := getattr(args, key)) is not None:
@@ -102,7 +102,7 @@ def settings(args, count, saved=None):
         "drill_multiplier": (args.drill_multiplier or saved.get("drill_multiplier", 1))
         if large
         else None,
-        "jax_tables": args.jax_tables or saved.get("jax_tables"),
+        "jax_tables": None,  # preserve the existing native run manifest
     }
     if saved and any(saved.get(k, v) != v for k, v in config.items()):
         raise ValueError(
@@ -124,6 +124,4 @@ def flags(config):
         result += ["--wu-lr", config["wu_lr"]]
     if config["arch"] != architecture({}):
         result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]
-    if config["jax_tables"]:
-        result += ["--jax-tables", config["jax_tables"]]
     return result

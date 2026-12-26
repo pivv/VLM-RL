@@ -18,7 +18,16 @@ from . import latency
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
-NAMES = ("wt_local", "wt_finish", "wt_extra", "wt_future", "wt_safety", "wt_tokens")
+NAMES = (
+    "wt_local",
+    "wt_finish",
+    "wt_extra",
+    "wt_future",
+    "wt_safety",
+    "wt_tokens",
+    "wu_discard",
+    "wu_turns",
+)
 
 
 _trace = ContextVar("wt_preflight", default=None)
@@ -55,7 +64,7 @@ def targets():
 
 
 @cache
-def _host():
+def _module():
     report("CPU 피처 C++ 컴파일")
     with tempfile.TemporaryDirectory(prefix="wt-compat-") as tmp:
         path = Path(tmp) / "batch.so"
@@ -76,7 +85,12 @@ def _host():
             ],
             check=True,
         )
-        fn = ctypes.CDLL(str(path)).wt_batch
+        return ctypes.CDLL(str(path))
+
+
+@cache
+def _host():
+    fn = _module().wt_batch
     fn.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int] * 4
     fn.restype = ctypes.c_int
     return fn
@@ -103,9 +117,10 @@ using namespace cuda::std;
 """
         + src
         + "\n"
-        + KERNEL.read_text().replace(
-            '#include "wt_preview.hpp"', (ROOT / "wt_preview.hpp").read_text()
-        )
+        + KERNEL.read_text()
+        .replace('#include "wt_preview.hpp"', (ROOT / "wt_preview.hpp").read_text())
+        .replace('#include "wu_discard.hpp"', (ROOT / "wu_discard.hpp").read_text())
+        .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
     )
 
 
@@ -205,8 +220,63 @@ def _output_bytes(n, total, lanes):
     return n * (8 * (22 + 34 * 2) + 2 * 634) + total * 35 * 9 + lanes * 5 * 34
 
 
+def _launcher():
+    import torch
+    from cuda.bindings import driver
+
+    index = torch.cuda.current_device()
+    tables, funcs = _gpu(index)
+    stream = torch.cuda.current_stream().cuda_stream
+
+    def launch(name, grid, *args):
+        if callback := _trace.get():
+            callback(f"CUDA 실행  {name}  {grid}블록")
+        values = tuple(v if isinstance(v, int) else v.data_ptr() for v in args)
+        types = tuple(
+            ctypes.c_int if isinstance(v, int) else ctypes.c_void_p for v in args
+        )
+        _ok(
+            driver.cuLaunchKernel(
+                funcs[name], grid, 1, 1, 32, 1, 1, 0, stream, (values, types), 0
+            ),
+            f"cuLaunchKernel({name}, grid={grid}, cuda:{index})",
+        )
+
+        if callback:
+            torch.cuda.current_stream().synchronize()
+
+    return tables, launch
+
+
+def turn_batch(before, device):
+    """Rule-only batch. The WU feature cache never sees the hidden hands."""
+    if (
+        before.ndim != 2
+        or before.shape[1] != 76
+        or before.dtype != np.int32
+        or not before.flags.c_contiguous
+    ):
+        raise ValueError("invalid WU turn batch")
+    n = len(before)
+    if device == "cpu":
+        after = np.zeros((n, 384), np.int32)
+        fn = _module().wu_turns
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        fn.restype = None
+        fn(before.ctypes.data, after.ctypes.data, n)
+        return after
+    if device != "cuda" or not n:
+        raise ValueError("expected a nonempty CUDA batch")
+    import torch
+
+    _, launch = _launcher()
+    after = torch.zeros((n, 384), dtype=torch.int32, device=device)
+    launch("wu_turns", (n + 31) // 32, torch.from_numpy(before).to(device), after, n)
+    return after.cpu().numpy()
+
+
 @latency.timed("kernel")
-def run(rows, n, device, history):
+def run(rows, n, device, history, discard=None):
     """The first n rows are 3k+1 continuations. Others need only Mikiri."""
     total = len(rows)
     if (
@@ -243,33 +313,14 @@ def run(rows, n, device, history):
         args = (rows, *targets(), result, draws, extra, tokens, history, safety)
         if _host()(*(x.ctypes.data for x in args), n, total, stride, lanes):
             raise ValueError("invalid WT structural input")
+        if discard is not None:
+            discard.cpu(_module(), rows, safety, tokens, extra)
         return result, draws[:, :, 103:105], (extra, tokens, safety)
     if device != "cuda":
         raise ValueError(device)
     import torch
-    from cuda.bindings import driver
 
-    index = torch.cuda.current_device()
-    tables, funcs = _gpu(index)
-    stream = torch.cuda.current_stream().cuda_stream
-
-    def launch(name, grid, *args):
-        if callback := _trace.get():
-            callback(f"CUDA 실행  {name}  {grid}블록")
-        values = tuple(v if isinstance(v, int) else v.data_ptr() for v in args)
-        types = tuple(
-            ctypes.c_int if isinstance(v, int) else ctypes.c_void_p for v in args
-        )
-        _ok(
-            driver.cuLaunchKernel(
-                funcs[name], grid, 1, 1, 32, 1, 1, 0, stream, (values, types), 0
-            ),
-            f"cuLaunchKernel({name}, grid={grid}, cuda:{index})",
-        )
-
-        if callback:
-            torch.cuda.current_stream().synchronize()
-
+    tables, launch = _launcher()
     timer = latency.current()
     profile = timer is not None and timer.phase is not None
     if profile:
@@ -293,13 +344,24 @@ def run(rows, n, device, history):
         timer.mark(hands, "shape_kernel")
     launch("wt_safety", (lanes + 31) // 32, events, safety, stride, lanes)
     launch("wt_tokens", (n + 31) // 32, hands, safety, result, extra, draws, tokens, n)
+    if discard is not None:
+        if profile:
+            timer.mark(hands, "token_kernel")
+        discard.cuda(launch, hands, safety, tokens, extra)
     quotes.copy_(draws[:, :, 103:105])
     if profile:
-        timer.mark(hands, "token_kernel")
+        timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")
+    sizes = n, total, lanes
+    if discard is not None:
+        valid = discard.archive()
+        if valid.any():
+            buffer, sizes = discard.compact(
+                rows, n, (result, quotes, tokens, extra, safety), valid
+            )
     host = buffer.cpu()
     if profile:
         timer.mark(hands, "feature_download")
-    result, quotes, tokens, extra, safety = _output_views(host, n, total, lanes)
+    result, quotes, tokens, extra, safety = _output_views(host, *sizes)
     return (
         result.numpy(),
         quotes.numpy(),

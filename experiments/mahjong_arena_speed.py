@@ -17,6 +17,7 @@ from experiments import mahjong_ppo, mahjong_recipe
 from experiments.mahjong_aux_replay import narrow
 from experiments.mahjong_mixed import load, policy_from_config
 from play.mahjong.table import Table
+from vlm_rl.envs.mahjong import wu_turn
 from vlm_rl.envs.mahjong.wt_batch import encode_batch, feature_backend
 
 
@@ -36,11 +37,14 @@ def speed_shard(view, seeds, *, steps, predict, rival, supervision, native=None)
         encoding += perf_counter() - start
         results = predict(view, batch, [s.random() for s in streams], view.has_forecast)
         start = perf_counter()
+        if native is None:
+            wu_turn.play_batch(
+                [(t, row[0]) for t, row in zip(tables, results, strict=True)]
+            )
         for i, (t, row) in enumerate(zip(tables, results, strict=True)):
             if native is not None:
                 native.play(seeds[i], t, row[0])
                 continue
-            t.play(row[0])
             if t.phase == "round":
                 t.deal()
             elif t.phase == "end":

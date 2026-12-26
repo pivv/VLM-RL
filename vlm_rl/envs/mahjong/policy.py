@@ -1447,6 +1447,16 @@ class MahjongPolicy(DiscreteActorCritic):
                     batch = [
                         o if isinstance(o, Encoded) else next(ready) for o in batch
                     ]
+            packed = getattr(observations, "packed_discard", None)
+            if packed is not None:
+                observations.packed_discard = None
+                ready = packed.take(self, observations)
+                if ready is not None:
+                    if observations.verify_discard:
+                        reference = self._inputs(list(observations))
+                        for actual, expected in zip(ready, reference, strict=True):
+                            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+                    return preview_reuse.attach(ready, observations)
         else:
             batch = [
                 o if isinstance(o, Encoded) else self.encode(o) for o in observations

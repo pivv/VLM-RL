@@ -72,7 +72,7 @@ def requests(obs):
                 yield i, after_meld(obs, action)
 
 
-def resolve(model, views, encode):
+def resolve(model, views, encode, *, planned=None, pack=None):
     """All hypothetical discards across all tables share one actor-only call.
 
     Keep the selected cut as a fact in the rollout, never as a training action.
@@ -91,7 +91,7 @@ def resolve(model, views, encode):
     standing = {}
     jobs = []
     for b, obs in enumerate(views):
-        for i, post in requests(obs):
+        for i, post in requests(obs) if planned is None else planned[b]:
             if i == 0 and len(post.choices) == 1:
                 cuts[b][i] = post.choices[0].tiles[0]
                 risk_row(b, i)[0] = obs.hand.index(cuts[b][i]) + 1
@@ -121,6 +121,8 @@ def resolve(model, views, encode):
             if i is None or i == 0
         ]
         previews = Batch((job[3] for job in jobs), links)
+        if pack is not None:
+            previews = pack(previews)
         selected = model.greedy_previews(previews)
         for (b, i, post, encoded), (plain, reach, risk) in zip(
             jobs, selected, strict=True

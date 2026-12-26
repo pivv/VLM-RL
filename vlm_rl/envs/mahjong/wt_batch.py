@@ -31,6 +31,8 @@ def feature_backend(device=None, check=False):
 
 @dataclass
 class Prepared:
+    assembled: dict = field(default_factory=dict)
+    packed: object = None
     shape: dict = field(default_factory=dict)
     routes: dict = field(default_factory=dict)
     decoded_paths: dict = field(default_factory=dict)
@@ -86,6 +88,10 @@ def _public_history(obs):
                 code |= 256
         row.append(code)
     return row
+
+
+def backend_settings():
+    return _backend.get()
 
 
 def prepared():
@@ -172,7 +178,7 @@ def _requests(observations, cache):
 
 
 @latency.timed("restore")
-def _prepare(observations, device):
+def _prepare(observations, device, wu=False):
     from . import wt_kernels
 
     cache = Prepared()
@@ -205,9 +211,17 @@ def _prepare(observations, device):
     history = np.zeros((len(public_rows), max(map(len, public_rows))), dtype=np.int64)
     for i, row in enumerate(public_rows):
         history[i, : len(row)] = row
+    from .wu_discard import Discards
+
+    discard = Discards(observations, cache, jobs, len(after)) if wu else None
     results, draws, (extra, tokens, safety) = wt_kernels.run(
-        rows, len(after), device, history
+        rows, len(after), device, history, *([discard] if wu else [])
     )
+    if discard is not None:
+        cache.assembled = discard.restore(observations)
+        cache.packed = discard
+        if discard.valid.all():
+            return cache
     cache.safety = {id(o): safety[i] for i, o in enumerate(observations)}
     wt_kernels.report("피처 복원 및 울기 후속 타패 계산")
     cache.results = results
@@ -215,6 +229,13 @@ def _prepare(observations, device):
     cache.widths = tokens[:, 232:276].reshape(-1, 11, 4)
     cache.faces = tokens[:, 276:412].reshape(-1, 34, 4)
     cache.changes = tokens[:, 412:].reshape(-1, 3, 74)
+    fallback_cuts = {}
+    if discard is not None and discard.remap is not None:
+        fallback_cuts = {
+            i: cache.discard_rows[id(obs)]
+            for i, obs in enumerate(observations)
+            if not discard.valid[i] and id(obs) in cache.discard_rows
+        }
     for i, (
         h,
         m,
@@ -229,8 +250,17 @@ def _prepare(observations, device):
         lane,
         cut,
     ) in enumerate(jobs):
+        if discard is not None and discard.valid[lane]:
+            continue
+        original = i
+        if discard is not None and discard.remap is not None:
+            i = int(discard.remap[i])
+            if i < 0:
+                raise RuntimeError("missing WU exception lane")
+            if cut >= 0 and lane in fallback_cuts:
+                fallback_cuts[lane][cut] = i
         cache.extra[h, m, seat, wind] = extra[i]
-        if i >= len(after):
+        if original >= len(after):
             continue
         # The same structural hand can be reached with different rivers,
         # so never reuse furiten-sensitive outputs on the shape key alone.
@@ -337,19 +367,48 @@ def encode_batch(model, observations):
     if not getattr(model, "draw_recovery", False):
         raise ValueError("WT feature kernel needs a draw recovery policy")
     observations = list(observations)
-    active = _active.set(_prepare(observations, device) if device else None)
+    fast = (
+        wu
+        and model.whole_waits
+        and model.public_players
+        and not model.opponent_history
+        and model.match_format
+    )
+    cache = _prepare(observations, device, fast) if device else None
+    active = _active.set(cache)
     checks = []
     try:
         if wu:
             from .call_preview import resolve
 
             def encode(obs, cuts):
-                row = model.encode(obs, followups=cuts)
+                row = cache.assembled.get(id(obs)) if cache else None
+                if row is None:
+                    row = model.encode(obs, followups=cuts)
                 if check:
                     checks.append((obs, cuts, row))
                 return row
 
-            batch = resolve(model, observations, encode)
+            data = cache.packed if cache is not None else None
+
+            def pack(rows):
+                if (
+                    data is not None
+                    and cache.assembled
+                    and getattr(model, "compact_waits", False)
+                ):
+                    return data.attach(rows, check)
+                return rows
+
+            batch = pack(
+                resolve(
+                    model,
+                    observations,
+                    encode,
+                    planned=data.planned if data else None,
+                    pack=pack,
+                )
+            )
         else:
             batch = [model.encode(o) for o in observations]
     finally:

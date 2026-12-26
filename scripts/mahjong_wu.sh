@@ -38,9 +38,4 @@ if [[ "${1:-}" == train || "${1:-}" == pack ]]; then
         fi
     fi
 fi
-if [[ "${1:-}" == train && " $* " == *" --jax-tables"* && " $* " != *" --help "* ]]; then
-    if [[ ! -x "${MAHJONG_JAX_VENV:-$PWD/runs/mahjax-cuda}/bin/python" ]]; then
-        PYTHON_BIN="$py" bash scripts/mahjong_jax.sh setup
-    fi
-fi
 exec "$py" -u -m experiments.mahjong_wu "$@"

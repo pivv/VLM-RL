@@ -93,3 +93,74 @@ def clipped_terms(logp, values, entropy, old_logp, advantages, targets, cfg, mas
     if mass is None:
         return Terms(actor.mean(), critic.mean(), entropy.mean())
     return Terms(actor @ mass, critic @ mass, entropy @ mass)
+
+
+def segmented_gae(
+    reward: Tensor,
+    value: Tensor,
+    ends: Tensor,
+    bootstrap: Tensor,
+    cfg: PPO,
+) -> Tensor:
+    """Inclusive reverse scan on a flat device buffer, one trace per seat/path.
+
+    ends contains exclusive offsets of non-empty paths. Caller substitutes
+    zero for terminal bootstrap and V(next) for time limits and window cuts.
+    Compute in double precision to match the rollout's Python floats.
+    """
+    import torch
+
+    if (
+        reward.ndim != 1
+        or reward.shape != value.shape
+        or ends.ndim != 1
+        or ends.shape != bootstrap.shape
+    ):
+        raise ValueError("invalid GAE segments")
+    if not reward.numel():
+        return reward
+    next_v = value.roll(-1)
+    next_v.index_copy_(0, ends - 1, bootstrap)
+    delta = reward + cfg.gamma * next_v - value
+    trace_end = torch.zeros_like(value, dtype=torch.long)
+    trace_end.index_fill_(0, ends - 1, 1)
+    segment = trace_end.flip(0).cumsum(0).flip(0)
+    discount = cfg.gamma * cfg.gae_lambda
+    offset = 1
+    while offset < value.numel() and discount:
+        # Read both operands before overwriting the shorter suffixes.
+        valid = segment[:-offset] == segment[offset:]
+        delta[:-offset] = torch.where(
+            valid, delta[:-offset] + discount * delta[offset:], delta[:-offset]
+        )
+        offset *= 2
+        discount *= discount
+    return delta
+
+
+def rollout_targets(paths, steps, cfg, value_lambda, *, device):
+    """Prepare both PPO traces on device. Paths are in flattened rollout order."""
+    import torch
+
+    value_cfg = (
+        cfg
+        if value_lambda is None or value_lambda == cfg.gae_lambda
+        else PPO(gamma=cfg.gamma, gae_lambda=value_lambda)
+    )
+    active = [r for r in paths if r.steps]
+    lengths = torch.tensor(
+        [len(r.steps) for r in active], device=device, dtype=torch.long
+    )
+    ends = lengths.cumsum(0)
+    rv = torch.tensor(
+        [(s.reward, s.value) for s in steps], device=device, dtype=torch.float64
+    ).reshape(-1, 2)
+    bootstrap = rv.new_tensor([0.0 if r.terminated else r.bootstrap for r in active])
+    reward, value = rv.unbind(1)
+    advantage = segmented_gae(reward, value, ends, bootstrap, cfg)
+    returns = (
+        advantage
+        if value_cfg is cfg
+        else segmented_gae(reward, value, ends, bootstrap, value_cfg)
+    )
+    return advantage.float(), returns.float(), returns.float() + value.float()

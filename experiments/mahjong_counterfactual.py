@@ -11,7 +11,7 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import placement
+from vlm_rl.envs.mahjong import placement, wu_turn
 from vlm_rl.envs.mahjong.safety import tile_safety
 from vlm_rl.envs.mahjong.wt_batch import encode_batch
 
@@ -309,6 +309,7 @@ def evaluate(
         raise ValueError("rank-only branches need a frozen GRP for unfinished matches")
     active = []
     steps = 0
+    initial = []
     wall_seeds = [[] for _ in roots]
     for index, root in enumerate(roots):
         for trial in range(repeats):
@@ -320,11 +321,13 @@ def evaluate(
                 if paired_walls:
                     # Install before play: ron may read ura immediately.
                     t._state.game.mahjong_tiles[:] = wall
-                t.play(action)
+                initial.append((t, action))
                 steps += 1
                 streams = [Random(f"{root.nonce}:{trial}:{s}") for s in range(4)]
                 active.append((index, trial, arm, t, streams))
 
+    wu_turn.play_batch(initial)
+    initial.clear()
     totals = [[0, 0] for _ in roots]
     scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
     pending = []
@@ -334,6 +337,7 @@ def evaluate(
             timer.switch("environment")
         groups = defaultdict(list)
         next_active = []
+        moves = []
         for row in active:
             index, trial, arm, t, streams = row
             if t.phase != "play":
@@ -361,7 +365,7 @@ def evaluate(
             next_active.append(row)
             steps += 1
             if len(t.choices) == 1:
-                t.play(0)
+                moves.append((t, 0))
             else:
                 model = model_for(roots[index].seed, t.turn)
                 groups[model].append((t, streams[t.turn].random()))
@@ -370,7 +374,8 @@ def evaluate(
             draws = [u for _, u in group]
             batch = predict(model, obs, draws, False, actor_only=True)
             for (t, _), (action, *_) in zip(group, batch, strict=True):
-                t.play(action)
+                moves.append((t, action))
+        wu_turn.play_batch(moves)
         active = next_active
         if timer:
             timer.switch("other")

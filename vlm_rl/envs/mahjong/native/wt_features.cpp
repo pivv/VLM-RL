@@ -520,3 +520,6 @@ extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bi
     } catch (...) { return -1; }
 }
 #endif
+
+#include "wu_discard.hpp"
+#include "wu_turn.hpp"

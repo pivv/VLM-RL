@@ -128,7 +128,7 @@ class MahjongGame:
         )
         self.event_agaris.clear()
 
-    def get_next_state(self, mahjong_board, events):
+    def get_next_state(self, mahjong_board, events, *, transition=None):
         """Return (seat, board, offer). -1 is automatic or idle, -2 is terminal."""
         simulated = self.play_mode in ("self_play", "virtual_play")
         for raw in events:
@@ -153,7 +153,11 @@ class MahjongGame:
                 return -2, mahjong_board, None
             if kind == "init":
                 self.settlements = {}
-            offers = getattr(mahjong_board, "process_" + kind)(event)
+            if kind == "defg" and transition is not None:
+                offers = mahjong_board.process_defg(event, transition=transition)
+                transition = None
+            else:
+                offers = getattr(mahjong_board, "process_" + kind)(event)
             if kind not in NOTIFICATIONS:
                 self.events = offers
 

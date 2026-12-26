@@ -837,7 +837,7 @@ class MahjongBoard(Calls, Features, Scoring):
 
         return next_processes
 
-    def process_defg(self, event_defg):
+    def process_defg(self, event_defg, *, transition=None):
         _, iplayer, thrown_tile, is_tsumo_giri = event_defg
         #    int(self.players[iplayer].last_tsumoed) == 1)
         #    assert(int(self.players[iplayer].last_tsumoed) == 0)
@@ -875,7 +875,15 @@ class MahjongBoard(Calls, Features, Scoring):
             assert is_tsumo_giri is not None
             self.players[iplayer].is_tsumo_giri = is_tsumo_giri
 
-        self.throw_tile_from_player(iplayer, thrown_tile)
+        if transition is not None and (
+            transition.board is not self
+            or transition.seat != iplayer
+            or transition.tile != thrown_tile
+            or self.play_mode != "self_play"
+            or transition.drawn != self.players[iplayer].is_tsumo_giri
+        ):
+            raise ValueError("stale WU discard transition")
+        self.throw_tile_from_player(iplayer, thrown_tile, transition=transition)
 
         self.agari_tile = thrown_tile
 
@@ -944,7 +952,8 @@ class MahjongBoard(Calls, Features, Scoring):
                     or jplayer == self.my_player
                 ):
                     if (
-                        not self.players[jplayer].is_furiten
+                        (transition is None or (transition.ron & (1 << (j + 1))))
+                        and not self.players[jplayer].is_furiten
                         and not self.players[jplayer].is_temp_furiten
                     ):
                         agari_availables = self.compute_agari_availables(
@@ -981,7 +990,9 @@ class MahjongBoard(Calls, Features, Scoring):
                     else:
                         next_processes.append(("ryuukyoku", ""))
             # n
-            if self.remain_tile_num > 0:
+            if transition is not None:
+                next_processes.extend(transition.claims)
+            elif self.remain_tile_num > 0:
                 for j in range(self.num_player - 1):
                     jplayer = (iplayer + 1 + j) % self.num_player
                     if (
@@ -1060,7 +1071,11 @@ class MahjongBoard(Calls, Features, Scoring):
         ):
             self.players[iplayer].is_temp_furiten = False
             if not self.players[iplayer].is_tsumo_giri:
-                self.players[iplayer].is_furiten = self.check_player_is_furiten(iplayer)
+                self.players[iplayer].is_furiten = (
+                    transition.furiten
+                    if transition is not None
+                    else self.check_player_is_furiten(iplayer)
+                )
             elif thrown_tile // 4 in self.players[iplayer].waiting_type:
                 # Unlike the legacy engine, account for a declined tsumo.
                 # The wait is unchanged, but this discard just entered the river.
@@ -1419,7 +1434,7 @@ class MahjongBoard(Calls, Features, Scoring):
     def add_tile_to_player(self, iplayer, new_tile):
         self.players[iplayer].hand.append(new_tile)
 
-    def throw_tile_from_player(self, iplayer, thrown_tile):
+    def throw_tile_from_player(self, iplayer, thrown_tile, *, transition=None):
         reach_available = self.players[iplayer].is_reach_available
         # reach_available = self.check_reach_available(iplayer) # computed before throw.
 
@@ -1443,9 +1458,12 @@ class MahjongBoard(Calls, Features, Scoring):
         ):
             # 2. Remove tile from hand
             assert thrown_tile in self.players[iplayer].hand
-            tile_index = self.players[iplayer].hand.index(thrown_tile)
-            del self.players[iplayer].hand[tile_index]
-            self.players[iplayer].hand = sorted(self.players[iplayer].hand)  # sort
+            if transition is not None:
+                self.players[iplayer].hand = transition.hand
+            else:
+                tile_index = self.players[iplayer].hand.index(thrown_tile)
+                del self.players[iplayer].hand[tile_index]
+                self.players[iplayer].hand = sorted(self.players[iplayer].hand)  # sort
 
             # 3. Set waiting tile types
             if (
@@ -1454,8 +1472,16 @@ class MahjongBoard(Calls, Features, Scoring):
             ):  # Player is reached previous
                 assert self.players[iplayer].is_tsumo_giri
             if not self.players[iplayer].is_tsumo_giri:
-                self.acquire_waiting_tile_types(iplayer)
-                self.players[iplayer].is_furiten = self.check_player_is_furiten(iplayer)
+                if transition is None:
+                    self.acquire_waiting_tile_types(iplayer)
+                else:
+                    self.players[iplayer].waiting_type = transition.waiting
+                    self._waiting_prices(iplayer)
+                self.players[iplayer].is_furiten = (
+                    transition.furiten
+                    if transition is not None
+                    else self.check_player_is_furiten(iplayer)
+                )
             if self.players[iplayer].is_ready_to_reach:
                 assert self.check_player_is_tenpai(iplayer)
 
@@ -1515,6 +1541,9 @@ class MahjongBoard(Calls, Features, Scoring):
             tile_type_keep_nums, multiple_return=True
         )
 
+        return self._waiting_prices(iplayer)
+
+    def _waiting_prices(self, iplayer):
         self.players[iplayer].waiting_score = []
         self.players[iplayer].waiting_limit = []
         for tile_type in self.players[iplayer].waiting_type:

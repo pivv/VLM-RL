@@ -46,6 +46,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    wu_turn,
 )
 from vlm_rl.envs.mahjong.constants import YAKUS
 from vlm_rl.envs.mahjong.hand_observer import JOINT_MODES, TABLE_MODES
@@ -512,6 +513,11 @@ def play(
                 if track_forecast and model is policy
                 else False,
             )
+            transitions = {}
+            if native is None and getattr(model, "decision_tokens", False):
+                transitions = wu_turn.prepare(
+                    (tables[key] for key in keys), (row[0] for row in batch)
+                )
             for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
                 if timer:
                     timer.switch("labels")
@@ -646,7 +652,7 @@ def play(
                 if timer:
                     timer.switch("environment")
                 if native is None:
-                    t.play(a)
+                    wu_turn.play(t, a, transitions)
                 else:
                     native.play(seed, t, a)
                 if timer:
@@ -1112,13 +1118,18 @@ def minibatch_update(
         if supervision is None:
             raise ValueError("branch loss requires fresh comparisons")
         n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
-    adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
-    returns = adv
-    if value_lambda is not None and value_lambda != gae_lambda:
-        vcfg = replace(cfg, gae_lambda=value_lambda)
-        returns = old.new_tensor([a for path in paths for a in ppo.gae(path, vcfg)])
-    rollout_values = old.new_tensor([s.value for s in steps])
-    targets = returns + rollout_values
+    if old.is_cuda:
+        adv, returns, targets = ppo.rollout_targets(
+            paths, steps, cfg, value_lambda, device=device
+        )
+    else:
+        adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
+        returns = adv
+        if value_lambda is not None and value_lambda != gae_lambda:
+            vcfg = replace(cfg, gae_lambda=value_lambda)
+            returns = old.new_tensor([a for path in paths for a in ppo.gae(path, vcfg)])
+        rollout_values = old.new_tensor([s.value for s in steps])
+        targets = returns + rollout_values
     histogram = getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     metrics = Counter()

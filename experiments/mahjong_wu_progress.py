@@ -108,6 +108,12 @@ def timing(row):
         f"p50 {row['p50_ms']:,.1f}ms  p95 {row['p95_ms']:,.1f}ms"
         f"\n    배치당  {wall}"
     )
+    native = row.get("native", {})
+    if views := native.get("views"):
+        text += (
+            f"\n    자체 커널  타패 입력 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"
+            f"  GPU 직접 입력 {native.get('direct', 0):,}건  타패 전이 {native.get('turns', 0):,}건"
+        )
     if "feature_upload" in row["towers"]:
         parts = "  ".join(
             f"{label} {elapsed * 1000 / n:.1f}ms"
@@ -115,6 +121,7 @@ def timing(row):
                 ("feature_upload", "입력 전송"),
                 ("shape_kernel", "샨텐·쯔모"),
                 ("token_kernel", "토큰 집계"),
+                ("wu_assembly", "WU 입력 조립"),
                 ("feature_download", "결과 전송"),
             )
             if (elapsed := row["towers"].get(key)) is not None
