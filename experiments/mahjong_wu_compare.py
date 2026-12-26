@@ -1,9 +1,26 @@
-"""Compare two WU runs on paired walls using their own saved architectures."""
+"""Compare a WU checkpoint on paired walls against another run or a reference player."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from experiments import mahjong_wu_review as review
 
+ROOT = Path(__file__).resolve().parents[1]
+REFERENCES = {
+    "wh": (
+        "wh-0388.pt",
+        "bd8f3bb59e86cf9ff12b7e323f7c6a2eb8a935725c96a449b726b64bea7e13e7",
+    ),
+    "wt": (
+        "wt-0264.pt",
+        "25eb909fe4690e08419633175234103de69e1c5310f4d7d4c42aeffe19e43c0c",
+    ),
+}
+CHECKPOINTS = ROOT / "checkpoints/mahjong"
+EXTERNAL = ("mahjax", "epsilon", "miai")
+SUITE = (*REFERENCES, *EXTERNAL)
 STAGES = {
     "curriculum": "curriculum.pt",
     "102400": "hanchan-102400.pt",
@@ -12,9 +29,13 @@ STAGES = {
 
 
 def options(p):
-    p.add_argument("a", type=Path)
-    p.add_argument("b", type=Path)
-    p.add_argument("--stage", choices=STAGES, default="final")
+    p.add_argument("a", type=Path, help="run directory, review, .pt, wh or wt")
+    p.add_argument(
+        "b",
+        type=Path,
+        help=f"same as A, or mortal, all ({', '.join(SUITE)}) or any individual opponent",
+    )
+    p.add_argument("--stage", choices=(*STAGES, "latest"), default="final")
     p.add_argument(
         "--pairs",
         type=int,
@@ -30,7 +51,24 @@ def options(p):
 def resolve(path, stage):
     if path.is_file():
         return path
-    file = STAGES[stage]
+    name = str(path).lower()
+    if name == "best":
+        name = "wh"
+    if name in REFERENCES and not path.exists():
+        filename, checksum = REFERENCES[name]
+        checkpoint = CHECKPOINTS / filename
+        if review.digest(checkpoint) != checksum:
+            raise ValueError(f"{filename} checkpoint checksum mismatch")
+        return checkpoint
+    if (
+        stage == "latest"
+        and (path / "run.json").is_file()
+        and not (path / review.MANIFEST).exists()
+    ):
+        # Recovery files can be pruned while opponents download. Pin this
+        # committed policy once so all opponents face the same weights.
+        return review.pack(path) / "model.pt"
+    file = STAGES["final" if stage == "latest" else stage]
     if (path / review.MANIFEST).is_file():
         manifest = review.verify(path)
         if stage == "final" and not review.read(path / "summary.json")["finished"]:
@@ -53,27 +91,38 @@ def resolve(path, stage):
 
 
 def compare(args):
-    from experiments import mahjong_arena as arena
-    from experiments.rollout_pool import lock
-
-    a, b = [resolve(path, args.stage) for path in (args.a, args.b)]
     if args.pairs < 1 or args.workers < 1:
         raise ValueError("positive pair and worker counts required")
     if args.pairs % 4:
         print("시작 좌석 균형을 맞추려면 --pairs를 4의 배수로 지정하세요.")
-    print(f"A {a}\nB {b}\n{args.pairs}쌍, 총 {2 * args.pairs}반장", flush=True)
-    out = (
-        args.out
-        or Path("runs/wu-arena")
-        / f"{arena.fingerprint(a)[:12]}-vs-{arena.fingerprint(b)[:12]}-{args.start}"
+    a = resolve(args.a, args.stage)
+    if str(args.b).lower() == "all" and not args.b.exists():
+        for name in SUITE:
+            match(args, a, Path(name), args.out / name if args.out else None)
+    else:
+        match(args, a, args.b, args.out)
+
+
+def match(args, a, reference, out):
+    from experiments import mahjong_arena as arena
+    from experiments.rollout_pool import lock
+
+    name = str(reference).lower()
+    external = name in (*EXTERNAL, "mortal") and not reference.exists()
+    opponent = name if external else "past"
+    b = None if external else resolve(reference, args.stage)
+    a_hash = arena.fingerprint(a)
+    b_hash = arena.fingerprint(b) if b else None
+    tag = b_hash[:12] if b_hash else opponent
+    print(
+        f"A {a}\nB {b or opponent}\n{args.pairs}쌍, 총 {2 * args.pairs}반장", flush=True
     )
+    out = out or Path("runs/wu-arena") / f"{a_hash[:12]}-vs-{tag}-{args.start}"
     out.mkdir(exist_ok=True, parents=True)
     cmd = [
-        "past",
+        opponent,
         "--checkpoint",
         str(a),
-        "--previous",
-        str(b),
         "--games",
         str(args.pairs),
         "--start",
@@ -83,17 +132,36 @@ def compare(args):
         "--out",
         str(out),
     ]
+    if b:
+        cmd.extend(["--previous", str(b)])
     if args.verify_only:
         cmd.append("--verify-only")
     with lock(out / "compare.lock", wait=False):
-        arena.main(cmd)
+        if external and not args.verify_only:
+            env = dict(os.environ, PYTHON_BIN=sys.executable)
+            # Keep JAX, Java and the opponents' Python extensions out of PPO.
+            (ROOT / "runs/refs").mkdir(parents=True, exist_ok=True)
+            with lock(ROOT / "runs/refs" / f"{opponent}.lock", wait=True):
+                subprocess.run(
+                    ["bash", "scripts/mahjong_opponents.sh", opponent],
+                    env=env,
+                    check=True,
+                )
+            subprocess.run(
+                ["bash", "scripts/mahjong_arena.sh", *cmd], env=env, check=True
+            )
+        else:
+            arena.main(cmd)
         seats = review.read(out / "all_seats.json")
         pairs = review.read(out / "paired.json")
         print("모델   평균순위      1위      2위      3위      4위    화료율    방총률")
         report = {}
-        for key, name, path in (("A", "ppo", a), ("B", "past", b)):
+        for key, name, path, checksum in (
+            ("A", "ppo", a, a_hash),
+            ("B", opponent, b or opponent, b_hash),
+        ):
             row = seats[name]
-            report[key] = dict(row, path=str(path), sha256=arena.fingerprint(path))
+            report[key] = dict(row, path=str(path), sha256=checksum)
             rates = [*row["rank_rates"], row["agari_rate"], row["deal_in_rate"]]
             print(
                 f"{key}      {row['avg_rank']:.3f}   "

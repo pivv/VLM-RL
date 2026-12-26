@@ -6,6 +6,7 @@ dir="$PWD/runs/refs/players"
 if [[ ${1:-} == mahjax ]]; then
     export PYTHONPATH="$dir/mahjax-deps${PYTHONPATH:+:$PYTHONPATH}"
 elif [[ ${1:-} == epsilon ]]; then
+    if [[ -x "$dir/jdk/bin/javac" ]]; then export JAVA_HOME="$dir/jdk"; fi
     export PATH="${JAVA_HOME:-$dir/jdk}/bin:$PATH"
 fi
 exec "${PYTHON_BIN:-.venv/bin/python}" -u -m experiments.mahjong_arena "$@"

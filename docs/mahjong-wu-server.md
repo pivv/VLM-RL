@@ -77,7 +77,26 @@ GPU당 수집기 하나를 두고 단일 학습기가 PPO 순전파와 역전파
 
 세 시점의 독립 평가 모델을 `<out>/models/`와 최종 전송 폴더에 저장한다. 각각 `curriculum.pt`, `hanchan-102400.pt`, `model.pt`다.
 
-### 두 모델 바로 대결하기
+### 이전 모델과 외부 AI에 바로 붙이기
+
+학습 중인 서버에서도 별도 터미널에서 실행할 수 있다. `--stage latest`는 시작할 때 가장 최근에 저장이 끝난 갱신을 한 번 내보내 고정한다. 학습이 아직 시작되지 않았다면 0회 모델일 수 있으므로 출력한 경로의 갱신 번호를 확인한다. 대결이 중단된 사이 학습이 진행됐다면 출력에 표시된 `review/<실험명>-<번호>/model.pt`를 A로 지정하면 동일한 가중치로 이어진다.
+
+```bash
+git pull --ff-only origin master
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 wh --stage latest
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 wt --stage latest
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 mahjax --stage latest
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 epsilon --stage latest
+bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 all --stage latest --pairs 4
+```
+
+`wh` 또는 `best`는 이전 비교 기준인 WH 388회 최종 모델이고 `wt`는 WT 264회 중간 저장본이다. 두 모델을 A나 B 자리에 바로 지정할 수 있다. Git에 추론용 가중치와 설정만 포함하며 로드 전에 SHA-256을 검증한다. WU 학습은 계속 무작위 초기화로 시작한다. 웹 AI 파일은 필요 없다.
+
+`all`은 WH, WT, MahJax, Epsilon, Miai 차례로 동일한 A를 평가한다. 기본값은 상대당 128쌍 256반장, 다섯 상대 합계 1,280반장이다. 마지막 예시의 4쌍은 상대당 8반장이다. 한 상대씩 실행할 때도 학습 시점을 동일하게 유지하려면 A에 같은 파일을 지정한다.
+
+외부 AI는 Linux x86_64에서 첫 실행 시 [대결 환경](mahjong-arena.md)에 명시한 공개 모델과 의존성을 내려받아 캐시한다. 인터넷, curl, tar, Python 3.11 이상이 필요하다. Epsilon은 C++ 컴파일러가 필요하며 준비된 JDK 21이 없으면 내려받고 CPU용 JNI를 빌드한다. 대결은 CPU에서 수행하며 학습과 동시에 실행하면 CPU와 RAM을 공유한다. 추가로 `mortal`은 Rust와 Cargo가 있을 때 개별 실행할 수 있다. `--verify-only`는 외부 모델을 설치하지 않는다.
+
+### 두 WU 설정 비교하기
 
 ```bash
 bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02

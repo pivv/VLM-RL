@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-all}" in all|mahjax|mortal|epsilon|miai) target=${1:-all} ;; *) echo "Expected all, mahjax, mortal, epsilon or miai" >&2; exit 2 ;; esac
 py="${PYTHON_BIN:-$PWD/.venv/bin/python}"
+if [[ ! -x "$py" && -z "${PYTHON_BIN:-}" ]]; then py="$PWD/.venv-cuda/bin/python"; fi
+py=$("$py" -c 'import sys; print(sys.executable)')
 dir="$PWD/runs/refs/players"
 mkdir -p "$dir"
 tmp=$(mktemp -d)
@@ -72,22 +74,36 @@ if [[ $target == epsilon || $target == all ]]; then
     fetch "$base/$jar" "$dir/$jar" d2e67af6946631890db3b088feb48cc5bf85f0ca8d29c1f680cdb6986893a34b
     fetch "$base/epsilon-prism-v760.zip" "$dir/epsilon-prism-v760.zip" d1c269fbbd4153ec4840fe3950cbd62fd14874bbdd263ebd377c7ae38cc48239
     if [[ ! -f "$dir/epsilon-prism-v760/m0/weights.bin" ]]; then
-        unzip -q -o "$dir/epsilon-prism-v760.zip" -d "$dir"
+        "$py" -m zipfile -e "$dir/epsilon-prism-v760.zip" "$dir"
     fi
     echo "0b8a5af40a0b0bc3e546f6303293023d82f8258df0b4cf11670e2edfd54f2310  $dir/epsilon-prism-v760/m0/weights.bin" | sha256sum -c -
+    if [[ ! -x "$dir/jdk/bin/javac" ]] && ! { [[ -n "${JAVA_HOME:-}" ]] && "$JAVA_HOME/bin/javac" -version 2>&1 | grep -q '^javac 21[. ]'; }; then
+        fetch 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz' \
+            "$tmp/jdk.tar.gz" bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+        mkdir -p "$tmp/jdk"
+        tar -xzf "$tmp/jdk.tar.gz" -C "$tmp/jdk" --strip-components=1
+        mkdir -p "$dir/jdk"
+        cp -a "$tmp/jdk/." "$dir/jdk/"
+    fi
     if [[ ! -f "$dir/prism-cpu/libdjl_torch.so" ]]; then
-        : "${JAVA_HOME:?Set JAVA_HOME to a JDK 21 directory}"
+        if [[ -x "$dir/jdk/bin/javac" ]]; then export JAVA_HOME="$dir/jdk"; fi
         export PATH="$JAVA_HOME/bin:$PATH"
+        if ! command -v ninja >/dev/null || ! command -v cmake >/dev/null || cmake --version | grep -q '^cmake version 4'; then
+            "$py" -m pip install --target "$tmp/build-tools" 'cmake>=3.22,<4' ninja
+            export PATH="$tmp/build-tools/bin:$PATH" PYTHONPATH="$tmp/build-tools${PYTHONPATH:+:$PYTHONPATH}"
+        fi
+        cxx=$(command -v clang++ || command -v "${CXX:-c++}") || { echo "Install a C++ compiler for Epsilon" >&2; exit 1; }
         "$py" -m pip install --target "$tmp/torch-cpu" --no-deps --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
         # The published Java runtime uses the developer's fork of DJL.
-        curl -fsSL --retry 3 https://codeload.github.com/KoutaChan/djl-rocm/tar.gz/44249bdaf5b4b223508abe49035fb1b92e9f3b4b \
-            | tar -xz -C "$tmp" --strip-components=1
+        fetch https://codeload.github.com/KoutaChan/djl-rocm/tar.gz/44249bdaf5b4b223508abe49035fb1b92e9f3b4b \
+            "$tmp/djl.tgz" 3ae9039d98f8a38b44a499ca21e7c4176d04f6657f4368ac9f2f88418f707bad
+        tar -xzf "$tmp/djl.tgz" -C "$tmp" --strip-components=1
         (
             cd "$tmp/engines/pytorch/pytorch-native"
             javac -d build/classes -h build/include ../pytorch-engine/src/main/java/ai/djl/pytorch/jni/PyTorchLibrary.java
-            cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+            cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
                 -DCMAKE_PREFIX_PATH="$tmp/torch-cpu/torch"
-            cmake --build build -j2
+            cmake --build build -j"${WU_BUILD_JOBS:-2}"
             mkdir -p "$dir/prism-cpu"
             cp -a "$tmp/torch-cpu/torch/lib/." "$dir/prism-cpu/"
             cp build/libdjl_torch.so "$dir/prism-cpu/"

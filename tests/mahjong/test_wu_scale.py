@@ -3,6 +3,7 @@
 import argparse
 import itertools
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -154,6 +155,11 @@ def test_custom_arch_training_and_milestones(tmp_path):
         )
         assert (out / "models" / name).exists()
     folder = review.pack(out)
+    assert (
+        arena.resolve(out, "latest")
+        == arena.resolve(folder, "latest")
+        == folder / "model.pt"
+    )
     for stage in arena.STAGES:
         source = arena.resolve(out, stage)
         model = load(arena.resolve(folder, stage))
@@ -196,3 +202,76 @@ def test_feature_fallback_with_cuda_policy():
     assert args.batch_features == "cpu" and args.device == "cuda"
     cfg = ppo.training_config(args)
     assert ppo.compatible_resume(cfg | {"batch_features": "cuda"}, cfg, completed=5)
+
+
+def test_reference_checkpoints():
+    path = arena.resolve(Path("wh"), "curriculum")
+    assert path == arena.resolve(Path("best"), "latest")
+    assert sum(p.numel() for p in load(path).parameters()) == 1675652
+    wt = load(arena.resolve(Path("WT"), "final"))
+    assert sum(p.numel() for p in wt.parameters()) == 2208703
+
+
+def test_external_compare_and_offline_verification(tmp_path, monkeypatch):
+    from experiments import mahjong_arena
+
+    parser = argparse.ArgumentParser()
+    arena.options(parser)
+    out = tmp_path / "compare"
+    args = parser.parse_args(["wh", "epsilon", "--out", str(out)])
+    calls = []
+
+    def run(cmd, *, check, env):
+        assert check and env["PYTHON_BIN"]
+        calls.append(cmd)
+
+    monkeypatch.setattr(arena.subprocess, "run", run)
+    monkeypatch.setattr(arena, "ROOT", tmp_path)
+    monkeypatch.setattr(mahjong_arena, "main", lambda cmd: calls.append(cmd))
+    out.mkdir()
+    row = {
+        "rank_rates": [0.25] * 4,
+        "avg_rank": 2.5,
+        "agari_rate": 0.2,
+        "deal_in_rate": 0.1,
+    }
+    write_json(out / "all_seats.json", {"ppo": row, "epsilon": row})
+    write_json(out / "paired.json", {"rank_gap": 0.0})
+    arena.compare(args)
+    assert calls[0] == ["bash", "scripts/mahjong_opponents.sh", "epsilon"]
+    cmd = calls[1][2:]
+    assert (
+        cmd[0] == "epsilon"
+        and "--previous" not in cmd
+        and cmd[cmd.index("--games") + 1] == "128"
+    )
+    assert review.read(out / "comparison.json")["B"]["path"] == "epsilon"
+    calls.clear()
+    args.verify_only = True
+    arena.compare(args)
+    assert calls == [cmd + ["--verify-only"]]
+
+
+def test_suite_resolves_candidate_once(tmp_path, monkeypatch):
+    parser = argparse.ArgumentParser()
+    arena.options(parser)
+    args = parser.parse_args(
+        ["wu-01", "all", "--out", str(tmp_path), "--stage", "latest"]
+    )
+    refs = []
+    snapshots = []
+
+    def select(path, stage):
+        snapshots.append((path.name, stage))
+        return tmp_path / "model.pt"
+
+    monkeypatch.setattr(arena, "resolve", select)
+    monkeypatch.setattr(
+        arena, "match", lambda args, a, b, out: refs.append((a, b.name, out))
+    )
+    arena.compare(args)
+    assert snapshots == [("wu-01", "latest")]
+    assert refs == [
+        (tmp_path / "model.pt", b, tmp_path / b)
+        for b in ("wh", "wt", "mahjax", "epsilon", "miai")
+    ]

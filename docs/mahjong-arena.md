@@ -76,7 +76,7 @@
 - MahJax는 공식 Python 0.4.1과 JAX 0.6.2, Flax 0.10.7 조합을 쓴다.
 - Mortal은 Rust 1.93으로 CPU용 libriichi를 빌드했다. 배포본에 없는 exe-wrapper는 임시 빌드 복사본에서만 제외했다.
 - [Miai Mahjong by nanomena](https://riichi.miai.moe/)는 [Mikiri v2613](https://github.com/nanomena/mikiri/releases/tag/v2613) 4인 가중치와 B 설정을 쓴다. B의 순위 가산점은 +45 / +15 / −15 / −45로 순위 사이 간격이 같다. 점수 차이도 반영한다. 각 국, 테이블, 좌석별로 독립된 MJAI 세션에 해당 좌석이 볼 수 있는 이벤트만 보낸다. 엔진과 가중치의 라이선스가 다르며 가중치에는 배포본의 `MODEL-LICENSE.txt`가 적용된다.
-- Prism은 JDK 21, CMake, Ninja, clang++, unzip이 필요하다. JAVA_HOME을 JDK 21 경로로 둔다. 공식 리뷰 JAR와 가중치를 쓰고 [DJL 포크](https://github.com/KoutaChan/djl-rocm/tree/44249bdaf5b4b223508abe49035fb1b92e9f3b4b)의 Linux CPU JNI만 별도로 빌드한다. 현재 머신에서는 로컬 JDK도 준비했다.
+- Prism은 C++ 컴파일러가 필요하다. 스크립트가 CMake, Ninja 및 JDK 21을 찾지 못하면 별도로 설치한다. 기존 JDK 21을 사용하려면 JAVA_HOME을 지정한다. 공식 리뷰 JAR와 가중치를 쓰고 [DJL 포크](https://github.com/KoutaChan/djl-rocm/tree/44249bdaf5b4b223508abe49035fb1b92e9f3b4b)의 Linux CPU JNI만 별도로 빌드한다. 현재 머신에서는 로컬 JDK도 준비했다.
 
 ```bash
 bash scripts/mahjong_opponents.sh all
