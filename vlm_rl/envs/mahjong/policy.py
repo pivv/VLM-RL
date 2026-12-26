@@ -108,6 +108,7 @@ class Encoded:
     choice_draws: np.ndarray | None = None
     declaration_cuts: np.ndarray | None = None
     ippatsu_quotes: np.ndarray | None = None
+    followup_risk: np.ndarray | None = None
 
 
 def riichi_features(obs):
@@ -1325,11 +1326,17 @@ class MahjongPolicy(DiscreteActorCritic):
         # Preview rows have no resolved declaration pair yet. Both conditional
         # logits come from this actor; the critic never proposes a discard.
         inputs = self._inputs(rows)
-        scores = self(inputs, actor_only=True)[0]
+        scores, _, risks = self(inputs, actor_only=True, return_discard_risks=True)
         declared = inputs[2][..., 1] == 1
         plain = scores.masked_fill(declared, -torch.inf).argmax(1)
         reach = scores.masked_fill(~declared, -torch.inf).argmax(1)
-        return torch.stack((plain, reach), 1).tolist()
+        # Gather on device before the one host transfer. Neither the score
+        # nor the hypothetical choice becomes an additional PPO action.
+        chosen = risks[torch.arange(len(rows), device=plain.device), plain]
+        result = torch.cat(
+            (plain[:, None], reach[:, None], chosen.flatten(1).float()), 1
+        )
+        return [(int(a), int(b), risk) for a, b, *risk in result.tolist()]
 
     def encode(self, observation, *, followups=None):
         if self.decision_tokens and followups is None:
@@ -1801,6 +1808,7 @@ class MahjongPolicy(DiscreteActorCritic):
         call_predictions=False,
         forecast_predictions=False,
         actor_only=False,
+        return_discard_risks=False,
         return_gate=False,
         value_logits=False,
         action_values=False,
@@ -1826,9 +1834,13 @@ class MahjongPolicy(DiscreteActorCritic):
         ):
             raise ValueError("no strategy gate")
         state, t, c, offer, *extra = inputs
+        if return_discard_risks and not self.decision_tokens:
+            raise ValueError("discard preview requires WU decision tokens")
+        previews = None
         if self.decision_tokens:
+            previews = extra[-6]
             indices, plans, draw_slots, branches, ippatsu_quotes = extra[-5:]
-            del extra[-5:]
+            del extra[-6:]
         shape = extra.pop(0) if self.shape_projection is not None else None
         previous = extra.pop(0) if self.opponent_history else None
         riichi_info = extra.pop(0) if self.riichi_context else None
@@ -2184,6 +2196,13 @@ class MahjongPolicy(DiscreteActorCritic):
                         forecast, opened, c, inventory, local
                     )
             elif self.calculated_hand:
+                discard_risks = payments.discard_risks(
+                    c,
+                    memory[2],
+                    pao.unflatten(-1, (PAD_HAND, 3, 2)),
+                    players.conditional()[..., 0],
+                    previews,
+                )
                 fields, active, cut, possible, han, points = calc.calculate(
                     state,
                     c,
@@ -2191,8 +2210,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     extra[1],
                     summary_codes,
                     players,
-                    memory[2],
-                    pao.unflatten(-1, (PAD_HAND, 3, 2)),
+                    discard_risks[..., 1:],
                     targets,
                     option_facts,
                     row_evidence,
@@ -2321,6 +2339,17 @@ class MahjongPolicy(DiscreteActorCritic):
                 # Both towers project the very same candidate tables and masks.
                 def encode_actions(tower, projection, features, early, **kwargs):
                     if self.decision_tokens:
+                        # The regular hand tile already gets these three
+                        # probabilities. Reuse each tower's own projection
+                        # for the special rows, without a direct logit bias.
+                        advice = (
+                            self.opponents.advice
+                            if tower is self
+                            else self.critic_forecast.risk
+                        )
+                        kwargs["special_risk"] = advice(
+                            F.pad(discard_risks[..., 0], (6, 6))
+                        )
                         # Ippatsu is a quote-specific rule calculation. The 34
                         # future draw rows are read inside the joint tower.
                         kwargs["ippatsu_embedding"] = projection.draw_encoder.ippatsu(
@@ -2773,6 +2802,8 @@ class MahjongPolicy(DiscreteActorCritic):
         if self.grouped_responses:
             logits = response_decoder.adjust_call_mass(logits, kind)
         result = logits.masked_fill(kind == 0, -torch.inf), value
+        if return_discard_risks:
+            result = (*result, discard_risks)
         if predictions:
             if self.opponents is None:
                 raise ValueError("this policy has no opponent heads")

@@ -699,7 +699,10 @@ def test_fixed_followup_keeps_quotes_and_standing_table(model, monkeypatch):
     post = pon_offer(31).observation
 
     def preview(rows):
-        return [[int(np.flatnonzero(row.candidates[:, 0] == 9)[0]), 0] for row in rows]
+        return [
+            [int(np.flatnonzero(row.candidates[:, 0] == 9)[0]), 0, [0.0] * 12]
+            for row in rows
+        ]
 
     monkeypatch.setattr(model, "greedy_previews", preview)
     row = model.encode(post)
@@ -759,3 +762,111 @@ def test_riichi_branch_checks_on_restore(model):
         model._inputs([replace(row, declaration_cuts=row.declaration_cuts[::-1])])
     with pytest.raises(ValueError, match="ippatsu"):
         model._inputs([replace(row, ippatsu_quotes=None)])
+
+
+@torch.no_grad()
+def test_post_call_risk_matches_engine_and_ippatsu_for_both_towers(model):
+    from contextlib import ExitStack
+    from vlm_rl.envs.mahjong import calculated_hand as calc
+
+    tables = [decision_table(i, 169, "ippatsu_drill", 128)[0] for i in (128, 129)]
+    views = [t.observation for t in tables]
+    assert {v.choices[1].kind for v in views} == {"chi", "pon"}
+    rows = wt_batch.encode_batch(View(model), views)
+    for t in tables:
+        t.play(1)
+        assert not any(seat.ippatsu for seat in t.observation.seats)
+    post = model._inputs([t.observation for t in tables])
+    scores, _, risks = model(post, actor_only=True, return_discard_risks=True)
+    chosen = risks[torch.arange(2), scores.argmax(1)]
+    assert chosen[..., :2].sum() > 0
+    seen = {}
+
+    def record(key):
+        def save(module, inputs):
+            seen[key] = inputs[0].detach()
+
+        return save
+
+    with ExitStack() as hooks:
+        for label, change, projection, advice in [
+            (
+                "actor",
+                model.response_decoder.change,
+                model.actor_decoder.forecast.project,
+                model.opponents.advice,
+            ),
+            (
+                "critic",
+                model.critic_features.change,
+                model.critic_forecast.early.project,
+                model.critic_forecast.risk,
+            ),
+        ]:
+            for k, layer in [
+                ("change", change),
+                ("facts", projection),
+                ("risk", advice),
+            ]:
+                hooks.enter_context(layer.register_forward_pre_hook(record((label, k))))
+        _, _, actual = model(model._inputs(rows), return_discard_risks=True)
+    torch.testing.assert_close(actual[:, 1], chosen)
+    assert not actual[:, 0].any()  # pass on another player's discard
+    start = len(calc.SCALES) + 4 + 3
+    for label in ("actor", "critic"):
+        x = seen[label, "change"]
+        assert x[:, 1, -1].eq(1).all() and not x[:, 0, -1].any()
+        torch.testing.assert_close(seen[label, "risk"][:, 1, 6:9], chosen[..., 0])
+        torch.testing.assert_close(
+            seen[label, "facts"][:, 1, start : start + 9], chosen[..., 1:].flatten(1)
+        )
+    for row in rows:
+        assert not row.followup_risk[0].any()
+        assert row.followup_risk[1, 0] == 0
+
+
+@torch.no_grad()
+def test_preview_risk_drives_actor_and_critic_is_frozen_and_survives_replay(
+    model, monkeypatch
+):
+    row = model.encode(chi_table().observation)
+    normal = model.encode(Table((), 65, 169).observation)
+
+    def reject(*args):
+        pytest.fail("stored PPO observations must not reselect the discard")
+
+    monkeypatch.setattr(model, "greedy_previews", reject)
+    baseline = model(model._inputs([row]), action_values=True)
+    for col in range(4):
+        # Vary one rival's probability, ron cost or either liability scenario.
+        changed = row.followup_risk.copy()
+        changed[1, 1 + col] += 0.25
+        x = model._inputs([replace(row, followup_risk=changed)])
+        modified = model(x, action_values=True)
+        assert all(
+            (a - b).abs().max() > 1e-7 for a, b in zip(modified, baseline, strict=True)
+        )
+    for compact in (True, False):
+        buf = AuxiliaryReplay(2, 19, compact=compact)
+        for o in [normal, row]:
+            buf.add(Example(o, np.zeros(model.opponents.target_shape, np.int8), None))
+        restored = AuxiliaryReplay.restore(buf.state_dict()).rows
+        first, second = [(expand(r) if compact else r).obs for r in restored]
+        assert first.followup_risk is None
+        np.testing.assert_array_equal(second.followup_risk, row.followup_risk)
+        torch.testing.assert_close(
+            model(model._inputs([second]), action_values=True), baseline
+        )
+
+
+@torch.no_grad()
+def test_passing_draw_and_forced_riichi_cut_use_their_own_tile(model):
+    views = [nine(), two_kans().observation, after_riichi(27).observation]
+    rows = wt_batch.encode_batch(model, views)
+    _, _, actual = model(model._inputs(rows), return_discard_risks=True)
+    for index, obs in enumerate(views):
+        _, post = next(call_preview.requests(obs))
+        scores, _, cost = model(model._inputs([post]), return_discard_risks=True)
+        torch.testing.assert_close(actual[index, 0], cost[0, scores.argmax(1).item()])
+        assert not actual[index, 1:].any()
+    assert rows[-1].followup_risk[0, 0] == len(views[-1].hand)

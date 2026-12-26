@@ -355,6 +355,7 @@ class ActionTokens(nn.Module):
         opportunities=None,
         wait_safety=None,
         ippatsu_embedding=None,
+        special_risk=None,
         return_memory=False,
     ):
         kind = c[..., 0]
@@ -364,7 +365,13 @@ class ActionTokens(nn.Module):
             self.kind(kind) + faces(info[..., 0].long()) + sources(info[..., 1].long())
         )
         if option_input is not None:
-            query = query + option_input
+            # Plain discards already received their facts on the hand row.
+            # The extra decline query is separated after scattering below.
+            query = query + (
+                option_input.masked_fill((kind == 1)[..., None], 0)
+                if self.joint_options
+                else option_input
+            )
         # In WU the first self-attention sees each member separately.
         # A query can read its own rule outcomes before seeing the hand.
         if not self.joint_options:
@@ -407,6 +414,8 @@ class ActionTokens(nn.Module):
             1, ids[..., :1].expand_as(query), query * discard[..., None]
         )
         special = query if self.joint_options else query + selected
+        if special_risk is not None:
+            special = special + special_risk + option_input * discard[..., None]
         padding = (kind == 0) | discard
         tokens = torch.cat((hand, special), 1), torch.cat((mask, padding), 1)
         return (*tokens, memory) if return_memory else tokens

@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from vlm_rl.envs.mahjong import open_yaku, opponents
+from vlm_rl.envs.mahjong.call_preview import RISK_WIDTH
 from vlm_rl.envs.mahjong import turn_forecast as tf
 from vlm_rl.envs.mahjong.policy import KINDS, Encoded
 
@@ -370,6 +371,20 @@ class AuxiliaryReplay:
             state["ippatsu_quotes"] = torch.from_numpy(
                 np.concatenate([o.ippatsu_quotes for o in obs])
             )
+            if any(o.followup_risk is not None for o in obs):
+                state["has_followup_risk"] = torch.tensor(
+                    [o.followup_risk is not None for o in obs]
+                )
+                state["followup_risk"] = torch.from_numpy(
+                    np.concatenate(
+                        [
+                            o.followup_risk
+                            if o.followup_risk is not None
+                            else np.zeros((len(o.choices), RISK_WIDTH), np.float32)
+                            for o in obs
+                        ]
+                    )
+                )
             state["plan_lengths"] = torch.tensor([len(o.choice_draws) for o in obs])
             state["choice_draws"] = torch.from_numpy(
                 np.concatenate([o.choice_draws for o in obs])
@@ -434,6 +449,9 @@ class AuxiliaryReplay:
                 else None,
                 a["ippatsu_quotes"][w : w + nw].copy()
                 if "ippatsu_quotes" in a
+                else None,
+                a["followup_risk"][v : v + nc].copy()
+                if "has_followup_risk" in a and a["has_followup_risk"][i]
                 else None,
             )
             defense, opened = a["defense"][i], a["opened"][v : v + nc]

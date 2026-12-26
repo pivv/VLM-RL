@@ -23,10 +23,21 @@ def target(winners, seat, others):
 
 
 @torch.no_grad()
-def exposures(choices, estimates, quotes, wins):
-    """[B, action, rival, 3] in units of 8000. No hidden state or future labels."""
+def discard_risks(choices, estimates, quotes, wins, previews=None):
+    """[B, action, rival, 4] legal ron probability, expected loss and two pao risks.
+
+    Amounts use units of 8000 points. A forced pass on our own draw changes
+    no visible state, so it can use the current predictor at the exact slot.
+    For a meld we must use the post-call prediction, even for a forced cut.
+    """
     batch = torch.arange(len(choices), device=choices.device)[:, None]
-    slot = (choices[..., 2] - 1).clamp_min(0)
+    discard = choices[..., 0] == 1
+    slot = choices[..., 2]
+    if previews is not None:
+        forced = previews[..., 0].long()
+        slot = torch.where(discard, slot, forced)
+        discard = discard | (forced > 0)
+    slot = (slot - 1).clamp_min(0)
     by_tile = estimates[batch, slot]
     # Costs already include readiness and conditional legal ron probability.
     immediate = by_tile[..., 12:15]
@@ -35,9 +46,18 @@ def exposures(choices, estimates, quotes, wins):
     # After completing the exposed sets the yakuman family itself is certain
     # on winning. Multiplying by another yaku probability would count it twice.
     pao = quotes[batch, slot] * (pon_kan * wins[:, None])[..., None]
-    return torch.cat((immediate[..., None], pao), -1).masked_fill(
-        (choices[..., 0] != 1)[..., None, None], 0
+    live = torch.stack((by_tile[..., 6:9], immediate), -1)
+    risks = torch.cat((live, pao), -1)
+    if previews is None:
+        return risks.masked_fill(~discard[..., None, None], 0)
+    return torch.where(
+        discard[..., None, None], risks, previews[..., 1:].unflatten(-1, (3, 4))
     )
+
+
+def exposures(choices, estimates, quotes, wins):
+    """Historical payment inputs exclude the separate legal ron probability."""
+    return discard_risks(choices, estimates, quotes, wins)[..., 1:]
 
 
 class Payments(NamedTuple):

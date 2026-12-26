@@ -7,6 +7,10 @@ import numpy as np
 from .calls import chi_forbidden
 from .env import Choice, PublicMove
 
+# One-based hand slot for an unchanged forced discard, otherwise zero.
+# The rest are the selected post-action, pre-discard estimates (3 rivals x 4).
+RISK_WIDTH = 1 + 3 * 4
+
 
 def after_meld(obs, action):
     """Project only the immediate mandatory discard. No engine or wall access."""
@@ -75,26 +79,41 @@ def resolve(model, views, encode):
     when declining to declare. No optional response can recurse here.
     """
     cuts = [{} for _ in views]
+    risks = {}
+
+    def risk_row(b, i):
+        if b not in risks:
+            risks[b] = np.zeros((len(views[b].choices), RISK_WIDTH), np.float32)
+        return risks[b][i]
+
     declarations = {}
     standing = {}
     jobs = []
     for b, obs in enumerate(views):
         for i, post in requests(obs):
-            if len(post.choices) == 1:
+            if i == 0 and len(post.choices) == 1:
                 cuts[b][i] = post.choices[0].tiles[0]
+                risk_row(b, i)[0] = obs.hand.index(cuts[b][i]) + 1
                 continue
             encoded = encode(post, {})
             if i == 0 and obs.drawn:
                 # The pre-draw board reference must be independent of which
                 # tile the preview actor chooses to discard after declining.
                 standing[b] = encoded.draw_faces
-            if i is not None and np.count_nonzero(encoded.choices[:, 0]) == 1:
-                cuts[b][i] = post.choices[0].tiles[0]
+            # A call changes public history and cancels ippatsu. Its risk
+            # must be evaluated on that board even if only one cut is legal.
+            if i == 0 and np.count_nonzero(encoded.choices[:, 0]) == 1:
+                cuts[b][i] = post.choices[int(np.argmax(encoded.choices[:, 0]))].tiles[
+                    0
+                ]
+                risk_row(b, i)[0] = obs.hand.index(cuts[b][i]) + 1
             else:
                 jobs.append((b, i, post, encoded))
     if jobs:
         selected = model.greedy_previews([job[3] for job in jobs])
-        for (b, i, post, encoded), (plain, reach) in zip(jobs, selected, strict=True):
+        for (b, i, post, encoded), (plain, reach, risk) in zip(
+            jobs, selected, strict=True
+        ):
             if i is None:
                 declarations[b] = replace(
                     encoded,
@@ -102,10 +121,13 @@ def resolve(model, views, encode):
                 )
             else:
                 cuts[b][i] = post.choices[plain].tiles[0]
+                risk_row(b, i)[1:] = risk
     results = [
         declarations[b] if b in declarations else encode(obs, cuts[b])
         for b, obs in enumerate(views)
     ]
     for b, reference in standing.items():
         results[b] = replace(results[b], draw_faces=reference)
+    for b, features in risks.items():
+        results[b] = replace(results[b], followup_risk=features)
     return results

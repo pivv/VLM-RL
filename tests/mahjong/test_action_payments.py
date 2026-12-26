@@ -226,3 +226,21 @@ def test_every_scheduled_liability_pair_can_be_played():
             assert t.turn == 3 and any(c.kind == "pon" for c in t.choices)
             seen[name] += 1
     assert len(seen) == 4 and set(seen.values()) == {10}
+
+
+def test_followup_uses_selected_rivals_not_the_members_of_the_meld():
+    choices = torch.tensor([[[2, 0, 0], [3, 0, 1], [4, 0, 2], [5, 0, 2], [1, 0, 2]]])
+    estimates = torch.zeros(1, 14, 24)
+    estimates[0, 1, 6:9] = torch.tensor([0.1, 0.2, 0.3])
+    estimates[0, 1, 12:15] = torch.tensor([0.25, 0.0, 1.0])
+    estimates[0, 1, 16] = 0.5
+    price = torch.zeros(1, 14, 3, 2)
+    price[0, 1, 0] = torch.tensor([4.0, 2.0])
+    inputs = torch.zeros(1, 5, 13)
+    inputs[0, 1, 1:] = torch.arange(12) / 12
+    preview = ap.discard_risks(
+        choices, estimates, price, torch.tensor([[0.5, 0.8, 0.1]]), inputs
+    )
+    assert not preview[0, [0, 2, 3]].any()
+    torch.testing.assert_close(preview[0, 1], inputs[0, 1, 1:].view(3, 4))
+    torch.testing.assert_close(preview[0, 4, 0], torch.tensor([0.1, 0.25, 1.0, 0.5]))

@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import draw_recovery, table_context, yaku_distance
+from . import call_preview, draw_recovery, table_context, yaku_distance
 from .constants import PAD_HAND
 
 
@@ -60,6 +60,10 @@ def pack(batch, device):
     quotes for the same cut do not give that cut multiple draw forecasts.
     """
     selections = []
+    risks = np.zeros(
+        (len(batch), max(len(o.choices) for o in batch), call_preview.RISK_WIDTH),
+        np.float32,
+    )
     branches = np.zeros((len(batch), 2), np.int64)
     for obs in batch:
         kind, declaration = obs.choices[:, :2].T
@@ -98,6 +102,10 @@ def pack(batch, device):
     slots = np.zeros((len(batch), capacity), np.int64)
     ippatsu = np.zeros((len(batch), max(len(o.outcomes) for o in batch), 2), np.int16)
     for i, (obs, options) in enumerate(zip(batch, selections, strict=True)):
+        if obs.followup_risk is not None:
+            if obs.followup_risk.shape != (len(obs.choices), call_preview.RISK_WIDTH):
+                raise ValueError("invalid WU continuation risks")
+            risks[i, : len(obs.choices)] = obs.followup_risk
         indices[i, : len(options)] = options
         rows = obs.choice_draws
         ippatsu[i, : len(obs.outcomes)] = obs.ippatsu_quotes
@@ -119,7 +127,7 @@ def pack(batch, device):
         slots[i, : len(rows)] = targets[parents]
     return tuple(
         torch.as_tensor(a, device=device)
-        for a in (indices, plans, slots, branches, ippatsu)
+        for a in (risks, indices, plans, slots, branches, ippatsu)
     )
 
 

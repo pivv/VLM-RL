@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from . import action_payments, overtake, placement
+from . import overtake, placement
 from . import hand_forecast as hf
 from . import wait_profiles as wp
 from . import yaku_distance as yd
@@ -25,8 +25,7 @@ def calculate(
     rows,
     codes,
     players,
-    risk,
-    pao,
+    exposure,
     targets,
     facts,
     row_evidence,
@@ -94,9 +93,6 @@ def calculate(
     points = points * 100
     quote = torch.stack((cut, mass.squeeze(-1) > 0, han / 13, points / 8000), -1)
     overlap = ron.float() @ players.discards[..., : hf.FACES].float().transpose(1, 2)
-    exposure = action_payments.exposures(
-        choices, risk, pao, players.conditional()[..., 0]
-    )
     flips = overtake.candidate_features(
         rows, targets, None, active, choices, facts, row_evidence=row_evidence
     )
@@ -125,5 +121,7 @@ class CalculatedInput(nn.Module):
             slots = (choices[..., 2:3] - 1).clamp_min(0)
             tiles = delta.new_zeros(len(delta), inventory.size(1), delta.size(-1))
             tiles.scatter_add_(1, slots.expand_as(delta), delta * cut[..., None])
-            return tiles, delta * (~cut)[..., None]
+            # A selected dama discard also has a separate decline token.
+            # Keep its facts here as well as on the underlying hand tile.
+            return tiles, delta
         return route_options(delta, choices, inventory, self.reach)
