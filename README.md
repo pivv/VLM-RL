@@ -8,15 +8,27 @@ Transformer Actor-Critic을 무작위 초기화한 뒤 환경 보상만으로 �
 
 [달무티 환경과 PPO 리그 실험](docs/dalmuti.md) · [월드 모델의 전략 선택과 단계별 Astra 검토](docs/dalmuti-plans.md) · [두 서버 실행, 초대와 재접속](docs/tables.md) · [달무티 열기](http://localhost:8770)
 
+## 마작 WU 학습
+
+[서버 실행과 두 PC 간 결과 전달](docs/mahjong-wu-server.md) · [행동 후보, 다음 쯔모 게이트와 가치 토큰](docs/mahjong-wu.md)
+
+서버에서 `bash scripts/mahjong_wu.sh train`으로 학습을 시작하거나 재개한다. 완료 시 출력되는 `receive`와 `publish` 명령은 서버에 접속하는 PC에서 실행한다. 검토 PC에서는 `bash scripts/mahjong_wu.sh list`로 실험을 찾고 `bash scripts/mahjong_wu.sh pull wu-01-0388`처럼 받는다.
+
 ## 마작 웹 대국
 
-[웹 AI와 PPO의 1대3 대국](docs/mahjong-arena.md) · [병렬 수집과 HL-Gauss 실험 A–G](docs/mahjong-training.md#병렬-수집과-가치-학습-실험-ag)
+[WT 모델 구성과 다음 쯔모 계산, Q와 PRISM 학습](docs/mahjong-wt.md)
+
+[WR~WG 모델 구조도와 독립 손패 전망](docs/mahjong-wr.md) · [커리큘럼과 수비·리치·다마·유효패 PRISM 검증](docs/mahjong-wc.md)
+
+[우리 J·JAX / MahJax / Epsilon / Mortal 비교표](docs/mahjong-methods.md) · [GPU 병렬 자기대국과 환경 일치 검사](docs/mahjong-jax.md) · [로컬 장비와 AWS 비용](docs/mahjong-cost.md) · [웹 AI의 상대별 104반장 결과](docs/mahjong-arena.md)
+
+[PPO가 어떻게 변했는지 확인하기](docs/mahjong-learning.md) · [마작 학습 실험 H–J](docs/mahjong-training.md#마작-학습-실험-hj) · [병렬 수집과 HL-Gauss 실험 A–G](docs/mahjong-training.md#병렬-수집과-가치-학습-실험-ag) · [웹 AI와 PPO의 1대3 대국](docs/mahjong-arena.md)
 
 [MahJax 공개 코드와 직접 대국 비교](docs/mahjong-mahjax.md) · [희귀 역 배패 레시피 v2](docs/mahjong-training.md#역별-합성-배패-레시피-v2) · [GPU 실행과 모니터링](docs/mahjong-training.md#gpu-실행과-관측)
 
 [아키텍처 비교용 PPO 레시피](docs/mahjong-training.md#아키텍처-비교용-ppo-레시피-v1)로 1,024반장 학습을 실행하려면 `bash scripts/mahjong_ppo.sh public_players`를 사용한다. 다른 구조는 마지막 이름만 바꾼다.
 
-새 대국과 친구 방에서 천봉룰·작혼룰, 동풍전·반장전을 선택한다. [규칙별 차이와 동시 론](docs/mahjong.md#4인전-규칙과-정산) · [텐파이 훈련과 기존 AI 비교](docs/mahjong-training.md#텐파이부터-시작하는-ppo) · [PPO와 지도학습 AI의 반장전 및 역만 판단](docs/mahjong-ppo-vs-sl.md) · [상대 위험과 부로 후 역 예측](docs/mahjong-opponents.md) · [마작 상대 토큰과 후보별 타점](docs/mahjong-encoder.md#상대-토큰과-행동-후보를-함께-쓰는-실험) · [Astra와 기존 AI의 반장전 기록과 복기](docs/mahjong-astra.md) · [MCTS 5초와 일반 AI 100반장 비교](docs/mahjong-mcts.md)
+새 대국과 친구 방에서 천봉룰·작혼룰, 동풍전·반장전을 선택한다. [규칙별 차이와 동시 론](docs/mahjong.md#4인전-규칙과-정산) · [텐파이 훈련과 기존 AI 비교](docs/mahjong-training.md#텐파이부터-시작하는-ppo) · [PPO와 지도학습 AI의 반장전 및 역만 판단](docs/mahjong-ppo-vs-sl.md) · [상대 위험과 부로 후 역 예측](docs/mahjong-opponents.md) · [S 학습 일정](docs/mahjong-s-recipe.md) · [T의 타패별 정보](docs/mahjong-t-inputs.md) · [U의 울기 판단과 웹 AI 비교](docs/mahjong-u-responses.md) · [W의 공통 입력과 보조 Q](docs/mahjong-w.md) · [마작 상대 토큰과 후보별 타점](docs/mahjong-encoder.md#상대-토큰과-행동-후보를-함께-쓰는-실험) · [Astra와 기존 AI의 반장전 기록과 복기](docs/mahjong-astra.md) · [MCTS 5초와 일반 AI 100반장 비교](docs/mahjong-mcts.md)
 
 로컬 체크포인트와 Node.js가 있으면 `bash scripts/mahjong.sh --device auto`로 [대국 화면](http://localhost:8765)을 연다. [혼자 두기, 친구 방, AI 관전과 GPU 점검](docs/mahjong.md#웹-대국) · [화면 예시](docs/mahjong-web.png) · [여러 외부 서비스 연결 설계](integrations/README.md)
 

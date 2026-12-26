@@ -1,0 +1,384 @@
+"""WU training on a Linux server, upload from a second PC, review on a third."""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from statistics import median
+
+from experiments import mahjong_wu_review as review
+from experiments.run_storage import write_json
+
+DEFAULT = Path("runs/wu-01")
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def preflight(args):
+    import torch
+    import numpy as np
+    from experiments import mahjong_ppo as ppo, mahjong_recipe as recipe
+    from experiments.mahjong_call_drills import call_table
+    from experiments.mahjong_mixed import policy_from_config
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong.wt_batch import feature_backend
+
+    if not shutil.which(os.environ.get("CXX", "c++")):
+        raise SystemExit("C++17 compiler required. Install g++ or set CXX.")
+    device = args.device
+    count = 1 if device == "cpu" else min(2, torch.cuda.device_count())
+    if count == 0:
+        raise SystemExit(
+            f"CUDA unavailable in {sys.executable} (torch {torch.__version__}). Check nvidia-smi and CUDA_VISIBLE_DEVICES."
+        )
+    gpus = []
+    if device == "cuda":
+        for index in range(count):
+            x = torch.ones((64, 64), device=f"cuda:{index}")
+            if (x @ x)[0, 0].item() != 64:
+                raise RuntimeError("GPU matrix test failed")
+            gpus.append(torch.cuda.get_device_name(index))
+    print(
+        f"Python {sys.version.split()[0]}  Torch {torch.__version__}  CUDA {torch.version.cuda}  {gpus or 'CPU'}"
+    )
+    command = recipe.command(
+        "public_players_forecast_critic",
+        "train",
+        experiment="WU",
+        device=device,
+        workers=1,
+        batch_features=device,
+    )
+    plan = ppo.parse_args(command[4:])[1]
+    schedule = [ppo.scheduled_start(plan, i)[0] for i in range(1, plan.updates + 1)]
+    normal = schedule.count("normal")
+    goals = dict(
+        matches=normal * plan.batch,
+        practice_rounds=(len(schedule) - normal) * plan.drill_batch
+        + schedule.count("yaku") * plan.yaku_extra,
+    )
+    print(
+        f"WU  {plan.updates}회 갱신  연습 {goals['practice_rounds']}국  일반 {goals['matches']}반장  "
+        f"seed {plan.seed}  PPO {plan.epochs} epochs × minibatch {plan.minibatch}"
+    )
+    print(
+        f"수집 {count}개  학습 장치 {count}개  분할 2개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
+    )
+    print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
+    torch.set_num_threads(1)
+    model = policy_from_config(ppo.training_config(plan)).to(device).eval()
+    with torch.no_grad(), feature_backend(device, check=True):
+        views = [
+            Table((), plan.seed, 169).observation,
+            call_table(782, 169, 0)[0].observation,
+        ]
+        outputs = model(model._inputs(views), action_values=True)
+        if any(torch.isnan(t).any() for t in outputs):
+            raise ValueError("NaN during model check")
+    print(f"입력 검증 통과  {sum(p.numel() for p in model.parameters()):,} parameters")
+    return dict(
+        revision=review.git("rev-parse", "HEAD"),
+        started=now(),
+        gpus=gpus,
+        device=device,
+        python=sys.version.split()[0],
+        torch=str(torch.__version__),
+        cuda=torch.version.cuda,
+        numpy=np.__version__,
+        workers=count,
+        schedule=schedule,
+        goals=goals,
+    )
+
+
+def gpu_line():
+    try:
+        p = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,utilization.gpu,memory.used,memory.total,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=4,
+            check=True,
+        )
+        return "  ".join(
+            f"GPU{i} {util}% {used}/{total} MiB {power} W"
+            for i, util, used, total, power in (
+                line.split(", ") for line in p.stdout.splitlines()
+            )
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "GPU 통계 조회 불가"
+
+
+def rate(x):
+    return "—" if x is None else f"{100 * x:.2f}%"
+
+
+def show_stats(rows, info):
+    n = len(rows)
+    schedule = info["schedule"]
+    stats = review.summary(rows, len(schedule))
+    a = stats["all"]
+    goals = info["goals"]
+    print(
+        f"WU  {n}/{len(schedule)} ({100 * n / len(schedule):.1f}%)  연습 {a['practice_rounds']}/{goals['practice_rounds']}국  "
+        f"일반 {a['matches']}/{goals['matches']}반장  환경 {a['env_steps']:,} + 분기 {a['branch_steps']:,}스텝"
+    )
+    if not rows:
+        return
+    r = rows[-1]
+    for label, key in (
+        ("일반 전체", "normal"),
+        ("일반 최근 10회 이내", "recent_normal"),
+        ("연습", "practice"),
+    ):
+        s = stats[key]
+        if s["seat_rounds"]:
+            print(
+                f"  {label}  {s['rounds']}국  화료 {rate(s['win_rate'])}  방총 {rate(s['deal_in_rate'])}  "
+                f"유국 텐파이 {rate(s['draw_tenpai_rate'])}  학습 좌석 합계 {s['seat_rounds']}"
+            )
+    print(
+        f"  직전 {r['start']}  PRISM {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
+        f"동률 {r.get('branch_ties', 0)}  누적 {a['branch_pairs']}쌍  예측기 갱신 {a['predictor_update']}회"
+    )
+    for label, fields in [
+        (
+            "PPO",
+            "lr actor critic q_loss entropy approx_kl grad_norm value_explained_variance",
+        ),
+        (
+            "예측 손실",
+            "aux_tenpai aux_wait aux_ron aux_ron_points forecast_opponent_yaku aux_rank_nll",
+        ),
+        (
+            "실행",
+            "replay_size rollout_seconds ppo_seconds replay_seconds env_steps_per_second cuda_peak_mib",
+        ),
+    ]:
+        parts = [f"{k}={r[k]:.4g}" for k in fields.split() if r.get(k) is not None]
+        if parts:
+            print("  " + label + "  " + "  ".join(parts))
+    g = stats["last_grp"]
+    if g:
+        print(
+            f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {g['candidate_rmse']:.1f}  채택 {g['accepted']}"
+        )
+    # A normal update and a practice update have very different wall times.
+    samples = {True: [], False: []}
+    prev = 0
+    for row in rows:
+        samples[row["start"] == "normal"].append(row["seconds"] - prev)
+        prev = row["seconds"]
+    upcoming = [stage == "normal" for stage in schedule[n:]]
+    if upcoming and all(len(samples[k]) >= 2 for k in set(upcoming)):
+        eta = sum(median(samples[k][-8:]) for k in upcoming)
+        print(
+            f"  누적 {prev / 3600:.2f}h  잔여 약 {eta / 3600:.2f}h (일반·연습별 최근 최대 8회 중앙값)"
+        )
+
+
+def status(out, *, detail=True, record=False):
+    info = review.read(out / "run.json")
+    pointer = review.latest(out)
+    step = review.read(pointer)["step"] if pointer else 0
+    root = out / "rollouts"
+    try:
+        active = review.read(root / "active.json")
+        job = root / active["job"]
+        phase = f"수집 완료 {len(list(job.glob('*.ok')))}/{active['count']}조각"
+    except FileNotFoundError:
+        phase = "활성 수집 없음"
+    schedule = info["schedule"]
+    next_stage = schedule[step] if step < len(schedule) else "완료"
+    age = f"{time.time() - pointer.stat().st_mtime:.0f}s" if pointer else "—"
+    if (out / "complete").is_file() and step < len(schedule):
+        phase = "중간 저장 후 정지"
+    if (out / "failed.json").is_file():
+        phase = f"중단됨  {out / 'train.log'} 확인"
+    print(
+        f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
+        f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
+    )
+    if info["device"] == "cuda":
+        gpu = gpu_line()
+        print(gpu)
+        if record:
+            with (out / "devices.jsonl").open("a") as f:
+                print(json.dumps(dict(time=now(), step=step, gpu=gpu)), file=f)
+    if detail:
+        show_stats(review.committed(out / "metrics.jsonl", step), info)
+    return step
+
+
+def watch(args, info):
+    out = args.out
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        "experiments.mahjong_fleet",
+        "train",
+        "--experiment",
+        "WU",
+        "--out",
+        str(out),
+        "--device",
+        args.device,
+        "--workers",
+        str(info["workers"]),
+        "--learner-gpus",
+        str(info["workers"]),
+        "--shards",
+        "2",
+    ]
+    if args.until is not None:
+        cmd.extend(["--until", str(args.until)])
+    print(f"전체 로그  {out / 'train.log'}")
+    with (out / "train.log").open("ab") as log:
+        log.write(f"\n[{now()}] {info['revision']}\n".encode())
+        log.flush()
+        child = subprocess.Popen(
+            cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        try:
+            last = None
+            while True:
+                for_status = review.latest(out)
+                if for_status != last and for_status:
+                    print(f"저장 완료  {for_status.name}")
+                status(out, detail=for_status != last, record=True)
+                last = for_status
+                try:
+                    child.wait(timeout=args.interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+        if child.returncode:
+            subprocess.run(["tail", "-c", "3000", out / "train.log"])
+            raise SystemExit(
+                f"학습 중단 ({child.returncode}). 같은 명령으로 재개할 수 있습니다."
+            )
+    return status(out, record=True)
+
+
+def train(args):
+    from experiments.rollout_pool import lock
+
+    out = args.out
+    review.name(out.name)
+    out.mkdir(parents=True, exist_ok=True)
+    with lock(out / "wu.lock", wait=False):
+        print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
+        info = preflight(args)
+        meta = out / "run.json"
+        if meta.exists():
+            old = review.read(meta)
+            if old["schedule"] != info["schedule"] or old["device"] != info["device"]:
+                raise ValueError("use the original schedule and device")
+            info["started"] = old["started"]
+            info["sessions"] = old["sessions"]
+        elif (out / "config.json").exists():
+            raise ValueError("choose a dedicated WU output folder")
+        info.setdefault("sessions", []).append(
+            dict(start=now(), revision=info["revision"], gpus=info["gpus"])
+        )
+        write_json(meta, info)
+        failed = out / "failed.json"
+        failed.unlink(missing_ok=True)
+        try:
+            step = watch(args, info)
+        except BaseException:
+            write_json(failed, {"time": now()})
+            raise
+        if step == len(info["schedule"]):
+            package(out)
+        else:
+            print("중간 저장 완료. --until 없이 같은 폴더에서 계속할 수 있습니다.")
+
+
+def package(out):
+    folder = review.pack(out)
+    review.show(folder)
+    print(f"결과 폴더  {folder.resolve()}")
+    print(f"bash scripts/mahjong_wu.sh receive 'SERVER:{folder.resolve()}'")
+    print(f"bash scripts/mahjong_wu.sh publish runs/incoming/{folder.name}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="action", required=True)
+    for action in ("train", "status", "pack"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("--out", type=Path, default=DEFAULT)
+        if action == "train":
+            cmd.add_argument(
+                "--interval", type=int, default=30, help="seconds between status checks"
+            )
+            cmd.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+            cmd.add_argument(
+                "--until",
+                type=int,
+                help="stop at a committed update (0 checks initialization)",
+            )
+    for action in ("publish", "verify"):
+        commands.add_parser(action).add_argument("folder", type=Path)
+    receive = commands.add_parser("receive")
+    receive.add_argument("source", help="user@server:/path/to/review-folder")
+    receive.add_argument("-P", "--port", type=int)
+    commands.add_parser("pull").add_argument("id")
+    commands.add_parser("list")
+    args = p.parse_args()
+    if args.action == "train":
+        if args.interval < 1 or (args.until is not None and args.until < 0):
+            p.error("positive interval and nonnegative --until required")
+
+        def stop(signum, frame):
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGHUP, stop)
+        train(args)
+    elif args.action == "status":
+        status(args.out)
+    elif args.action == "pack":
+        package(args.out)
+    elif args.action == "verify":
+        review.show(args.folder)
+    elif args.action == "receive":
+        review.receive(args.source, args.port, Path("runs/incoming"))
+    elif args.action == "publish":
+        review.show(args.folder)
+        review.publish(args.folder, review.git("remote", "get-url", "--push", "origin"))
+    elif args.action == "pull":
+        review.pull(
+            args.id, review.git("remote", "get-url", "origin"), Path("runs/reviews")
+        )
+    else:
+        print(
+            review.git("ls-remote", "--heads", "origin", f"refs/heads/{review.PREFIX}*")
+        )
+
+
+if __name__ == "__main__":
+    main()
