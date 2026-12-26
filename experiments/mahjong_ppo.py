@@ -46,7 +46,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
-    wu_turn,
+    wu_table,
     wu_wall,
 )
 from vlm_rl.envs.mahjong.constants import YAKUS
@@ -451,14 +451,13 @@ def play(
             elif native is not None:
                 tables[seed, focus] = native.tables[seed]
             else:
-                tables[seed, focus] = Table(
-                    (),
-                    seed,
-                    game_type,
-                    wall_transform=transform_wall(
-                        scenarios.get((seed, focus)) or transform(0), mirror(seed)
-                    ),
-                    defer_deal=use_wu,
+                wall_transform = transform_wall(
+                    scenarios.get((seed, focus)) or transform(0), mirror(seed)
+                )
+                tables[seed, focus] = (
+                    wu_table.Lane(seed, game_type, wall_transform=wall_transform)
+                    if use_wu
+                    else Table((), seed, game_type, wall_transform=wall_transform)
                 )
                 if use_wu:
                     pending_deals.append(tables[seed, focus])
@@ -468,10 +467,15 @@ def play(
     if timer:
         timer.start("practice" if single_round else "normal")
     wu_wall.deal(pending_deals)
-    pending_deals.clear()
     walls = wu_wall.WallPool()
     if use_wu:
+        for key, t in tables.items():
+            if not isinstance(t, wu_table.Lane):
+                tables[key] = wu_table.Lane.from_table(t)
         walls.reset(tables.values())
+        engine = wu_table.Engine(tables.values(), walls)
+        engine.deal(pending_deals)
+    pending_deals.clear()
     # Index by absolute seat in initial East order, including past-policy seats.
     # A synthetic South 4 start can already have a large score disparity.
     previous_bonus = {}
@@ -535,11 +539,9 @@ def play(
                 else False,
             )
             transitions = {}
-            if native is None and getattr(model, "decision_tokens", False):
-                transitions = wu_turn.prepare(
-                    (tables[key] for key in keys),
-                    (row[0] for row in batch),
-                    walls=walls if walls.bound else None,
+            if use_wu:
+                transitions = engine.prepare(
+                    (tables[key] for key in keys), (row[0] for row in batch)
                 )
             for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
                 if timer:
@@ -674,8 +676,10 @@ def play(
                     defense[seed].observe(t, o, a, signal, supervision, counts)
                 if timer:
                     timer.switch("environment")
-                if native is None:
-                    wu_turn.play(t, a, transitions)
+                if use_wu:
+                    t.commit(a, transitions.pop(id(t)))
+                elif native is None:
+                    t.play(a)
                 else:
                     native.play(seed, t, a)
                 if timer:
@@ -904,6 +908,7 @@ def play(
             if use_wu:
                 wu_wall.deal(pending_deals)
                 walls.refresh(pending_deals)
+                engine.deal(pending_deals)
             else:
                 for t in pending_deals:
                     t.deal()

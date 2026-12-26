@@ -1,0 +1,221 @@
+"""Replay the web engine's physical moves through the resident WU state machine."""
+
+from random import Random
+
+import pytest
+import torch
+
+from experiments.mahjong_curriculum import defense_table, endgame_table, pao_table
+from experiments.mahjong_wu_compat import _compare, fixtures, paired_turns, probe_tables
+from experiments.mahjong_yaku_drills import CATALOGUE, exercise
+from play.mahjong.table import Table
+from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_turn, wu_wall
+
+from .test_riichi_kan import added_kan, after_riichi, deal
+
+
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA unavailable"
+            ),
+        ),
+    ]
+)
+def device(request):
+    with wt_batch.feature_backend(request.param, check=True):
+        yield request.param
+
+
+def imported(tables):
+    lanes = [wu_table.Lane.from_table(a) for a in tables]
+    walls = wu_wall.WallPool()
+    walls.reset(lanes)
+    wu_table.Engine(lanes, walls)
+    return lanes
+
+
+def step(pairs, actions):
+    wu_turn.play_batch([(b, i) for (_, b), i in zip(pairs, actions, strict=True)])
+    for (a, b), i in zip(pairs, actions, strict=True):
+        a.play(i)
+        _compare(a, b, (a.round, i))
+        assert a.previous == b.previous
+
+
+def test_resident_preflight_and_paired_trials(device):
+    probe_tables(device, 1222)
+    paired_turns(device, resident=True)
+
+
+def test_resident_match_and_stale_bank_protection(device):
+    refs = [Table((), s, 169, rules=r) for s, r in enumerate(("majsoul", "tenhou"))]
+    lanes = [
+        wu_table.Lane(s, 169, rules=t.board.rules.name) for s, t in enumerate(refs)
+    ]
+    wu_wall.deal(lanes)
+    walls = wu_wall.WallPool()
+    walls.reset(lanes)
+    engine = wu_table.Engine(lanes, walls)
+    engine.deal(lanes)
+    if device == "cuda":
+        assert engine.states.is_cuda and walls.data.is_cuda
+    rng = Random(17)
+    snapshot = lanes[0].fork()
+    for _ in range(3000):
+        pairs = [(a, b) for a, b in zip(refs, lanes, strict=True) if a.phase != "end"]
+        if not pairs:
+            break
+        starts = []
+        for a, b in pairs:
+            if a.phase == "round":
+                a.deal()
+                starts.append(b)
+        if starts:
+            wu_wall.deal(starts)
+            walls.refresh(starts)
+            engine.deal(starts)
+        for a, b in pairs:
+            _compare(a, b, "start")
+        step(pairs, [rng.randrange(len(a.choices)) for a, _ in pairs])
+    assert all(t.phase == "end" for t in lanes)
+    replacement = engine.restart(lanes[0], 12345)
+    wu_wall.deal([replacement])
+    walls.refresh([replacement])
+    engine.deal([replacement])
+    _compare(Table((), 12345, 169, rules="majsoul"), replacement, "restart")
+    _compare(refs[1], lanes[1], "unrelated table")
+    # A PRISM root must survive both bank reuse and subsequent deals.
+    branch = snapshot.fork()
+    pool = wu_wall.WallPool()
+    pool.reset([branch])
+    wu_table.Engine([branch], pool)
+    step([(Table((), 0, 169, rules="majsoul"), branch)], [0])
+    with pytest.raises(ValueError, match="twice"):
+        branch.pool.prepare([branch, branch], [0, 0])
+
+
+def test_scripted_starts_and_async_lane_retirement(device):
+    refs = list(fixtures())
+    refs.extend(defense_table(i, 169)[0] for i in range(6))
+    refs.extend(endgame_table(i, 169, False, i % 3)[0] for i in range(6))
+    refs.extend(
+        pao_table(1800 + i, 169, winds=bool(i % 2), control=i >= 2)[0] for i in range(4)
+    )
+    refs.extend(
+        exercise(8600 + i, 169, k, early, rules=rules)[0]
+        for rules in ("majsoul", "tenhou")
+        for early in (False, True)
+        for i, k in enumerate(CATALOGUE)
+    )
+    pairs = list(zip(refs, imported(refs), strict=True))
+    rng = Random(123)
+    for _ in range(300):
+        actions = []
+        for a, _ in pairs:
+            priorities = [
+                j
+                for j, c in enumerate(a.choices)
+                if c.kind in ("tsumo", "ron", "ankan", "daiminkan", "chakan", "riichi")
+            ]
+            actions.append(
+                rng.choice(priorities) if priorities else rng.randrange(len(a.choices))
+            )
+        step(pairs, actions)
+        pairs = [p for p in pairs if p[0].phase == "play"]
+        if not pairs:
+            break
+    assert not pairs
+
+
+def test_kan_robbery_and_rinshan(device):
+    south = [0, 8, 9, 17, 18, 26, 28, 29, 30, 31, 32, 33, 33]
+    refs = [
+        after_riichi(27),
+        added_kan(),
+        after_riichi(27, south=south, rules="majsoul"),
+    ]
+    pairs = list(zip(refs, imported(refs), strict=True))
+    step(pairs, [1] * 3)
+    assert [b.choices[1].kind for _, b in pairs] == ["tsumo", "ron", "ron"]
+    step(pairs, [1] * 3)
+
+
+@pytest.mark.parametrize("rules,last", [("tenhou", "ron3"), ("majsoul", None)])
+def test_multi_ron_preserves_response_queue(device, rules, last):
+    others = []
+    for start in (0, 6, 12):
+        others.extend([f for f in range(start, start + 6) for _ in range(2)] + [31])
+    a = deal([0, 2, 3, 5, 6, 7, 9, 11, 13, 15, 17, 21, 23], [31], others, rules=rules)
+    b = imported([a])[0]
+    step([(a, b)], [len(a.choices) - 1])
+    for seat in (1, 2, 3):
+        assert b.turn == seat and b.result is None
+        step([(a, b)], [1])
+    assert b.result["draw"] == last
+
+
+def test_initial_draw_selects_highest_fu_for_equal_yakuman(device, monkeypatch):
+    # Exercise starts at chihou. Check the transition *into* the offer too.
+    play = Table.play
+
+    def advance(a, i):
+        b = imported([a])[0]
+        play(a, i)
+        wu_turn.play_batch([(b, i)])
+        _compare(a, b, "first draw")
+
+    monkeypatch.setattr(Table, "play", advance)
+    a, _, _ = exercise(8621 + CATALOGUE.index(38), 169, 38)
+    assert a.observation.win.fu == 30
+
+
+def test_wu_ppo_and_prism_use_resident_transitions(monkeypatch):
+    from experiments import mahjong_ppo
+    from vlm_rl.envs.mahjong import latency
+
+    from .test_t_inputs import policy
+
+    m = policy("WU")
+
+    def collect(backend):
+        with wt_batch.feature_backend(backend), latency.collect() as timer:
+            paths, stats = mahjong_ppo.play(
+                m,
+                [1279, 1280],
+                game_type=169,
+                start="tenpai",
+                single_round=True,
+                round_rewards=True,
+                supervision={},
+                branches_per_match=1,
+                prism_selection=True,
+                paired_walls=True,
+                timer=timer,
+                compact=True,
+            )
+        return (
+            [(s.action, s.reward, s.log_prob, s.value) for p in paths for s in p.steps],
+            stats,
+            timer,
+        )
+
+    reference, old, _ = collect(None)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("WU collector or PRISM fell back to scalar table")
+
+    monkeypatch.setattr(Table, "__init__", forbidden)
+    monkeypatch.setattr(Table, "play", forbidden)
+    monkeypatch.setattr(wu_turn, "prepare", forbidden)
+    actual, new, timer = collect("cpu")
+    assert actual == reference
+    for key in ("env_steps", "branch_pairs", "branch_steps"):
+        assert old[key] == new[key] > 0
+    assert (
+        sum(v["native"]["table_steps"] for v in timer.completed.values())
+        == new["env_steps"] + new["branch_steps"] + 2
+    )

@@ -11,7 +11,7 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import latency, placement, wu_turn, wu_wall
+from vlm_rl.envs.mahjong import latency, placement, wu_table, wu_turn, wu_wall
 from vlm_rl.envs.mahjong.safety import tile_safety
 from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch
 
@@ -296,6 +296,8 @@ def _paired(roots, repeats, pool):
 def fork_table(table):
     # Public observations and past actions are immutable. The rule engine
     # replaces history tuples on append and log entries are append-only.
+    if isinstance(table, wu_table.Lane):
+        return table.fork()
     from play.mahjong.table import Table
 
     if (
@@ -363,7 +365,8 @@ def evaluate(
     active = []
     steps = 0
     initial = []
-    source_ids = {} if repeats > 1 and backend_settings()[0] else None
+    resident = bool(roots) and isinstance(roots[0].table, wu_table.Lane)
+    source_ids = {} if not resident and repeats > 1 and backend_settings()[0] else None
     walls = wu_wall.WallPool()
     paired = _paired(roots, repeats, walls) if paired_walls else None
     wall_seeds = [[] for _ in roots]
@@ -392,6 +395,8 @@ def evaluate(
 
     if paired is None:
         walls.reset(t for t, _ in initial)
+    if initial and resident:
+        wu_table.Engine((t for t, _ in initial), walls)
     wu_turn.play_batch(initial, walls=walls, roots=source_ids)
     initial.clear()
     totals = [[0, 0] for _ in roots]

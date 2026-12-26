@@ -29,6 +29,7 @@ NAMES = (
     "wu_turns",
     "wu_quotes",
     "wu_walls",
+    "wu_tables",
 )
 
 
@@ -125,6 +126,7 @@ using namespace cuda::std;
         .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
         .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
         .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
+        .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
     )
 
 

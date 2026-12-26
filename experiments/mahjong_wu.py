@@ -33,9 +33,9 @@ def preflight(args, mark=print):
     from experiments.mahjong_call_drills import call_table
     from experiments.mahjong_decision_drills import decision_table
     from experiments.mahjong_mixed import policy_from_config
-    from experiments.mahjong_wu_compat import paired_turns
+    from experiments.mahjong_wu_compat import paired_turns, probe_tables
     from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import wt_kernels, wu_turn, wu_wall
+    from vlm_rl.envs.mahjong import wt_kernels
     from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
     if not shutil.which(os.environ.get("CXX", "c++")):
@@ -119,7 +119,7 @@ def preflight(args, mark=print):
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
     print(
-        f"WU 자체 엔진  패산·타패·울기·쯔모·정밀 계산·PRISM 분기 커널 {features}  탁 기록·화료 확정 CPU"
+        f"WU 자체 엔진  상주 탁·패산·화료 정산·피처·PRISM 전이 {features}  관측 구성·라벨·기록 CPU"
     )
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
@@ -141,16 +141,10 @@ def preflight(args, mark=print):
                     mark(prefix + "입력 계산 시작")
                     with wt_kernels.trace(lambda message, p=prefix: mark(p + message)):
                         inputs = model._inputs(views)
-                    mark(prefix + "자체 엔진 타패·후리텐·울기 대조")
-                    probe = [
-                        Table((), plan.seed + i, 169, defer_deal=True) for i in range(8)
-                    ]
-                    wu_wall.deal(probe)
+                    mark(prefix + "상주 탁 배패·연속 전이·비공개 상태 대조")
+                    probe_tables(features, plan.seed)
                     mark(prefix + "PRISM 공통 패산·독립 분기 대조")
-                    paired_turns(features)
-                    probes = [t for t in probe if t.choices[0].kind == "discard"]
-                    if not wu_turn.prepare(probes, [0] * len(probes)):
-                        raise ValueError("no WU discard transitions tested")
+                    paired_turns(features, resident=True)
                     mark(prefix + "Actor·Critic 순전파")
                     outputs = model(inputs, action_values=True)
                     if any(torch.isnan(t).any() for t in outputs):
@@ -159,7 +153,7 @@ def preflight(args, mark=print):
                 except RuntimeError:
                     if features == "cuda":
                         print(
-                            "피처 커널 문제라면 --features cpu 로 피처만 CPU에서 계산하고 모델은 GPU에서 실행할 수 있습니다.",
+                            "커널 문제라면 --features cpu 로 탁 전이와 피처를 CPU에서 계산하고 모델은 GPU에서 실행할 수 있습니다.",
                             file=sys.stderr,
                         )
                     raise

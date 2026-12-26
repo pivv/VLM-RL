@@ -91,8 +91,8 @@ STAGES = {
     "environment": "환경",
     "wall": "패산·배패",
     "fork": "PRISM 복제",
-    "events": "이벤트 반영",
-    "turn": "규칙 전이",
+    "events": "관측·결과 구성",
+    "turn": "탁 전이·전송",
     "other": "정산·기타",
 }
 
@@ -118,8 +118,14 @@ def timing(row):
             f"\n    자체 커널  타패 입력·응답 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"
             f"  응답 {native.get('replies', 0):,}건  정밀 계산 {native.get('priced', 0):,}건"
             f"  패산 {native.get('deals', 0):,}건  분기 패산 {native.get('paired_walls', 0):,}건  반복 분기 복제 {native.get('fork_rows', 0):,}건"
+            f"  상주 탁 {native.get('table_steps', 0):,}건"
             f"  GPU 직접 입력 {native.get('direct', 0):,}건  타패 전이 {native.get('turns', 0):,}건"
         )
+        if native.get("table_download"):
+            text += (
+                f"  탁 전송/배치 ↑{native['table_upload'] / n / 1024:.1f} KiB"
+                f" ↓{native['table_download'] / n / 1024:.1f} KiB"
+            )
         text += (
             f"  쯔모 {native.get('draws', 0):,}건  부로·깡 {native.get('melds', 0):,}건"
             f"  화료 지급 {native.get('payments', 0):,}건  유국 계산 {native.get('draw_prices', 0):,}건"

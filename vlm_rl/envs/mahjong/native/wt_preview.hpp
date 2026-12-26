@@ -1,6 +1,6 @@
-// Only ordinary hypothetical waits in yaku_distance._preview. Never use these
-// estimates for game settlement. The actual table includes extra context such
-// as ippatsu, rinshan, pao, sticks, last tile and first-turn yakuman.
+// Shared winning decompositions. Public features use ordinary hypothetical
+// waits. wu_table adds actual round events and physical bonuses before
+// settlement. Ordinary estimates alone are insufficient for settlement.
 struct Parts {
     int eye = -1, runs[4], sets[4], nr = 0, ns = 0;
     bool seven = false, kokushi = false;
@@ -133,15 +133,19 @@ inline Bits score_parts(const Hand& h, const int* tiles, const Parts& p,
 }
 
 // Tile order and tie breaking follow scoring.Scoring.compute_best_agari.
-inline void consider(const Hand& h, const int* tiles, const Parts& p, int win, int wait, Bits* scores) {
+inline void consider(const Hand& h, const int* tiles, const Parts& p, int win, int wait, Bits* scores, bool heavenly) {
     for (int t = 0; t < 2; ++t) {
         Bits candidate = score_parts(h, tiles, p, win, t, wait);
+        // For a first-draw yakuman ordinary yaku no longer distinguish
+        // decompositions. Compare additional yakuman, then fu.
+        if (heavenly && t && (candidate >> 58) < 32)
+            candidate &= Bits(63) << 52;
         if ((candidate >> 52) >= (scores[t] >> 52)) scores[t] = candidate;
     }
 }
 // Return the union of wait shapes over all decompositions. The best
 // scoring decomposition can differ between ron and tsumo.
-inline int preview(const Hand& h, const int* prior, int win, Bits* scores) {
+inline int preview(const Hand& h, const int* prior, int win, Bits* scores, bool heavenly=false) {
     int shapes=0;
     int a[34], tiles[34], pairs = 0, terminals = 0;
     for (int i = 0; i < 34; ++i) {
@@ -154,7 +158,7 @@ inline int preview(const Hand& h, const int* prior, int win, Bits* scores) {
         Parts p;
         p.kokushi = terminals == 13;
         p.seven = pairs == 7;
-        consider(h, tiles, p, win, 4, scores);
+        consider(h, tiles, p, win, 4, scores, heavenly);
         if (p.kokushi) return 64;
         shapes |= 16 | 32;
     }
@@ -183,16 +187,16 @@ inline int preview(const Hand& h, const int* prior, int win, Bits* scores) {
                 }
             }
             if (!valid) continue;
-            if (eye == win) { shapes |= 16; consider(h, tiles, p, win, 4, scores); }
+            if (eye == win) { shapes |= 16; consider(h, tiles, p, win, 4, scores, heavenly); }
             for (int i = 0; i < p.ns; ++i)
-                if (p.sets[i] == win) { shapes |= 2; consider(h, tiles, p, win, 1, scores); }
+                if (p.sets[i] == win) { shapes |= 2; consider(h, tiles, p, win, 1, scores, heavenly); }
             for (int i = 0; i < p.nr; ++i) {
                 int f = p.runs[i];
                 if (win < f || win > f + 2) continue;
                 int wait = win == f + 1 ? 3 : ((win == f && f % 9 == 6) ||
                            (win == f + 2 && f % 9 == 0) ? 2 : 0);
                 shapes |= 1 << wait;
-                consider(h, tiles, p, win, wait, scores);
+                consider(h, tiles, p, win, wait, scores, heavenly);
             }
         }
         a[eye] += 2;

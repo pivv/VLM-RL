@@ -14,7 +14,14 @@ from experiments.mahjong_call_drills import call_table
 from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_yaku_drills import exercise
 from play.mahjong.table import Table
-from vlm_rl.envs.mahjong import latency, wt_batch, wt_kernels, wu_turn, wu_wall
+from vlm_rl.envs.mahjong import (
+    latency,
+    wt_batch,
+    wt_kernels,
+    wu_table,
+    wu_turn,
+    wu_wall,
+)
 
 
 def _compare(a, b, where):
@@ -26,14 +33,31 @@ def _compare(a, b, where):
         b.log,
     ):
         raise ValueError(f"{where} settlement, log, turn or score mismatch")
-    if a.phase == "play" and (a.observation != b.observation or a._events != b._events):
+    resident = isinstance(b, wu_table.Lane)
+    if a.phase == "play" and (
+        a.observation != b.observation or (not resident and a._events != b._events)
+    ):
         raise ValueError(f"{where} observation or ordered legal action mismatch")
-    if (
-        a._state.game.tile_index != b._state.game.tile_index
-        or a._state.game.events != b._state.game.events
+    if a._state.game.tile_index != b._state.game.tile_index or (
+        not resident and a._state.game.events != b._state.game.events
     ):
         raise ValueError(f"{where} wall cursor or queue mismatch")
     for p, q in zip(a.board.players, b.board.players, strict=True):
+        if resident:
+            for name in (
+                "hand",
+                "waiting_type",
+                *wu_table._FLAGS,
+                "pao_who",
+                "chis",
+                "pons",
+                "daiminkans",
+                "ankans",
+                "chakans",
+            ):
+                if getattr(p, name) != getattr(q, name):
+                    raise ValueError(f"{where} private state mismatch in {name}")
+            continue
         for name in (
             "hand",
             "waiting_type",
@@ -76,7 +100,7 @@ def response_views():
             table.play(rng.randrange(len(table.choices)))
 
 
-def paired_turns(device):
+def paired_turns(device, *, resident=False):
     """Restore the same public position under two different unseen futures."""
     t = Table((), 1222, 169)
     actions = tuple(i for i, c in enumerate(t.choices) if c.kind == "discard")[:2]
@@ -87,24 +111,53 @@ def paired_turns(device):
     original = t._state.game.mahjong_tiles.copy()
     reference, actual = [], []
     with wt_batch.feature_backend(device, check=True):
+        if resident:
+            source = wu_table.Lane.from_table(t)
+            original_pool = wu_wall.WallPool()
+            original_pool.reset([source])
+            wu_table.Engine([source], original_pool)
+            snapshot = source.fork()
         trials = cf._paired([root], 2, pool)
         for j, (wall, seed) in enumerate(trials):
             expected, key = cf.trial_wall(root, j)
             if key != seed or not (wall == expected).all():
                 raise ValueError("PRISM trial wall mismatch")
             for action in actions:
-                a, b = cf.fork_table(t), cf.fork_table(t)
+                a, b = cf.fork_table(t), cf.fork_table(snapshot if resident else t)
                 a._state.game.mahjong_tiles[:] = expected
                 b._state.game.mahjong_tiles[:] = wall
                 pool.slot[b._state.game] = j
                 a.play(action)
                 reference.append(a)
                 actual.append((b, action))
+        if resident:
+            wu_table.Engine((b for b, _ in actual), pool)
         wu_turn.play_batch(actual, walls=pool, roots={id(b): 0 for b, _ in actual})
         for i, (a, (b, _)) in enumerate(zip(reference, actual, strict=True)):
             _compare(a, b, f"PRISM fork {i}")
+    if resident:
+        _compare(t, source, "PRISM source")
     if not (t._state.game.mahjong_tiles == original).all() or t.log:
         raise ValueError("PRISM mutated the root table")
+
+
+def probe_tables(device, seed):
+    """Test a fresh deal and a second step on each resident table before training."""
+    with wt_batch.feature_backend(device, check=True):
+        ref = [Table((), seed + i, 169) for i in range(8)]
+        lanes = [wu_table.Lane(seed + i, 169) for i in range(8)]
+        wu_wall.deal(lanes)
+        walls = wu_wall.WallPool()
+        walls.reset(lanes)
+        engine = wu_table.Engine(lanes, walls)
+        engine.deal(lanes)
+        for n in range(3):
+            for a, b in zip(ref, lanes, strict=True):
+                _compare(a, b, f"preflight step {n}")
+            if n < 2:
+                wu_turn.play_batch([(b, 0) for b in lanes], walls=walls)
+                for a in ref:
+                    a.play(0)
 
 
 @torch.inference_mode()
@@ -158,9 +211,11 @@ def run(device, seed, tables, steps):
 
     with latency.collect() as timer, wt_kernels.trace(report):
         timer.start("compat")
-        paired_turns(device)
+        paired_turns(device, resident=True)
         print("특수 행동과 후속 타패 대조", flush=True)
-        pairs = list(zip(fixtures(), fixtures(), strict=True))
+        pairs = [(a, wu_table.Lane.from_table(a)) for a in fixtures()]
+        walls.reset([b for _, b in pairs], device)
+        wu_table.Engine((b for _, b in pairs), walls)
         inputs([a.observation for a, _ in pairs])
         print("실제 대국의 패스·중복 부로와 선택한 후속 타패 대조", flush=True)
         inputs(list(response_views()))
@@ -193,19 +248,21 @@ def run(device, seed, tables, steps):
             "drill",
         )
 
-        def games(defer=False):
+        def games():
             return [
                 Table(
                     (),
                     seed + i,
                     169,
                     rules="majsoul" if i % 2 else "tenhou",
-                    defer_deal=defer,
                 )
                 for i in range(tables)
             ]
 
-        pairs = list(zip(games(), games(True), strict=True))
+        pairs = [
+            (a, wu_table.Lane(seed + i, 169, rules=a.board.rules.name))
+            for i, a in enumerate(games())
+        ]
         for step in range(steps):
             pairs = [(a, b) for a, b in pairs if a.phase != "end"]
             if not pairs:
@@ -217,7 +274,9 @@ def run(device, seed, tables, steps):
                     if step:
                         walls.refresh([b for _, b in starts])
                     else:
-                        walls.reset(b for _, b in starts)
+                        walls.reset([b for _, b in starts])
+                        engine = wu_table.Engine((b for _, b in starts), walls)
+                    engine.deal([b for _, b in starts])
                     # Include a protected tail and a seed larger than uint32.
                     wu_wall.pairs(
                         [
@@ -251,7 +310,11 @@ def run(device, seed, tables, steps):
             torch.cuda.synchronize()
             if not timer.native["direct"]:
                 raise RuntimeError("no direct GPU input was exercised")
-        if not timer.native["turns"] or not timer.native["melds"]:
+        if (
+            not timer.native["turns"]
+            or not timer.native["melds"]
+            or not timer.native["table_steps"]
+        ):
             raise RuntimeError("missing native turn coverage")
         return {
             "result": "PASS",

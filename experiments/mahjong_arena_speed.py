@@ -17,13 +17,25 @@ from experiments import mahjong_ppo, mahjong_recipe
 from experiments.mahjong_aux_replay import narrow
 from experiments.mahjong_mixed import load, policy_from_config
 from play.mahjong.table import Table
-from vlm_rl.envs.mahjong import wu_turn
-from vlm_rl.envs.mahjong.wt_batch import encode_batch, feature_backend
+from vlm_rl.envs.mahjong import wu_table, wu_turn, wu_wall
+from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch, feature_backend
 
 
 def speed_shard(view, seeds, *, steps, predict, rival, supervision, native=None):
     """Worker side of the benchmark. No PPO paths or rewards leave this loop."""
-    if native is None:
+    resident = (
+        native is None
+        and bool(backend_settings()[0])
+        and getattr(view, "decision_tokens", False)
+    )
+    if resident:
+        tables = [wu_table.Lane(s, 169) for s in seeds]
+        wu_wall.deal(tables)
+        walls = wu_wall.WallPool()
+        walls.reset(tables)
+        engine = wu_table.Engine(tables, walls)
+        engine.deal(tables)
+    elif native is None:
         tables = [Table((), s, 169) for s in seeds]
     else:
         native.reset(seeds, lambda _: False)
@@ -41,6 +53,19 @@ def speed_shard(view, seeds, *, steps, predict, rival, supervision, native=None)
             wu_turn.play_batch(
                 [(t, row[0]) for t, row in zip(tables, results, strict=True)]
             )
+        if resident:
+            fresh = []
+            for i, t in enumerate(tables):
+                if t.phase == "end":
+                    tables[i] = engine.restart(t, seeds[i] + (k + 1) * 100000)
+                if t.phase != "play":
+                    fresh.append(tables[i])
+            if fresh:
+                wu_wall.deal(fresh)
+                walls.refresh(fresh)
+                engine.deal(fresh)
+            playing += perf_counter() - start
+            continue
         for i, (t, row) in enumerate(zip(tables, results, strict=True)):
             if native is not None:
                 native.play(seeds[i], t, row[0])
@@ -253,6 +278,9 @@ def run(model, args, device, reference=None):
     report = {
         "steps": n,
         "batch_features": backend,
+        "resident_tables": bool(
+            backend and not platform and getattr(model, "decision_tokens", False)
+        ),
         "compared_lanes": n if check else 0,
         "seconds": elapsed,
         "steps_per_second": n / elapsed,

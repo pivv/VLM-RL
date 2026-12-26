@@ -514,6 +514,13 @@ def play_batch(pairs, *, walls=None, roots=None):
     if not pairs:
         return
     tables, actions = zip(*pairs, strict=True)
+    from .wu_table import Lane
+
+    if isinstance(tables[0], Lane):
+        prepared = tables[0].pool.prepare(tables, actions)
+        for table, action in pairs:
+            table.commit(action, prepared.pop(id(table)))
+        return
     prepared = prepare(tables, actions, walls=walls, roots=roots)
     for table, action in pairs:
         play(table, action, prepared)
