@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import median
 
 from experiments import mahjong_wu_args as options
+from experiments import mahjong_wu_progress as progress
 from experiments import mahjong_wu_review as review
 from experiments.run_storage import write_json
 
@@ -23,7 +24,7 @@ def now():
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def preflight(args):
+def preflight(args, mark=print):
     import numpy as np
     import torch
 
@@ -32,6 +33,7 @@ def preflight(args):
     from experiments.mahjong_call_drills import call_table
     from experiments.mahjong_mixed import policy_from_config
     from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong import wt_kernels
     from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
     if not shutil.which(os.environ.get("CXX", "c++")):
@@ -64,8 +66,19 @@ def preflight(args):
         config["wu_lr"] = saved.get("wu_lr", "updates") if trained else "matches"
     print(f"설정 {config}")
     gpus = []
+
+    def memory(index):
+        if device != "cuda":
+            return ""
+        free, total = torch.cuda.mem_get_info(index)
+        return (
+            f"  GPU 전체 {(total - free) / 2**20:.0f}/{total / 2**20:.0f} MiB 사용"
+            f"  PID {os.getpid()} PyTorch 할당 {torch.cuda.memory_allocated(index) / 2**20:.0f} MiB"
+        )
+
     if device == "cuda":
         for index in range(count):
+            mark(f"GPU {index + 1}/{count}  cuda:{index}  행렬 연산 확인")
             x = torch.ones((64, 64), device=f"cuda:{index}")
             if (x @ x)[0, 0].item() != 64:
                 raise RuntimeError("GPU matrix test failed")
@@ -105,7 +118,8 @@ def preflight(args):
     )
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
-    model = policy_from_config(ppo.training_config(plan)).to(device).eval()
+    mark("검사용 모델과 타패·울기 국면 생성")
+    model = policy_from_config(ppo.training_config(plan)).eval()
     with torch.no_grad(), feature_backend(features, check=True):
         views = [
             Table((), plan.seed, 169).observation,
@@ -114,12 +128,18 @@ def preflight(args):
         for index in range(count):
             target = f"cuda:{index}" if device == "cuda" else "cpu"
             with torch.cuda.device(index if device == "cuda" else -1):
-                print(f"입력 계산 {features}  모델 {target}", flush=True)
+                prefix = f"장치 {index + 1}/{count}  모델 {target}  피처 {features}  "
+                mark(prefix + "검사용 모델 이동" + memory(index))
                 model.to(target)
                 try:
-                    outputs = model(model._inputs(views), action_values=True)
+                    mark(prefix + "입력 계산 시작")
+                    with wt_kernels.trace(lambda message, p=prefix: mark(p + message)):
+                        inputs = model._inputs(views)
+                    mark(prefix + "Actor·Critic 순전파")
+                    outputs = model(inputs, action_values=True)
                     if any(torch.isnan(t).any() for t in outputs):
                         raise ValueError("NaN during model check")
+                    mark(prefix + "검사 완료" + memory(index))
                 except RuntimeError:
                     if features == "cuda":
                         print(
@@ -236,6 +256,20 @@ def show_stats(rows, info):
 
 
 def status(out, *, detail=True, record=False):
+    try:
+        current = review.read(out / "preflight.json")
+    except FileNotFoundError:
+        current = None
+    if current:
+        print(
+            f"[{now()}] 학습 전 검사  {progress.describe(current)}  {out / 'preflight.log'}"
+        )
+        return None
+    if not (out / "run.json").exists():
+        print(
+            f"[{now()}] 아직 학습 설정이 저장되지 않았습니다. 입력 검사 완료 전이거나 실행이 중단된 상태입니다.  {out}"
+        )
+        return None
     info = review.read(out / "run.json")
     pointer = review.latest(out)
     step = review.read(pointer)["step"] if pointer else 0
@@ -245,18 +279,21 @@ def status(out, *, detail=True, record=False):
         job = root / active["job"]
         phase = f"수집 완료 {len(list(job.glob('*.ok')))}/{active['count']}조각"
     except FileNotFoundError:
-        phase = "활성 수집 없음"
+        phase = "수집 외 단계"
     schedule = info["schedule"]
     next_stage = schedule[step] if step < len(schedule) else "완료"
     age = f"{time.time() - pointer.stat().st_mtime:.0f}s" if pointer else "—"
-    if (out / "complete").is_file() and step < len(schedule):
-        phase = "중간 저장 후 정지"
+    if (out / "complete").is_file():
+        phase = "중간 저장 후 정지" if step < len(schedule) else "학습 완료"
     if (out / "failed.json").is_file():
         phase = f"중단됨  {out / 'train.log'} 확인"
     print(
         f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
         f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
     )
+    if not (out / "failed.json").exists() and not (out / "complete").exists():
+        for message in progress.details(out, step):
+            print("  " + message)
     if info["device"] == "cuda":
         gpu = gpu_line()
         print(gpu)
@@ -340,7 +377,8 @@ def train(args):
     out.mkdir(parents=True, exist_ok=True)
     with lock(out / "wu.lock", wait=False):
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
-        info = preflight(args)
+        with progress.preflight(out, args.interval) as mark:
+            info = preflight(args, mark)
         meta = out / "run.json"
         if meta.exists():
             old = review.read(meta)

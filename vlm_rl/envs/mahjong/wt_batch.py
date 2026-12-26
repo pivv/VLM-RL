@@ -120,6 +120,7 @@ def _prepare(observations, device):
         dtype=np.int32,
     )
     results, draws, extra = wt_kernels.run(rows, len(after), device)
+    wt_kernels.report("피처 복원 및 울기 후속 타패 계산")
     for i, (h, m, seat, wind, fixed, simple, chi, opened, double) in enumerate(jobs):
         cache.extra[h, m, seat, wind] = er.decode(h, m, extra[i])
         if i >= len(after):
@@ -202,6 +203,10 @@ def encode_batch(model, observations):
             batch = [model.encode(o) for o in observations]
     finally:
         _active.reset(active)
+    if checks:
+        from .wt_kernels import report
+
+        report("타패·울기 피처와 원본 계산 대조")
     if wu:
         for lane, (o, cuts, candidate) in enumerate(checks):
             compare(model.encode(o, followups=cuts), candidate, lane)

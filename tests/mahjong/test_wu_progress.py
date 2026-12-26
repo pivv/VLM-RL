@@ -1,0 +1,68 @@
+import json
+from unittest.mock import Mock
+
+from experiments import mahjong_wu as wu
+from experiments import mahjong_wu_progress as live
+from experiments.rollout_pool import Pool
+from experiments.run_storage import write_json
+from vlm_rl.envs.mahjong import wt_kernels
+
+
+def test_preflight_status_before_run_metadata(tmp_path, capsys, monkeypatch):
+    watchdog = Mock()
+    monkeypatch.setattr(live, "faulthandler", watchdog)
+    with live.preflight(tmp_path, 10) as mark:
+        with wt_kernels.trace(mark):
+            wt_kernels.report("GPU 1/2  입력 계산")
+            assert wu.status(tmp_path) is None
+            assert "GPU 1/2" in capsys.readouterr().out
+        wt_kernels.report("outside")
+    assert not (tmp_path / "preflight.json").exists()
+    assert "outside" not in (tmp_path / "preflight.log").read_text()
+    assert watchdog.dump_traceback_later.call_count == 2
+    watchdog.cancel_dump_traceback_later.assert_called_once()
+    assert wu.status(tmp_path) is None
+
+
+def test_only_current_worker_and_update_are_visible(tmp_path, capsys):
+    write_json(tmp_path / "run.json", {"schedule": ["normal"], "device": "cpu"})
+    pool = Pool(tmp_path / "rollouts")
+    meta = pool.publish(lambda f: f.write(b"test"), 1, ttl=10)
+    old = pool.claim(meta, now=0)
+    publish = live.Progress(old.folder / f"{old.token}.progress")
+    publish("자기대국", tables=1024, done=0, unit="반장", rounds=12, steps=23564)
+    wu.status(tmp_path, detail=False)
+    line = capsys.readouterr().out
+    assert "0/1,024반장" in line and "정산 12국" in line and "23,564스텝" in line
+    new = pool.claim(meta, now=11)
+    publish("stale")
+    assert not live.details(tmp_path, 0)
+    live.Progress(new.folder / f"{new.token}.progress")("PRISM", current=10, total=20)
+    assert "50.0%" in live.details(tmp_path, 0)[0]
+    assert new.finish(lambda f: f.write(b"ok"))
+    assert not live.details(tmp_path, 0)
+    pool.close(meta)
+    publish("already gone")
+    train = live.Progress(tmp_path / "learner-progress.json")
+    train("PPO", update=1, current=20, total=80)
+    assert "25.0%" in live.details(tmp_path, 0)[0]
+    assert not live.details(tmp_path, 1)
+
+
+def test_counter_updates_are_throttled_and_transitions_are_immediate(
+    tmp_path, monkeypatch
+):
+    clock = Mock()
+    monkeypatch.setattr(live, "time", clock)
+    clock.time.return_value = 0
+    clock.monotonic.return_value = 0
+    path = tmp_path / "live.json"
+    report = live.Progress(path)
+    report("PPO", current=0, total=10)
+    report("PPO", current=2, total=10)
+    assert json.loads(path.read_bytes())["current"] == 0
+    clock.monotonic.return_value = 5
+    report("PPO", current=4, total=10)
+    assert json.loads(path.read_bytes())["current"] == 4
+    report("저장")
+    assert json.loads(path.read_bytes())["phase"] == "저장"

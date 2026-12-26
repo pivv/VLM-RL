@@ -19,6 +19,7 @@ from experiments import mahjong_recipe as recipe
 from experiments import mahjong_recovery as recovery
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
+from experiments.mahjong_wu_progress import Progress
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
 from vlm_rl.envs.mahjong.wt_batch import feature_backend
@@ -94,6 +95,7 @@ class Runtime:
         self.opts = options
         self.pool = Pool(options.out / "rollouts")
         self.poll = poll
+        self.progress = Progress(options.out / "learner-progress.json")
 
     def configure(self, policy, config, begin):
         self.config = config
@@ -163,6 +165,10 @@ class Runtime:
 
 
 def execute(ticket, device, models, native):
+    # A renewed lease has a different token. A late worker can never overwrite
+    # the replacement worker's progress record.
+    report = Progress(ticket.folder / f"{ticket.token}.progress")
+    report("정책과 대국 설정 로드")
     if models.get("job") != ticket.meta["job"]:
         path = ticket.folder / "plan"
         if digest(path) != ticket.meta["sha256"]:
@@ -191,14 +197,24 @@ def execute(ticket, device, models, native):
         kw["native"] = native(cfg["jax_tables"])
     group = models["groups"][ticket.index]
     supervision = {}
+    report("탁 초기화", current=0, total=len(group))
     with feature_backend(cfg.get("batch_features"), models["check"]):
         paths, stats = ppo.play(
             models["policy"],
             group,
             supervision=supervision,
             rival=models["rival"],
+            progress=report,
             **kw,
         )
+    report(
+        "수집 결과 압축",
+        tables=len(group),
+        done=len(group),
+        unit="국" if kw.get("single_round") else "반장",
+        rounds=stats["rounds"],
+        steps=stats["env_steps"],
+    )
     return pack(ticket.meta["job"], group, paths, stats, supervision)
 
 

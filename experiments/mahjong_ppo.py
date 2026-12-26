@@ -120,6 +120,7 @@ def play(
     native=None,
     window=0,
     prism_batch=0,
+    progress=None,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -288,6 +289,8 @@ def play(
     boundaries = defaultdict(list)
     grp_games = []
     for seed in seeds:
+        if progress:
+            progress("탁 초기화", current=len(tables), total=len(seeds))
         if defense_prism:
             defense[seed] = DefenseReview(
                 seed, branches_per_match, contrast=review_contrasts, risk_errors=watch
@@ -464,7 +467,22 @@ def play(
     rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
     cuts = defaultdict(list)
     tick = 0
+    table_count = len(tables)
+
+    def report(phase, **fields):
+        if progress:
+            progress(
+                phase,
+                tables=table_count,
+                done=table_count - len(tables),
+                unit="국" if single_round else "반장",
+                rounds=counts.get("rounds", 0),
+                steps=counts.get("env_steps", 0) + counts.get("branch_steps", 0),
+                **fields,
+            )
+
     while tables:
+        report("연습" if single_round else "자기대국")
         if window and tick and tick % window == 0:
             for key, path in paths.items():
                 if path and (not cuts[key] or len(path) != cuts[key][-1]):
@@ -824,6 +842,7 @@ def play(
             # Advance all live lanes together, including historical seats.
             # New deals and settlement checks precede the next policy call.
             native.advance()
+    report("대국 정산 완료")
     if native is not None:
         counts.update(native.stats)
     if selectors:
@@ -876,6 +895,7 @@ def play(
             else max(1, len(candidates))
         )
         for offset in range(0, len(candidates), limit):
+            report("PRISM 후보 평가", current=offset, total=len(candidates))
             cf.evaluate(
                 candidates[offset : offset + limit],
                 branch_repeats,
@@ -888,6 +908,7 @@ def play(
                 rank_only=rank_only,
                 rank_utility=rank_utility,
             )
+        report("PRISM 정산", current=len(candidates), total=len(candidates))
         for root in roots:
             if root.kind == "defense_ron_error":
                 gap = supervision["branch", root.obs_id].gap
@@ -1039,6 +1060,7 @@ def minibatch_update(
     rare_yaku_weight=1.0,
     forward=None,
     microbatch=0,
+    progress=None,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
     cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
@@ -1072,7 +1094,8 @@ def minibatch_update(
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     metrics = Counter()
     forecast = bool(aux_weight and policy.has_forecast)
-    for _ in range(epochs):
+    processed = 0
+    for epoch in range(epochs):
         metrics.clear()
         # Split into nearly equal batches so the tail isn't over-weighted.
         for ix, logical, first, last in batches(n, size, microbatch):
@@ -1217,6 +1240,13 @@ def minibatch_update(
                     policy.parameters(), 1.0, error_if_nonfinite=True
                 )
                 optimizer.step()
+                processed += logical
+                if progress:
+                    progress(
+                        f"PPO {epoch + 1}/{epochs} epoch",
+                        current=processed,
+                        total=n * epochs,
+                    )
             with torch.no_grad():
                 diff = logp - old[ix]
                 metrics["approx_kl"] += len(batch) / n * (diff.expm1() - diff).mean()
@@ -2411,8 +2441,12 @@ def main(argv=None, *, runtime=None):
         )
         previous = None
         rival = None
+        publish = getattr(runtime, "progress", None)
         for i in range(begin, args.updates + 1):
+            progress = partial(publish, update=i) if publish else None
             if i:
+                if progress:
+                    progress("정책·커리큘럼 준비")
                 if online:
                     validation = online.refresh(i)
                     grp_checkpoint = online.source()
@@ -2476,6 +2510,8 @@ def main(argv=None, *, runtime=None):
                 )
                 for group in opt.param_groups:
                     group["lr"] = lr
+                if progress:
+                    progress("수집 작업 배포")
                 paths, stats = collect(
                     policy,
                     range(first, first + size),
@@ -2530,6 +2566,8 @@ def main(argv=None, *, runtime=None):
                     and i > schedule_updates // 2
                     and start_mode == "normal",
                 )
+                if progress:
+                    progress("수집 완료 · PRISM 평가 및 GAE 준비")
                 if focus is not None:
                     samples = stats.pop("yaku_samples")
                     if job and len(samples) > 2048:
@@ -2595,6 +2633,7 @@ def main(argv=None, *, runtime=None):
                         q_weight=args.q_weight,
                         rare_yaku_weight=args.rare_yaku_weight,
                         microbatch=wu.MICRO_BATCH if job else 0,
+                        progress=progress,
                         **({"forward": runtime.forward} if runtime is not None else {}),
                         branch_weight=args.branch_weight
                         if args.branches_per_match
@@ -2604,6 +2643,8 @@ def main(argv=None, *, runtime=None):
                     else update(policy, opt, paths, args.epochs)
                 )
                 optimized = perf_counter()
+                if progress:
+                    progress("예측기 리플레이 및 PRISM 사후 평가")
                 if replay is not None and not train_predictors:
                     losses.update(replay_size=len(replay.rows), replay_draws=0)
                 elif replay is not None:
@@ -2664,6 +2705,8 @@ def main(argv=None, *, runtime=None):
                 **({"aux_replay": replay.state_dict()} if replay is not None else {}),
             }
             if runtime is not None:
+                if progress:
+                    progress("체크포인트 저장")
                 if runtime.commit(args.out, state, league):
                     return
             else:

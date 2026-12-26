@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache
 from pathlib import Path
 
@@ -14,6 +16,23 @@ ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
 NAMES = ("wt_local", "wt_finish", "wt_extra", "wt_future")
+
+
+_trace = ContextVar("wt_preflight", default=None)
+
+
+@contextmanager
+def trace(report):
+    token = _trace.set(report)
+    try:
+        yield
+    finally:
+        _trace.reset(token)
+
+
+def report(name):
+    if callback := _trace.get():
+        callback(name)
 
 
 @cache
@@ -34,6 +53,7 @@ def targets():
 
 @cache
 def _host():
+    report("CPU 피처 C++ 컴파일")
     with tempfile.TemporaryDirectory(prefix="wt-compat-") as tmp:
         path = Path(tmp) / "batch.so"
         subprocess.run(
@@ -102,6 +122,7 @@ def compile_cubin(arch):
 
     from cuda.bindings import nvrtc
 
+    report(f"CUDA 커널 컴파일  NVRTC sm_{arch}")
     include = Path(distribution("nvidia-cuda-cccl").locate_file("nvidia/cu13/include"))
     prog = _ok(nvrtc.nvrtcCreateProgram(_source().encode(), b"wt.cu", 0, [], []))
     options = [
@@ -134,10 +155,12 @@ def _gpu(device):
     import torch
     from cuda.bindings import driver
 
+    report("CUDA 피처 테이블 생성 및 복사")
     tables = [torch.from_numpy(x).to(device) for x in targets()]
     major, minor = torch.cuda.get_device_capability(device)
     arch = major * 10 + minor
     image = compile_cubin(arch)
+    report(f"CUDA 모듈 로드  sm_{arch}")
     module = _ok(
         driver.cuModuleLoadData(image), f"cuModuleLoadData(sm_{arch}, cuda:{device})"
     )
@@ -206,6 +229,8 @@ def run(rows, n, device):
     stream = torch.cuda.current_stream().cuda_stream
 
     def launch(name, grid, *args):
+        if callback := _trace.get():
+            callback(f"CUDA 실행  {name}  {grid}블록")
         values = tuple(v if isinstance(v, int) else v.data_ptr() for v in args)
         types = tuple(
             ctypes.c_int if isinstance(v, int) else ctypes.c_void_p for v in args
@@ -216,6 +241,9 @@ def run(rows, n, device):
             ),
             f"cuLaunchKernel({name}, grid={grid}, cuda:{index})",
         )
+
+        if callback:
+            torch.cuda.current_stream().synchronize()
 
     hands = torch.from_numpy(rows).to(device)
     groups = torch.empty((n, 4, 10, 5), dtype=torch.int64, device=device)
