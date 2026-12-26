@@ -71,7 +71,12 @@ def distance(counts, *, standard_only=False):
     counts = tuple(counts)
     batch = prepared()
     if batch is not None and counts in batch.shape:
-        return batch.shape[counts][0 if standard_only else 1]
+        value = int(batch.results[batch.shape[counts], 0 if standard_only else 1])
+        return (
+            ((value >> 34) - 1, value & ((1 << 34) - 1))
+            if value >> 34 < 99
+            else (-1, 0)
+        )
     n = sum(counts)
     if len(counts) != 34 or n not in (1, 4, 7, 10, 13):
         raise ValueError("expected 34 face counts after discard")

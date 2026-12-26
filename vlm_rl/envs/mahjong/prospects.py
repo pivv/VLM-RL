@@ -151,7 +151,7 @@ def _pair_flush(suit, honors):
 def routes(counts, fixed, valuable, *, chi, open_simple):
     batch = prepared()
     if batch is not None:
-        return batch.routes[counts, fixed, valuable, chi, open_simple]
+        return batch.paths((counts, fixed, valuable, chi, open_simple))
     return _routes(counts, fixed, valuable, chi=chi, open_simple=open_simple)
 
 
@@ -248,6 +248,9 @@ def discard_routes(obs):
     The intersection counts draws that also reduce overall shanten. Red and
     regular fives have the same shape. Keep their scoring separate elsewhere.
     """
+    batch = prepared()
+    if batch is not None and id(obs) in batch.discard_rows:
+        return {f: batch.widths[i] for f, i in batch.discard_rows[id(obs)].items()}
     me = obs.seats[obs.seat]
     visible = _counts(visible_tiles(obs))
     fixed = _counts({t for *_, tiles in me.melds for t in tiles})

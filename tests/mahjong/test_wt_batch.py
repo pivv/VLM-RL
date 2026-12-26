@@ -108,18 +108,80 @@ def test_separate_cuda_recipe():
         cfg(batch_features="cuda", workers=2)
 
 
-@pytest.mark.parametrize("active", [0, 3, 19])
-def test_only_copy_relevant_preview_rows(active):
-    status = np.full((24, 22), 3 << 34, dtype=np.int64)
-    indices = np.random.default_rng(432).permutation(len(status))[:active]
-    status[indices, 1] = (1 + indices % 2) << 34
-    draws = torch.zeros(24, 34, 105, dtype=torch.int64)
-    draws[indices] = torch.arange(1, active + 1)[:, None, None]
-    np.testing.assert_array_equal(
-        wt_kernels._future_to_host(draws, status), draws.numpy()
-    )
+@pytest.mark.parametrize("n,total", [(1, 1), (3, 4), (19, 25)])
+def test_transfer_includes_only_packed_quotes_and_reduced_tokens(n, total):
+    raw = torch.empty(wt_kernels._output_bytes(n, total, 2), dtype=torch.uint8)
+    device = wt_kernels._output_views(raw, n, total, 2)
+    expected = [
+        torch.arange(n * 22).view(n, 22),
+        torch.arange(n * 34 * 105).view(n, 34, 105)[:, :, 103:],
+        torch.full((n, 634), -3000, dtype=torch.int16),
+        torch.full((total, 35, 9), -5, dtype=torch.int8),
+        torch.full((2, 5, 34), 7, dtype=torch.uint8),
+    ]
+    for view, values in zip(device, expected, strict=True):
+        view.copy_(values)
+    for view, values in zip(
+        wt_kernels._output_views(raw.clone(), n, total, 2), expected, strict=True
+    ):
+        torch.testing.assert_close(view, values)
 
 
 def test_kernel_error_names_operation():
     with pytest.raises(RuntimeError, match=r"cuModuleLoadData.*code 222"):
         wt_kernels._ok((222, None), "cuModuleLoadData(sm_90, cuda:0)")
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_wu_tokens_match_oracle_with_calls_and_table_history(backend):
+    from random import Random
+
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong import safety
+
+    if backend == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    model = policy("WU").to(backend).eval()
+    rng = Random(124)
+    views = examples()
+    for i in range(8):
+        table = Table((), 1222 + i, 169)
+        views.append(table.observation)
+        for _ in range(8 * i + 2):
+            table.play(rng.randrange(len(table.choices)))
+            if table.phase == "round":
+                table.deal()
+        views.append(table.observation)
+    # All fields, including previews for discarded call alternatives, are
+    # compared with the unbatched encoder by check=True.
+    with torch.no_grad(), wt_batch.feature_backend(backend, check=True):
+        wt_batch.encode_batch(model, views)
+        batch = wt_batch._prepare(views, backend)
+    for obs in views:
+        codes = batch.safety[id(obs)]
+        np.testing.assert_array_equal(
+            codes[:4], np.roll(safety.face_safety(obs), -obs.seat, axis=0)
+        )
+        np.testing.assert_array_equal(
+            (codes[4] >> np.arange(4)[:, None]) & 1, safety.reserve_faces(obs)
+        )
+
+
+def test_wu_token_kernel_offsets_follow_training_schema():
+    from vlm_rl.envs.mahjong import draw_belief, draw_recovery
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    assert (yd.KNOWN, yd.SHANTEN, yd.CLOSED, yd.YAKUHAI) == (14, 15, 16, 18)
+    assert (yd.WIDTH, yd.IMPROVING, yd.WAIT_END, yd.CALL_END, yd.EXTENDED_END) == (
+        81,
+        111,
+        151,
+        158,
+        169,
+    )
+    assert (draw_belief.PACKED, draw_recovery.BASIC, draw_recovery.ROUTES) == (
+        9,
+        22,
+        40,
+    )
+    assert yd.EXTENDED_END + draw_belief.FIELDS + draw_recovery.FIELDS == 232

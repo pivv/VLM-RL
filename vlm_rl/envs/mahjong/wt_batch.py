@@ -8,6 +8,7 @@ nested validation encode cannot read back its own proposed answers.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 
 import numpy as np
 
@@ -32,11 +33,58 @@ def feature_backend(device=None, check=False):
 class Prepared:
     shape: dict = field(default_factory=dict)
     routes: dict = field(default_factory=dict)
+    decoded_paths: dict = field(default_factory=dict)
     suits: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
     scores: dict = field(default_factory=dict)
-    switches: dict = field(default_factory=dict)
     calls: dict = field(default_factory=dict)
+    tokens: dict = field(default_factory=dict)
+    discard_rows: dict = field(default_factory=dict)
+    safety: dict = field(default_factory=dict)
+    outcomes: np.ndarray | None = None
+    widths: np.ndarray | None = None
+    faces: np.ndarray | None = None
+    changes: np.ndarray | None = None
+    results: np.ndarray | None = None
+
+    def paths(self, key):
+        from .prospects import Route
+
+        i = self.routes[key]
+        if i not in self.decoded_paths:
+            paths = tuple(
+                Route((v >> 34) - 1, v & ((1 << 34) - 1))
+                if v >> 34 < 99
+                else Route(-1, 0)
+                for v in self.results[i, 2:13].tolist()
+            )
+            self.decoded_paths[i] = paths
+        return self.decoded_paths[i]
+
+
+@lru_cache(maxsize=16)
+def _valuable(seat, wind):
+    return tuple(sorted({27 + seat, 27 + wind, 31, 32, 33}))
+
+
+def _public_history(obs):
+    # Keep event order. Even a non-discard move expires same-cycle safety.
+    seats = obs.seats[obs.seat :] + obs.seats[: obs.seat]
+    row = []
+    for seat in seats:
+        river = 0
+        for tile in seat.discards:
+            river |= 1 << (tile // 4)
+        row.append(river)
+    row.append(sum(1 << j for j, seat in enumerate(seats[1:]) if seat.reached))
+    for event in obs.history:
+        code = 512 | ((event.seat - obs.seat) % 4)  # zero is padding
+        if event.kind in ("discard", "riichi"):
+            code |= (event.tiles[0] // 4 + 1) << 2
+            if event.kind == "riichi":
+                code |= 256
+        row.append(code)
+    return row
 
 
 def prepared():
@@ -44,63 +92,89 @@ def prepared():
 
 
 @latency.timed("requests")
-def _requests(observations):
+def _requests(observations, cache):
     from . import extra_routes as er
+    from . import prospects
     from . import yaku_distance as yd
     from .policy import FACE, PLAIN_FACE
     from .rules import rules_for
 
+    def describe(current, winds, open_simple, double, visible, lane):
+        public = {t for _, tiles in current for t in tiles}
+        opened = any(k != "ankan" for k, _ in current)
+        header = (
+            er.pack_melds(current),
+            *winds,
+            yd._counts(public),
+            not opened or open_simple,
+            any(k == "chi" for k, _ in current),
+            opened,
+            double,
+            visible,
+            lane,
+        )
+        return public, header
+
     after, before = {}, {}
-    for obs in observations:
+    public_rows = []
+    for lane, obs in enumerate(observations):
         faces = PLAIN_FACE if obs.game_type & 2 else FACE
         me = obs.seats[obs.seat]
         winds = (obs.seat - obs.dealer) % 4, obs.round_index // 4
         melds = [(kind, tiles) for kind, _, _, tiles in me.melds]
+        visible = yd._counts(prospects.visible_tiles(obs))
+        public_rows.append(_public_history(obs))
+        double = rules_for(obs.rules).double_yakuman
+
+        context = winds, not (obs.game_type & 4), double, visible, lane
+        # The visible board and the pre-discard shape are identical across
+        # all legal cuts, including red and ordinary copies of the same five.
+        base = describe(melds, *context)
+        held = yd._counts(obs.hand)
+        cuts = {}
         seen = set()
         for choice in obs.choices:
             if choice.kind in ("ron", "tsumo", "yao9"):
                 continue
-            # Physical copies and riichi/dama have the same structural paths.
-            identity = (
-                ("discard" if choice.kind == "riichi" else choice.kind),
-                tuple(t // 4 for t in choice.tiles),
-            )
+            if choice.kind in ("discard", "riichi"):
+                cut = choice.tiles[0] // 4
+                if cut in cuts:
+                    continue
+                if not cuts:
+                    before[held, *base[1], -1] = None
+                    cache.discard_rows[id(obs)] = cuts
+                hand = held[:cut] + (held[cut] - 1,) + held[cut + 1 :]
+                cuts[cut] = after.setdefault((hand, *base[1], cut), len(after))
+                continue
+            identity = choice.kind, tuple(t // 4 for t in choice.tiles)
             if identity in seen:
                 continue
             seen.add(identity)
-            current = melds + (
-                [(choice.kind, choice.tiles)] if choice.kind in yd.MELDS else []
-            )
-            packed = er.pack_melds(current)
-            public = {t for _, tiles in current for t in tiles}
-            fixed = yd._counts(public)
-            chi = any(k == "chi" for k, _ in current)
-            opened = any(k != "ankan" for k, _ in current)
-            simple = not opened or not (obs.game_type & 4)
-            header = (
-                packed,
-                *winds,
-                fixed,
-                simple,
-                chi,
-                opened,
-                rules_for(obs.rules).double_yakuman,
+            public, header = (
+                describe(melds + [(choice.kind, choice.tiles)], *context)
+                if choice.kind in yd.MELDS
+                else base
             )
             if choice.kind in yd.MELDS or len(obs.hand) % 3 == 2:
                 hand = yd._counts(t for t in obs.hand if t not in public)
-                (before if sum(hand) % 3 == 2 else after)[hand, *header] = None
+                if sum(hand) % 3 == 2:
+                    before[hand, *header, -1] = None
+                else:
+                    after.setdefault((hand, *header, -1), len(after))
             for cards in yd._continuations(obs, choice, faces):
-                after[yd._counts(cards), *header] = None
-    return list(after), list(before)
+                cut = next(
+                    (t // 4 for t in obs.hand if t not in public and t not in cards), -1
+                )
+                after.setdefault((yd._counts(cards), *header, cut), len(after))
+    return list(after), list(before), public_rows
 
 
 @latency.timed("restore")
 def _prepare(observations, device):
-    from . import extra_routes as er
-    from . import prospects, wt_kernels
+    from . import wt_kernels
 
     cache = Prepared()
-    after, before = _requests(observations)
+    after, before, public_rows = _requests(observations, cache)
     if not after:
         return cache
     jobs = after + before
@@ -118,45 +192,115 @@ def _prepare(observations, device):
                 *m,
                 *([65535] * (4 - len(m))),
                 double,
+                *visible,
+                lane,
+                cut,
             )
-            for h, m, seat, wind, fixed, simple, chi, _, double in jobs
+            for h, m, seat, wind, fixed, simple, chi, _, double, visible, lane, cut in jobs
         ],
         dtype=np.int32,
     )
-    results, draws, extra = wt_kernels.run(rows, len(after), device)
+    history = np.zeros((len(public_rows), max(map(len, public_rows))), dtype=np.int64)
+    for i, row in enumerate(public_rows):
+        history[i, : len(row)] = row
+    results, draws, (extra, tokens, safety) = wt_kernels.run(
+        rows, len(after), device, history
+    )
+    cache.safety = {id(o): safety[i] for i, o in enumerate(observations)}
     wt_kernels.report("피처 복원 및 울기 후속 타패 계산")
-    for i, (h, m, seat, wind, fixed, simple, chi, opened, double) in enumerate(jobs):
-        cache.extra[h, m, seat, wind] = er.decode(h, m, extra[i])
+    cache.results = results
+    cache.outcomes = tokens[:, :232]
+    cache.widths = tokens[:, 232:276].reshape(-1, 11, 4)
+    cache.faces = tokens[:, 276:412].reshape(-1, 34, 4)
+    cache.changes = tokens[:, 412:].reshape(-1, 3, 74)
+    for i, (
+        h,
+        m,
+        seat,
+        wind,
+        fixed,
+        simple,
+        chi,
+        opened,
+        double,
+        visible,
+        lane,
+        cut,
+    ) in enumerate(jobs):
+        cache.extra[h, m, seat, wind] = extra[i]
         if i >= len(after):
             continue
-        valuable = tuple(sorted({27 + seat, 27 + wind, 31, 32, 33}))
-        vals = results[i].tolist()
-        costs = [v >> 34 for v in vals]
-        paths = tuple(
-            prospects.Route(d - 1, v & ((1 << 34) - 1))
-            if d < 99
-            else prospects.Route(-1, 0)
-            for v, d in zip(vals[:13], costs[:13], strict=True)
-        )
-        cache.shape[h] = paths[:2]
-        cache.routes[h, fixed, valuable, chi, simple] = paths[2:]
-        suit = []
-        for g in range(3):
-            ids = (7 + 2 * g, 8 + 2 * g, 13 + 3 * g, 14 + 3 * g, 15 + 3 * g)
-            for j, han in zip(
-                ids, (3 - opened, 6 - opened, 5, 8, 4 - opened), strict=True
-            ):
-                suit.extend((costs[j] - 1, han) if costs[j] < 99 else (0, 0))
-        cache.suits[h, fixed, valuable, opened] = tuple(suit)
-        if costs[1] <= 2:
-            cache.switches[h] = draws[i, :, :34]
+        # The same structural hand can be reached with different rivers,
+        # so never reuse furiten-sensitive outputs on the shape key alone.
+        river = public_rows[lane][0]
+        key = h, m, seat, wind, simple, visible, river
+        cache.tokens[key, cut] = i
+        cache.tokens[key, -1] = i  # mode 2 ignores the candidate discard
+        valuable = _valuable(seat, wind)
+        v = int(results[i, 1])
+        cache.shape[h] = i
+        cache.routes[h, fixed, valuable, chi, simple] = i
+        cache.suits[h, fixed, valuable, opened] = cache.outcomes[i, 81:111]
+        if v >> 34 == 1:
             cache.scores[h, m, seat, wind, simple, double] = draws[i]
-            if costs[1] == 2:
-                calls = draws[i, :, 34]
-                cache.calls[h, paths[1].improving] = tuple(
-                    sum(1 << int(f) for f in np.flatnonzero(calls == k)) for k in (1, 2)
-                )
+        if v >> 34 == 2:
+            chunks = cache.outcomes[i, 172:178].tolist()
+            cache.calls[h, v & ((1 << 34) - 1)] = tuple(
+                chunks[j] | chunks[j + 1] << 12 | chunks[j + 2] << 24 for j in (0, 3)
+            )
     return cache
+
+
+def discard_outcomes(obs, choices, draw_faces, choice_draws, ippatsu_quotes):
+    """Gather the native WU discard rows. Physical choices keep distinct IDs.
+
+    Quotes, declaration pairs and no-yaku open waits use the full scoring
+    path. The aligned 34-face and width summaries are also used on that path.
+    """
+    from . import extra_routes
+    from . import yaku_distance as yd
+    from .hands import ORPHANS
+
+    batch = prepared()
+    me = obs.seats[obs.seat]
+    if (
+        batch is None
+        or id(obs) not in batch.discard_rows
+        or obs.remaining < 5
+        or me.reached
+        or any(c.kind != "discard" for c in obs.choices)
+    ):
+        return None
+    ids = batch.discard_rows[id(obs)]
+    actions = np.flatnonzero(choices[:, 0])
+    tiles = [obs.choices[a].tiles[0] for a in actions]
+    faces = [tile // 4 for tile in tiles]
+    indices = [ids[f] for f in faces]
+    rows = batch.outcomes[indices]
+    shanten = rows[:, yd.SHANTEN]
+    if np.any(shanten <= 0):
+        return None
+    parent = actions + 1
+    rows[:, yd.PARENT] = parent
+    packed = extra_routes.pack_melds([(kind, tiles) for kind, _, _, tiles in me.melds])
+    edits = batch.extra[
+        yd._counts(obs.hand), packed, (obs.seat - obs.dealer) % 4, obs.round_index // 4
+    ]
+    rows[:, yd.MORE_YAKU : yd.NAGASHI] = edits[faces]
+    if not any(me.called) and all(t // 4 in ORPHANS for t in me.discards):
+        rows[:, yd.NAGASHI] = [f in ORPHANS for f in faces]
+    if draw_faces is not None and obs.drawn and obs.hand[-1] in tiles:
+        j = tiles.index(obs.hand[-1])
+        draw_faces[:] = batch.faces[indices[j]]
+        draw_faces[:, 3] &= ~32
+        if shanten[j] == 1 and not rows[j, yd.CLOSED] and not rows[j, yd.YAKUHAI]:
+            draw_faces[:, 2:4] = batch.changes[indices[j], 2, 6:].reshape(34, 2)
+    plans = np.empty((len(indices), 137), np.int16)
+    plans[:, 0] = np.arange(1, len(indices) + 1)
+    plans[:, 1:] = batch.faces[indices].reshape(len(indices), -1)
+    choice_draws.extend(plans)
+    ippatsu_quotes.extend([(0, 0)] * len(indices))
+    return rows
 
 
 def compare(expected, actual, lane):

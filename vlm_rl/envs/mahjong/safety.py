@@ -31,9 +31,7 @@ def durable_reads(events, ids, waits, indices, discard, riichi):
     last = last.view(-1, 4, 34)
     river = last < 256
     declared = age.new_zeros((len(events), 4))
-    declared.scatter_reduce_(
-        1, seat, age.masked_fill(role != riichi, 0), reduce="amax"
-    )
+    declared.scatter_reduce_(1, seat, age.masked_fill(role != riichi, 0), reduce="amax")
     passed = (last.amin(1, keepdim=True) < declared[:, 1:, None]) & ~river[:, 1:]
     rival = torch.stack((river[:, 1:], passed), -1).transpose(1, 2).flatten(2)
     table = torch.cat((river[:, :1].transpose(1, 2), rival), -1)
@@ -146,6 +144,11 @@ def reserve_faces(obs):
     Same-cycle safety can expire before we next discard. Keep that information
     only in the existing immediate risk features.
     """
+    from .wt_batch import prepared
+
+    batch = prepared()
+    if batch is not None and (row := batch.safety.get(id(obs))) is not None:
+        return ((row[4] >> np.arange(4)[:, None]) & 1).astype(np.int16)
     safe = face_safety(obs)
     seats = [(obs.seat + i) % 4 for i in (1, 2, 3)]
     active = [i for i, s in enumerate(seats) if obs.seats[s].reached]
@@ -162,9 +165,15 @@ def remaining_reserves(masks, counts):
 
 def tile_safety(obs):
     """[14, 3] for the acting player's physical hand."""
-    faces = face_safety(obs)
+    from .wt_batch import prepared
+
     result = np.zeros((PAD_HAND, 3), np.uint8)
     hand = [t // 4 for t in obs.hand]
+    batch = prepared()
+    if batch is not None and (row := batch.safety.get(id(obs))) is not None:
+        result[: len(hand)] = row[1:4, hand].T
+        return result
+    faces = face_safety(obs)
     for j in range(3):
         result[: len(obs.hand), j] = faces[(obs.seat + 1 + j) % 4, hand]
     return result

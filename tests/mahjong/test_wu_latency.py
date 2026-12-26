@@ -108,3 +108,27 @@ def test_cpu_sample_only_counts_matching_output_folder(tmp_path):
             assert not sample.cpu_times(tmp_path)
         finally:
             child.terminate()
+
+
+def test_feature_events_are_components_of_wall_time():
+    row = {
+        "batches": 2,
+        "steps": 1024,
+        "seconds": 2,
+        "p50_ms": 1000,
+        "p95_ms": 1000,
+        "wall": {"kernel": 2},
+        "towers": {
+            "feature_upload": 0.002,
+            "shape_kernel": 0.008,
+            "token_kernel": 0.006,
+            "feature_download": 0.004,
+        },
+    }
+    text = live.timing(row)
+    assert "입력 전송 1.0ms" in text
+    assert "샨텐·쯔모 4.0ms" in text
+    assert "토큰 집계 3.0ms" in text
+    assert "결과 전송 2.0ms" in text
+    assert "추론 내역" not in text
+    assert "512.0스텝/s" in text

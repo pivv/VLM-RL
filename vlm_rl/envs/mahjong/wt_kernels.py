@@ -8,6 +8,7 @@ import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache
+from math import prod
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +18,7 @@ from . import latency
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
-NAMES = ("wt_local", "wt_finish", "wt_extra", "wt_future")
+NAMES = ("wt_local", "wt_finish", "wt_extra", "wt_future", "wt_safety", "wt_tokens")
 
 
 _trace = ContextVar("wt_preflight", default=None)
@@ -76,7 +77,7 @@ def _host():
             check=True,
         )
         fn = ctypes.CDLL(str(path)).wt_batch
-    fn.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2
+    fn.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int] * 4
     fn.restype = ctypes.c_int
     return fn
 
@@ -176,38 +177,57 @@ def _gpu(device):
     return tables, functions
 
 
-def _future_to_host(draws, results):
-    """Only tenpai and one-away hands have a nonempty 34 x 105 preview."""
+def _output_views(buffer, n, total, lanes):
+    """Kernel outputs and the two physical score quotes share one transfer.
+
+    Order from wide to narrow so even batches of odd length are aligned.
+    The 34 x 105 future scratch table stays on the device.
+    """
     import torch
 
-    active = np.flatnonzero((results[:, 1] >> 34) <= 2)
-    shape = tuple(draws.shape)
-    if not len(active):
-        return np.broadcast_to(np.int64(0), shape)
-    # Avoid an extra kernel and index transfer for small, mostly active batches.
-    if len(active) * 2 >= len(draws) or len(draws) < 16:
-        return draws.cpu().numpy()
-    indices = torch.as_tensor(active, device=draws.device)
-    out = np.zeros(shape, dtype=np.int64)
-    out[active] = draws.index_select(0, indices).cpu().numpy()
-    return out
+    shapes = (
+        (torch.int64, (n, 22)),
+        (torch.int64, (n, 34, 2)),
+        (torch.int16, (n, 634)),
+        (torch.int8, (total, 35, 9)),
+        (torch.uint8, (lanes, 5, 34)),
+    )
+    offset = 0
+    views = []
+    for dtype, shape in shapes:
+        size = prod(shape) * dtype.itemsize
+        views.append(buffer[offset : offset + size].view(dtype).view(shape))
+        offset += size
+    return views
+
+
+def _output_bytes(n, total, lanes):
+    return n * (8 * (22 + 34 * 2) + 2 * 634) + total * 35 * 9 + lanes * 5 * 34
 
 
 @latency.timed("kernel")
-def run(rows, n, device):
+def run(rows, n, device, history):
     """The first n rows are 3k+1 continuations. Others need only Mikiri."""
     total = len(rows)
     if (
-        rows.shape != (total, 79)
+        history.ndim != 2
+        or history.shape[1] < 5
+        or history.dtype != np.int64
+        or not history.flags.c_contiguous
+        or rows.shape != (total, 115)
         or rows.dtype != np.int32
         or not rows.flags.c_contiguous
         or not 0 < n <= total
     ):
         raise ValueError("invalid WT kernel inputs")
+    lanes, stride = history.shape
     if (
         np.any((rows[:, :68] < 0) | (rows[:, :68] > 4))
         or np.any((rows[:, 68:70] < 0) | (rows[:, 68:70] > 3))
         or np.any((rows[:, 73] < 0) | (rows[:, 73] > 4))
+        or np.any((rows[:, 79:113] < 0) | (rows[:, 79:113] > 4))
+        or np.any((rows[:, 113] < 0) | (rows[:, 113] >= lanes))
+        or np.any((rows[:, 114] < -1) | (rows[:, 114] > 33))
         or np.any(rows[:, :34].sum(1) != rows[:, 72])
         or np.any(
             rows[:, 72] + 3 * rows[:, 73] != np.where(np.arange(total) < n, 13, 14)
@@ -217,11 +237,13 @@ def run(rows, n, device):
     if device == "cpu":
         result = np.empty((n, 22), np.int64)
         draws = np.zeros((n, 34, 105), np.int64)
-        extra = np.empty((total, 35, 16), np.int8)
-        args = (rows, *targets(), result, draws, extra)
-        if _host()(*(x.ctypes.data for x in args), n, total):
+        extra = np.empty((total, 35, 9), np.int8)
+        tokens = np.zeros((n, 634), np.int16)
+        safety = np.empty((lanes, 5, 34), np.uint8)
+        args = (rows, *targets(), result, draws, extra, tokens, history, safety)
+        if _host()(*(x.ctypes.data for x in args), n, total, stride, lanes):
             raise ValueError("invalid WT structural input")
-        return result, draws, extra
+        return result, draws[:, :, 103:105], (extra, tokens, safety)
     if device != "cuda":
         raise ValueError(device)
     import torch
@@ -248,14 +270,38 @@ def run(rows, n, device):
         if callback:
             torch.cuda.current_stream().synchronize()
 
+    timer = latency.current()
+    profile = timer is not None and timer.phase is not None
+    if profile:
+        timer.mark(tables[0])
     hands = torch.from_numpy(rows).to(device)
+    events = torch.from_numpy(history).to(device)
+    if profile:
+        timer.mark(hands, "feature_upload")
     groups = torch.empty((n, 4, 10, 5), dtype=torch.int64, device=device)
-    result = torch.empty((n, 22), dtype=torch.int64, device=device)
+    buffer = torch.empty(
+        _output_bytes(n, total, lanes), device=device, dtype=torch.uint8
+    )
+    result, quotes, tokens, extra, safety = _output_views(buffer, n, total, lanes)
+    tokens.zero_()
     draws = torch.zeros((n, 34, 105), dtype=torch.int64, device=device)
-    extra = torch.empty((total, 35, 16), dtype=torch.int8, device=device)
     launch("wt_local", n * 40, hands, *tables, groups)
     launch("wt_finish", (n + 31) // 32, hands, groups, result, n)
     launch("wt_future", n, hands, result, draws)
     launch("wt_extra", (total + 31) // 32, hands, extra, total)
-    result = result.cpu().numpy()
-    return result, _future_to_host(draws, result), extra.cpu().numpy()
+    if profile:
+        timer.mark(hands, "shape_kernel")
+    launch("wt_safety", (lanes + 31) // 32, events, safety, stride, lanes)
+    launch("wt_tokens", (n + 31) // 32, hands, safety, result, extra, draws, tokens, n)
+    quotes.copy_(draws[:, :, 103:105])
+    if profile:
+        timer.mark(hands, "token_kernel")
+    host = buffer.cpu()
+    if profile:
+        timer.mark(hands, "feature_download")
+    result, quotes, tokens, extra, safety = _output_views(host, n, total, lanes)
+    return (
+        result.numpy(),
+        quotes.numpy(),
+        (extra.numpy(), tokens.numpy(), safety.numpy()),
+    )

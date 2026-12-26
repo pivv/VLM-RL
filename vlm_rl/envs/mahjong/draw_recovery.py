@@ -6,7 +6,7 @@ from . import extra_routes as er
 from . import prospects
 from .constants import YAKUS
 from .shape import _available
-from .wt_batch import preview_scores
+from .wt_batch import prepared
 
 SANANKOU = YAKUS.index("sanankou")
 
@@ -128,6 +128,34 @@ class Recovery:
         packed = er.pack_melds(melds)
         if faces is not None:
             faces[:, 3] = 1
+        batch = prepared()
+        if batch is not None:
+            simple = all(m >> 13 == 0 for m in packed) or not (self.obs.game_type & 4)
+            key = (
+                counts,
+                packed,
+                *self.winds,
+                simple,
+                self.visible,
+                sum(1 << f for f in self.river),
+            )
+            cut = next((t // 4 for t in thrown), -1)
+            index = batch.tokens[key, cut]
+            if basic is not None:
+                widths = batch.widths[index]
+                active = widths[:, 0] > 0
+                out[: BASIC // 2] = (widths[:, 2] - widths[:, 3]) * active
+                out[BASIC // 2 : BASIC] = widths[:, 3] * active
+            out[BASIC:ROUTES] = batch.outcomes[index, 200:218]
+            mode = (1 if thrown else 2) if check_open else 0
+            changes = batch.changes[index, mode]
+            out[CHECKED:] = changes[:6]
+            if faces is not None:
+                start = 0 if basic is not None else 1
+                faces[:, start:2] = batch.faces[index, :, start:2]
+                if shanten <= 1:
+                    faces[:, 2:] = changes[6:].reshape(34, 2)
+            return out
         if basic is not None:
             for i, path in enumerate(prospects.routes(counts, **basic)):
                 if path.shanten > 0:
@@ -157,7 +185,6 @@ class Recovery:
         elif not check_open:
             draws &= ~useful
         masks = er.switch_waits(counts, draws)
-        scores = preview_scores(self.obs, counts, packed) if check_open else None
         river = sum(1 << f for f in self.river.union(t // 4 for t in thrown))
         base = (
             0
@@ -183,11 +210,7 @@ class Recovery:
                     continue
                 width += copies
                 if check_open and (can_ron or d not in tsumo):
-                    if scores is None:
-                        paid, drawn = self.allows(packed, melds, hand, d, c, f)
-                    else:
-                        paid = int(scores[d, 35 + c]) & bit
-                        drawn = int(scores[d, 69 + c]) & bit
+                    paid, drawn = self.allows(packed, melds, hand, d, c, f)
                     if can_ron and paid:
                         ron.add(d)
                         can_ron = False

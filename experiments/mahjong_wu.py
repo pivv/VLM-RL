@@ -31,6 +31,7 @@ def preflight(args, mark=print):
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
     from experiments.mahjong_call_drills import call_table
+    from experiments.mahjong_decision_drills import decision_table
     from experiments.mahjong_mixed import policy_from_config
     from play.mahjong.table import Table
     from vlm_rl.envs.mahjong import wt_kernels
@@ -124,6 +125,7 @@ def preflight(args, mark=print):
         views = [
             Table((), plan.seed, 169).observation,
             call_table(782, 169, 0)[0].observation,
+            decision_table(8200, 169, "wait_drill", 8200)[0].observation,
         ]
         for index in range(count):
             target = f"cuda:{index}" if device == "cuda" else "cpu"

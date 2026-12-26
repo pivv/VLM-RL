@@ -53,82 +53,97 @@ class Announcements(nn.Module):
         return x, ~active, owners
 
 
-def pack(batch, device):
-    """One 1-based choice index per special row. Zero always means padding.
+def pack(batch, host_choices, choices, outcomes):
+    """Build one-based decision slots with the existing device tensors.
 
-    Map each continuation to its one-based decision token. Multiple scoring
-    quotes for the same cut do not give that cut multiple draw forecasts.
+    The host validates variable-length episode records and determines the
+    padded sizes. All parent lookups and special-token routing are batched,
+    without reading a tensor back from the GPU.
     """
-    selections = []
-    risks = np.zeros(
-        (len(batch), max(len(o.choices) for o in batch), call_preview.RISK_WIDTH),
-        np.float32,
+    device = choices.device
+    n, actions = choices.shape[:2]
+    risks = np.zeros((n, actions, call_preview.RISK_WIDTH), np.float32)
+    branches = np.zeros((n, 2), np.int64)
+    capacity = max(
+        len(o.choice_draws) + int(o.declaration_cuts is not None)
+        if o.choice_draws is not None
+        else 0
+        for o in batch
     )
-    branches = np.zeros((len(batch), 2), np.int64)
-    for obs in batch:
-        kind, declaration = obs.choices[:, :2].T
-        selections.append(
-            np.flatnonzero((kind > 1) | ((kind == 1) & (declaration == 1))) + 1
-        )
-        if obs.declaration_cuts is not None:
-            pair = np.asarray(obs.declaration_cuts, dtype=np.int64) - 1
-            if (
-                pair.shape != (2,)
-                or (pair < 0).any()
-                or (pair >= len(kind)).any()
-                or (kind[pair] != 1).any()
-                or declaration[pair[0]] == 1
-                or declaration[pair[1]] != 1
-            ):
-                raise ValueError("invalid WU decline and riichi discard pair")
-            branches[len(selections) - 1] = obs.declaration_cuts
-            selections[-1] = np.append(selections[-1], obs.declaration_cuts[0])
-        if (
-            obs.choice_draws is None
-            or not len(obs.choice_draws)
-            or obs.choice_draws[-1, 0] != len(obs.outcomes)
-        ):
+    plans = np.zeros((n, capacity, 34, 4), np.int16)
+    ends = np.zeros((n, capacity), np.int64)
+    ippatsu = np.zeros((n, outcomes.size(1), 2), np.int16)
+    for i, obs in enumerate(batch):
+        rows = obs.choice_draws
+        if rows is None or not len(rows) or rows[-1, 0] != len(obs.outcomes):
             raise ValueError("missing WU continuation draw tables")
+        ends[i, : len(rows)] = rows[:, 0]
+        plans[i, : len(rows)] = rows[:, 1:].reshape(-1, 34, 4)
         if obs.ippatsu_quotes is None or obs.ippatsu_quotes.shape != (
             len(obs.outcomes),
             2,
         ):
             raise ValueError("missing WU ippatsu quotes")
-    indices = np.zeros((len(batch), max(map(len, selections))), dtype=np.int64)
-    capacity = max(
-        len(o.choice_draws) + int(o.declaration_cuts is not None) for o in batch
-    )
-    plans = np.zeros((len(batch), capacity, 34, 4), np.int16)
-    slots = np.zeros((len(batch), capacity), np.int64)
-    ippatsu = np.zeros((len(batch), max(len(o.outcomes) for o in batch), 2), np.int16)
-    for i, (obs, options) in enumerate(zip(batch, selections, strict=True)):
+        ippatsu[i, : len(obs.outcomes)] = obs.ippatsu_quotes
         if obs.followup_risk is not None:
             if obs.followup_risk.shape != (len(obs.choices), call_preview.RISK_WIDTH):
                 raise ValueError("invalid WU continuation risks")
             risks[i, : len(obs.choices)] = obs.followup_risk
-        indices[i, : len(options)] = options
-        rows = obs.choice_draws
-        ippatsu[i, : len(obs.outcomes)] = obs.ippatsu_quotes
-        plans[i, : len(rows)] = rows[:, 1:].reshape(-1, 34, 4)
-        ends = rows[:, 0].astype(np.int64)
-        if ends[0] < 1 or (np.diff(ends) <= 0).any():
-            raise ValueError("invalid WU continuation boundaries")
-        parents = obs.outcomes[ends - 1, yaku_distance.PARENT].astype(np.int64) - 1
-        targets = obs.choices[:, 2].astype(np.int64)
-        special = options
         if obs.declaration_cuts is not None:
-            # Declining is its own decision. It and the ordinary discard
-            # reference the same facts but each uses its own contextual query.
-            special = options[:-1]
-            (cut,) = np.flatnonzero(parents == options[-1] - 1)
+            pair = np.asarray(obs.declaration_cuts, dtype=np.int64) - 1
+            if (
+                pair.shape != (2,)
+                or (pair < 0).any()
+                or (pair >= len(obs.choices)).any()
+                or (obs.choices[pair, 0] != 1).any()
+                or obs.choices[pair[0], 1] == 1
+                or obs.choices[pair[1], 1] != 1
+            ):
+                raise ValueError("invalid WU decline and riichi discard pair")
+            branches[i] = obs.declaration_cuts
+            # Declining and the ordinary cut read identical draw facts, but
+            # each has its own contextual query. Only declaration lanes do this.
+            parents = obs.outcomes[rows[:, 0] - 1, yaku_distance.PARENT]
+            (cut,) = np.flatnonzero(parents == pair[0] + 1)
             plans[i, len(rows)] = plans[i, cut]
-            slots[i, len(rows)] = table_context.HAND_CAPACITY + len(options)
-        targets[special - 1] = table_context.HAND_CAPACITY + 1 + np.arange(len(special))
-        slots[i, : len(rows)] = targets[parents]
-    return tuple(
+    if np.any(ends[:, 0] < 1) or np.any(
+        (ends[:, 1:] != 0) & (ends[:, 1:] <= ends[:, :-1])
+    ):
+        raise ValueError("invalid WU continuation boundaries")
+    kind, declaration = host_choices[:, :, :2].transpose(2, 0, 1)
+    counts = np.count_nonzero((kind > 1) | ((kind == 1) & (declaration == 1)), axis=1)
+    width = int((counts + (branches[:, 0] != 0)).max())
+    risks, plans, ends, branches, ippatsu = (
         torch.as_tensor(a, device=device)
-        for a in (risks, indices, plans, slots, branches, ippatsu)
+        for a in (risks, plans, ends, branches, ippatsu)
     )
+    active = ends > 0
+    parents = outcomes[:, :, yaku_distance.PARENT].gather(1, (ends - 1).clamp_min(0))
+    targets = choices[:, :, 2]
+    if width:
+        kind, declaration = choices[:, :, 0], choices[:, :, 1]
+        special = (kind > 1) | ((kind == 1) & (declaration == 1))
+        order = special.long().cumsum(1)
+        # (n, actions+1) reserves column zero for the padding sentinel.
+        indices = choices.new_zeros((n, actions + 1))
+        ids = torch.arange(1, actions + 1, device=device)
+        indices.scatter_(1, order.masked_fill(~special, 0), ids * special)
+        indices.scatter_(
+            1, (order[:, -1:] + 1).masked_fill(branches[:, :1] == 0, 0), branches[:, :1]
+        )
+        indices = indices[:, 1 : width + 1]
+        targets = torch.where(special, table_context.HAND_CAPACITY + order, targets)
+    else:
+        indices = choices.new_zeros((n, 0))
+    slots = targets.gather(1, (parents - 1).clamp_min(0)).masked_fill(~active, 0)
+    if width:
+        decline = (branches[:, :1] > 0) & (
+            torch.arange(capacity, device=device) == active.sum(1, keepdim=True)
+        )
+        slots = torch.where(
+            decline, table_context.HAND_CAPACITY + order[:, -1:] + 1, slots
+        )
+    return risks, indices, plans, slots, branches, ippatsu
 
 
 class DrawEncoder(nn.Module):

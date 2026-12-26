@@ -9,6 +9,9 @@
 #endif
 
 namespace wt {
+#ifndef __CUDACC_RTC__
+using std::min;
+#endif
 using Bits = unsigned long long;
 constexpr int INF = 99;
 constexpr Bits one = 1;
@@ -17,8 +20,47 @@ constexpr Bits orphans = (one << 0) | (one << 8) | (one << 9) | (one << 17)
                        | (one << 18) | (one << 26) | (127ull << 27);
 struct Hand {
     int h[34], fixed[34], seat, round, simple, chi, size, nm, meld[4], double_yakuman;
+    int seen[34], lane, cut;
 };
-static_assert(sizeof(Hand) == 79 * sizeof(int));
+static_assert(sizeof(Hand) == 115 * sizeof(int));
+
+// One public timeline per observation, shared by every candidate. The first
+// four words contain complete rivers by relative seat, including claimed
+// tiles. Then come the riichi mask and events (seat, face+1, declaration).
+struct Safety {
+    uint8_t immediate[4][34], durable[34];
+};
+static_assert(sizeof(Safety) == 5 * 34);
+inline void safety(const Bits* history, int stride, Safety& out) {
+    Bits cycle[4] = {}, after[4] = {};
+    int declared = 0;
+    for (int i = 5; i < stride && history[i]; ++i) {
+        int code = int(history[i]);
+        int seat = code & 3, tile = (code >> 2) & 63;
+        cycle[seat] = 0;
+        if (tile) {
+            for (int other = 0; other < 4; ++other) if (other != seat) {
+                cycle[other] |= one << (tile - 1);
+                if ((declared >> other) & 1) after[other] |= one << (tile - 1);
+            }
+        }
+        if (code & 256) declared |= 1 << seat;
+    }
+    int active = int(history[4]);
+    for (int f = 0; f < 34; ++f) {
+        Bits bit = one << f;
+        int mask = 0;
+        for (int seat = 0; seat < 4; ++seat) {
+            int flag = (history[seat] & bit) ? 1 : (after[seat] & bit) ? 2
+                     : (cycle[seat] & bit) ? 3 : 0;
+            out.immediate[seat][f] = flag;
+            if (seat && (flag == 1 || flag == 2)) mask |= 1 << (seat-1);
+        }
+        if (active && (active & mask) == active) mask |= 8;
+        if (history[0] & bit) mask |= 16;
+        out.durable[f] = mask;
+    }
+}
 
 // High bits = missing tiles. Low bits = union of improvements among tied paths.
 inline int cost(Bits x) { return int(x >> 34); }
@@ -166,13 +208,40 @@ inline void finish(const Hand& h, const Blocks& b, Bits* out) {
     }
 }
 
+// See extra_routes.decode. A pair of each honor alone is a yakuman,
+// hence at most six honor faces can count towards this regular route.
+inline int outside_pairs(const Hand& h, int face, int delta) {
+    int singles = 0, doubles = 0, honors = 0, pairs = 0;
+    for (int f = 0; f < 34; ++f) if ((orphans >> f) & 1) {
+        int count = h.h[f] + (face == f ? delta : 0);
+        if (f >= 27) { honors += count > 0; pairs += count > 1; }
+        else { singles += count > 0; doubles += count > 1; }
+    }
+    return 13 - min(7, singles + min(6, honors)) - min(7, doubles + min(6, pairs));
+}
+
+constexpr int edits = 35 * 9;
 inline void extra(const Hand& h, int8_t* out) {
     uint16_t m[4];
     for (int i = 0; i < 4; ++i) m[i] = h.meld[i];
     auto r = mikiri::riichi::compute_private_distances(h.h, m, h.nm, h.seat, h.round);
-    for (int t = 0; t < 35; ++t)
-        for (int j = 0; j < 16; ++j)
-            out[16*t+j] = t == 34 ? r.seat_yaku[j] : r.tile_struct[t][j];
+    for (int t = 0; t < 35; ++t) {
+        for (int j = 0; j < 9; ++j) {
+            int c = j ? j + 7 : 4;
+            int v = t == 34 ? r.seat_yaku[c] : r.tile_struct[t][c];
+            out[t*9+j] = v < 0 || v == 18 ? -1 : v % 9 - 1;
+        }
+    }
+    if (h.nm) return;
+    if (h.size == 13) {
+        int current = min(int(out[34*9+1]), outside_pairs(h, -1, 0));
+        out[34*9+1] = current;
+        if (current <= 0) return;
+    }
+    for (int f = 0; f < 34; ++f) {
+        if (h.size == 13 ? ((orphans >> f) & 1) && h.h[f] < 4 : h.h[f] > 0)
+            out[f*9+1] = min(int(out[f*9+1]), outside_pairs(h, f, h.size == 13 ? 1 : -1));
+    }
 }
 
 inline bool can_call(const Hand& h, int face, int pos) {
@@ -230,6 +299,158 @@ inline void future(const Hand& h, Bits status, int draw, Bits* row) {
         ++a[i];
     }
 }
+// One row per structural continuation, shared across red/plain copies.
+// Layout checked against yaku_distance, prospects and draw_recovery in Python.
+// Quotes and legal action IDs remain specific to the physical tile.
+struct Tokens {
+    int16_t outcome[232], widths[11][4], faces[34][4];
+    // For near-ready hands, reduce 34x34 continuations on device. The
+    // reference hand and the planned discard differ in furiten evidence.
+    int16_t changes[3][6+34*2];
+};
+static_assert(sizeof(Tokens) == 634 * sizeof(int16_t));
+
+inline void width(const Hand& h, Bits mask, int16_t* dest) {
+    for (int f = 0; f < 34; ++f) if ((mask >> f) & 1) {
+        dest[0] += h.seen[f] < 4;
+        dest[1] += 4 - h.seen[f];
+    }
+}
+
+// Mode 0 needs only structural waits. Modes 1 and 2 check for an
+// actual open-hand yaku, with and without the proposed discard.
+inline void change_tokens(const Hand& h, const Safety& info, const Bits* future, int s, Bits useful, Tokens& t) {
+    if (s > 1) return;
+    Bits river = 0;
+    for (int f = 0; f < 34; ++f)
+        if (info.durable[f] & 16) river |= one << f;
+    Bits after = river | (h.cut < 0 ? 0 : one << h.cut);
+    int base = s ? 0 : t.outcome[112];
+    for (int d = 0; d < 34; ++d) {
+        bool improving = (useful >> d) & 1;
+        int left = 4 - h.seen[d];
+        const Bits* next = future + d * future_cols;
+        int widest = 0;
+        bool ron = false, standing = false, tsumo = false;
+        if (left && (!s || improving)) {
+            for (int c = 0; c < 34; ++c) if (next[c]) {
+                int n = 0;
+                Bits live = 0;
+                for (int w = 0; w < 34; ++w) if ((next[c] >> w) & 1) {
+                    int copies = 4 - h.seen[w] - (d == w);
+                    n += copies;
+                    if (copies > 0) live |= one << w;
+                }
+                if (n > widest) widest = n;
+                if ((next[35+c] & live) && !(next[c] & (one << c))) {
+                    standing |= !(next[c] & river);
+                    ron |= !(next[c] & after);
+                }
+                tsumo |= (next[69+c] & live) != 0;
+            }
+        }
+        for (int mode = 0; mode < 3; ++mode) {
+            auto* v = t.changes[mode];
+            v[0] = 1;
+            v[3] = mode != 0;
+            const bool paid = mode == 1 ? ron : mode == 2 && standing;
+            const bool drawn = mode && tsumo;
+            if ((mode || s || !improving) && widest > base) {
+                v[1] += left;
+                v[2] += left * (widest-base);
+                v[6+2*d] = widest-base;
+            }
+            if (paid) v[4] += left;
+            if (drawn) v[5] += left;
+            v[7+2*d] = 3 | (mode ? 4 : 0) | (paid ? 8 : 0) | (drawn ? 16 : 0);
+        }
+    }
+}
+
+inline void tokens(const Hand& h, const Safety& info, const Bits* result, const int8_t* edit,
+                   const Bits* future, Tokens& t) {
+    auto* row = t.outcome;
+    const int s = cost(result[1]) - 1;
+    const Bits useful = result[1] & all;
+    bool opened = false;
+    for (int i = 0; i < h.nm; ++i) opened |= (h.meld[i] >> 13) != 0;
+    row[14] = 1; row[15] = s; row[16] = !opened;
+    row[18] = (h.fixed[27+h.seat] >= 3) + (h.fixed[27+h.round] >= 3)
+             + (h.fixed[31] >= 3) + (h.fixed[32] >= 3) + (h.fixed[33] >= 3);
+    row[158] = cost(result[0]) - 1;
+    for (int g = 0; g < 3; ++g) {
+        const int ids[] = {7+2*g, 8+2*g, 13+3*g, 14+3*g, 15+3*g};
+        const int han[] = {3-opened, 6-opened, 5, 8, 4-opened};
+        for (int j = 0; j < 5; ++j) {
+            int d = cost(result[ids[j]]);
+            if (d < INF) {
+                row[81+10*g+2*j] = d-1;
+                row[82+10*g+2*j] = han[j];
+            }
+        }
+    }
+    width(h, useful, row+111);
+    Bits nearest = empty;
+    for (int g = 0; g < 11; ++g) {
+        Bits route = result[2+g];
+        int d = cost(route);
+        t.widths[g][0] = d >= INF ? -1 : d-1;
+        if (d >= INF) continue;
+        if (g < 5 && d > 0) { row[4+g] = d-1; row[9+g] = 1; }
+        if (d > 0) nearest = best(nearest, route);
+        for (int f = 0; f < 34; ++f) if ((route >> f) & 1) {
+            int n = 4 - h.seen[f];
+            t.widths[g][1] += n > 0;
+            t.widths[g][2] += n;
+            if ((useful >> f) & 1) t.widths[g][3] += n;
+            if (d > 1 && n > 0) t.faces[f][0] |= 1 << g;
+        }
+    }
+    if (s > 0 && opened) {
+        row[151] = 1;
+        if (cost(nearest) < INF) {
+            row[152] = 1;
+            row[153] = cost(nearest) - 1 - s;
+            if (!row[153]) width(h, nearest & useful, row+154);
+            width(h, nearest, row+156);
+        }
+    }
+    Bits masks[] = {useful, 0, 0};
+
+    for (int f = 0; f < 34; ++f) {
+        int left = 4 - h.seen[f];
+        bool improves = (useful >> f) & 1;
+        for (int j = 0; j < 4; ++j) if ((info.durable[f] >> j) & 1) {
+            row[224+2*j] += h.h[f] > 0;
+            row[225+2*j] += h.h[f];
+        }
+        for (int g = 0; g < 9; ++g) {
+            int before = edit[34*9+g], after = edit[f*9+g];
+            if (left && before > 0 && after >= 0 && after < before) {
+                t.faces[f][1] |= 1 << g;
+                row[200 + 9*improves + g] += left;
+            }
+        }
+        t.faces[f][3] = 1 | (improves ? 32 : 0);
+        if (s == 1 && improves) {
+            int kind = int(future[f*future_cols + 34]);
+            if (kind == 1 || kind == 2) masks[kind] |= one << f;
+        }
+    }
+    change_tokens(h, info, future, s, useful, t);
+    if (s == 1) {
+        const auto* change = t.changes[opened && !row[18] ? 1 : 0];
+        for (int j = 0; j < 6; ++j) row[218+j] = change[j];
+        for (int f = 0; f < 34; ++f) {
+            t.faces[f][2] = change[6+2*f];
+            t.faces[f][3] |= change[7+2*f];
+        }
+    }
+    for (int j = 0; j < 3; ++j)
+        for (int k = 0; k < 3; ++k)
+            row[169 + 3*j+k] = (masks[j] >> (12*k)) & 4095;
+}
+
 } // namespace wt
 
 using namespace wt;
@@ -244,7 +465,17 @@ extern "C" __global__ void wt_finish(const Hand* h, const Blocks* b, Bits* out, 
 }
 extern "C" __global__ void wt_extra(const Hand* h, int8_t* out, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) extra(h[i], out + i * 560);
+    if (i < n) extra(h[i], out + i * edits);
+}
+extern "C" __global__ void wt_safety(const Bits* history, Safety* out, int stride, int lanes) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < lanes) safety(history + i*stride, stride, out[i]);
+}
+extern "C" __global__ void wt_tokens(const Hand* h, const Safety* info, const Bits* result, const int8_t* edit,
+                                    const Bits* future, Tokens* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) tokens(h[i], info[h[i].lane], result + i*cols, edit + i*edits,
+                      future + i*34*future_cols, out[i]);
 }
 extern "C" __global__ void wt_future(const Hand* h, const Bits* results, Bits* out) {
     int i = blockIdx.x;
@@ -253,13 +484,15 @@ extern "C" __global__ void wt_future(const Hand* h, const Bits* results, Bits* o
 }
 #else
 extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bits* out,
-                         Bits* draws, int8_t* more, int n, int total) {
+                         Bits* draws, int8_t* more, Tokens* features,
+                         const Bits* history, Safety* info, int n, int total, int stride, int lanes) {
     try {
+        for (int i = 0; i < lanes; ++i) safety(history + i*stride, stride, info[i]);
         // A discard only changes one suit. The serial validation path reuses
         // the other blocks within the batch, with no cross-run global state.
         std::unordered_map<Bits, std::array<Bits, 10*Families>> memo;
         for (int i = 0; i < total; ++i) {
-            extra(h[i], more + i * 560);
+            extra(h[i], more + i * edits);
             if (i >= n) continue;
             Blocks b;
             for (int g = 0; g < 4; ++g) {
@@ -281,6 +514,7 @@ extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bi
             finish(h[i], b, out + i * cols);
             for (int j = 0; j < 34; ++j)
                 future(h[i], out[i * cols + 1], j, draws + (i * 34 + j) * future_cols);
+            tokens(h[i], info[h[i].lane], out + i*cols, more + i*edits, draws + i*34*future_cols, features[i]);
         }
         return 0;
     } catch (...) { return -1; }

@@ -1472,12 +1472,13 @@ class MahjongPolicy(DiscreteActorCritic):
                     raise ValueError("encode calls with structured_aux enabled")
                 row = np.pad(row, ((0, 0), (0, CALL_FEATURES)))
             choices.append(row)
+        host_choices = pad(choices)
         inputs = tuple(
             torch.as_tensor(a, device=self.state.weight.device)
             for a in (
                 np.stack([o.state for o in batch]),
                 pad([o.tokens for o in batch]),
-                pad(choices),
+                host_choices,
                 [o.offer for o in batch],
             )
         )
@@ -1547,11 +1548,10 @@ class MahjongPolicy(DiscreteActorCritic):
                 o.outcomes.shape[1] != outcome_width for o in batch
             ):
                 raise ValueError("encode observations with call routes enabled")
-            inputs += (
-                torch.as_tensor(
-                    pad([o.outcomes for o in batch]), device=self.state.weight.device
-                ),
+            outcomes = torch.as_tensor(
+                pad([o.outcomes for o in batch]), device=self.state.weight.device
             )
+            inputs += (outcomes,)
         if self.tile_safety:
             inputs += (
                 torch.as_tensor(
@@ -1604,7 +1604,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 codes = codes[:, :4]
             inputs += (torch.as_tensor(codes, device=device),)
         if self.decision_tokens:
-            inputs += decisions.pack(batch, self.state.weight.device)
+            inputs += decisions.pack(batch, host_choices, inputs[2], outcomes)
             return preview_reuse.attach(inputs, observations)
         return inputs
 

@@ -70,8 +70,8 @@ def distances(counts, fixed, valuable, *, chi, open_simple):
     """Minimum missing tiles minus one. -1 means incompatible with existing calls."""
     batch = prepared()
     if batch is not None:
-        paths = batch.routes[counts, fixed, valuable, chi, open_simple]
-        return tuple(p.shanten for p in paths[: len(YAKU)])
+        i = batch.routes[counts, fixed, valuable, chi, open_simple]
+        return tuple(batch.widths[i, : len(YAKU), 0].tolist())
     n = sum(counts)
     if n not in (1, 4, 7, 10, 13):
         raise ValueError("expected a concealed hand after discarding")
@@ -256,7 +256,7 @@ def _quotes(
                     board.compute_best_agari(seat, tile, kind)
                     if scores is None
                     else score_with_bonuses(
-                        board, seat, scores[face, 103 + (mode == TSUMO)]
+                        board, seat, scores[face, int(mode == TSUMO)]
                     )
                 )
                 if value <= 0:
@@ -316,6 +316,20 @@ def features(
             offset = EXTENDED_END + draw_belief.PACKED
             recovery = None
 
+        batch = prepared()
+        if (
+            batch is not None
+            and draw_recovery
+            and choice_draws is not None
+            and ippatsu_quotes is not None
+        ):
+            from .wt_batch import discard_outcomes
+
+            ready = discard_outcomes(
+                obs, choices, draw_faces, choice_draws, ippatsu_quotes
+            )
+            if ready is not None:
+                return ready
         reserves = safety.reserve_faces(obs)
 
         if not extended:

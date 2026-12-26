@@ -108,6 +108,18 @@ def timing(row):
         f"p50 {row['p50_ms']:,.1f}ms  p95 {row['p95_ms']:,.1f}ms"
         f"\n    배치당  {wall}"
     )
+    if "feature_upload" in row["towers"]:
+        parts = "  ".join(
+            f"{label} {elapsed * 1000 / n:.1f}ms"
+            for key, label in (
+                ("feature_upload", "입력 전송"),
+                ("shape_kernel", "샨텐·쯔모"),
+                ("token_kernel", "토큰 집계"),
+                ("feature_download", "결과 전송"),
+            )
+            if (elapsed := row["towers"].get(key)) is not None
+        )
+        text += f"\n    CUDA 피처 내역(배치당)  {parts}"
     if row["towers"]:
         towers = "  ".join(
             f"{name} {row['towers'][key] * 1000 / n:.1f}ms"
@@ -118,7 +130,8 @@ def timing(row):
             )
             if key in row["towers"]
         )
-        text += f"\n    추론 내역(배치당)  {towers}"
+        if towers:
+            text += f"\n    추론 내역(배치당)  {towers}"
     return text
 
 

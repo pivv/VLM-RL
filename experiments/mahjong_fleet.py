@@ -151,6 +151,11 @@ class Runtime:
             "options": kwargs,
             "check": self.opts.check_features,
         }
+        # The learner and collector are different CUDA processes on the
+        # same cards. Relinquish idle blocks only at the handover, never
+        # between rollout batches or PPO minibatches.
+        if getattr(self.opts, "device", None) == "cuda":
+            torch.cuda.empty_cache()
         meta = self.pool.publish(lambda f: torch.save(plan, f), count, self.opts.lease)
         paths, stats, profiles = [], [], []
         started = time.perf_counter()
@@ -235,6 +240,8 @@ def execute(ticket, device, models, native):
             timer=timer,
             **kw,
         )
+    if device == "cuda":
+        torch.cuda.empty_cache()
     stats["collector_latency"] = timer.completed
     report(
         "수집 결과 압축",

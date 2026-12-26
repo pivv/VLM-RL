@@ -90,11 +90,6 @@ def _bridge():
 
 def switch_waits(hand, draws):
     """Index by possible next draw and next discard. Used only during encoding."""
-    batch = prepared()
-    if batch is not None:
-        out = batch.switches[hand].copy()
-        out[((draws >> np.arange(34)) & 1) == 0] = 0
-        return out
     out = np.zeros((34, 34), np.uint64)
     _bridge().switch_waits(np.asarray(hand, dtype=np.int32), draws, out)
     return out
