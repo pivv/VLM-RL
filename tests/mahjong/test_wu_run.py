@@ -6,8 +6,10 @@ import subprocess
 
 import pytest
 
-from experiments import mahjong_ppo as ppo, mahjong_recipe as recipe
-from experiments import mahjong_wu as wu, mahjong_wu_review as review
+from experiments import mahjong_ppo as ppo
+from experiments import mahjong_recipe as recipe
+from experiments import mahjong_wu as wu
+from experiments import mahjong_wu_review as review
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_recovery import commit
 from experiments.run_storage import write_json
@@ -15,7 +17,7 @@ from experiments.run_storage import write_json
 
 def result(tmp_path):
     out = tmp_path / "wu-test"
-    out.mkdir()
+    out.mkdir(exist_ok=True)
     command = recipe.command("public_players_forecast_critic", "train", experiment="WU")
     cfg = ppo.training_config(ppo.parse_args(command[4:])[1])
     cfg.update(updates=2, out=str(out))
@@ -122,3 +124,94 @@ def test_partial_run_and_missing_rows(tmp_path):
         review.committed(log, 1)
     with pytest.raises(ValueError):
         review.name("../other")
+
+
+def test_train_arena_chain(tmp_path, monkeypatch):
+    import sys
+
+    from experiments import mahjong_wu_pipeline as pipeline
+
+    out = tmp_path / "wu-test"
+    flags = ["--gpus", "2", "--actor-width", "128"]
+    calls = []
+
+    def process(cmd, check):
+        assert check
+        calls.append(cmd)
+        if cmd[2] == "train":
+            assert cmd[3:] == ["--out", str(out), *flags]
+            result_dir = result(tmp_path)
+            (result_dir / "complete").touch()
+            review.pack(result_dir)
+            return
+        assert cmd[2] == "compare" and cmd[4] == "all"
+        assert cmd[cmd.index("--workers") + 1] == "3"
+        assert cmd[cmd.index("--pairs") + 1] == "128"
+        assert cmd[3] == str(out / "review/wu-test-0002/model.pt")
+        checksum = review.digest(out / "review/wu-test-0002/model.pt")
+        for key in pipeline.arena.SUITE:
+            folder = out / "arena" / key
+            folder.mkdir(parents=True, exist_ok=True)
+            local = key in pipeline.arena.REFERENCES
+            b_hash = pipeline.arena.REFERENCES[key][1] if local else None
+            write_json(
+                folder / "config.json",
+                {"opponent": "past" if local else key, "checkpoint": checksum},
+            )
+            write_json(
+                folder / "comparison.json",
+                {
+                    "pairs": 128,
+                    "A": {"path": "/server/private", "sha256": checksum},
+                    "B": {"sha256": b_hash},
+                },
+            )
+
+    monkeypatch.setattr(pipeline.subprocess, "run", process)
+    monkeypatch.setattr(
+        sys, "argv", ["wu", "train-arena", *flags, "--out", str(out), "--workers", "3"]
+    )
+    wu.main()
+    assert [c[2] for c in calls] == ["train", "compare"]
+    combined = out / "review/wu-test-arena128-0002"
+    assert "arena.json" in review.verify(combined)["files"]
+    assert "arena.json" not in review.verify(out / "review/wu-test-0002")["files"]
+    assert "/server/private" not in (combined / "arena.json").read_text()
+    calls.clear()
+    wu.main()
+    assert [c[2] for c in calls] == ["compare"]
+
+
+def test_train_arena_wait_and_partial_stop(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from experiments import mahjong_wu_pipeline as pipeline
+    from experiments.rollout_pool import lock
+
+    out = result(tmp_path)
+    (out / "complete").touch()
+    write_json(out / "run.json", {"schedule": ["normal", "yaku", "normal"]})
+    assert not pipeline.finished(out)
+    args = SimpleNamespace(out=out, workers=2, pairs=128, wait_only=False)
+    seen = Event()
+
+    def observe(path, *, wait=True):
+        if path.name == "wu.lock" and wait:
+            seen.set()
+        return lock(path, wait=wait)
+
+    monkeypatch.setattr(pipeline, "lock", observe)
+    monkeypatch.setattr(
+        pipeline.subprocess, "run", lambda *_a, **_kw: pytest.fail("unexpected launch")
+    )
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        with lock(out / "wu.lock"):
+            future = threads.submit(pipeline.run, args, [])
+            assert seen.wait(5) and not future.done()
+        with pytest.raises(SystemExit, match="최종 저장"):
+            future.result(timeout=5)
+    args.wait_only = True
+    with pytest.raises(SystemExit, match="최종 저장"):
+        pipeline.run(args, [])

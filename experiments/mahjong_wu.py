@@ -381,6 +381,18 @@ def main():
 
     commands = p.add_subparsers(dest="action", required=True)
     arena.options(commands.add_parser("compare"))
+    chain = commands.add_parser(
+        "train-arena",
+        allow_abbrev=False,
+        help="train, then play five opponents",
+        description="Forward extra arguments to train. Attach to an active run or evaluate an already finished run.",
+    )
+    chain.add_argument("--out", type=Path, default=DEFAULT)
+    chain.add_argument("--workers", type=int, default=2, help="CPU arena workers")
+    chain.add_argument("--pairs", type=int, default=128, help="pairs per opponent")
+    chain.add_argument(
+        "--wait-only", action="store_true", help="never start or resume training"
+    )
     plan = commands.add_parser("plan")
     options.options(plan)
     plan.set_defaults(device="cuda")
@@ -410,6 +422,11 @@ def main():
     receive.add_argument("-P", "--port", type=int)
     commands.add_parser("pull").add_argument("id")
     commands.add_parser("list")
+    if sys.argv[1:2] == ["train-arena"]:
+        from experiments.mahjong_wu_pipeline import run
+
+        args, train_flags = p.parse_known_args()
+        return run(args, train_flags)
     args = p.parse_args()
     if args.action == "compare":
         arena.compare(args)

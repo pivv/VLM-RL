@@ -1,0 +1,130 @@
+"""Run training and the final CPU tournament in separate processes."""
+
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from experiments import mahjong_wu_compare as arena
+from experiments import mahjong_wu_review as review
+from experiments.rollout_pool import lock
+from experiments.run_storage import digest, write_json
+
+SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
+
+
+def finished(out):
+    """An --until pause can also create 'complete'. Check the transaction."""
+    pointer = review.latest(out)
+    if (
+        not pointer
+        or not (out / "complete").is_file()
+        or (out / "failed.json").exists()
+    ):
+        return None
+    info = review.read(pointer)
+    step = info["step"]
+    if step != len(review.read(out / "run.json")["schedule"]):
+        return None
+    folder = out / "review" / f"{out.name}-{step:04}"
+    if not folder.exists():
+        return None
+    manifest = review.verify(folder)
+    if (
+        manifest["checkpoint"] != info["sha256"]
+        or not review.read(folder / "summary.json")["finished"]
+    ):
+        raise ValueError("final review does not match the committed model")
+    return folder
+
+
+def bundle(folder, results, pairs):
+    """Keep the training review immutable and make a portable tournament report."""
+    manifest = review.verify(folder)
+    stem, step = manifest["id"].rsplit("-", 1)
+    run_id = review.name(f"{stem}-arena{pairs}-{step}")
+    target = folder.parent / run_id
+    report = {}
+    for name in arena.SUITE:
+        row = review.read(results / name / "comparison.json")
+        cfg = review.read(results / name / "config.json")
+        if row["pairs"] != pairs or row["A"]["sha256"] != manifest["files"]["model.pt"]:
+            raise ValueError(f"inconsistent comparison for {name}")
+        if cfg["checkpoint"] != row["A"]["sha256"] or cfg["opponent"] != (
+            "past" if name in arena.REFERENCES else name
+        ):
+            raise ValueError(f"inconsistent matchup for {name}")
+        if name in arena.REFERENCES and row["B"]["sha256"] != arena.REFERENCES[name][1]:
+            raise ValueError(f"unexpected reference weights for {name}")
+        for key in ("A", "B"):
+            row[key].pop("path", None)
+        report[name] = dict(row, settings=cfg)
+    if target.exists():
+        review.verify(target)
+        if review.read(target / "arena.json") != report:
+            raise ValueError("an incompatible tournament report already exists")
+        return target
+    with TemporaryDirectory(dir=folder.parent) as tmp:
+        stage = Path(tmp) / run_id
+        stage.mkdir()
+        for file in manifest["files"]:
+            shutil.copyfile(folder / file, stage / file)
+        write_json(stage / "arena.json", report)
+        manifest["files"]["arena.json"] = digest(stage / "arena.json")
+        write_json(stage / review.MANIFEST, manifest | {"id": run_id})
+        review.verify(stage)
+        stage.rename(target)
+    return target
+
+
+def run(args, train_flags):
+    out = args.out
+    review.name(out.name)
+    if args.pairs < 1 or args.workers < 1:
+        raise SystemExit("--pairs and --workers must be positive")
+    if args.wait_only and (train_flags or not (out / "wu.lock").exists()):
+        raise SystemExit("--wait-only requires an existing run and no training options")
+    out.mkdir(exist_ok=True, parents=True)
+    with lock(out / "train-arena.lock", wait=False):
+        try:
+            with lock(out / "wu.lock", wait=False):
+                waiting = False
+        except BlockingIOError:
+            print(f"진행 중인 학습 완료를 기다립니다. {out}", flush=True)
+            with lock(out / "wu.lock"):
+                waiting = True
+        folder = finished(out)
+        if not folder and not (waiting or args.wait_only):
+            print(f"1/2  WU 학습 시작 또는 재개  {out}", flush=True)
+            subprocess.run(
+                [*SCRIPT, "train", "--out", str(out), *train_flags], check=True
+            )
+            folder = finished(out)
+        if not folder:
+            raise SystemExit(
+                "최종 저장이 확인되지 않아 대결을 시작하지 않습니다. 학습 상태를 확인하세요."
+            )
+        results = out / "arena"
+        print(
+            f"2/2  최종 모델 대결  {', '.join(arena.SUITE)}  상대당 {2 * args.pairs}반장",
+            flush=True,
+        )
+        subprocess.run(
+            [
+                *SCRIPT,
+                "compare",
+                str(folder / "model.pt"),
+                "all",
+                "--pairs",
+                str(args.pairs),
+                "--workers",
+                str(args.workers),
+                "--out",
+                str(results),
+            ],
+            check=True,
+        )
+        target = bundle(folder, results, args.pairs)
+        print(f"대결 완료  {target.resolve() / 'arena.json'}")
+        print(f"bash scripts/mahjong_wu.sh receive 'SERVER:{target.resolve()}'")
+        print(f"bash scripts/mahjong_wu.sh publish runs/incoming/{target.name}")

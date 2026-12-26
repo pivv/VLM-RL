@@ -4,7 +4,7 @@
 
 | 위치 | 준비 | 명령 |
 |---|---|---|
-| GPU 서버 | Linux, Python 3.11 이상과 venv, C++17 컴파일러, CUDA 13을 실행할 수 있는 NVIDIA 드라이버 | `train`, `status`, `pack` |
+| GPU 서버 | Linux, Python 3.11 이상과 venv, C++17 컴파일러, CUDA 13을 실행할 수 있는 NVIDIA 드라이버 | `train`, `train-arena`, `compare`, `status`, `pack` |
 | 서버 접속 PC | Git 쓰기 권한, Python 3.11 이상, 서버 연결용 scp 또는 별도 파일 전송 수단 | `receive`, `verify`, `publish` |
 | 검토 PC | Git 읽기 권한과 Python 3.11 이상 | `list`, `pull`, `verify` |
 
@@ -76,6 +76,26 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-02 \
 GPU당 수집기 하나를 두고 단일 학습기가 PPO 순전파와 역전파를 여러 GPU로 분산한다. 256스텝마다 좌석별 GAE를 나누고 다음 같은 좌석 가치로 부트스트랩한다. 수집 정책은 반장과 PRISM 분기 평가가 끝날 때까지 고정한다. PPO는 최대 2,048개 단위로 섞고 최대 256개씩 기울기를 누적한다. PRISM은 수집기별 최대 1,024개 분기를 한 묶음으로 평가한다. 대국 진행과 PRISM 상태 복제는 기본 CPU이며, 피처와 모델은 CUDA를 사용한다. 선택 사항인 `--jax-tables gpu`는 별도 JAX 환경을 설치해 일반 대국을 MahJax와 함께 실행하고 규칙 일치를 검사한다. 합성 연습과 PRISM 환경은 여전히 로컬 엔진이다.
 
 세 시점의 독립 평가 모델을 `<out>/models/`와 최종 전송 폴더에 저장한다. 각각 `curriculum.pt`, `hanchan-102400.pt`, `model.pt`다.
+
+### 학습 완료 후 자동 대결
+
+새 실험은 아래 한 줄로 시작하거나 재개한다. `train-arena`는 먼저 `train`을 실행하고 정상 종료된 최종 저장본으로 `compare ... all`을 실행한다. 학습 프로세스가 끝난 후 CPU에서 대결한다. 두 단계가 끝날 때까지 터미널을 유지하거나 tmux에서 실행한다.
+
+```bash
+bash scripts/mahjong_wu.sh train-arena --gpus 2 --out /workspace/runs/wu-01
+```
+
+기존 `train`이 이미 실행 중이면 같은 서버에서 다른 터미널을 열고 아래 명령으로 대결만 예약할 수 있다. 학습을 재시작하지 않으며 기존 실행이 끝나면 자동으로 대결한다. 학습이 끝난 뒤 실행해도 된다.
+
+```bash
+git pull --ff-only origin master
+bash scripts/mahjong_wu.sh train-arena --wait-only --out /workspace/runs/wu-01
+```
+
+- 실행 중인 학습이 있으면 해당 실험의 잠금이 풀릴 때까지 기다린다. 중단, 오류 또는 `--until` 중간 저장만 확인되면 대결을 시작하지 않는다. 정상 종료한 실험에서는 대결만 진행한다.
+- 기본값은 WH, WT, MahJax, Epsilon, Miai 각각 128쌍이다. `--pairs`와 `--workers`는 대결에 적용한다. 외부 모델을 처음 사용하면 다운로드와 설치가 필요하다.
+- 각 상대의 진행 상황과 재개용 대국 기록은 `<out>/arena/<상대>/`에 남긴다. 대결 중단 시 같은 명령을 다시 실행하면 완료한 대국 기록을 재검증하고 남은 대국을 치른다.
+- 최종 전달용 폴더에는 학습 결과와 상대별 요약 `arena.json`을 함께 담는다. 기본 설정은 `/workspace/runs/wu-01/review/wu-01-arena128-1018`이다. 두 단계를 모두 검토하려면 대결이 끝난 뒤 마지막에 출력되는 `receive`와 `publish` 명령을 사용한다. 학습 직후 생성한 최초 폴더도 그대로 보존한다.
 
 ### 이전 모델과 외부 AI에 바로 붙이기
 

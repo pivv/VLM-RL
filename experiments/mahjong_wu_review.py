@@ -115,6 +115,7 @@ def verify(folder):
             "curriculum.pt",
             "hanchan-102400.pt",
             "metrics.jsonl.gz",
+            "arena.json",
         }
         or len({"metrics.jsonl", "metrics.jsonl.gz"} & set(files)) != 1
         or {p.name for p in folder.iterdir()} != set(files) | {MANIFEST}
