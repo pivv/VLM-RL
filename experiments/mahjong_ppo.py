@@ -46,6 +46,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    wu_resident,
     wu_table,
     wu_wall,
 )
@@ -527,7 +528,38 @@ def play(
                 model = rival
             groups[model].append(key)
         for model, keys in groups.items():
-            obs = encode_batch(model, (tables[key].observation for key in keys))
+            targets = (
+                wu_resident.Targets(backend_settings()[1])
+                if (
+                    use_wu
+                    and model is policy
+                    and track_calls
+                    and turns
+                    and policy.rank_changes
+                    and policy.public_players
+                    and policy.opponent_tiles
+                    and not policy.opponent_shanten
+                    and policy.whole_waits
+                    and not policy.opponent_history
+                    and policy.match_format
+                )
+                else None
+            )
+            lanes_in = [tables[key] for key in keys] if use_wu else None
+            dispatch = (
+                wu_resident.Dispatch(
+                    lanes_in, targets, prism=bool(selectors) or defense_prism
+                )
+                if use_wu and predict is infer
+                else None
+            )
+            obs = encode_batch(
+                model,
+                (tables[key].observation for key in keys),
+                tables=lanes_in,
+                targets=targets,
+                dispatch=dispatch,
+            )
             if compact:
                 obs[:] = [narrow(o) for o in obs]
             batch = predict(
@@ -537,15 +569,29 @@ def play(
                 ("defense" if defense_prism else "risk" if risk_branches else True)
                 if track_forecast and model is policy
                 else False,
+                **({"dispatch": dispatch} if dispatch is not None else {}),
             )
             transitions = {}
             if use_wu:
-                transitions = engine.prepare(
-                    (tables[key] for key in keys), (row[0] for row in batch)
+                transitions = (
+                    dispatch.finish(batch)
+                    if dispatch is not None
+                    else engine.prepare(
+                        (tables[key] for key in keys), (row[0] for row in batch)
+                    )
                 )
-            for key, o, (a, logp, v, forecast) in zip(keys, obs, batch, strict=True):
+            for lane, (key, o, (a, logp, v, forecast)) in enumerate(
+                zip(keys, obs, batch, strict=True)
+            ):
                 if timer:
                     timer.switch("labels")
+                proposal = (
+                    dispatch.review[lane]
+                    if dispatch is not None
+                    and dispatch.review is not None
+                    and len(tables[key].choices) <= 28
+                    else None
+                )
                 risk = None
                 signal = None
                 if defense_prism and forecast is not None:
@@ -594,9 +640,9 @@ def play(
                 if training and learner and len(t.choices) > 1:
                     paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                     if tactics_prism:
-                        tactics[seed].observe(t, o, a)
+                        tactics[seed].observe(t, o, a, proposal=proposal)
                         if seed in changes:
-                            changes[seed].observe(t, o, a)
+                            changes[seed].observe(t, o, a, proposal=proposal)
                     if selectors:
                         selectors[seed].observe(
                             t,
@@ -605,6 +651,7 @@ def play(
                             logp,
                             drill=drill,
                             risk=risk,
+                            proposal=proposal,
                             practice=single_round
                             and seat == drill_seats.get(seed, seat),
                         )
@@ -614,16 +661,22 @@ def play(
                         and t.choices[0].kind == "discard"
                     ):
                         # Separate, rollout-local labels. No hidden information in o.
-                        supervision[id(o)] = opponents.discard_targets(
-                            t.board,
-                            t.observation,
-                            points=policy.opponents.points is not None,
-                            public_players=policy.public_players,
-                            calls=track_calls,
-                            opponent_tiles=policy.opponent_tiles,
-                            opponent_shanten=getattr(policy, "opponent_shanten", False),
-                            turn_forecasts=turns,
-                            rank_changes=policy.rank_changes,
+                        supervision[id(o)] = (
+                            targets.discard(lane, t)
+                            if targets is not None
+                            else opponents.discard_targets(
+                                t.board,
+                                t.observation,
+                                points=policy.opponents.points is not None,
+                                public_players=policy.public_players,
+                                calls=track_calls,
+                                opponent_tiles=policy.opponent_tiles,
+                                opponent_shanten=getattr(
+                                    policy, "opponent_shanten", False
+                                ),
+                                turn_forecasts=turns,
+                                rank_changes=policy.rank_changes,
+                            )
                         )
                         if track_calls:
                             pending_calls[key] = discard_calls.begin(
@@ -639,11 +692,18 @@ def play(
                             yaku_focus if rare_prism else {},
                             rare.get(seed),
                             forecast,
+                            proposal=proposal,
                         )
                     if rare_prism:
-                        rare[seed].observe(t, o, a, supervision.get(id(o)))
+                        rare[seed].observe(
+                            t, o, a, supervision.get(id(o)), proposal=proposal
+                        )
                     if label_predictors and policy.open_hand is not None:
-                        labels = open_yaku.targets(t.board, t.observation, o)
+                        labels = (
+                            targets.opened(lane, t, o)
+                            if targets is not None
+                            else open_yaku.targets(t.board, t.observation, o)
+                        )
                         if labels is not None:
                             if policy.structured_aux:
                                 labels = np.pad(
@@ -670,10 +730,16 @@ def play(
                     and c.kind == "discard"
                 ):
                     # Forced discards can resolve a past call but are not PPO examples.
-                    labels = open_yaku.targets(t.board, t.observation, o)
+                    labels = (
+                        targets.opened(lane, t, o)
+                        if targets is not None
+                        else open_yaku.targets(t.board, t.observation, o)
+                    )
                     later[key, seat].observe(c, a, labels)
                 if defense_prism and model is policy:
-                    defense[seed].observe(t, o, a, signal, supervision, counts)
+                    defense[seed].observe(
+                        t, o, a, signal, supervision, counts, proposal=proposal
+                    )
                 if timer:
                     timer.switch("environment")
                 if use_wu:

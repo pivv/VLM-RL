@@ -20,7 +20,7 @@ from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 @latency.timed("inference")
 @torch.no_grad()
-def infer(model, obs, uniforms, forecast, *, actor_only=False):
+def infer(model, obs, uniforms, forecast, *, actor_only=False, dispatch=None):
     if actor_only:
         logits = model.action_logits(obs)
     else:
@@ -43,6 +43,11 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False):
     cdf = lp.double().softmax(-1).cumsum(-1)
     actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
     if actor_only:
+        if dispatch is not None:
+            dispatch.submit(actions)
+            if actions.is_cuda:
+                actions, *side = _copy_results((actions, *dispatch.fields()))
+                dispatch.receive(side)
         return [(a,) for a in actions.tolist()]
     log_probs = lp.gather(1, actions[:, None]).flatten()
     forecast_rows = (
@@ -73,8 +78,18 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False):
             policy_best = logits.argmax(-1)
             q_best = q.argmax(-1)
         risk = danger.sum(1)
+    if dispatch is not None:
+        dispatch.submit(actions, inputs, risk)
     return _host_results(
-        obs, actions, log_probs, values, forecast_rows, risk, policy_best, q_best
+        obs,
+        actions,
+        log_probs,
+        values,
+        forecast_rows,
+        risk,
+        policy_best,
+        q_best,
+        dispatch,
     )
 
 
@@ -101,13 +116,22 @@ def _copy_results(fields):
 
 
 def _host_results(
-    obs, actions, log_probs, values, forecasts, risk, policy_best, q_best
+    obs, actions, log_probs, values, forecasts, risk, policy_best, q_best, dispatch=None
 ):
     # One batched copy for the CPU event/label consumer. Keep the source
     # precision and integer indices, including when AMP or double is enabled.
     fields = (actions, log_probs, values, forecasts, risk, policy_best, q_best)
     if actions.is_cuda:
-        fields = _copy_results(fields)
+        if dispatch is not None:
+            results = _copy_results((*fields, *dispatch.fields()))
+            dispatch.receive(results[len(fields) :])
+            fields = results[: len(fields)]
+            # A retained forecast must not pin an entire batch of private
+            # targets, transition reports and PRISM metadata in host RAM.
+            if fields[3] is not None:
+                fields[3] = fields[3].clone()
+        else:
+            fields = _copy_results(fields)
     actions, log_probs, values, forecasts, risk, policy_best, q_best = fields
     forecasts = forecasts.numpy() if forecasts is not None else None
     risk = risk.numpy() if risk is not None else None

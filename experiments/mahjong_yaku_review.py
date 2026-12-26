@@ -44,8 +44,14 @@ class YakuWatch:
         return focus
 
 
-def route_pairs(table, obs, played, focus):
+def route_pairs(table, obs, played, focus, proposal=None):
     """Keep or abandon a route within one shanten. A score is never inferred here."""
+    if proposal is not None:
+        for name, code in zip(GOALS, proposal[13:20], strict=True):
+            if name in focus and code:
+                other = abs(int(code)) - 1
+                yield name, (other, played) if code > 0 else (played, other)
+        return
     response = table.choices[0].kind == "pass"
     if response and table.choices[1].kind not in yd.MELDS:
         return
@@ -104,10 +110,10 @@ class HandReview:
         self.latest = {}
         self.near = set()
 
-    def observe(self, table, obs, played, focus, review, forecast):
+    def observe(self, table, obs, played, focus, review, forecast, *, proposal=None):
         seat = table.turn
         if focus:
-            for name, actions in route_pairs(table, obs, played, focus):
+            for name, actions in route_pairs(table, obs, played, focus, proposal):
                 review.offer(f"{focus[name]}_{name}", table, id(obs), actions)
                 # Preserve both positives and negatives. Never use simulated outcomes
                 # to label a predictor trained on ordinary matches.

@@ -23,7 +23,7 @@ from .rules import rules_for
 from .scoring import Scoring
 from .wu_turn import _faces, _mask
 
-_WIDTH, _REPORT = 544, 306
+_WIDTH, _REPORT = 800, 306
 _KINDS = [
     "pass",
     "discard",
@@ -441,6 +441,15 @@ class Lane:
 def _import(x, t):
     b = t.board
     o = t.observation
+    if len(o.history) > 128:
+        raise ValueError("WU opening exceeds the per-hand event capacity")
+    x[533] = len(o.history)
+    for j, m in enumerate(o.history):
+        code, tiles = _pack(m.kind, m.tiles, max(0, m.source), m.called)
+        x[544 + 2 * j : 546 + 2 * j] = (
+            code | (m.seat << 12) | (int(m.drawn) << 14),
+            tiles,
+        )
     x[:10] = (
         o.round_index,
         o.dealer,
@@ -610,18 +619,11 @@ class Engine:
 
             device = self.states.device
             with torch.cuda.device(device):
-                _, launch = wt_kernels._launcher()
-                report = torch.empty((n, _REPORT), device=device, dtype=torch.int32)
-                launch(
-                    "wu_tables",
-                    n,
-                    self.states,
-                    torch.from_numpy(jobs).to(device, non_blocking=True),
-                    self.walls.data,
-                    report,
-                    n,
+                rows = (
+                    self.launch(torch.from_numpy(jobs).to(device, non_blocking=True))
+                    .cpu()
+                    .numpy()
                 )
-                rows = report.cpu().numpy()
         else:
             rows = np.empty((n, _REPORT), np.int32)
             fn = wt_kernels._module().wu_tables
@@ -634,25 +636,38 @@ class Engine:
                 rows.ctypes.data,
                 n,
             )
+        return self.finish(tables, jobs[:, 3], rows, upload=jobs.nbytes)
+
+    def launch(self, jobs):
+        import torch
+
+        _, launch = wt_kernels._launcher()
+        n = len(jobs)
+        report = torch.empty((n, _REPORT), device=self.states.device, dtype=torch.int32)
+        launch("wu_tables", n, self.states, jobs, self.walls.data, report, n)
+        return report
+
+    def finish(self, tables, actions, rows, *, upload=0):
+        n = len(tables)
         if np.any(rows[:, 39]):
             i = int(np.flatnonzero(rows[:, 39])[0])
             raise RuntimeError(
-                f"WU table failure {rows[i, 39]} in lane {jobs[i, 0] // 2}, action {jobs[i, 3]}, version {rows[i, 38]}"
+                f"WU table failure {rows[i, 39]} in lane {tables[i].slot // 2}, action {actions[i]}, version {rows[i, 38]}"
             )
         timer = latency.current()
         if timer and timer.phase:
             timer.native["table_steps"] += n
             if self.cuda:
-                timer.native["table_upload"] += jobs.nbytes
+                timer.native["table_upload"] += upload
                 timer.native["table_download"] += rows.nbytes
             timer.native["draws"] += int(rows[:, 28].sum())
             timer.native["melds"] += int(rows[:, 29].sum())
             timer.native["payments"] += int((rows[:, 23] == 8).sum())
             timer.native["draw_prices"] += int(np.isin(rows[:, 23], (1, 2)).sum())
             timer.native["turns"] += sum(
-                t.choices[j[3]].kind in ("discard", "riichi")
-                for t, j in zip(tables, jobs, strict=True)
-                if j[3] >= 0
+                t.choices[a].kind in ("discard", "riichi")
+                for t, a in zip(tables, actions, strict=True)
+                if a >= 0
             )
         return {id(t): row for t, row in zip(tables, rows.tolist(), strict=True)}
 

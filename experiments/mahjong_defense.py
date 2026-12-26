@@ -49,7 +49,9 @@ class DefenseReview:
             if index < self.capacity:
                 pool[index] = (row, actions)
 
-    def observe(self, table, obs, played, signal, supervision, counts):
+    def observe(
+        self, table, obs, played, signal, supervision, counts, *, proposal=None
+    ):
         """Remember the last three discards, including forced turns as gaps."""
         choices = table.choices
         if choices[played].kind not in ("discard", "riichi"):
@@ -59,6 +61,38 @@ class DefenseReview:
         if signal is None or len(choices) == 1:
             return
         labels = supervision.get(id(obs))
+        if labels is not None and proposal is not None:
+            contrast, error, safer, push, attack, bad, good, go, fold = map(
+                int, proposal[4:13]
+            )
+            if contrast:
+                counts["defense.ron_contrasts"] += 1
+            if error:
+                supervision["risk_error", id(obs)] = True
+                counts["defense.ron_errors"] += 1
+            if safer < 0:
+                return
+            row = Decision(
+                fork_table(table),
+                id(obs),
+                played,
+                safer,
+                bool(push),
+                attack if attack >= 0 else None,
+            )
+            history[-1] = row
+            if self.risk_errors and bad >= 0:
+                self.offer("ron_error", row, (bad, good))
+            if self.contrast and go >= 0:
+                self.offer("sacrifice", row, (go, fold))
+            risk, actor, critic = signal
+            pos = obs.choices[:, 2] - 1
+            if (
+                choices[actor].tiles[0] // 4 != choices[critic].tiles[0] // 4
+                and risk[pos[actor]] != risk[pos[critic]]
+            ):
+                self.offer("q", row, (actor, critic))
+            return
         if labels is None or not (labels[:3, 0] == 1).any():
             return
         risk, actor, critic = signal

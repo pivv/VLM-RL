@@ -64,8 +64,11 @@ def routes(obs):
     return best
 
 
-def contrast(t, obs, played):
+def contrast(t, obs, played, proposal=None):
     """Find a legal alternative that changes proximity, not just the physical copy."""
+    if proposal is not None:
+        family, alt = map(int, proposal[20:22])
+        return (FAMILIES["potential"][family - 1], alt) if family else None
     if t.choices[played].kind == "riichi":
         return None
     response = t.choices[0].kind == "pass"
@@ -156,7 +159,7 @@ class RareReview:
         else:
             pool[i] = root
 
-    def observe(self, t, obs, played, labels):
+    def observe(self, t, obs, played, labels, *, proposal=None):
         kind = t.choices[1].kind if t.choices[0].kind == "pass" else "discard"
         if kind == "yao9":
             self.offer(kind, t, id(obs), (played, 1 - played))
@@ -184,7 +187,7 @@ class RareReview:
                         ),
                     )
                     self.source = (fork_table(t), id(obs), (played, alt))
-        if result := contrast(t, obs, played):
+        if result := contrast(t, obs, played, proposal):
             tag, alt = result
             self.offer(tag, t, id(obs), (played, alt))
 

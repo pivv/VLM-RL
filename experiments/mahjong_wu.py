@@ -35,7 +35,7 @@ def preflight(args, mark=print):
     from experiments.mahjong_mixed import policy_from_config
     from experiments.mahjong_wu_compat import paired_turns, probe_tables
     from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import wt_kernels
+    from vlm_rl.envs.mahjong import wt_batch, wt_kernels, wu_resident, wu_table, wu_wall
     from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
     if not shutil.which(os.environ.get("CXX", "c++")):
@@ -119,17 +119,17 @@ def preflight(args, mark=print):
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
     print(
-        f"WU 자체 엔진  상주 탁·패산·화료 정산·피처·PRISM 전이 {features}  관측 구성·라벨·기록 CPU"
+        f"WU 자체 엔진  상주 탁·패산·화료 정산·관측·피처·즉시 정답·PRISM 후보 및 분기 {features}  샘플 관리·기록 CPU"
     )
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
     mark("검사용 모델과 타패·울기 국면 생성")
     model = policy_from_config(ppo.training_config(plan)).eval()
     with torch.no_grad(), feature_backend(features, check=True):
-        views = [
-            Table((), plan.seed, 169).observation,
-            call_table(782, 169, 0)[0].observation,
-            decision_table(8200, 169, "wait_drill", 8200)[0].observation,
+        opening = [
+            Table((), plan.seed, 169),
+            call_table(782, 169, 0)[0],
+            decision_table(8200, 169, "wait_drill", 8200)[0],
         ]
         for index in range(count):
             target = f"cuda:{index}" if device == "cuda" else "cpu"
@@ -140,7 +140,32 @@ def preflight(args, mark=print):
                 try:
                     mark(prefix + "입력 계산 시작")
                     with wt_kernels.trace(lambda message, p=prefix: mark(p + message)):
-                        inputs = model._inputs(views)
+                        lanes = [wu_table.Lane.from_table(t) for t in opening]
+                        walls = wu_wall.WallPool()
+                        walls.reset(lanes, features)
+                        wu_table.Engine(lanes, walls)
+                        targets = wu_resident.Targets(check=True)
+                        dispatch = wu_resident.Dispatch(lanes, targets, prism=True)
+                        encoded = wt_batch.encode_batch(
+                            model,
+                            [t.observation for t in lanes],
+                            tables=lanes,
+                            targets=targets,
+                            dispatch=dispatch,
+                        )
+                        inputs = model._inputs(encoded)
+                        samples = ppo.infer(
+                            model,
+                            encoded,
+                            [0.37] * len(lanes),
+                            "defense",
+                            dispatch=dispatch,
+                        )
+                        dispatch.finish(samples)
+                        for i, t in enumerate(lanes):
+                            if t.choices[0].kind == "discard" and len(t.choices) > 1:
+                                targets.discard(i, t)
+                            targets.opened(i, t, encoded[i])
                     mark(prefix + "상주 탁 배패·연속 전이·비공개 상태 대조")
                     probe_tables(features, plan.seed)
                     mark(prefix + "PRISM 공통 패산·독립 분기 대조")

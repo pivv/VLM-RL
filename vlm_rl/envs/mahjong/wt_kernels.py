@@ -30,6 +30,10 @@ NAMES = (
     "wu_quotes",
     "wu_walls",
     "wu_tables",
+    "wu_public",
+    "wu_forms",
+    "wu_labels",
+    "wu_prism",
 )
 
 
@@ -126,6 +130,7 @@ using namespace cuda::std;
         .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
         .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
         .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
+        .replace('#include "wu_resident.hpp"', (ROOT / "wu_resident.hpp").read_text())
         .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
     )
 
@@ -327,34 +332,54 @@ def turn_batch(before, device, walls, *, repeat=None):
 
 
 @latency.timed("kernel")
-def run(rows, n, device, history, discard=None):
+def run(rows, n, device, history, discard=None, *, layout=None, targets_out=None):
     """The first n rows are 3k+1 continuations. Others need only Mikiri."""
     total = len(rows)
-    if (
-        history.ndim != 2
-        or history.shape[1] < 5
-        or history.dtype != np.int64
-        or not history.flags.c_contiguous
-        or rows.shape != (total, 115)
-        or rows.dtype != np.int32
-        or not rows.flags.c_contiguous
-        or not 0 < n <= total
-    ):
-        raise ValueError("invalid WT kernel inputs")
+    resident = (
+        device == "cuda" and discard is not None and hasattr(discard, "view_device")
+    )
+    if resident:
+        import torch
+
+        if (
+            rows.shape != (total, 115)
+            or rows.dtype != torch.int32
+            or history.dtype != torch.int64
+            or history.shape != (discard.lanes, 5 + discard.stride)
+            or rows.device != discard.view_device.device
+            or history.device != rows.device
+            or not rows.is_contiguous()
+            or not history.is_contiguous()
+            or not 0 < n <= total
+        ):
+            raise ValueError("invalid resident WT layout")
+    else:
+        if (
+            history.ndim != 2
+            or history.shape[1] < 5
+            or history.dtype != np.int64
+            or not history.flags.c_contiguous
+            or rows.shape != (total, 115)
+            or rows.dtype != np.int32
+            or not rows.flags.c_contiguous
+            or not 0 < n <= total
+        ):
+            raise ValueError("invalid WT kernel inputs")
+        lanes = len(history)
+        if (
+            np.any((rows[:, :68] < 0) | (rows[:, :68] > 4))
+            or np.any((rows[:, 68:70] < 0) | (rows[:, 68:70] > 3))
+            or np.any((rows[:, 73] < 0) | (rows[:, 73] > 4))
+            or np.any((rows[:, 79:113] < 0) | (rows[:, 79:113] > 4))
+            or np.any((rows[:, 113] < 0) | (rows[:, 113] >= lanes))
+            or np.any((rows[:, 114] < -1) | (rows[:, 114] > 33))
+            or np.any(rows[:, :34].sum(1) != rows[:, 72])
+            or np.any(
+                rows[:, 72] + 3 * rows[:, 73] != np.where(np.arange(total) < n, 13, 14)
+            )
+        ):
+            raise ValueError("invalid WT hand size, wind or tile count")
     lanes, stride = history.shape
-    if (
-        np.any((rows[:, :68] < 0) | (rows[:, :68] > 4))
-        or np.any((rows[:, 68:70] < 0) | (rows[:, 68:70] > 3))
-        or np.any((rows[:, 73] < 0) | (rows[:, 73] > 4))
-        or np.any((rows[:, 79:113] < 0) | (rows[:, 79:113] > 4))
-        or np.any((rows[:, 113] < 0) | (rows[:, 113] >= lanes))
-        or np.any((rows[:, 114] < -1) | (rows[:, 114] > 33))
-        or np.any(rows[:, :34].sum(1) != rows[:, 72])
-        or np.any(
-            rows[:, 72] + 3 * rows[:, 73] != np.where(np.arange(total) < n, 13, 14)
-        )
-    ):
-        raise ValueError("invalid WT hand size, wind or tile count")
     if device == "cpu":
         result = np.empty((n, 22), np.int64)
         draws = np.zeros((n, 34, 105), np.int64)
@@ -366,6 +391,8 @@ def run(rows, n, device, history, discard=None):
             raise ValueError("invalid WT structural input")
         if discard is not None:
             discard.cpu(_module(), rows, safety, tokens, extra)
+            if targets_out is not None:
+                targets_out.prepare(layout, safety, result, draws)
         return result, draws[:, :, 103:105], (extra, tokens, safety)
     if device != "cuda":
         raise ValueError(device)
@@ -376,8 +403,10 @@ def run(rows, n, device, history, discard=None):
     profile = timer is not None and timer.phase is not None
     if profile:
         timer.mark(tables[0])
-    hands = torch.from_numpy(rows).to(device, non_blocking=True)
-    events = torch.from_numpy(history).to(device, non_blocking=True)
+    hands = rows if resident else torch.from_numpy(rows).to(device, non_blocking=True)
+    events = (
+        history if resident else torch.from_numpy(history).to(device, non_blocking=True)
+    )
     if profile:
         timer.mark(hands, "feature_upload")
     groups = torch.empty((n, 4, 10, 5), dtype=torch.int64, device=device)
@@ -402,11 +431,13 @@ def run(rows, n, device, history, discard=None):
     quotes.copy_(draws[:, :, 103:105])
     if profile:
         timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")
+    if targets_out is not None:
+        targets_out.prepare(layout, safety, result, draws)
     sizes = n, total, lanes
     if discard is not None:
         valid = discard.start_archive()
         discard.pricing.cuda(launch, discard, hands, safety, tokens, extra)
-        if valid.all():
+        if valid.all() or resident:
             discard.finish_archive()
             if profile:
                 timer.mark(hands, "feature_download")

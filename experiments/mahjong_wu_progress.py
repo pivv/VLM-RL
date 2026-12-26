@@ -121,6 +121,14 @@ def timing(row):
             f"  상주 탁 {native.get('table_steps', 0):,}건"
             f"  GPU 직접 입력 {native.get('direct', 0):,}건  타패 전이 {native.get('turns', 0):,}건"
         )
+        if native.get("resident_views"):
+            text += (
+                f"\n    탁에서 직접 생성  관측 {native['resident_views']:,}건  손패 계산 {native['resident_forms']:,}건"
+                f"  정답 검사 대상 {native.get('label_rows', 0):,}건  PRISM 검사 {native.get('prism_rows', 0):,}건"
+                f"  GPU 행동 직접 전달 {native.get('sampled_steps', 0):,}건  기존 경로 재시도 {native.get('resident_retry', 0):,}건"
+                f"  인덱스 ↑{native.get('layout_upload', 0) / n / 1024:.1f} KiB/배치"
+                f"  정답 ↓{native.get('label_download', 0) / n / 1024:.1f} KiB/배치"
+            )
         if native.get("table_download"):
             text += (
                 f"  탁 전송/배치 ↑{native['table_upload'] / n / 1024:.1f} KiB"
@@ -141,6 +149,10 @@ def timing(row):
         parts = "  ".join(
             f"{label} {elapsed * 1000 / n:.1f}ms"
             for key, label in (
+                ("resident_projection", "탁→관측·손패"),
+                ("resident_labels", "학습 정답"),
+                ("resident_step", "샘플→탁 전이"),
+                ("resident_review", "PRISM 후보"),
                 ("feature_upload", "입력 전송"),
                 ("shape_kernel", "샨텐·쯔모"),
                 ("token_kernel", "토큰 집계"),

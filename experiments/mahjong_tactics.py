@@ -11,8 +11,11 @@ from vlm_rl.envs.mahjong import yaku_distance as yd
 WEIGHTS = {"riichi_quiet": 3, "dama_flat": 3, "riichi": 1, "dama": 1, "width": 2}
 
 
-def width_pair(table, obs, played):
+def width_pair(table, obs, played, proposal=None):
     """Compare distinct discards tied for minimum shanten, using visible counts."""
+    if proposal is not None:
+        code = int(proposal[22])
+        return (abs(code) - 1, "narrow" if code > 0 else "wide") if code else None
     choices = table.choices
     pos = obs.choices[:, 2] - 1
     row = obs.shape[pos[played]]
@@ -72,7 +75,7 @@ class TacticsReview:
         else:
             pool[index] = root
 
-    def observe(self, table, obs, played):
+    def observe(self, table, obs, played, *, proposal=None):
         if obs.choices[played, 0] != 1:
             return
         flag, slot = obs.choices[played, 1:3]
@@ -96,7 +99,7 @@ class TacticsReview:
             # One latest decision per seat per hand. A delayed declaration
             # replaces a previous dama decision on the same turn sequence.
             self.pending[table.turn] = fork_table(table), id(obs), (played, alt), waits
-        elif pair := width_pair(table, obs, played):
+        elif pair := width_pair(table, obs, played, proposal):
             alt, tag = pair
             self.offer("width", tag, table, id(obs), (played, alt))
 

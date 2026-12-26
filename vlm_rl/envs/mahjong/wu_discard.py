@@ -199,7 +199,7 @@ def _replies(obs, lane, after, before, plan):
 
 
 class Discards:
-    def __init__(self, observations, cache, jobs, n, utility=None):
+    def __init__(self, observations, cache, jobs, n, utility=None, resident=None):
         from . import call_preview, extra_routes
         from .placement import BONUS
 
@@ -207,7 +207,11 @@ class Discards:
         self.utility = utility or BONUS
         self.jobs_in = jobs
         self.lanes = len(observations)
-        self.planned = [tuple(call_preview.requests(o)) for o in observations]
+        self.planned = (
+            resident.planned
+            if resident is not None
+            else [tuple(call_preview.requests(o)) for o in observations]
+        )
         self.posts = []
         # Reuse exactly the continuations already emitted for the parent.
         # The view after chi/pon still has to be re-encoded, with a new
@@ -240,6 +244,8 @@ class Discards:
                 cuts = by_meld.get(key, {})
                 if key in before and all(c.tiles[0] // 4 in cuts for c in post.choices):
                     self.posts.append((post, cuts, before[key]))
+                    if resident is not None:
+                        resident.posts.append((lane, j))
         for i, obs in enumerate(observations):
             if cuts := cache.discard_rows.get(id(obs)):
                 by_meld[i, jobs[next(iter(cuts.values()))][1]] = cuts
@@ -255,10 +261,11 @@ class Discards:
             if cuts:
                 melds = jobs[next(iter(cuts.values()))][1]
                 index = before.get((i, melds))
-            packet = _packet(obs, cuts, index)
-            if packet is None:
-                continue
-            view, packets[i] = packet
+            if resident is None:
+                packet = _packet(obs, cuts, index)
+                if packet is None:
+                    continue
+                view, packets[i] = packet
             begin = len(work)
             if i in responses:
                 options = _replies(obs, i, by_meld, before, self.planned[i])
@@ -267,21 +274,31 @@ class Discards:
                         (r[0], r[4]): begin + j for j, r in enumerate(options)
                     }
                     work.extend(options)
-            self.views[i] = (*view, begin, len(work))
+            if resident is not None:
+                resident.spec(self, i, obs, cuts, index, begin, len(work))
+            else:
+                self.views[i] = (*view, begin, len(work))
         self.jobs = np.asarray(work or [(0,) * 10], np.int32)
         for i, (post, cuts, index) in enumerate(self.posts, self.lanes):
+            if resident is not None:
+                resident.spec(self, i, post, cuts, index, 0, 0)
+                continue
             packet = _packet(post, cuts, index)
             if packet is not None:
                 view, packets[i] = packet
                 self.views[i] = (*view, 0, 0)
-        self.stride = max([1] + [len(x) for x in packets.values()])
-        self.width = 19 + max(
-            [0] + [sum(1 if e[0] == 9 else e[5] for e in x) for x in packets.values()]
-        )
-        self.events = np.zeros((self.size, self.stride, EVENT), np.int32)
-        for i, rows in packets.items():
-            if rows:
-                self.events[i, : len(rows)] = rows
+        if resident is not None:
+            resident.build(self)
+        else:
+            self.stride = max([1] + [len(x) for x in packets.values()])
+            self.width = 19 + max(
+                [0]
+                + [sum(1 if e[0] == 9 else e[5] for e in x) for x in packets.values()]
+            )
+            self.events = np.zeros((self.size, self.stride, EVENT), np.int32)
+            for i, rows in packets.items():
+                if rows:
+                    self.events[i, : len(rows)] = rows
         self.offset = self.size * (ROW + self.width * 12)
         self.total = self.offset + len(work) * REPLY
         self.device = None
@@ -317,8 +334,13 @@ class Discards:
 
         device = hands.device
         self.device = torch.zeros(self.total, device=device, dtype=torch.int16)
-        self.view_device = torch.from_numpy(self.views).to(device, non_blocking=True)
-        self.event_device = torch.from_numpy(self.events).to(device, non_blocking=True)
+        if not hasattr(self, "view_device"):
+            self.view_device = torch.from_numpy(self.views).to(
+                device, non_blocking=True
+            )
+            self.event_device = torch.from_numpy(self.events).to(
+                device, non_blocking=True
+            )
         launch(
             "wu_discard",
             (self.size + 31) // 32,

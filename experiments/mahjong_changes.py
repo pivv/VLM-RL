@@ -30,12 +30,25 @@ def approaches(hand, packed, winds, left, useful):
     return (reduce * live).sum(0), (reduce * live * also).sum(0)
 
 
-def switches(view, obs, played):
+def switches(view, obs, played, proposal=None):
     """Contrast discarding the current draw with keeping it via a legal switch.
 
     Every comparison contains the observed action. Never force a later draw
     or change whether the player declares riichi between the two branches.
     """
+    if proposal is not None:
+        # Preserve the reference enumeration order for the seeded reservoir.
+        flags = tuple(map(int, proposal[27:32]))
+        if any(flags):
+            for i in range(len(view.choices)):
+                for name, mask in zip(
+                    ("revive", "enable", "overtake", "widen", "yaku"),
+                    flags,
+                    strict=True,
+                ):
+                    if mask & (1 << i):
+                        yield name, i
+        return
     me = view.seats[view.seat]
     if not view.drawn or me.reached or view.choices[played].kind != "discard":
         return
@@ -117,8 +130,15 @@ def switches(view, obs, played):
             yield "yaku", alt
 
 
-def break_pair(table, obs, played):
+def break_pair(table, obs, played, proposal=None):
     """Non-riichi discard comparison. Keep a dead/no-yaku wait vs return to iishanten."""
+    if proposal is not None:
+        keep, alt, kind = map(int, proposal[24:27])
+        return (
+            (("break_dead" if kind == 1 else "break_no_win"), (keep, alt))
+            if kind
+            else None
+        )
     if table.choices[played].kind != "discard" or not obs.shape[:, 2].any():
         return None
     candidates = [
@@ -164,10 +184,10 @@ class ChangeReview:
         self.seen = Counter()
         self.pools = defaultdict(list)
 
-    def observe(self, table, obs, played):
+    def observe(self, table, obs, played, *, proposal=None):
         if obs.choices[played, 0] != 1:
             return
-        if self.break_ready and (pair := break_pair(table, obs, played)):
+        if self.break_ready and (pair := break_pair(table, obs, played, proposal)):
             name, actions = pair
             pool = self.pools[name]
             self.seen[name] += 1
@@ -191,16 +211,20 @@ class ChangeReview:
             return
         options = defaultdict(list)
         view = table.observation
-        for reason, alt in switches(view, obs, played):
+        for reason, alt in switches(view, obs, played, proposal):
             if not self.mix_common and reason in ("widen", "yaku"):
                 continue
             options[reason].append(alt)
         if not options:
             return
-        keep = next(
-            i
-            for i, c in enumerate(view.choices)
-            if c.kind == "discard" and c.tiles[0] == view.hand[-1]
+        keep = (
+            int(proposal[23])
+            if proposal is not None
+            else next(
+                i
+                for i, c in enumerate(view.choices)
+                if c.kind == "discard" and c.tiles[0] == view.hand[-1]
+            )
         )
         snapshot = None
         for reason, alts in options.items():

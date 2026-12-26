@@ -55,7 +55,10 @@ struct Table {
     Event queue[20];
     Option options[64];
     int before_call;
-    int reserved[11];
+    int length, reserved[10];
+    // Per-hand public events, including the claimed discard and its meld.
+    // Upper bits hold seat and tsumogiri, leaving the physical Option intact.
+    Option history[128];
 
     void reset_queue() { nq=next=no=rob=0; }
     void push(int k,int s) {
@@ -68,7 +71,7 @@ struct Table {
     }
 };
 static_assert(sizeof(Output)==306*4);
-static_assert(sizeof(Table)==544*4);
+static_assert(sizeof(Table)==800*4);
 inline void store(int* pair,Bits b) { pair[0]=b&131071;pair[1]=b>>17; }
 inline void hand(Player& p,const int* tiles,int n) {
     p.size=n;
@@ -126,8 +129,7 @@ inline void winner(const Output& o,const Win& w,wu_turn::Winner& a) {
 // Share the decompositions and intrinsic yaku with visible quotes. Here the
 // physical winning tile, actual round flags and indicator order are known.
 // Ura is read only in settle(), after the final response.
-inline bool winning(Table& t,int seat,int source) {
-    auto& o=t.o;
+inline bool quote_win(Output& o,int seat,int source,int rob,int before_call) {
     auto& p=o.p[seat];
     int f=o.tile/4;
     if(!(bits(p.wait)&(one<<f))) return false;
@@ -177,11 +179,11 @@ inline bool winning(Table& t,int seat,int source) {
         if(p.flags&Reached) {
             if(p.flags&Twice) {mask|=one<<21;han+=2;}
             else {mask|=one<<1;++han;}
-            if((p.flags&OneShot) || (t.rob && (t.before_call&(1<<seat)))) {
+            if((p.flags&OneShot) || (rob && (before_call&(1<<seat)))) {
                 mask|=one<<2;++han;
             }
         }
-        if(t.rob) {mask|=one<<3;++han;}
+        if(rob) {mask|=one<<3;++han;}
         bool replacement=tsumo && (p.flags&Rinshan);
         if(replacement) {mask|=one<<4;++han;}
         if(!o.live && !replacement) {mask|=one<<(tsumo?5:6);++han;}
@@ -190,7 +192,7 @@ inline bool winning(Table& t,int seat,int source) {
         if(red) mask|=one<<54;
         han+=dora+red;
     }
-    if(t.rob==Closed && !(mask&(one<<47))) return false;
+    if(rob==Closed && !(mask&(one<<47))) return false;
     if(o.accepted>=3) {o.error=3;return false;}
     auto& w=o.wins[o.accepted];
     w.seat=seat;w.source=source;w.fu=fu;w.han=han;w.red=red;w.dora=dora;
@@ -205,6 +207,9 @@ inline bool winning(Table& t,int seat,int source) {
     for(int s=0;s<4;++s) w.delta[s]=r.winners[0].delta[s];
     w.ends=ends(o,o.dealer,seat==o.dealer,o.round+(seat!=o.dealer),w.delta);
     return true;
+}
+inline bool winning(Table& t,int seat,int source) {
+    return quote_win(t.o,seat,source,t.rob,t.before_call);
 }
 inline void settle(Output& o,const int* wall) {
     if(o.accepted==3 && !o.soul) {end_draw(o,7);return;}
@@ -438,7 +443,7 @@ inline void next_offer(Table& t,const int* wall) {
 inline void deal(Table& t,const int* wall) {
     auto& o=t.o;
     o.result=o.end=o.kans=o.accepted=0;o.cursor=53;o.ndora=1;o.dora[0]=wall[0];
-    o.live=70;o.nagashi=15;
+    o.live=70;o.nagashi=15;t.length=0;
     for(int i=0;i<4;++i) {
         auto& p=o.p[i];
         p.flags=First;p.size=13;p.n=0;p.liable=-1;
@@ -461,6 +466,14 @@ inline void act(Table& t,int action,const int* wall) {
     if(action==-1) {deal(t,wall);next_offer(t,wall);return;}
     if(o.result || action<0 || action>=o.n) {o.error=16;return;}
     Option a=o.choices[action];int k=a.kind();
+    if(k==Cut || k==Reach || (k>=Chi && k<=Added)) {
+        if(t.length>=128) {o.error=19;return;}
+        const auto& p=o.p[o.turn];
+        bool drawn=k<=Reach && (p.flags&Drawn) && p.hand[p.size-1]==a.tile();
+        Option m=a;
+        m.code |= (o.turn<<12) | (int(drawn)<<14);
+        t.history[t.length++]=m;
+    }
     if(k==Cut || k==Reach) discard(t,a);
     else if(k>=Chi && k<=Added) call(t,a);
     else if(k==Nine) {end_draw(o,3);return;}
@@ -520,7 +533,7 @@ extern "C" void wu_tables(
     auto* dst=reinterpret_cast<int*>(&row);
     auto* src=reinterpret_cast<const int*>(&states[job[0]]);
 #ifdef __CUDACC_RTC__
-    for(int j=lane;j<544;j+=32) dst[j]=src[j];
+    for(int j=lane;j<800;j+=32) dst[j]=src[j];
     __syncwarp();
     if(!lane) wu_table::act(row,job[3],walls+136*job[2]);
     __syncwarp();
@@ -529,7 +542,7 @@ extern "C" void wu_tables(
     __syncwarp();
     for(int j=lane;j<306;j+=32) output[i*306+j]=dst[j];
 #else
-    for(int j=0;j<544;++j) dst[j]=src[j];
+    for(int j=0;j<800;++j) dst[j]=src[j];
     wu_table::act(row,job[3],walls+136*job[2]);
     unsigned mask=0;
     for(int j=0;j<14;++j) if(wu_table::riichi(row,j)) mask|=1u<<j;

@@ -17,7 +17,7 @@ from experiments import mahjong_ppo, mahjong_recipe
 from experiments.mahjong_aux_replay import narrow
 from experiments.mahjong_mixed import load, policy_from_config
 from play.mahjong.table import Table
-from vlm_rl.envs.mahjong import wu_table, wu_turn, wu_wall
+from vlm_rl.envs.mahjong import wu_resident, wu_table, wu_turn, wu_wall
 from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch, feature_backend
 
 
@@ -44,12 +44,28 @@ def speed_shard(view, seeds, *, steps, predict, rival, supervision, native=None)
     encoding = playing = 0.0
     for k in range(steps):
         start = perf_counter()
-        batch = encode_batch(view, (t.observation for t in tables))
+        dispatch = wu_resident.Dispatch(tables) if resident and engine.cuda else None
+        batch = encode_batch(
+            view,
+            (t.observation for t in tables),
+            tables=tables if resident else None,
+            dispatch=dispatch,
+        )
         batch[:] = [narrow(o) for o in batch]
         encoding += perf_counter() - start
-        results = predict(view, batch, [s.random() for s in streams], view.has_forecast)
+        results = predict(
+            view,
+            batch,
+            [s.random() for s in streams],
+            view.has_forecast,
+            **({"dispatch": dispatch} if dispatch is not None else {}),
+        )
         start = perf_counter()
-        if native is None:
+        if dispatch is not None and dispatch.report is not None:
+            reports = dispatch.finish(results)
+            for t, row in zip(tables, results, strict=True):
+                t.commit(row[0], reports.pop(id(t)))
+        elif native is None:
             wu_turn.play_batch(
                 [(t, row[0]) for t, row in zip(tables, results, strict=True)]
             )
@@ -188,7 +204,11 @@ def run(model, args, device, reference=None):
         if reference is not None:
             # Keep both devices on the very same states if rounding changes a draw.
             replay = reference[len(decisions)]
-            differences += sum(a != b for a, b in zip(replay, actual, strict=True))
+            delta = sum(a != b for a, b in zip(replay, actual, strict=True))
+            differences += delta
+            if delta and kwargs.get("dispatch") is not None:
+                # Replace the proposed bank with the reference actions.
+                kwargs["dispatch"].report = None
             output = [(a, *row[1:]) for a, row in zip(replay, output, strict=True)]
         decisions.append(actual)
         return output

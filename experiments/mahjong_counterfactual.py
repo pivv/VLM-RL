@@ -11,7 +11,15 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import latency, placement, wu_table, wu_turn, wu_wall
+from experiments.mahjong_parallel import infer
+from vlm_rl.envs.mahjong import (
+    latency,
+    placement,
+    wu_resident,
+    wu_table,
+    wu_turn,
+    wu_wall,
+)
 from vlm_rl.envs.mahjong.safety import tile_safety
 from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch
 
@@ -28,12 +36,31 @@ class Comparison:
     q_target_gap: float | None = None
 
 
-def contrast(view, encoded, played, rng):
+def contrast(view, encoded, played, rng, proposal=None):
     """Choose a legal alternative from public information before settlement.
 
     Return (kind, relative sampling weight, alternative). These initial
     priorities are heuristics, not estimates of the benefit of branching.
     """
+    if proposal is not None:
+        # Keep precisely the same RNG draws (even for singleton choice lists).
+        kind, mask = map(int, proposal[:2])
+        if not kind:
+            return None
+        if not mask:
+            raise ValueError("empty WU PRISM contrast")
+        options = [i for i in range(len(view.choices)) if mask & (1 << i)]
+        if kind == 1:
+            return view.choices[1].kind, 8, 0 if played else rng.choice(options)
+        if kind == 2:
+            return "riichi", 32, options[0]
+        label, weight = {
+            3: ("defense", 16),
+            4: ("tenpai", 16),
+            5: ("pressure", 3),
+            6: ("discard", 1),
+        }[kind]
+        return label, weight, rng.choice(options)
     legal = np.flatnonzero(encoded.choices[:, 0]).tolist()
     if len(legal) < 2:
         return None
@@ -95,8 +122,14 @@ class Root:
     nonce: int
 
 
-def risk_contrast(view, encoded, played, risk):
+def risk_contrast(view, encoded, played, risk, proposal=None):
     """Same shanten and public safety, different predicted ron risk."""
+    if proposal is not None:
+        other = int(proposal[3])
+        if other < 0:
+            return None
+        j, k = encoded.choices[[played, other], 2] - 1
+        return abs(float(risk[k] - risk[j])), other
     if view.choices[played].kind != "discard" or len(view.history) < 16:
         return None
     if any(s.reached for s in view.seats):
@@ -138,14 +171,23 @@ class Selector:
         self.required = False
 
     def observe(
-        self, table, encoded, played, logp=0.0, *, drill=None, risk=None, practice=False
+        self,
+        table,
+        encoded,
+        played,
+        logp=0.0,
+        *,
+        drill=None,
+        risk=None,
+        practice=False,
+        proposal=None,
     ):
         if self.required:
             return
         if practice and drill is None:
             # The first meaningful learner decision of a shape/defense
             # exercise takes precedence over a fallback from another seat.
-            pair = contrast(table.observation, encoded, played, self.rng)
+            pair = contrast(table.observation, encoded, played, self.rng, proposal)
             if pair is not None:
                 kind, _, other = pair
                 drill = (kind, (played, other))
@@ -191,16 +233,24 @@ class Selector:
                 )
                 return
             critical = (
-                offer
-                or any(c.kind == "riichi" for c in view.choices)
-                or any(s.reached for i, s in enumerate(view.seats) if i != view.seat)
+                bool(proposal[2])
+                if proposal is not None
+                else (
+                    offer
+                    or any(c.kind == "riichi" for c in view.choices)
+                    or any(
+                        s.reached for i, s in enumerate(view.seats) if i != view.seat
+                    )
+                )
             )
             # Screening only. Actual non-final coverage is lower after the
             # reservoir budget. This draw never touches the policy's RNG.
             if self.rng.random() >= (0.10 if critical else 0.02):
                 return
         if risk is not None and self.budget >= 2:
-            candidate = risk_contrast(table.observation, encoded, played, risk)
+            candidate = risk_contrast(
+                table.observation, encoded, played, risk, proposal
+            )
             if candidate is not None:
                 gap, alt = candidate
                 # Reserve at most one slot for the strongest disagreement.
@@ -224,7 +274,7 @@ class Selector:
                         )
                     )
                     return
-        pair = contrast(table.observation, encoded, played, self.rng)
+        pair = contrast(table.observation, encoded, played, self.rng, proposal)
         if pair is None:
             return
         kind, weight, alternative = pair
@@ -441,9 +491,32 @@ def evaluate(
                 model = model_for(roots[index].seed, t.turn)
                 groups[model].append((t, streams[t.turn].random()))
         for model, group in groups.items():
-            obs = encode_batch(model, (t.observation for t, _ in group))
+            lanes = [t for t, _ in group] if resident else None
+            dispatch = (
+                wu_resident.Dispatch(lanes)
+                if resident and predict is infer and lanes[0].pool.cuda
+                else None
+            )
+            obs = encode_batch(
+                model,
+                (t.observation for t, _ in group),
+                tables=lanes,
+                dispatch=dispatch,
+            )
             draws = [u for _, u in group]
-            batch = predict(model, obs, draws, False, actor_only=True)
+            batch = predict(
+                model,
+                obs,
+                draws,
+                False,
+                actor_only=True,
+                **({"dispatch": dispatch} if dispatch is not None else {}),
+            )
+            if dispatch is not None:
+                reports = dispatch.finish(batch)
+                for t, (action, *_) in zip(lanes, batch, strict=True):
+                    t.commit(action, reports.pop(id(t)))
+                continue
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 moves.append((t, action))
         wu_turn.play_batch(moves, walls=walls)

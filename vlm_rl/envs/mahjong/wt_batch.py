@@ -178,10 +178,47 @@ def _requests(observations, cache):
 
 
 @latency.timed("restore")
-def _prepare(observations, device, wu=False, utility=None):
+def _prepare(
+    observations,
+    device,
+    wu=False,
+    utility=None,
+    tables=None,
+    targets=None,
+    dispatch=None,
+):
     from . import wt_kernels
 
     cache = Prepared()
+    from .wu_discard import Discards
+
+    if wu and tables is not None:
+        from .wu_resident import Layout
+
+        layout = Layout(tables, observations, cache, device)
+        discard = Discards(
+            observations, cache, layout.jobs, layout.n, utility, resident=layout
+        )
+        if dispatch is not None:
+            dispatch.bind(layout)
+        wt_kernels.run(
+            layout.rows,
+            layout.n,
+            device,
+            layout.history,
+            discard,
+            layout=layout,
+            targets_out=targets,
+        )
+        cache.assembled = discard.restore(observations)
+        cache.packed = discard
+        if discard.valid.all():
+            return cache
+        # Only incomplete imported lessons may require the scalar encoder.
+        timer = latency.current()
+        if timer and timer.phase:
+            timer.native["resident_retry"] += len(observations)
+        return _prepare(observations, device, wu, utility)
     after, before, public_rows = _requests(observations, cache)
     if not after:
         return cache
@@ -211,7 +248,6 @@ def _prepare(observations, device, wu=False, utility=None):
     history = np.zeros((len(public_rows), max(map(len, public_rows))), dtype=np.int64)
     for i, row in enumerate(public_rows):
         history[i, : len(row)] = row
-    from .wu_discard import Discards
 
     discard = Discards(observations, cache, jobs, len(after), utility) if wu else None
     results, draws, (extra, tokens, safety) = wt_kernels.run(
@@ -359,7 +395,7 @@ def compare(expected, actual, lane):
 
 
 @latency.timed("encode")
-def encode_batch(model, observations):
+def encode_batch(model, observations, *, tables=None, targets=None, dispatch=None):
     device, check = _backend.get()
     wu = getattr(model, "decision_tokens", False)
     if not device and not wu:
@@ -375,7 +411,15 @@ def encode_batch(model, observations):
         and model.match_format
     )
     cache = (
-        _prepare(observations, device, fast, getattr(model, "rank_utility", None))
+        _prepare(
+            observations,
+            device,
+            fast,
+            getattr(model, "rank_utility", None),
+            tables,
+            targets,
+            dispatch,
+        )
         if device
         else None
     )

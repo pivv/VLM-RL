@@ -8,16 +8,23 @@ from types import SimpleNamespace
 
 import torch
 
+from experiments import mahjong_changes as changes
 from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_rare as rare
+from experiments import mahjong_tactics as tactics
+from experiments import mahjong_yaku_review as yaku
 from experiments.mahjong_arena_speed import model_for
 from experiments.mahjong_call_drills import call_table
 from experiments.mahjong_decision_drills import DRILLS, decision_table
+from experiments.mahjong_defense import DefenseReview
+from experiments.mahjong_parallel import infer
 from experiments.mahjong_yaku_drills import exercise
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import (
     latency,
     wt_batch,
     wt_kernels,
+    wu_resident,
     wu_table,
     wu_turn,
     wu_wall,
@@ -160,6 +167,50 @@ def probe_tables(device, seed):
                     a.play(0)
 
 
+def check_review(t, o, a, proposal, risk, labels):
+    """Compare decisions, including seeded tie breaks, without playing a branch."""
+    tests = [
+        (cf.contrast, (t.observation, o, a)),
+        (cf.risk_contrast, (t.observation, o, a, risk)),
+        (rare.contrast, (t, o, a)),
+        (yaku.route_pairs, (t, o, a, yaku.GOALS)),
+    ]
+    if t.choices[a].kind == "discard":
+        tests.extend(
+            [
+                (changes.switches, (t.observation, o, a)),
+                (changes.break_pair, (t, o, a)),
+                (tactics.width_pair, (t, o, a)),
+            ]
+        )
+    for func, args in tests:
+
+        def evaluate(prop, fn=func, params=args):
+            val = fn(
+                *params, *([Random(97)] if fn == cf.contrast else []), proposal=prop
+            )
+            return list(val) if fn in (changes.switches, yaku.route_pairs) else val
+
+        expected, actual = evaluate(None), evaluate(proposal)
+        if expected != actual:
+            raise ValueError(
+                f"PRISM {func.__module__}.{func.__name__} {expected} != {actual} for {t.choices[a]}"
+            )
+    if labels is None:
+        return
+
+    def summarize(prop):
+        review = DefenseReview(73, 3, risk_errors=True, contrast=True)
+        counts = Counter()
+        review.observe(t, o, a, (risk, 0, a), {id(o): labels}, counts, proposal=prop)
+        row = review.recent[t.turn][-1]
+        pairs = [(kind, v[0][1]) for kind, v in review.pools.items() if v]
+        return counts, (row.safer, row.push, row.attack) if row else None, pairs
+
+    if summarize(None) != summarize(proposal):
+        raise ValueError(f"defense review mismatch for {t.choices[a]}")
+
+
 @torch.inference_mode()
 def run(device, seed, tables, steps):
     if device == "cuda" and not torch.cuda.is_available():
@@ -174,11 +225,39 @@ def run(device, seed, tables, steps):
     rng = Random(seed)
     counts = Counter()
 
-    def inputs(views):
+    def inputs(views, lanes=None):
         # check=True compares each encoded field, including the greedy follow-up
         # discards. Compare the assembled inputs and all three heads as well.
         with wt_batch.feature_backend(device, check=True):
-            actual = model._inputs(views)
+            targets = wu_resident.Targets(check=True) if lanes else None
+            dispatch = (
+                wu_resident.Dispatch(lanes, targets, prism=True) if lanes else None
+            )
+            encoded = wt_batch.encode_batch(
+                model, views, tables=lanes, targets=targets, dispatch=dispatch
+            )
+            actual = model._inputs(encoded)
+            if lanes:
+                samples = infer(
+                    model, encoded, [0.37] * len(lanes), "defense", dispatch=dispatch
+                )
+                reports = dispatch.finish(samples)
+                for j, (t, o, (action, _, _, forecast)) in enumerate(
+                    zip(lanes, encoded, samples, strict=True)
+                ):
+                    labels = None
+                    if t.choices[0].kind == "discard" and len(t.choices) > 1:
+                        labels = targets.discard(j, t)
+                    targets.opened(j, t, o)
+                    if len(t.choices) <= 28:
+                        check_review(
+                            t, o, action, dispatch.review[j], forecast[1][0], labels
+                        )
+                    if reports[id(t)][38] != t._row[38] + 1:
+                        raise ValueError(f"sampled transition in lane {j}")
+                    counts["checked_reviews"] += 1
+                if device == "cuda" and dispatch.report is None:
+                    raise ValueError("sampled action did not reach the device table")
         with wt_batch.feature_backend(None):
             reference = model._inputs(views, fused_upload=False)
         if len(actual) != 21 or len(reference) != len(actual):
@@ -216,7 +295,7 @@ def run(device, seed, tables, steps):
         pairs = [(a, wu_table.Lane.from_table(a)) for a in fixtures()]
         walls.reset([b for _, b in pairs], device)
         wu_table.Engine((b for _, b in pairs), walls)
-        inputs([a.observation for a, _ in pairs])
+        inputs([b.observation for _, b in pairs], [b for _, b in pairs])
         print("실제 대국의 패스·중복 부로와 선택한 후속 타패 대조", flush=True)
         inputs(list(response_views()))
         if not timer.native["replies"]:
@@ -290,7 +369,7 @@ def run(device, seed, tables, steps):
                         a.deal()
                     _compare(a, b, f"deal {step}")
             if step in (0, steps // 2, steps - 1):
-                inputs([b.observation for _, b in pairs])
+                inputs([b.observation for _, b in pairs], [b for _, b in pairs])
             actions = [
                 next(
                     (
@@ -306,6 +385,8 @@ def run(device, seed, tables, steps):
             advance(pairs, actions, step)
             if step % 32 == 0:
                 print(f"대국 전이 {step + 1}/{steps}", flush=True)
+        if timer.native["resident_retry"]:
+            raise RuntimeError("incomplete resident inputs")
         if device == "cuda":
             torch.cuda.synchronize()
             if not timer.native["direct"]:
