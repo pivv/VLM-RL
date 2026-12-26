@@ -11,6 +11,31 @@ from time import perf_counter_ns
 
 import numpy as np
 
+from . import latency
+
+
+def stage_report(result):
+    """Overlap a D2H report with work on disjoint resident lanes."""
+    import torch
+
+    from .wu_discard import _copy_stream
+
+    stream = _copy_stream(result.device)
+    stream.wait_stream(torch.cuda.current_stream(result.device))
+    with torch.cuda.stream(stream):
+        host = torch.empty_like(result, device="cpu", pin_memory=True)
+        host.copy_(result, non_blocking=True)
+        result.record_stream(stream)
+        return stream.record_event(), host
+
+
+def wait_report(ready, key):
+    start = perf_counter_ns()
+    ready.synchronize()
+    timer = latency.current()
+    if timer and timer.phase:
+        timer.native[key] += perf_counter_ns() - start
+
 
 class Snapshot:
     """Shared by all forks of this decision. Return a slot on last release."""

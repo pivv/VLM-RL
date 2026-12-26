@@ -219,3 +219,38 @@ def test_wu_ppo_and_prism_use_resident_transitions(monkeypatch):
         sum(v["native"]["table_steps"] for v in timer.completed.values())
         == new["env_steps"] + new["branch_steps"] + 2
     )
+
+
+def test_prism_interleaved_initial_action_waits_for_its_own_report(device):
+    from collections import Counter
+    from functools import partial
+
+    from experiments import mahjong_counterfactual as cf
+
+    # Both branches win immediately. The initial asynchronous table action
+    # must still be committed exactly once, with the right wall's ura.
+    table = after_riichi(31, north_draw=20)
+    source = wu_table.Lane.from_table(table)
+    roots = [cf.Root(i, i, "win", (1, 1), source, 1222 + i) for i in range(3)]
+    expected, baseline = {}, Counter()
+    cf.evaluate(roots, 2, None, None, expected, baseline, paired_walls=True)
+    labels, stats = {}, Counter()
+    run = partial(
+        cf.trial_batches,
+        repeats=2,
+        model_for=None,
+        predict=None,
+        labels=labels,
+        counts=stats,
+        paired_walls=True,
+        pipeline=True,
+    )
+    pipeline = cf.PairedPipeline(2, run)
+    pipeline.publish((roots,))
+    assert pipeline.advance() == pipeline.advance() == 4
+    assert not labels
+    while pipeline.advance(drain=True) is not None:
+        pass
+    assert labels == expected and stats == baseline
+    assert pipeline.completed == 3 and pipeline.pending_steps == 0
+    assert table.phase == source.phase == "play"

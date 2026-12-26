@@ -129,6 +129,7 @@ def play(
     prism_batch=0,
     async_review=None,
     native_prism=None,
+    prism_pipeline=None,
     progress=None,
     timer=None,
     prepare_only=False,
@@ -629,6 +630,7 @@ def play(
             if reservoir is not None:
                 selectors[seed].apply_pick(t, o, a, reviews[lane, 32:])
             elif selectors:
+                was_reserved = selectors[seed].required
                 selectors[seed].observe(
                     t,
                     o,
@@ -639,6 +641,15 @@ def play(
                     proposal=proposal,
                     practice=single_round and seat == drill_seats.get(seed, seat),
                 )
+                if (
+                    paired is not None
+                    and single_round
+                    and not was_reserved
+                    and selectors[seed].required
+                ):
+                    # A required practice contrast permanently closes this
+                    # selector. Both arms can start before the hand ends.
+                    paired.publish(([selectors[seed].saved[0][1]],))
             if time_selection:
                 review_times["selector_cpu_ns"] += thread_time_ns() - main_start
             if (
@@ -829,11 +840,39 @@ def play(
                 review_counts,
                 split=review_contrasts,
             )
+            if paired is not None and not (single_round and selectors[seed].required):
+                paired.publish(selected[seed])
 
         if time_selection:
             review_times["finalize_cpu_ns"] += thread_time_ns() - started
 
     pipeline = eligible and engine.cuda and os.environ.get("WU_PIPELINE", "1") != "0"
+
+    if prism_pipeline is None:
+        prism_pipeline = pipeline and os.environ.get("WU_PRISM_PIPELINE", "1") != "0"
+    limit = (
+        max(1, prism_batch // (2 * branch_repeats)) if selectors and prism_batch else 0
+    )
+    if single_round:
+        # At most one required contrast per drill. Even a small practice
+        # group should be able to fill its first wave before the last offer.
+        limit = min(limit, table_count)
+    trial_args = {
+        "repeats": branch_repeats,
+        "model_for": lambda seed, seat: policy if live(seed, seat) else rival,
+        "predict": predict,
+        "labels": supervision,
+        "counts": counts,
+        "grp": grp if grp_branches else None,
+        "paired_walls": paired_walls,
+        "rank_only": rank_only,
+        "rank_utility": rank_utility,
+    }
+    paired = (
+        cf.PairedPipeline(limit, partial(cf.trial_batches, pipeline=True, **trial_args))
+        if eligible and prism_pipeline and limit
+        else None
+    )
 
     def submit(model, keys):
         targets = (
@@ -936,7 +975,10 @@ def play(
             rare_credits = []
             completed_matches = []
             lanes = len(tables)
-            report("연습" if single_round else "자기대국")
+            report(
+                "연습" if single_round else "자기대국",
+                pending_steps=paired.pending_steps if paired else 0,
+            )
             if window and tick and tick % window == 0:
                 for key, path in paths.items():
                     if path and (not cuts[key] or len(path) != cuts[key][-1]):
@@ -961,6 +1003,13 @@ def play(
                     if prior:
                         queue.submit(finish_reviews, prior, [])
                     deferred_credit = None
+            # The live decisions have been issued. Make progress on finalized
+            # branches before reading the live report. No simultaneous writes
+            # to the live tables, and never run inference on the review thread.
+            if paired is not None:
+                issued = paired.advance()
+                if issued and timer:
+                    timer.native["prism_live_steps"] += issued
             for model, keys, targets, dispatch, obs, snapshots, batch in pending:
                 if callable(batch):
                     batch = batch()
@@ -1283,7 +1332,7 @@ def play(
         linked.resolve()
         if use_linked:
             linked.metrics()
-    # Join before computing metrics, starting paired trials or publishing a shard.
+    # All finalized matches have been published. Drain any remaining trials.
     counts.update(review_counts)
     if time_selection:
         timer.native.update(review_times)
@@ -1303,8 +1352,7 @@ def play(
         if prism_selection and start == "normal":
             counts["final_win_reviews"] = sum(len(s.finals) for s in selectors.values())
 
-        # Preserve the old family-major order and branch batching, even if
-        # the matches finished out of order on different collector ticks.
+        # Aggregate outcomes in family-major order independent of scheduling.
         def gathered(group):
             return [r for seed in selectors for r in selected[seed][group]]
 
@@ -1312,33 +1360,35 @@ def play(
         extra = gathered(3)
         uncommon = gathered(4)
         candidates = roots + extra + uncommon
-        # A single root expands into two arms on each paired wall.
-        limit = (
-            max(1, prism_batch // (2 * branch_repeats))
-            if prism_batch
-            else max(1, len(candidates))
-        )
         if candidates and timer:
             timer.start("prism")
-        for offset in range(0, len(candidates), limit):
-            notify = partial(
-                report, "PRISM 후보 평가", current=offset, total=len(candidates)
-            )
-            notify()
-            cf.evaluate(
-                candidates[offset : offset + limit],
-                branch_repeats,
-                lambda seed, seat: policy if live(seed, seat) else rival,
-                predict,
-                supervision,
-                counts,
-                grp=grp if grp_branches else None,
-                paired_walls=paired_walls,
-                rank_only=rank_only,
-                rank_utility=rank_utility,
-                timer=timer,
-                notify=notify if progress else None,
-            )
+        if paired is not None:
+            counts["prism_live_steps"] = paired.live_steps
+            counts["prism_live_pairs"] = paired.completed
+            while (issued := paired.advance(drain=True)) is not None:
+                if issued and timer:
+                    timer.batch(issued)
+                report(
+                    "PRISM 후보 평가",
+                    current=paired.completed,
+                    total=len(candidates),
+                    pending_steps=paired.pending_steps,
+                )
+            if paired.completed != len(candidates) or paired.pending_steps:
+                raise RuntimeError("incomplete PRISM branch pipeline")
+        else:
+            limit = limit or max(1, len(candidates))
+            for offset in range(0, len(candidates), limit):
+                notify = partial(
+                    report, "PRISM 후보 평가", current=offset, total=len(candidates)
+                )
+                notify()
+                cf.evaluate(
+                    candidates[offset : offset + limit],
+                    **trial_args,
+                    timer=timer,
+                    notify=notify if progress else None,
+                )
         report("PRISM 정산", current=len(candidates), total=len(candidates))
         if candidates and timer:
             timer.finish()

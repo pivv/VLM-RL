@@ -12,6 +12,7 @@ from vlm_rl.envs.mahjong.history import EMPTY
 
 class Table(LocalDecisions):
     seats = 4
+    _decision_view = staticmethod(decision_view)
 
     def __init__(
         self,
@@ -77,7 +78,7 @@ class Table(LocalDecisions):
             if seat >= 0:
                 self.turn = seat
                 s.offer = offer
-                self.observation, self._events = decision_view(
+                self.observation, self._events = self._decision_view(
                     self.board,
                     seat,
                     offer,

@@ -14,7 +14,13 @@ import numpy as np
 import torch
 
 from experiments.mahjong_recipe import CALIBRATED_METRICS, FORECAST_METRICS
-from vlm_rl.envs.mahjong import hand_forecast, latency, opponents, preview_reuse
+from vlm_rl.envs.mahjong import (
+    hand_forecast,
+    latency,
+    opponents,
+    preview_reuse,
+    wu_review,
+)
 from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 
@@ -48,6 +54,17 @@ def infer(
         if dispatch is not None:
             dispatch.submit(actions)
             if actions.is_cuda:
+                if getattr(dispatch, "pipeline", False):
+                    ready, host = _copy_results(
+                        (actions, *dispatch.fields()), deferred=True
+                    )
+
+                    def finish_branch():
+                        wu_review.wait_report(ready, "prism_report_wait_ns")
+                        dispatch.receive(host[1:])
+                        return [(a,) for a in host[0].tolist()]
+
+                    return finish_branch
                 actions, *side = _copy_results((actions, *dispatch.fields()))
                 dispatch.receive(side)
         return [(a,) for a in actions.tolist()]
@@ -112,16 +129,7 @@ def _copy_results(fields, *, deferred=False):
         [fields[i].reshape(-1).unsqueeze(-1).view(torch.uint8).flatten() for i in order]
     )
     if deferred:
-        from vlm_rl.envs.mahjong.wu_discard import _copy_stream
-
-        stream = _copy_stream(raw.device)
-        stream.wait_stream(torch.cuda.current_stream(raw.device))
-        with torch.cuda.stream(stream):
-            staging = torch.empty_like(raw, device="cpu", pin_memory=True)
-            staging.copy_(raw, non_blocking=True)
-            raw.record_stream(stream)
-            ready = stream.record_event()
-        raw = staging
+        ready, raw = wu_review.stage_report(raw)
     else:
         raw = raw.cpu()
     host = [None] * len(fields)
@@ -145,13 +153,7 @@ def _host_results(
             ready, host = _copy_results((*fields, *dispatch.fields()), deferred=True)
 
             def consume():
-                from time import perf_counter_ns
-
-                start = perf_counter_ns()
-                ready.synchronize()
-                timer = latency.current()
-                if timer and timer.phase:
-                    timer.native["report_wait_ns"] += perf_counter_ns() - start
+                wu_review.wait_report(ready, "report_wait_ns")
                 dispatch.receive(host[7:])
                 if host[3] is not None:
                     host[3] = host[3].clone()

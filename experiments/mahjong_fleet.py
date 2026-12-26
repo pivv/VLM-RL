@@ -20,6 +20,7 @@ from experiments import mahjong_ppo as ppo
 from experiments import mahjong_recipe as recipe
 from experiments import mahjong_recovery as recovery
 from experiments import mahjong_shard as shard
+from experiments import mahjong_wu_practice as practice
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
 from experiments.mahjong_wu_progress import Progress
@@ -184,6 +185,9 @@ class Runtime:
                 "켜짐"
                 if self.links and os.getenv("WU_PREFETCH", "1") != "0"
                 else "꺼짐",
+                f"수집기당 연습 CPU 최대 {practice.cpu_count(len(self.links))}개"
+                if self.links and os.getenv("WU_PREFETCH", "1") != "0"
+                else "",
                 flush=True,
             )
         self.forward = None
@@ -346,14 +350,20 @@ def prepare(models, request):
     if models.get("policy") is None:
         return
     start = time.perf_counter()
-    with feature_backend(models["config"].get("batch_features"), False):
-        prepared = ppo.play(
-            models["policy"],
-            group,
-            prepare_only=True,
-            rival=models["policy"] if league else None,
-            **options,
+    backend = models["config"].get("batch_features")
+    if models.get("practice_pool") is not None and backend and len(group) >= 32:
+        prepared = practice.parallel(
+            models["practice_pool"], models["practice_cpus"], request, models["policy"]
         )
+    else:
+        with feature_backend(backend, False):
+            prepared = ppo.play(
+                models["policy"],
+                group,
+                prepare_only=True,
+                rival=models["policy"] if league else None,
+                **options,
+            )
     models["prepared"] = (
         request,
         prepared,
@@ -501,7 +511,17 @@ def work(out, device):
 
         while not supervisor or os.getppid() == supervisor:
             if link and link.poll():
-                prepare(models, link.recv())
+                try:
+                    request = link.recv()
+                except EOFError:
+                    return
+                cpus = practice.cpu_count(int(os.environ["WU_WORKERS"]))
+                if cpus > 1 and len(request[0]) >= 32 and "practice_pool" not in models:
+                    models["practice_cpus"] = cpus
+                    models["practice_pool"] = stack.enter_context(
+                        practice.executor(cpus)
+                    )
+                prepare(models, request)
                 continue
             meta = pool.current()
             if not meta:

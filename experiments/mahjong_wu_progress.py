@@ -113,6 +113,12 @@ def timing(row):
         f"\n    배치당  {wall}"
     )
     native = row.get("native", {})
+    if native.get("prism_live_steps"):
+        text += f"\n    대국 진행 중 PRISM {native['prism_live_steps']:,}스텝"
+    if native.get("prism_report_wait_ns"):
+        text += (
+            f"  PRISM 전이 보고 대기 합계 {native['prism_report_wait_ns'] / 1e6:.1f}ms"
+        )
     if views := native.get("views"):
         text += (
             f"\n    자체 커널  타패 입력·응답 {native.get('assembled', 0):,}/{views:,}건(후속 포함)"

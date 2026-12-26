@@ -214,6 +214,9 @@ def _setup_discard(table, protected, rng):
         if len(first) == 1 and next(iter(first)) in range(27, 31):
             forbidden = first.pop()
     candidates, weights = [], []
+    counts = [0] * 34
+    for tile in hand:
+        counts[tile // 4] += 1
     for i, choice in enumerate(table.choices):
         if choice.kind != "discard" or choice.tiles[0] in protected:
             continue
@@ -221,19 +224,13 @@ def _setup_discard(table, protected, rng):
         face = tile // 4
         if face == forbidden:
             continue
-        support = sum(
-            2 if other // 4 == face else 1
-            for other in hand
-            if other != tile
-            and (
-                other // 4 == face
-                or (
-                    face < 27
-                    and other // 36 == face // 9
-                    and abs(other // 4 - face) <= 2
-                )
+        support = 2 * (counts[face] - 1)
+        if face < 27:
+            suit = face // 9 * 9
+            support += (
+                sum(counts[max(suit, face - 2) : min(suit + 9, face + 3)])
+                - counts[face]
             )
-        )
         candidates.append(i)
         weights.append(1 / (1 + support) ** 2)
     return rng.choices(candidates, weights)[0] if candidates else None
@@ -275,6 +272,16 @@ def practice_table(seed, game_type, context, transform, seat, laps):
             held.append(draw)
 
     class PracticeTable(Table):
+        def _decision_view(self, board, seat, offer, history, previous, *, ready):
+            # The scripted prefix never declares riichi. Skip enumerating
+            # 14 hypothetical waits, but expose every option at the first
+            # learned decision (also on a zero-length prefix).
+            if len(self.log) < plies and offer[0] == "defg":
+                ready = (False,) * 14
+            return super()._decision_view(
+                board, seat, offer, history, previous, ready=ready
+            )
+
         def deal(self):
             self.board.current_round = index
             self.board.oya = index % 4

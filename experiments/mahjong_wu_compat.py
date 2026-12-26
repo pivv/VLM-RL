@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import time
 from collections import Counter
 from random import Random
 from types import SimpleNamespace
@@ -497,19 +498,24 @@ def _signature(paths, labels):
     return digest.hexdigest()
 
 
-def compare_selection(model, device, seed, tables):
-    """Three fixed-policy runs, with real delayed labels and paired branches."""
+def compare_selection(model, device, seed, tables, *, branches_only=False):
+    """Compare both selectors and trial scheduling with one frozen policy."""
     from experiments import mahjong_grp, mahjong_ppo
 
     rows = {}
     expected = None
-    for name, background, native in (
+    modes = (
         ("serial", False, False),
         ("worker", True, False),
         ("native_worker", True, True),
-    ):
+        ("interleaved", True, True),
+    )
+    for name, background, native in modes[2:] if branches_only else modes:
         print(f"PRISM {name}  일반 {tables}반장과 분기 평가 중", flush=True)
         labels = {}
+        if device == "cuda":
+            torch.cuda.synchronize()
+        started = time.perf_counter()
         with wt_batch.feature_backend(device), latency.collect() as timer:
             paths, stats = mahjong_ppo.play(
                 model,
@@ -533,7 +539,12 @@ def compare_selection(model, device, seed, tables):
                 timer=timer,
                 async_review=background,
                 native_prism=native,
+                prism_pipeline=name == "interleaved",
+                prism_batch=min(1024, max(8, tables * 4)),
             )
+        if device == "cuda":
+            torch.cuda.synchronize()
+        total = time.perf_counter() - started
         signature = _signature(paths, labels)
         if expected is not None and signature != expected:
             raise ValueError(f"PRISM actions, labels or branches changed in {name}")
@@ -544,6 +555,9 @@ def compare_selection(model, device, seed, tables):
             raise ValueError("PRISM reservoir not exercised")
         elapsed = phase["seconds"]
         rows[name] = {
+            "collection_seconds": round(total, 3),
+            "branch_steps": stats.get("branch_steps", 0),
+            "branch_steps_during_play": stats.get("prism_live_steps", 0),
             "steps": stats["env_steps"],
             "normal_steps_s": round(phase["steps"] / elapsed, 2),
             "normal_seconds": round(elapsed, 3),
@@ -683,7 +697,12 @@ def main():
     parser.add_argument(
         "--compare-reviews",
         action="store_true",
-        help="after compat, replay the same full matches and PRISM trials in three modes",
+        help="after compat, compare selection and branch scheduling in four modes",
+    )
+    parser.add_argument(
+        "--compare-prism",
+        action="store_true",
+        help="compare sequential and interleaved paired rollouts only, without training",
     )
     parser.add_argument(
         "--pipeline",
@@ -692,12 +711,24 @@ def main():
         help="check WU workers, delayed labels, IPC and practice prefetch",
     )
     args = parser.parse_args()
+    compare_prism = vars(args).pop("compare_prism")
     count = vars(args).pop("pipeline")
     if count is not None:
         print(json.dumps(check_pipeline(args.device, args.seed, count)))
         return
     if min(args.steps, args.tables) <= 0:
         parser.error("steps and tables must be positive")
+    if compare_prism:
+        torch.set_num_threads(1)
+        torch.manual_seed(args.seed)
+        model = model_for(SimpleNamespace(experiment="WU", checkpoint=None)).to(
+            args.device
+        )
+        rows = compare_selection(
+            model, args.device, args.seed, args.tables, branches_only=True
+        )
+        print(json.dumps({"result": "PASS", "training": False, "modes": rows}))
+        return
     print(json.dumps(run(**vars(args)), ensure_ascii=False))
 
 

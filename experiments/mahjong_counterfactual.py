@@ -1,9 +1,10 @@
 """Budgeted, paired training rollouts. Only public choices and point gaps reach the loss."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from math import log
+from queue import Empty, SimpleQueue
 from random import Random
 
 import numpy as np
@@ -434,7 +435,13 @@ def trial_wall(root, trial):
 
 
 @torch.no_grad()
-def evaluate(
+def evaluate(*args, **kwargs):
+    """Synchronous reference and non-resident collectors."""
+    for _ in trial_batches(*args, **kwargs):
+        pass
+
+
+def trial_batches(
     roots,
     repeats,
     model_for,
@@ -448,6 +455,7 @@ def evaluate(
     paired_walls=False,
     timer=None,
     notify=None,
+    pipeline=False,
 ):
     """Run both arms to settlement, batching by frozen model across tables.
 
@@ -492,12 +500,19 @@ def evaluate(
         walls.reset(t for t, _ in initial)
     if initial and resident:
         wu_table.Engine((t for t, _ in initial), walls)
-    wu_turn.play_batch(initial, walls=walls, roots=source_ids)
+    device_moves = pipeline and resident and initial[0][0].pool.cuda
+    if device_moves:
+        commit = initial[0][0].pool.prepare(*zip(*initial, strict=True), deferred=True)
+        yield steps
+        commit()
+        del commit
+    else:
+        wu_turn.play_batch(initial, walls=walls, roots=source_ids)
     initial.clear()
     totals = [[0, 0] for _ in roots]
     scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
     pending = []
-    previous_steps = 0
+    previous_steps = steps if device_moves else 0
     while active:
         if timer:
             timer.switch("environment")
@@ -535,6 +550,7 @@ def evaluate(
             else:
                 model = model_for(roots[index].seed, t.turn)
                 groups[model].append((t, streams[t.turn].random()))
+        submitted = []
         for model, group in groups.items():
             lanes = [t for t, _ in group] if resident else None
             dispatch = (
@@ -542,6 +558,8 @@ def evaluate(
                 if resident and predict is infer and lanes[0].pool.cuda
                 else None
             )
+            if dispatch is not None:
+                dispatch.pipeline = pipeline
             obs = encode_batch(
                 model,
                 (t.observation for t, _ in group),
@@ -557,14 +575,27 @@ def evaluate(
                 actor_only=True,
                 **({"dispatch": dispatch} if dispatch is not None else {}),
             )
+            if dispatch is not None and pipeline:
+                submitted.append((dispatch, batch))
+                continue
             if dispatch is not None:
-                reports = dispatch.finish(batch)
-                for t, (action, *_) in zip(lanes, batch, strict=True):
-                    t.commit(action, reports.pop(id(t)))
+                _commit_branch(dispatch, batch)
                 continue
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 moves.append((t, action))
-        wu_turn.play_batch(moves, walls=walls)
+        forced = None
+        if device_moves and moves:
+            forced = moves[0][0].pool.prepare(*zip(*moves, strict=True), deferred=True)
+        if pipeline and steps > previous_steps:
+            # Keep all per-seat RNGs and the paired wall private to this wave.
+            # Another wave or the live tables can issue work before our D2H wait.
+            yield steps - previous_steps
+        for dispatch, receive in submitted:
+            _commit_branch(dispatch, receive())
+        if forced is not None:
+            forced()
+        else:
+            wu_turn.play_batch(moves, walls=walls)
         active = next_active
         if timer:
             timer.switch("other")
@@ -613,6 +644,60 @@ def evaluate(
         counts["branch_alt_better"] += int(gap > 0)
         counts["branch_ties"] += int(gap == 0)
         counts["branch_abs_gap"] += abs(gap)
+
+
+def _commit_branch(dispatch, batch):
+    reports = dispatch.finish(batch)
+    for t, (action, *_) in zip(dispatch.tables, batch, strict=True):
+        t.commit(action, reports.pop(id(t)))
+
+
+class PairedPipeline:
+    """Run finalized PRISM pairs between live ticks on the same frozen policies.
+
+    The CPU reviewer publishes one whole match at a time in FIFO order. Only
+    the collector advances generators or touches CUDA. Full waves have fixed
+    membership regardless of thread timing. The short tail starts after join.
+    """
+
+    def __init__(self, limit, run):
+        self.inbox = SimpleQueue()
+        self.waiting = deque()
+        self.active = deque()
+        self.width = max(1, limit // 2)
+        self.capacity = min(2, limit)
+        self.run = run
+        self.launched = self.completed = self.live_steps = self.pending_steps = 0
+
+    def publish(self, groups):
+        self.inbox.put(tuple(r for group in groups for r in group))
+
+    def advance(self, *, drain=False):
+        while True:
+            try:
+                self.waiting.extend(self.inbox.get_nowait())
+            except Empty:
+                break
+        while len(self.active) < self.capacity and self.waiting:
+            if not drain and len(self.waiting) < self.width:
+                break
+            n = min(len(self.waiting), self.width)
+            roots = [self.waiting.popleft() for _ in range(n)]
+            self.active.append((self.run(roots), n, 0))
+            self.launched += n
+        if not self.active:
+            return None
+        wave, n, issued = self.active.popleft()
+        steps = next(wave, None)
+        if steps is None:
+            self.completed += n
+            self.pending_steps -= issued
+            return 0
+        self.pending_steps += steps
+        if not drain:
+            self.live_steps += steps
+        self.active.append((wave, n, issued + steps))
+        return steps
 
 
 @torch.no_grad()

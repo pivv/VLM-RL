@@ -612,7 +612,7 @@ class Engine:
 
     @latency.timed("environment")
     @latency.timed("turn")
-    def prepare(self, tables, actions):
+    def prepare(self, tables, actions, *, deferred=False):
         tables = list(tables)
         n = len(tables)
         if not n:
@@ -633,12 +633,25 @@ class Engine:
 
             device = self.states.device
             with torch.cuda.device(device):
-                rows = (
-                    self.launch(torch.from_numpy(jobs).to(device, non_blocking=True))
-                    .cpu()
-                    .numpy()
+                result = self.launch(
+                    torch.from_numpy(jobs).to(device, non_blocking=True)
                 )
+                if deferred:
+                    ready, host = wu_review.stage_report(result)
+
+                    def commit():
+                        wu_review.wait_report(ready, "prism_report_wait_ns")
+                        rows = self.finish(
+                            tables, actions, host.numpy(), upload=jobs.nbytes
+                        )
+                        for t, action in zip(tables, actions, strict=True):
+                            t.commit(action, rows.pop(id(t)))
+
+                    return commit
+                rows = result.cpu().numpy()
         else:
+            if deferred:
+                raise ValueError("deferred table reports require CUDA")
             rows = np.empty((n, _REPORT), np.int32)
             fn = wt_kernels._module().wu_tables
             fn.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int]

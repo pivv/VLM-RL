@@ -261,6 +261,11 @@ def show_stats(rows, info):
         print(
             f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동·보상과 PRISM 등 메타데이터"
         )
+    if "prism_live_steps" in r:
+        print(
+            f"  대국 진행 중 PRISM {r['prism_live_steps']:,}/{r.get('branch_steps', 0):,}스텝"
+            f"  비교 완료 {r['prism_live_pairs']:,}/{r.get('branch_pairs', 0):,}쌍"
+        )
     if r.get("prefetch_hits"):
         print(
             f"  연습 사전 준비 {r['prefetch_hits']:,}국  CPU 작업자 합산 {r['prefetch_worker_seconds']:.2f}s  수집 요청 이후 남은 준비 최대 {r['prefetch_late_max_seconds']:.3f}s"

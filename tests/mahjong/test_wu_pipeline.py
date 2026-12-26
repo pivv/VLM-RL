@@ -193,3 +193,74 @@ def test_decline_ankan_then_discard_draw(monkeypatch):
     np.testing.assert_array_equal(
         row.draw_faces, m.encode(post, followups={}).draw_faces
     )
+
+
+def test_parallel_practice_preserves_seed_order_and_catalogue(monkeypatch):
+    from experiments import mahjong_wu_practice as prep
+    from vlm_rl.envs.mahjong import wu_table
+
+    monkeypatch.setenv("WU_PREP_CPUS", "2")
+    assert prep.cpu_count(8) == 2
+    monkeypatch.setenv("WU_PREP_CPUS", "0")
+    with pytest.raises(ValueError, match="WU_PREP_CPUS"):
+        prep.cpu_count(8)
+    m = policy("WU")
+    first = 220224
+    seeds = list(range(first, first + 32 * 8, 8))
+    opts = {
+        "start": "yaku",
+        "game_type": 169,
+        "round_rewards": True,
+        "suit_swap": True,
+        "drill_block": first,
+        "focus_only": True,
+        "single_round": True,
+        "shuffle_opening": True,
+        "contexts": {s: BOUNDARIES[s % 3] for s in seeds[:20]},
+        "coverage": (seeds[20], 0, 1222),
+    }
+    data = {"policy": m, "config": {"batch_features": "cpu"}}
+    request = (seeds, opts, True)
+    fleet.prepare(data, request)
+    serial = data["prepared"][1]
+    with prep.executor(2) as pool:
+        data.update(practice_pool=pool, practice_cpus=2)
+        fleet.prepare(data, request)
+    prepared = data["prepared"][1]
+    assert list(serial[0]) == list(prepared[0])
+    assert serial[3:] == prepared[3:]
+    for key, original in serial[0].items():
+        expected = wu_table.Lane.from_table(original)
+        got = prepared[0][key]
+        assert expected.observation == got.observation
+        assert expected.log == got.log
+        np.testing.assert_array_equal(expected._snap, got._snap)
+        np.testing.assert_array_equal(
+            expected._state.game.mahjong_tiles, got._state.game.mahjong_tiles
+        )
+
+
+def test_paired_pipeline_two_live_waves_and_short_tail():
+    from experiments.mahjong_counterfactual import PairedPipeline
+
+    events = []
+
+    def run(roots):
+        events.append(("start", roots))
+        yield len(roots) * 4
+        events.append(("done", roots))
+
+    paired = PairedPipeline(4, run)
+    paired.publish(([1], [], []))
+    assert paired.advance() is None
+    paired.publish(([2, 3], [], [4, 5]))
+    assert paired.advance() == paired.advance() == 8
+    assert events == [("start", [1, 2]), ("start", [3, 4])]
+    assert paired.pending_steps == 16
+    assert paired.live_steps == 16
+    while paired.advance(drain=True) is not None:
+        pass
+    assert paired.pending_steps == 0 and paired.completed == 5
+    assert [row for key, group in events if key == "done" for row in group] == list(
+        range(1, 6)
+    )
