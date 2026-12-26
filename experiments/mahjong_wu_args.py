@@ -2,6 +2,9 @@
 
 import json
 
+LEGACY_REPLAY = 32_768
+DEFAULT_REPLAY = 0
+
 DEFAULTS = {
     "actor_width": 128,
     "critic_width": 128,
@@ -16,6 +19,18 @@ DEFAULTS = {
 
 
 def options(parser):
+    parser.add_argument(
+        "--replay-capacity",
+        type=int,
+        choices=(0, LEGACY_REPLAY, 524_288, 1_048_576),
+        help="large WU extra CPU predictor replay (default off, 524288 for expanded replay)",
+    )
+    parser.add_argument(
+        "--replay-half-life",
+        type=int,
+        choices=(0, 2, 4, 8, 16),
+        help="future predictor replay half-life in normal collections (0 disables)",
+    )
     parser.add_argument(
         "--gpus",
         type=int,
@@ -88,7 +103,12 @@ def settings(args, count, saved=None):
         raise ValueError(
             "more workers than saved shards. Lower --gpus or choose a new --out"
         )
-    if not large and (args.tables_per_gpu or args.drill_multiplier):
+    if not large and (
+        args.tables_per_gpu
+        or args.drill_multiplier
+        or args.replay_capacity is not None
+        or args.replay_half_life is not None
+    ):
         raise ValueError("table and practice scaling require --profile large")
     default = min(1024, 2048 // shards)
     default = max(x for x in (256, 512, 1024) if x <= default)
@@ -108,6 +128,33 @@ def settings(args, count, saved=None):
         raise ValueError(
             "WU settings changed. Choose a new --out or resume without overrides"
         )
+    if large:
+        previous = saved.get(
+            "replay_capacity", LEGACY_REPLAY if saved else DEFAULT_REPLAY
+        )
+        capacity = previous if args.replay_capacity is None else args.replay_capacity
+        if saved and not previous and capacity:
+            raise ValueError("use a new run when enabling replay")
+        if saved and capacity < previous:
+            raise ValueError("cannot shrink a running predictor replay")
+        config["replay_capacity"] = capacity
+        default = 4 if config["replay_capacity"] > LEGACY_REPLAY else 0
+        half = args.replay_half_life
+        if half is None:
+            half = (
+                default
+                if capacity > previous and previous == LEGACY_REPLAY
+                else saved.get("replay_half_life", default)
+            )
+        if half and config["replay_capacity"] <= LEGACY_REPLAY:
+            raise ValueError("recency needs expanded replay")
+        if (
+            "replay_half_life" in saved
+            and half != saved["replay_half_life"]
+            and (previous != LEGACY_REPLAY or previous == capacity)
+        ):
+            raise ValueError("cannot change replay half-life on resume")
+        config["replay_half_life"] = half
     return config
 
 
@@ -119,6 +166,10 @@ def flags(config):
             str(config["tables_per_gpu"] * config["shards"]),
             "--wu-drills",
             str(config["drill_multiplier"]),
+            "--aux-replay",
+            str(config.get("replay_capacity", LEGACY_REPLAY)),
+            "--replay-half-life",
+            str(config.get("replay_half_life", 0)),
         ]
     if config.get("wu_lr"):
         result += ["--wu-lr", config["wu_lr"]]

@@ -1,6 +1,7 @@
 """One WT learner, local or remote rollout workers. No model-side distributed state."""
 
 import argparse
+import gc
 import io
 import os
 import pickle
@@ -9,6 +10,7 @@ import sys
 import time
 import zlib
 from contextlib import ExitStack, contextmanager
+from multiprocessing.connection import Connection, Pipe
 from pathlib import Path
 from traceback import format_exc
 
@@ -17,12 +19,13 @@ import torch
 from experiments import mahjong_ppo as ppo
 from experiments import mahjong_recipe as recipe
 from experiments import mahjong_recovery as recovery
+from experiments import mahjong_shard as shard
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
 from experiments.mahjong_wu_progress import Progress
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
-from vlm_rl.envs.mahjong import latency
+from vlm_rl.envs.mahjong import latency, wu_rollout
 from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
 
@@ -46,46 +49,103 @@ class ShardReader(pickle.Unpickler):
         return super().find_class(module, name)
 
 
-def pack(job, seeds, paths, stats, supervision):
+def pack(
+    job,
+    seeds,
+    paths,
+    stats,
+    supervision,
+    *,
+    columns=False,
+    zstd=False,
+    device_rows=False,
+    linked=False,
+):
+    started = time.perf_counter()
+    compressor = (
+        shard.zstd.ZstdCompressor(level=1) if columns and zstd and shard.zstd else None
+    )
     # Limit the pickle memo and decompression buffer to a few trajectories.
     # A thousand hanchans in one pickle can exceed the worker's host RAM.
     data = io.BytesIO()
 
-    def write(block):
-        chunk = zlib.compress(pickle.dumps(block, protocol=5), 1)
+    def write(block, *, body=False):
+        raw = pickle.dumps(block, protocol=5)
+        chunk = (
+            compressor.compress(raw) if body and compressor else zlib.compress(raw, 1)
+        )
         data.write(len(chunk).to_bytes(8, "little"))
         data.write(chunk)
 
-    write((job, seeds, stats, len(paths)))
+    header = (job, seeds, stats, len(paths))
+    codec = ("device-" if device_rows else "") + ("zstd" if compressor else "zlib")
+    write((*header, codec) if columns else header)
     for start in range(0, len(paths), 32):
         group = paths[start : start + 32]
         labels = [
-            tuple(supervision.get(k) for k in keys(s.obs))
+            (
+                getattr(supervision.get(("forecast", id(s.obs))), "yaku_review", ()),
+                supervision.get(("branch", id(s.obs))),
+            )
+            if linked
+            else tuple(supervision.get(k) for k in keys(s.obs))
             for path in group
             for s in path.steps
         ]
-        write((group, labels))
+        write(
+            shard.encode(group, labels, device_rows=device_rows)
+            if columns
+            else (group, labels),
+            body=True,
+        )
+    if columns:
+        write(time.perf_counter() - started)
     return data.getvalue()
 
 
-def unpack(data, job, seeds, supervision):
+def unpack(data, job, seeds, supervision, *, bank=None):
     stream = io.BytesIO(data) if isinstance(data, bytes) else data
 
-    def read():
+    def read(decompress=zlib.decompress):
         size = int.from_bytes(stream.read(8), "little")
-        return ShardReader(io.BytesIO(zlib.decompress(stream.read(size)))).load()
+        return ShardReader(io.BytesIO(decompress(stream.read(size)))).load()
 
-    generation, received, stats, count = read()
+    generation, received, stats, count, *codec = read()
+    decompress = zlib.decompress
+    if bank is not None:
+        if codec not in (["device-zlib"], ["device-zstd"]):
+            raise ValueError("expected device rollout metadata")
+        codec = [codec[0].removeprefix("device-")]
+    offset = 0
+    if codec == ["zstd"]:
+        decompress = shard.zstd.ZstdDecompressor().decompress
+    elif codec and codec != ["zlib"]:
+        raise ValueError("unknown rollout codec")
     if generation != job or received != seeds:
         raise ValueError("stale policy or incorrect rollout seeds")
     paths = []
     for _ in range(0, count, 32):
-        group, labels = read()
+        block = read(decompress)
+        group, labels = (
+            shard.decode(*block, bank=bank, offset=offset) if codec else block
+        )
+        offset += len(labels)
         for s, row in zip((s for p in group for s in p.steps), labels, strict=True):
+            if bank is not None and bank.truth is not None:
+                review, pair = row
+                if review:
+                    supervision["review", id(s.obs)] = review
+                if pair is not None:
+                    supervision["branch", id(s.obs)] = pair
+                continue
             for k, v in zip(keys(s.obs), row, strict=True):
                 if v is not None:
                     supervision[k] = v
         paths.extend(group)
+    if codec:
+        stats["shard_pack_seconds"] = read()
+    if bank is not None and offset != len(bank.rows):
+        raise ValueError("invalid device row count")
     if len(paths) != count or stream.read(1):
         raise ValueError("invalid rollout length")
     return paths, stats
@@ -96,10 +156,36 @@ class Runtime:
         self.opts = options
         self.pool = Pool(options.out / "rollouts")
         self.poll = poll
+        self.links = getattr(poll, "links", {})
         self.progress = Progress(options.out / "learner-progress.json")
 
     def configure(self, policy, config, begin):
         self.config = config
+        self.device_rows = bool(
+            self.links
+            and config.get("wu_tables")
+            and not config.get("aux_replay")
+            and os.environ.get("WU_GPU_ROLLOUT", "auto") != "0"
+            and (
+                (self.opts.device == "cuda" and config.get("batch_features") == "cuda")
+                or os.environ.get("WU_GPU_ROLLOUT") == "1"
+            )
+        )
+        if self.device_rows and self.opts.device == "cuda":
+            self.device_rows = all(
+                torch.cuda.can_device_access_peer(0, i)
+                for i in range(1, len(self.links))
+            )
+        if config.get("wu_tables"):
+            print(
+                "수집 입력 전송",
+                "장치 IPC" if self.device_rows else "CPU 압축",
+                "연습 사전 준비",
+                "켜짐"
+                if self.links and os.getenv("WU_PREFETCH", "1") != "0"
+                else "꺼짐",
+                flush=True,
+            )
         self.forward = None
         if self.opts.learner_gpus > 1:
             # Shard only the dense minibatch forward. Exact GAE, masked means,
@@ -137,6 +223,27 @@ class Runtime:
         recovery.commit(out, state, league)
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
+    def prefetch(self, args, index, games):
+        if (
+            not self.links
+            or os.getenv("WU_PREFETCH", "1") == "0"
+            or (self.opts.until is not None and index > self.opts.until)
+        ):
+            return
+        request = ppo.next_practice(args, index, games)
+        if not request:
+            return
+        self.queue_practice(request)
+
+    def queue_practice(self, request):
+        seeds, options, league = request
+        count = min(len(seeds), self.opts.shards)
+        if count != len(self.links):
+            return
+        for i, pipe in self.links.items():
+            group = seeds[i::count]
+            pipe.send((group, practice_options(options, group), league))
+
     def collect(self, policy, seeds, *, supervision, rival, **kwargs):
         seeds = list(seeds)
         count = min(self.opts.shards, len(seeds))
@@ -148,6 +255,11 @@ class Runtime:
             "policy": policy.state_dict(),
             "rival": None if rival is None else rival.state_dict(),
             "groups": groups,
+            "device_rows": getattr(self, "device_rows", False),
+            "columns": getattr(self, "device_rows", False)
+            or bool(self.config.get("wu_tables"))
+            and os.getenv("WU_SHARD_COLUMNS", "1") != "0",
+            "zstd": shard.zstd is not None,
             "options": kwargs,
             "check": self.opts.check_features,
         }
@@ -157,26 +269,97 @@ class Runtime:
         if getattr(self.opts, "device", None) == "cuda":
             torch.cuda.empty_cache()
         meta = self.pool.publish(lambda f: torch.save(plan, f), count, self.opts.lease)
-        paths, stats, profiles = [], [], []
+        pieces = [None] * count
         started = time.perf_counter()
-        try:
-            files = self.pool.wait(meta, self.opts.timeout, self.poll)
-            collected = time.perf_counter()
+        load = 0.0
 
-            for file, group in zip(files, groups, strict=True):
+        def receive(index, file):
+            nonlocal load
+            before = time.perf_counter()
+            # The shard schema is acyclic. Avoid scanning the entire growing
+            # set of live rollouts on every higher-generation collection.
+            enabled = gc.isenabled()
+            try:
+                if plan["columns"]:
+                    gc.disable()
+                bank = None
+                if plan["device_rows"]:
+                    bank = wu_rollout.accept(
+                        self.links[index], meta["job"], index, self.opts.timeout
+                    )
                 with file.open("rb") as stream:
-                    rollouts, metrics = unpack(stream, meta["job"], group, supervision)
-                paths.extend(rollouts)
-                profiles.append(metrics.pop("collector_latency", {}))
-                stats.append(metrics)
+                    pieces[index] = unpack(
+                        stream, meta["job"], groups[index], supervision, bank=bank
+                    )
+            finally:
+                if enabled:
+                    gc.enable()
+            load += time.perf_counter() - before
+
+        try:
+            files = self.pool.wait(meta, self.opts.timeout, self.poll, ready=receive)
+            size = sum(path.stat().st_size for path in files)
         finally:
             self.pool.close(meta)
+        # Worker completion order never changes PPO shuffling or replay IDs.
+        paths = [p for group, _ in pieces for p in group]
+        stats = [metrics for _, metrics in pieces]
+        profiles = [s.pop("collector_latency", {}) for s in stats]
+        packing = [s.pop("shard_pack_seconds", 0.0) for s in stats]
+        late = [s.pop("prefetch_overrun", 0.0) for s in stats]
         result = merge(stats)
-        result["shard_wait_seconds"] = collected - started
-        result["shard_load_seconds"] = time.perf_counter() - collected
+        if result.get("prefetch_hits"):
+            result["prefetch_late_max_seconds"] = max(late)
+            result["prefetch_on_time_workers"] = sum(n == 0 for n in late)
+        result["shard_wait_seconds"] = time.perf_counter() - started - load
+        result["shard_load_seconds"] = load
+        result["shard_pack_max_seconds"] = max(packing)
+        result["shard_mib"] = size / 2**20
         if any(profiles):
             result["collector_latency"] = profiles
         return paths, result
+
+
+def practice_options(options, group):
+    keys = (
+        "game_type",
+        "start",
+        "round_rewards",
+        "shuffle_opening",
+        "suit_swap",
+        "drill_block",
+        "call_offset",
+        "coverage",
+        "single_round",
+        "focus_only",
+    )
+    selected = {k: options.get(k) for k in keys}
+    ctx = options.get("contexts")
+    selected["contexts"] = (
+        {s: ctx[s] for s in group if s in ctx} if ctx is not None else None
+    )
+    return selected
+
+
+def prepare(models, request):
+    group, options, league = request
+    if models.get("policy") is None:
+        return
+    start = time.perf_counter()
+    with feature_backend(models["config"].get("batch_features"), False):
+        prepared = ppo.play(
+            models["policy"],
+            group,
+            prepare_only=True,
+            rival=models["policy"] if league else None,
+            **options,
+        )
+    models["prepared"] = (
+        request,
+        prepared,
+        time.perf_counter() - start,
+        time.monotonic_ns(),
+    )
 
 
 def execute(ticket, device, models, native):
@@ -227,6 +410,18 @@ def execute(ticket, device, models, native):
     group = models["groups"][ticket.index]
     supervision = {}
     report("탁 초기화", current=0, total=len(group))
+    capture = (
+        wu_rollout.Capture(check=models["check"] or os.getenv("WU_CHECK_LINKS") == "1")
+        if models.get("device_rows")
+        else None
+    )
+    request, prepared, elapsed, ready_ns = models.pop("prepared", (None, None, 0, 0))
+    if request is not None and request != (
+        group,
+        practice_options(kw, group),
+        models["rival"] is not None,
+    ):
+        prepared = None
     with (
         feature_backend(cfg.get("batch_features"), models["check"]),
         latency.collect() as timer,
@@ -238,10 +433,29 @@ def execute(ticket, device, models, native):
             rival=models["rival"],
             progress=report,
             timer=timer,
+            prepared=prepared,
+            rollout_cache=capture,
             **kw,
         )
     if device == "cuda":
         torch.cuda.empty_cache()
+    if prepared is not None:
+        stats["prefetch_hits"] = len(group)
+        stats["prefetch_worker_seconds"] = elapsed
+        # Local children share the monotonic clock. No cross-node comparison.
+        stats["prefetch_overrun"] = max(
+            0, (ready_ns - ticket.meta["published_ns"]) / 1e9
+        )
+    bank = capture.finish(paths) if capture is not None else None
+    if bank is not None:
+        if bank.truth is not None and capture.check:
+            from vlm_rl.envs.mahjong import wu_link
+
+            wu_link.validate(bank.truth, paths, supervision)
+        stats["device_rows"] = len(bank.rows)
+        stats["device_mib"] = (
+            bank.data.nbytes + (bank.truth.nbytes if bank.truth is not None else 0)
+        ) / 2**20
     stats["collector_latency"] = timer.completed
     report(
         "수집 결과 압축",
@@ -251,7 +465,18 @@ def execute(ticket, device, models, native):
         rounds=stats["rounds"],
         steps=stats["env_steps"] + stats.get("branch_steps", 0),
     )
-    return pack(ticket.meta["job"], group, paths, stats, supervision)
+    data = pack(
+        ticket.meta["job"],
+        group,
+        paths,
+        stats,
+        supervision,
+        columns=models.get("columns", False),
+        zstd=models.get("zstd", False),
+        device_rows=bank is not None,
+        linked=bank is not None and bank.truth is not None,
+    )
+    return (data, bank) if capture is not None else data
 
 
 def work(out, device):
@@ -259,6 +484,12 @@ def work(out, device):
     models = {}
     supervisor = int(os.environ.get("WT_SUPERVISOR_PID", "0"))
     with ExitStack() as stack:
+        link = None
+        if "WU_LINK_FD" in os.environ:
+            link = stack.enter_context(Connection(int(os.environ["WU_LINK_FD"])))
+            worker = int(os.environ["WU_WORKER_INDEX"])
+            if device == "cuda":
+                torch.cuda.set_device(worker)
         tables = {}
 
         def native(platform):
@@ -269,6 +500,9 @@ def work(out, device):
             return tables[platform]
 
         while not supervisor or os.getppid() == supervisor:
+            if link and link.poll():
+                prepare(models, link.recv())
+                continue
             meta = pool.current()
             if not meta:
                 if (out / "complete").exists():
@@ -276,15 +510,30 @@ def work(out, device):
                 time.sleep(0.25)
                 continue
             try:
-                ticket = pool.claim(meta)
+                own = (
+                    worker
+                    if link and meta["count"] == int(os.environ["WU_WORKERS"])
+                    else None
+                )
+                ticket = pool.claim(meta, assigned=own)
                 if ticket is None:
                     time.sleep(0.2)
                     continue
                 with ticket.heartbeat():
                     try:
                         data = execute(ticket, device, models, native)
-                        ticket.finish(lambda f, result=data: f.write(result))
+                        bank = None
+                        if models.get("device_rows"):
+                            data, bank = data
+                        published = ticket.finish(
+                            lambda f, result=data: f.write(result)
+                        )
                         del data
+                        if published and models.get("device_rows"):
+                            wu_rollout.offer(link, meta["job"], ticket.index, bank)
+                            del bank
+                            if device == "cuda":
+                                torch.cuda.empty_cache()
                     except Exception:
                         if pool.current() == meta:
                             ticket.error(format_exc())
@@ -298,6 +547,8 @@ def work(out, device):
 def local_workers(args):
     children = {}
     failures = {}
+    links = {}
+    local = bool(getattr(args, "wu_tables", None) and args.workers == args.shards)
     devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
 
     def poll():
@@ -311,7 +562,16 @@ def local_workers(args):
                     raise RuntimeError(f"local worker {index} repeatedly exited")
             env = os.environ.copy()
             env["WT_SUPERVISOR_PID"] = str(os.getpid())
-            if args.device == "cuda":
+            if local:
+                if index in links:
+                    links.pop(index).close()
+                links[index], child = Pipe()
+                env.update(
+                    WU_LINK_FD=str(child.fileno()),
+                    WU_WORKER_INDEX=str(index),
+                    WU_WORKERS=str(args.workers),
+                )
+            elif args.device == "cuda":
                 env["CUDA_VISIBLE_DEVICES"] = (
                     devices[index] if devices[0] else str(index)
                 )
@@ -326,12 +586,21 @@ def local_workers(args):
                 "--device",
                 args.device,
             ]
-            children[index] = subprocess.Popen(command, env=env)
+            if local:
+                with child:
+                    children[index] = subprocess.Popen(
+                        command, env=env, pass_fds=(child.fileno(),)
+                    )
+            else:
+                children[index] = subprocess.Popen(command, env=env)
 
+    poll.links = links
     try:
         poll()
         yield poll
     finally:
+        for link in links.values():
+            link.close()
         for proc in children.values():
             if proc.poll() is None:
                 proc.terminate()
@@ -385,6 +654,9 @@ def train(args):
                 "--wu-drills",
                 str(args.wu_drills),
             ]
+            if args.aux_replay is not None:
+                cmd += ["--aux-replay", str(args.aux_replay)]
+            cmd += ["--replay-half-life", str(args.replay_half_life)]
         if args.wu_lr:
             cmd += ["--wu-lr", args.wu_lr]
         if args.wu_arch:
@@ -415,6 +687,8 @@ def main():
     ap.add_argument("--until", type=int, help="stop after this committed update")
     ap.add_argument("--check-features", action="store_true")
     ap.add_argument("--jax-tables", choices=("cpu", "gpu"))
+    ap.add_argument("--aux-replay", type=int)
+    ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")

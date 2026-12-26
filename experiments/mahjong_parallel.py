@@ -20,7 +20,9 @@ from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 @latency.timed("inference")
 @torch.no_grad()
-def infer(model, obs, uniforms, forecast, *, actor_only=False, dispatch=None):
+def infer(
+    model, obs, uniforms, forecast, *, actor_only=False, dispatch=None, capture=None
+):
     if actor_only:
         logits = model.action_logits(obs)
     else:
@@ -80,7 +82,7 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False, dispatch=None):
         risk = danger.sum(1)
     if dispatch is not None:
         dispatch.submit(actions, inputs, risk, log_probs)
-    return _host_results(
+    result = _host_results(
         obs,
         actions,
         log_probs,
@@ -91,9 +93,13 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False, dispatch=None):
         q_best,
         dispatch,
     )
+    if capture is not None:
+        cache, lanes = capture
+        cache.append(obs, inputs, lanes)
+    return result
 
 
-def _copy_results(fields):
+def _copy_results(fields, *, deferred=False):
     # Start with wider elements for correct alignment even on odd-sized batches.
     order = sorted(
         (i for i, x in enumerate(fields) if x is not None),
@@ -104,7 +110,20 @@ def _copy_results(fields):
     # Append a unit-stride axis before the dtype view for final single-table batches.
     raw = torch.cat(
         [fields[i].reshape(-1).unsqueeze(-1).view(torch.uint8).flatten() for i in order]
-    ).cpu()
+    )
+    if deferred:
+        from vlm_rl.envs.mahjong.wu_discard import _copy_stream
+
+        stream = _copy_stream(raw.device)
+        stream.wait_stream(torch.cuda.current_stream(raw.device))
+        with torch.cuda.stream(stream):
+            staging = torch.empty_like(raw, device="cpu", pin_memory=True)
+            staging.copy_(raw, non_blocking=True)
+            raw.record_stream(stream)
+            ready = stream.record_event()
+        raw = staging
+    else:
+        raw = raw.cpu()
     host = [None] * len(fields)
     offset = 0
     for i in order:
@@ -112,7 +131,7 @@ def _copy_results(fields):
         n = x.numel() * x.element_size()
         host[i] = raw[offset : offset + n].view(x.dtype).reshape(x.shape)
         offset += n
-    return host
+    return (ready, host) if deferred else host
 
 
 def _host_results(
@@ -122,6 +141,23 @@ def _host_results(
     # precision and integer indices, including when AMP or double is enabled.
     fields = (actions, log_probs, values, forecasts, risk, policy_best, q_best)
     if actions.is_cuda:
+        if getattr(dispatch, "pipeline", False):
+            ready, host = _copy_results((*fields, *dispatch.fields()), deferred=True)
+
+            def consume():
+                from time import perf_counter_ns
+
+                start = perf_counter_ns()
+                ready.synchronize()
+                timer = latency.current()
+                if timer and timer.phase:
+                    timer.native["report_wait_ns"] += perf_counter_ns() - start
+                dispatch.receive(host[7:])
+                if host[3] is not None:
+                    host[3] = host[3].clone()
+                return _host_results(obs, *host[:7])
+
+            return consume
         if dispatch is not None:
             results = _copy_results((*fields, *dispatch.fields()))
             dispatch.receive(results[len(fields) :])

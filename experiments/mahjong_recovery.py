@@ -6,6 +6,7 @@ from pathlib import Path
 
 import torch
 
+from experiments import mahjong_replay_pages
 from experiments.run_storage import atomic, digest, write_json
 
 
@@ -53,10 +54,12 @@ def recover(out):
             path = _file(out, row["file"])
             if digest(path) != row["sha256"]:
                 raise ValueError("digest mismatch")
+            saved = torch.load(path, map_location="cpu", weights_only=True)
+            # A committed replay and its network must roll back as one unit.
+            list(mahjong_replay_pages.files(saved.get("aux_replay", {}), out))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"Skipping {manifest.name} ({exc})", flush=True)
             continue
-        saved = torch.load(path, map_location="cpu", weights_only=True)
         step = saved["iteration"]
         if step != row["step"] or step != int(manifest.stem[7:]):
             raise ValueError("wrong recovery iteration")

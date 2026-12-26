@@ -403,6 +403,14 @@ def features(
                     or (choice.kind == "pass" and not obs.drawn and i not in followups)
                 ):
                     draw_faces[:] = native.common[id(obs)].draw_faces
+                elif (
+                    draw_faces is not None
+                    and choice.kind == "pass"
+                    and obs.drawn
+                    and followups.get(i) == obs.hand[-1]
+                ):
+                    draw_faces[:] = plan[1:].reshape(34, 4)
+                    draw_faces[:, 3] &= ~32
                 continue
         width = IMMEDIATE if plans else WIDTH
         size = (

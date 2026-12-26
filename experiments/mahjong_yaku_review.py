@@ -109,6 +109,7 @@ class HandReview:
     def __init__(self):
         self.latest = {}
         self.near = set()
+        self.observers = {}
 
     def observe(self, table, obs, played, focus, review, forecast, *, proposal=None):
         seat = table.turn
@@ -119,13 +120,14 @@ class HandReview:
                 # to label a predictor trained on ordinary matches.
                 for observer, (key, _) in self.latest.items():
                     if observer != seat:
+                        self.observers[key] = observer
                         self.near.add(
                             (key, (seat - observer) % 4 - 1, GOALS.index(name))
                         )
         if forecast is not None and table.choices[0].kind == "discard":
             self.latest[seat] = (id(obs), hf.calibrated_yaku(forecast))
 
-    def settle(self, wins, supervision, counts):
+    def settle(self, wins, supervision, counts, *, linked=False):
         samples = []
         for win in wins:
             seat = win["seat"]
@@ -137,6 +139,12 @@ class HandReview:
                     (np.mean(preds, axis=0).tolist(), hf.goals(win)[: len(GOALS)])
                 )
         for key, slot, i in sorted(self.near):
+            if linked:
+                seat = self.observers[key]
+                if any(w["seat"] == (seat + 1 + slot) % 4 for w in wins):
+                    supervision.setdefault(("review", key), []).append((slot, i))
+                    counts["rare.predictor_labels." + GOALS[i]] += 1
+                continue
             target = supervision.get(("forecast", key))
             if target is None or target.opponent_results[slot][0] != 1:
                 continue
@@ -146,4 +154,5 @@ class HandReview:
             counts["rare.predictor_labels." + GOALS[i]] += 1
         self.latest.clear()
         self.near.clear()
+        self.observers.clear()
         return samples

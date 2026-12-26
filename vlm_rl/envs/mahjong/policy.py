@@ -1459,9 +1459,12 @@ class MahjongPolicy(DiscreteActorCritic):
     @latency.timed("inputs")
     def _inputs(self, observations, *, fused_upload=True):
         if self.decision_tokens:
+            from . import wu_rollout
             from .wt_batch import encode_batch
 
             batch = list(observations)
+            if batch and isinstance(batch[0], wu_rollout.Row):
+                return wu_rollout.gather(batch, self.state.weight.device)
             pending = [o for o in batch if not isinstance(o, Encoded)]
             if pending:
                 encoded = encode_batch(self, pending)

@@ -378,11 +378,24 @@ def seat_targets(prediction, targets, count_start):
     return truth, mask
 
 
-def seat_losses(prediction, targets, count_start, weights=None):
-    truth, mask = seat_targets(prediction, targets, count_start)
+def seat_losses(prediction, targets, count_start, weights=None, *, linked=None):
     logits = prediction.shape_logits
+    if linked is None:
+        truth, mask = seat_targets(prediction, targets, count_start)
+    else:
+        codes = linked[:, 824:960].reshape(-1, 4, 34)
+        stage = linked[:, :820].reshape(-1, 4, 205)[:, [3, 0, 1, 2], 100]
+        mask = codes != 0
+        if prediction.whole_logits is not None:
+            mask = (
+                mask
+                & ((stage == 1) | (stage == 7) | (stage == 3) | (stage == 4))[..., None]
+            )
+        truth = unpack(
+            (codes | prediction.river_codes).masked_fill(~mask, 0), logits.dtype
+        )
     w = (
-        logits.new_ones((len(targets), 1))
+        logits.new_ones((len(logits), 1))
         if weights is None
         else logits.new_tensor(weights)[:, None]
     )

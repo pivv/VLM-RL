@@ -1,0 +1,160 @@
+"""Label actual WU turns on the table device, before shuffling or GAE cuts."""
+
+import numpy as np
+import torch
+
+from . import wu_resident, yaku_distance
+
+WIDTH = 1200
+
+
+class Timeline:
+    def __init__(self, engine):
+        self.engine = engine
+        self.cursor = wu_resident.zeros(engine, len(engine.states) // 2, 18)
+        self.events = []
+        self.truth = []
+        self.index = {}
+        self.offset = 0
+
+    def record(self, dispatch, actions, inputs, ids):
+        pool = self.engine
+        spec = dispatch.specs
+        targets = dispatch.targets
+        n = len(actions)
+        if spec is None or inputs[7].size(2) != 232:
+            raise ValueError("missing native WU event data")
+        if targets is not None:
+            self.index.update((key, self.offset + i) for i, key in ids)
+        if pool.cuda:
+            labels = targets.device if targets is not None else spec
+            rows = inputs[7].long().contiguous()
+        else:
+            labels = targets.host if targets is not None else spec
+            actions = actions.numpy()
+            rows = inputs[7].long().contiguous().numpy()
+        events = wu_resident.zeros(pool, n, 99)
+        truth = wu_resident.zeros(pool, n, WIDTH, dtype=np.int16)
+        if pool.cuda:
+            truth.fill_(-1)
+        else:
+            truth.fill(-1)
+        wu_resident.run(
+            pool,
+            "wu_record",
+            n,
+            spec,
+            actions,
+            rows,
+            labels,
+            self.cursor,
+            events,
+            truth,
+            rows.shape[1],
+            yaku_distance.IMMEDIATE,
+            self.offset,
+            int(targets is not None),
+        )
+        self.offset += n
+        self.events.append(events)
+        self.truth.append(truth)
+
+    def resolve(self):
+        pool = self.engine
+        cat = torch.cat if pool.cuda else np.concatenate
+        events, truth = cat(self.events), cat(self.truth)
+        self.events.clear()
+        self.truth.clear()
+        wu_resident.run(
+            pool, "wu_resolve", len(self.cursor), self.cursor, events, truth
+        )
+        self.truth = truth if pool.cuda else torch.from_numpy(truth)
+
+    def metrics(self):
+        # Only calibration logs require a CPU copy. PRISM runs concurrently
+        # with this small transfer, not on the path to the next turn.
+        ids = torch.as_tensor(
+            list(self.index.values()), device=self.truth.device, dtype=torch.long
+        )
+        columns = torch.as_tensor(
+            [*range(960, 966), *range(1102, 1145), 1199], device=self.truth.device
+        )
+        values = self.truth.index_select(1, columns).index_select(0, ids)
+        self.ready = None
+        if values.is_cuda:
+            self.log = torch.empty_like(values, device="cpu", pin_memory=True)
+            self.log.copy_(values, non_blocking=True)
+            self.ready = torch.cuda.current_stream(values.device).record_event()
+        else:
+            self.log = values
+
+    def finish_metrics(self, supervision):
+        from .hand_forecast import Target
+
+        if self.ready:
+            self.ready.synchronize()
+        for key, row in zip(self.index, self.log.numpy(), strict=True):
+            if row[-1]:
+                supervision["forecast", key] = Target(
+                    (row[6],),
+                    0,
+                    0,
+                    (),
+                    row[:3],
+                    row[3:6],
+                    opponent_results=row[16:49].reshape(3, 11),
+                    tsumo_risks=row[7:16].reshape(3, 3),
+                    yaku_review=tuple(supervision.pop(("review", key), ())),
+                )
+
+    def finish(self, paths):
+        rows = [self.index[id(s.obs)] for p in paths for s in p.steps]
+        self.index.clear()
+        return self.truth.index_select(
+            0, torch.as_tensor(rows, device=self.truth.device, dtype=torch.long)
+        )
+
+
+def validate(data, paths, supervision):
+    """Explicit compatibility mode only. Ordinary training never reads these back."""
+    from . import opponents, wait_profiles
+
+    for row, s in zip(
+        data.cpu().numpy(), (s for p in paths for s in p.steps), strict=True
+    ):
+        key = id(s.obs)
+        y = supervision.get(key)
+        if y is not None:
+            np.testing.assert_array_equal(row[:820].reshape(4, 205), y)
+            for j, seat in enumerate(y[[3, 0, 1, 2]]):
+                if seat[0] != 1:
+                    continue
+                counts = tuple(seat[opponents.COUNT_START : opponents.COUNT_START + 34])
+                for f in np.flatnonzero(seat[1:35] == 1):
+                    assert row[824 + j * 34 + f] == wait_profiles.shape_code(
+                        counts, int(f)
+                    )
+        else:
+            assert np.all(row[:820] == -1)
+        opened = supervision.get(("open", key))
+        np.testing.assert_array_equal(
+            row[820:823], opened[s.action] if opened is not None else [-1] * 3
+        )
+        assert row[823] == supervision.get(("rank", key), -1)
+        t = supervision.get(("forecast", key))
+        assert row[1199] == int(t is not None)
+        if t is None:
+            continue
+        np.testing.assert_array_equal(row[960:963], t.discards)
+        np.testing.assert_array_equal(row[963:966], t.opponents)
+        np.testing.assert_array_equal(
+            row[966:1102].reshape(4, 34),
+            [[(int(b) >> f) & 1 for f in range(34)] for b in t.later_calls],
+        )
+        assert row[1102] == t.result[0]
+        np.testing.assert_array_equal(row[1103:1112].reshape(3, 3), t.tsumo_risks)
+        np.testing.assert_array_equal(row[1112:1145].reshape(3, 11), t.opponent_results)
+        price = row[1145:1196].reshape(3, 17).astype(np.int64)
+        price[:, 2] = np.where(price[:, 2] < 0, -1, price[:, 2] * 100)
+        np.testing.assert_array_equal(price, t.opponent_scores)
+        np.testing.assert_array_equal(row[1196:1199], t.turns)

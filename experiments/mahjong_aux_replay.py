@@ -11,6 +11,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from experiments import mahjong_replay_pages as pages
 from vlm_rl.envs.mahjong import open_yaku, opponents
 from vlm_rl.envs.mahjong import turn_forecast as tf
 from vlm_rl.envs.mahjong.call_preview import RISK_WIDTH
@@ -130,6 +131,13 @@ class AuxiliaryReplay:
         self.capacity = capacity
         self.rng = np.random.default_rng(seed)
         self.rows = []
+        self.pages = {}
+        self.generation = 0
+        self.prism = np.zeros(capacity, dtype=bool)
+        self.mass = np.ones(capacity, dtype=np.float64)
+        self.generations = np.zeros(capacity, dtype=np.int64)
+        self.admissions = None
+        self.inserted = 0
         self.cursor = 0
         self.strata = np.empty(capacity, dtype="U16")
         # A single observation may contain a new wait and a changed wait
@@ -154,9 +162,13 @@ class AuxiliaryReplay:
                     & (unknown & (labels == 0)).any(1)
                 ).any()
 
-    def add(self, row, *, risk_error=False):
+    def add(self, row, *, risk_error=False, prism=False, mass=1.0):
         if row.defense is None and row.opened is None:
             return
+        self.pages.pop(self.cursor // pages.PAGE_SIZE, None)
+        self.generations[self.cursor] = self.generation
+        self.prism[self.cursor] = prism
+        self.mass[self.cursor] = mass
         self.strata[self.cursor] = "ron_error" if risk_error else row.stratum()
         self.tag(self.cursor, row)
         if self.compact:
@@ -167,7 +179,85 @@ class AuxiliaryReplay:
             self.rows[self.cursor] = row
         self.cursor = (self.cursor + 1) % self.capacity
 
+    def grow(self, capacity):
+        """Migrate a full ring in chronological order, keeping every label and its RNG."""
+        if capacity == self.capacity:
+            return self
+        if capacity < self.capacity:
+            raise ValueError("cannot shrink predictor replay")
+        buf = type(self)(capacity, 0, compact=self.compact)
+        buf.rng.bit_generator.state = self.rng.bit_generator.state
+        n = len(self.rows)
+        first = self.cursor if n == self.capacity else 0
+        buf.rows = self.rows[first:] + self.rows[:first]
+        buf.cursor = n
+        buf.generation = self.generation
+        for key in (
+            "strata",
+            "stages",
+            "uncertain_ron",
+            "generations",
+            "prism",
+            "mass",
+        ):
+            getattr(buf, key)[:n] = np.roll(getattr(self, key)[:n], -first, axis=0)
+        buf.admissions = self.admissions
+        return buf
+
+    def _sample_update(self, paths, supervision):
+        # Admit only labelled decisions from the original paths. Branch outcomes
+        # and TEMPO targets never become predictor inputs or replay labels.
+        self.generation += 1
+        offsets = np.cumsum([0, *(len(p.steps) for p in paths)], dtype=np.int64)
+
+        def category(key):
+            if supervision.get(key) is None and supervision.get(("open", key)) is None:
+                return 0
+            return 2 if supervision.get(("branch", key)) is not None else 1
+
+        kind = np.fromiter(
+            (category(id(s.obs)) for p in paths for s in p.steps),
+            dtype=np.uint8,
+            count=offsets[-1],
+        )
+        population = np.bincount(kind, minlength=3)
+        total = int(population[1] + population[2])
+        k = min(total, self.admissions)
+        if not k:
+            return
+        # Reserve an eighth for real reviewed roots if available. Keep a
+        # nonzero inclusion probability for both groups. Weight back to the
+        # natural mixture within each refresh, even if few hands were reviewed.
+        roots = min(population[2], max(k // 8, round(k * population[2] / total)))
+        if population[1] and population[2] and k > 1:
+            roots = max(1, min(k - 1, roots))
+        selected = []
+        weights = np.ones(3)
+        for group, n in ((1, k - roots), (2, roots)):
+            if not n:
+                continue
+            selected.append(
+                self.rng.choice(np.flatnonzero(kind == group), n, replace=False)
+            )
+            weights[group] = (population[group] / total) * (k / n)
+        ix = np.concatenate(selected)
+        self.rng.shuffle(ix)
+        groups = np.searchsorted(offsets[1:], ix, side="right")
+        for g, j, cat in zip(groups, ix - offsets[groups], kind[ix], strict=True):
+            obs = paths[g].steps[j].obs
+            key = id(obs)
+            self.add(
+                Example(obs, supervision.get(key), supervision.get(("open", key))),
+                risk_error=supervision.get(("risk_error", key), False),
+                prism=cat == 2,
+                mass=weights[cat],
+            )
+        self.inserted = k
+
     def collect(self, paths, supervision):
+        self.inserted = 0
+        if self.admissions:
+            return self._sample_update(paths, supervision)
         # A WU update may contain >1M decisions for a 32K ring. No draw
         # occurs inside collect(). Compress/tag only the surviving suffix,
         # retaining the exact physical slots (including the RNG index order).
@@ -186,6 +276,7 @@ class AuxiliaryReplay:
             # The entire ring is overwritten. Reserve unfilled slots so
             # the first retained row can start anywhere, even on update 1.
             self.rows = [None] * self.capacity
+        self.inserted = len(tail)
         for obs, defense, opened in tail:
             self.add(
                 Example(obs, defense, opened),
@@ -214,6 +305,22 @@ class AuxiliaryReplay:
             group -= 0.1
         return prob + group * base
 
+    def sampling(self, focus_ron, half_life):
+        """Proposal, static target and future target. Keep label strata sampling.
+
+        Only the future target depends on recency. Both targets are divided
+        by the actual proposal before per-task self-normalization.
+        """
+        prob = self.probabilities(focus_ron=focus_ron)
+        static = self.mass[: len(prob)] / self.mass[: len(prob)].sum()
+        if not half_life:
+            return prob, static, None
+        ages = self.generation - self.generations[: len(prob)]
+        future = static * np.exp2(-(ages - ages.min()) / half_life)
+        future /= future.sum()
+        # Split the original 50% uniform share between uniform and recent.
+        return prob + 0.25 * (future - 1 / len(prob)), static, future
+
     def update(
         self,
         policy,
@@ -224,6 +331,7 @@ class AuxiliaryReplay:
         aux_weight,
         call_weight,
         attention=False,
+        half_life=0,
     ):
         if not self.rows:
             return {"replay_size": 0, "replay_draws": 0}
@@ -258,7 +366,7 @@ class AuxiliaryReplay:
             modules.append(policy.open_hand.predict)
         params = [p for m in modules for p in m.parameters()]
         focus_ron = getattr(policy, "score_routes", False)
-        prob = self.probabilities(focus_ron=focus_ron)
+        prob, static, future = self.sampling(focus_ron, half_life)
         indices = self.rng.choice(len(prob), size=(steps, batch), p=prob)
         if aux_weight:
             ignored = np.full(head.target_shape, -1, dtype=np.int8)
@@ -266,7 +374,10 @@ class AuxiliaryReplay:
         for ix in indices:
             rows = [expand(self.rows[i]) if self.compact else self.rows[i] for i in ix]
             # Self-normalized inverse sampling probabilities inside each mask.
-            weights = 1 / (len(prob) * prob[ix])
+            weights = (
+                static[ix] / prob[ix] if self.admissions else 1 / (len(prob) * prob[ix])
+            )
+            future_weights = None if future is None else future[ix] / prob[ix]
             _, _, *pred = policy(
                 policy._inputs([r.obs for r in rows]),
                 predictions=bool(aux_weight),
@@ -283,6 +394,7 @@ class AuxiliaryReplay:
                         pred[0],
                         [r.defense if r.defense is not None else ignored for r in rows],
                         weights=weights,
+                        future_weights=future_weights,
                         public_logits=pred[1] if policy.public_players else None,
                         count_logits=pred[2] if policy.opponent_tiles else None,
                         profiles=pred[3] if policy.wait_profiles else None,
@@ -291,7 +403,10 @@ class AuxiliaryReplay:
             if call_weight:
                 terms.update(
                     open_yaku.losses(
-                        pred[-1], [r.opened for r in rows], weights=weights
+                        pred[-1],
+                        [r.opened for r in rows],
+                        weights=weights,
+                        future_weights=future_weights,
                     )
                 )
             loss = sum(
@@ -306,6 +421,15 @@ class AuxiliaryReplay:
                 metrics[k] = metrics.get(k, 0) + v.detach() / steps
         optimizer.zero_grad(set_to_none=True)
         result = {"replay_size": len(prob), "replay_draws": indices.size}
+        if self.admissions:
+            age = self.generation - self.generations[: len(prob)]
+            result["replay_prism_stored"] = int(self.prism[: len(prob)].sum())
+            result["replay_prism_draws"] = int(self.prism[indices].sum())
+            result["replay_age_mean"] = float(age @ static)
+            result["replay_future_age_mean"] = float(
+                age @ future if future is not None else age @ static
+            )
+            result["replay_draw_age_mean"] = float(age[indices].mean())
         if focus_ron:
             result["stored.uncertain_ron"] = int(self.uncertain_ron[: len(prob)].sum())
             result["replay_uncertain_ron"] = int(self.uncertain_ron[indices].sum())
@@ -319,13 +443,22 @@ class AuxiliaryReplay:
                 result["sampled.wait_" + stage] = int(self.stages[indices, j].sum())
         return result
 
-    def state_dict(self):
+    def state_dict(self, out=None):
         """Pack variable length fields as columns, readable by weights_only=True."""
         state = {
             "capacity": self.capacity,
             "cursor": self.cursor,
             "rng": self.rng.bit_generator.state,
         }
+        if self.admissions:
+            state["admissions"] = self.admissions
+            state["generation"] = self.generation
+            if out is not None and self.compact:
+                return state | {"compact": True} | pages.save(self, out)
+            for key in ("generations", "mass", "prism"):
+                state[key] = torch.from_numpy(
+                    getattr(self, key)[: len(self.rows)].copy()
+                )
         errors = np.flatnonzero(self.strata[: len(self.rows)] == "ron_error")
         if len(errors):
             state["ron_error"] = errors.tolist()
@@ -447,9 +580,17 @@ class AuxiliaryReplay:
         return state
 
     @classmethod
-    def restore(cls, state):
+    def restore(cls, state, out=None):
         buf = cls(state["capacity"], 0, compact=state.get("compact", False))
         buf.rng.bit_generator.state = state["rng"]
+        buf.admissions = state.get("admissions")
+        buf.generation = state.get("generation", 0)
+        for key in ("generations", "mass", "prism"):
+            if key in state:
+                getattr(buf, key)[: len(state[key])] = state[key].numpy()
+        if "pages" in state:
+            pages.restore(buf, state, out)
+            return buf
         if "packed" in state:
             data = state["packed"].numpy()
             offset = 0

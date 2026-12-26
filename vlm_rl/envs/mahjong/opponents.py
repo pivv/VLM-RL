@@ -178,17 +178,27 @@ def losses(
     rows,
     *,
     weights=None,
+    future_weights=None,
     public_logits=None,
     count_logits=None,
     profiles=None,
     safe_faces=None,
     ron_safety=None,
+    linked=None,
 ):
     """Each task has its own denominator. Only legal ron offers supervise points."""
-    y = logits.new_tensor(np.stack(rows))
+    y = (
+        logits.new_tensor(np.stack(rows))
+        if linked is None
+        else linked[:, :820].reshape(-1, 4, 205).to(logits.dtype)
+    )
     parts = {}
     if profiles is not None:
-        parts.update(wait_profiles.seat_losses(profiles, rows, COUNT_START, weights))
+        parts.update(
+            wait_profiles.seat_losses(
+                profiles, rows, COUNT_START, weights, linked=linked
+            )
+        )
     # Preserve structural waits before the downstream legal-threat masking.
     local_labels = (
         y[:, :3, : 1 + FACES].clone()
@@ -205,10 +215,13 @@ def losses(
         waits = y[..., 1 : 1 + FACES]
         waits.masked_fill_((waits >= 0) & (safe_faces > 0), 0)
 
-    def reduce(name, costs, labels):
+    if future_weights is None:
+        future_weights = weights
+
+    def reduce(name, costs, labels, *, sample_weights=weights):
         mask = labels >= 0
-        if weights is not None:
-            mask = mask * logits.new_tensor(weights)[:, None, None]
+        if sample_weights is not None:
+            mask = mask * logits.new_tensor(sample_weights)[:, None, None]
         mass = mask.sum()
         parts[name] = (costs * mask).sum() / torch.where(mass > 0, mass, 1)
 
@@ -293,7 +306,7 @@ def losses(
             tile_width = TURN_TARGETS
             end = CALL_START + tf.WIDTH
             parts["opponent_turn_play"], parts["opponent_turn_ready"] = tf.losses(
-                logits[..., CALL_START:end], y[:, :3, TURNS], weights
+                logits[..., CALL_START:end], y[:, :3, TURNS], future_weights
             )
         elif width in (SHANTEN_TARGETS, SHANTEN_TARGETS + rank_risk.RON_WIDTH):
             tile_width, bins, task = SHANTEN_TARGETS, SHANTEN_BINS, "opponent_shanten"
@@ -347,7 +360,7 @@ def losses(
         ce, labels = discard_calls.loss(
             logits[..., -discard_calls.SIZE :], y[..., -discard_calls.SIZE :]
         )
-        reduce("discard_call", ce, labels)
+        reduce("discard_call", ce, labels, sample_weights=future_weights)
     for name, sl in tasks:
         reduce(name, costs[..., sl], y[..., sl])
     return parts

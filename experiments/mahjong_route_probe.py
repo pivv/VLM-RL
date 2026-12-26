@@ -47,7 +47,7 @@ def fresh_examples(earlier, later):
         ckpt = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
         if not ckpt["config"].get("normal_only_predictors"):
             raise ValueError("expected replay from natural deals only")
-        ring = AuxiliaryReplay.restore(ckpt["aux_replay"])
+        ring = AuxiliaryReplay.restore(ckpt["aux_replay"], path.parent)
         if not ring.compact:
             raise ValueError("expected packed replay")
         return ring.rows

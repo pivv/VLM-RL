@@ -37,6 +37,7 @@ from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer
 from experiments.mahjong_rare import RareReview
+from experiments.mahjong_wu_args import LEGACY_REPLAY
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
 from play.mahjong.table import Table
@@ -49,6 +50,7 @@ from vlm_rl.envs.mahjong import (
     placement,
     wu_resident,
     wu_review,
+    wu_rollout,
     wu_table,
     wu_wall,
 )
@@ -129,6 +131,9 @@ def play(
     native_prism=None,
     progress=None,
     timer=None,
+    prepare_only=False,
+    prepared=None,
+    rollout_cache=None,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -136,6 +141,10 @@ def play(
     ron and deal transitions as the web game. Models receive only seat views.
     """
     training = reference is None
+    if (prepare_only or prepared is not None) and not (
+        focus_only and single_round and training and native is None
+    ):
+        raise ValueError("only focused one-hand drills can be prepared in advance")
     if focus_only and not single_round:
         raise ValueError("a designated seat requires a single-hand drill")
     if contexts is not None and (not single_round or start not in SHAPE_DRILLS):
@@ -330,6 +339,8 @@ def play(
                 late_wins=start == "endgame",
                 prism=prism_selection and start == "normal",
             )
+        if prepared is not None:
+            continue
         for focus in [None] if training else range(4):
             if coverage is not None and seed >= coverage[0]:
                 if start != "yaku" or not single_round or not focus_only:
@@ -469,6 +480,31 @@ def play(
             if single_round and start == "yaku":
                 # This seat was sampled from the current league's live seats.
                 drill_seats[seed] = scenarios[seed, focus].seat
+    # No wall uploads, model calls, branch selection or targets until collection.
+    if prepare_only:
+        return (
+            tables,
+            pending_deals,
+            scenarios,
+            endgame_offers,
+            exercises,
+            yaku_exercises,
+            liability_exercises,
+            drill_seats,
+            counts,
+        )
+    if prepared is not None:
+        (
+            tables,
+            pending_deals,
+            scenarios,
+            endgame_offers,
+            exercises,
+            yaku_exercises,
+            liability_exercises,
+            drill_seats,
+            counts,
+        ) = prepared
     if timer:
         timer.start("practice" if single_round else "normal")
     wu_wall.deal(pending_deals)
@@ -534,6 +570,19 @@ def play(
         reservoir = wu_resident.Reservoir(
             engine, tables, selectors, risk=risk_branches and track_forecast
         )
+    linked = None
+    if (
+        rollout_cache is not None
+        and eligible
+        and start == "normal"
+        and track_calls
+        and track_forecast
+        and policy.calculated_hand
+    ):
+        from vlm_rl.envs.mahjong import wu_link
+
+        linked = rollout_cache.timeline = wu_link.Timeline(engine)
+    use_linked = linked is not None and not rollout_cache.check
     archive = wu_review.Snapshots(engine, table_count) if defer and selectors else None
     review_counts = Counter()
     # Measure only the review thread's CPU consumption. This excludes CUDA
@@ -561,9 +610,9 @@ def play(
             forecast, risk = forecast
         if forecast is not None:
             forecast_rows[id(o)] = forecast
-        if track_forecast:
+        if track_forecast and not use_linked:
             rounds[key].record(o, a, t, learn=learner)
-        if track_calls:
+        if track_calls and not use_linked:
             pending_calls[key] = discard_calls.observe(
                 pending_calls.get(key), seat, c.kind
             )
@@ -613,7 +662,7 @@ def play(
                         rank_changes=policy.rank_changes,
                     )
                 )
-                if track_calls:
+                if track_calls and not use_linked:
                     pending_calls[key] = discard_calls.begin(
                         supervision[id(o)],
                         seat,
@@ -642,7 +691,7 @@ def play(
                     else open_yaku.targets(t.board, t.observation, o)
                 )
                 if labels is not None:
-                    if policy.structured_aux:
+                    if policy.structured_aux and not use_linked:
                         labels = np.pad(labels, ((0, 0), (0, 1)), constant_values=-1)
                         later[key, seat].observe(c, a, labels)
                     if t.choices[0].kind == "pass":
@@ -658,7 +707,8 @@ def play(
                     # only trains the chosen row, including in replay.
                     if getattr(policy, "independent_hand", False):
                         labels[np.arange(len(labels)) != a] = -1
-                    supervision[("open", id(o))] = labels
+                    if not use_linked:
+                        supervision[("open", id(o))] = labels
         elif (key, seat) in later and later[key, seat].pending and c.kind == "discard":
             # Forced discards can resolve a past call but are not PPO examples.
             labels = (
@@ -679,7 +729,12 @@ def play(
 
     def after_action(key, seat, c, t, row, settled):
         counts = review_counts
-        if turns and track_forecast and c.kind in ("discard", "riichi"):
+        if (
+            turns
+            and track_forecast
+            and not use_linked
+            and c.kind in ("discard", "riichi")
+        ):
             # Also record league players and forced tsumogiri. Read the
             # real post-discard waits before dealing the next hand.
             board = t.board if t is not None else wu_table.LabelView(row)
@@ -712,7 +767,9 @@ def play(
             )
         if watch:
             samples.extend(
-                hands.pop(key, HandReview()).settle(result["wins"], supervision, counts)
+                hands.pop(key, HandReview()).settle(
+                    result["wins"], supervision, counts, linked=use_linked
+                )
             )
         if later:
             for s in range(4):
@@ -776,6 +833,104 @@ def play(
         if time_selection:
             review_times["finalize_cpu_ns"] += thread_time_ns() - started
 
+    pipeline = eligible and engine.cuda and os.environ.get("WU_PIPELINE", "1") != "0"
+
+    def submit(model, keys):
+        targets = (
+            wu_resident.Targets(backend_settings()[1])
+            if (
+                use_wu
+                and model is policy
+                and track_calls
+                and turns
+                and policy.rank_changes
+                and policy.public_players
+                and policy.opponent_tiles
+                and not policy.opponent_shanten
+                and policy.whole_waits
+                and not policy.opponent_history
+                and policy.match_format
+            )
+            else None
+        )
+        lanes_in = [tables[key] for key in keys] if use_wu else None
+        dispatch = (
+            wu_resident.Dispatch(
+                lanes_in,
+                targets,
+                prism=bool(selectors) or defense_prism,
+                defer=defer,
+                reservoir=reservoir if model is policy else None,
+            )
+            if use_wu and predict is infer
+            else None
+        )
+        obs = encode_batch(
+            model,
+            (tables[key].observation for key in keys),
+            tables=lanes_in,
+            targets=targets,
+            dispatch=dispatch,
+        )
+        if compact:
+            obs[:] = [narrow(o) for o in obs]
+        snapshots = None
+        if defer:
+            snapshots = (
+                archive.capture(lanes_in, dispatch.specs)
+                if archive and model is policy
+                else None
+            )
+        capture = None
+        if rollout_cache is not None and model is policy:
+            keep = [
+                i
+                for i, k in enumerate(keys)
+                if len(tables[k].choices) > 1
+                and (not focus_only or tables[k].turn == drill_seats[k[0]])
+            ]
+            capture = (rollout_cache, keep)
+        if linked is not None:
+            dispatch.timeline = linked
+            dispatch.retain = (
+                [(i, id(obs[i])) for i in keep] if capture is not None else []
+            )
+        if dispatch is not None:
+            dispatch.pipeline = pipeline
+        batch = predict(
+            model,
+            obs,
+            [rngs[k].random() for k in keys],
+            ("defense" if defense_prism else "risk" if risk_branches else True)
+            if track_forecast and model is policy
+            else False,
+            **({"dispatch": dispatch} if dispatch is not None else {}),
+            **({"capture": capture} if capture is not None else {}),
+        )
+        return model, keys, targets, dispatch, obs, snapshots, batch
+
+    def apply_credit(settled, bonuses, credits):
+        for (key, t, tracked, _), bonus in zip(settled, bonuses, strict=True):
+            seed = key[0]
+            delta = [
+                new - old for new, old in zip(bonus, previous_bonus[key], strict=True)
+            ]
+            previous_bonus[key] = bonus
+            counts["grp_boundaries"] += 1
+            counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
+            if rare_prism:
+                credits.append(
+                    (seed, t.for_review() if defer and not pipeline else t, delta)
+                )
+            for s in tracked:
+                credit_round(
+                    paths[seed, s],
+                    0 if rank_only else t.result["delta"][s],
+                    None,
+                    bonus_delta=delta[s],
+                )
+
+    deferred_credit = None
     with wu_review.Reviews(defer, timer) as queue:
         while tables:
             rare_credits = []
@@ -793,61 +948,24 @@ def play(
                 if not live(key[0], t.turn):
                     model = rival
                 groups[model].append(key)
-            for model, keys in groups.items():
-                targets = (
-                    wu_resident.Targets(backend_settings()[1])
-                    if (
-                        use_wu
-                        and model is policy
-                        and track_calls
-                        and turns
-                        and policy.rank_changes
-                        and policy.public_players
-                        and policy.opponent_tiles
-                        and not policy.opponent_shanten
-                        and policy.whole_waits
-                        and not policy.opponent_history
-                        and policy.match_format
-                    )
-                    else None
-                )
-                lanes_in = [tables[key] for key in keys] if use_wu else None
-                dispatch = (
-                    wu_resident.Dispatch(
-                        lanes_in,
-                        targets,
-                        prism=bool(selectors) or defense_prism,
-                        defer=defer,
-                        reservoir=reservoir if model is policy else None,
-                    )
-                    if use_wu and predict is infer
-                    else None
-                )
-                obs = encode_batch(
-                    model,
-                    (tables[key].observation for key in keys),
-                    tables=lanes_in,
-                    targets=targets,
-                    dispatch=dispatch,
-                )
-                if compact:
-                    obs[:] = [narrow(o) for o in obs]
+            # Independent current and league seats can be submitted before
+            # the CPU reads either result. Preserve the original commit order.
+            pending = (submit(model, keys) for model, keys in groups.items())
+            if pipeline:
+                pending = list(pending)
+                if deferred_credit is not None:
+                    ready, host, settled = deferred_credit
+                    ready.synchronize()
+                    prior = []
+                    apply_credit(settled, host.tolist(), prior)
+                    if prior:
+                        queue.submit(finish_reviews, prior, [])
+                    deferred_credit = None
+            for model, keys, targets, dispatch, obs, snapshots, batch in pending:
+                if callable(batch):
+                    batch = batch()
                 if defer:
                     notes = []
-                    snapshots = (
-                        archive.capture(lanes_in, dispatch.specs)
-                        if archive and model is policy
-                        else None
-                    )
-                batch = predict(
-                    model,
-                    obs,
-                    [rngs[k].random() for k in keys],
-                    ("defense" if defense_prism else "risk" if risk_branches else True)
-                    if track_forecast and model is policy
-                    else False,
-                    **({"dispatch": dispatch} if dispatch is not None else {}),
-                )
                 transitions = {}
                 if use_wu:
                     transitions = (
@@ -1090,7 +1208,11 @@ def play(
                     for s in tracked:
                         if training:
                             steps = paths[seed, s]
-                            if track_forecast and policy.rank_forecast:
+                            if (
+                                track_forecast
+                                and policy.rank_forecast
+                                and not use_linked
+                            ):
                                 for step in steps:
                                     supervision["rank", id(step.obs)] = order.index(s)
                             if steps and not round_rewards:
@@ -1115,35 +1237,24 @@ def play(
                         process_notes, notes, targets, dispatch.review, dispatch.sidecar
                     )
                     del notes, snapshots
-            # No table can advance or receive another action until all boards
-            # settled in this wave have their pre-deal placement credit.
             if pending_credit:
                 boards = torch.as_tensor(
                     [row[-1] for row in pending_credit], device=grp_device
                 )
-                bonuses = mahjong_grp.placement(grp, boards, rank_utility).tolist()
-                for (key, t, tracked, _), bonus in zip(
-                    pending_credit, bonuses, strict=True
-                ):
-                    seed = key[0]
-                    delta = [
-                        new - old
-                        for new, old in zip(bonus, previous_bonus[key], strict=True)
+                bonuses = mahjong_grp.placement(grp, boards, rank_utility)
+                if pipeline and bonuses.is_cuda:
+                    # GRP changes the training reward only. Freeze metadata before
+                    # the new deal and apply credit before appending the next step.
+                    host = torch.empty_like(bonuses, device="cpu", pin_memory=True)
+                    host.copy_(bonuses, non_blocking=True)
+                    ready = torch.cuda.current_stream(bonuses.device).record_event()
+                    settled = [
+                        (k, t.for_review(), tracked, b)
+                        for k, t, tracked, b in pending_credit
                     ]
-                    previous_bonus[key] = bonus
-                    counts["grp_boundaries"] += 1
-                    counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
-                    if rare_prism:
-                        rare_credits.append(
-                            (seed, t.for_review() if defer else t, delta)
-                        )
-                    for s in tracked:
-                        credit_round(
-                            paths[seed, s],
-                            0 if rank_only else t.result["delta"][s],
-                            None,
-                            bonus_delta=delta[s],
-                        )
+                    deferred_credit = ready, host, settled
+                else:
+                    apply_credit(pending_credit, bonuses.tolist(), rare_credits)
                 pending_credit.clear()
             if rare_credits or completed_matches:
                 queue.submit(finish_reviews, rare_credits, completed_matches)
@@ -1166,6 +1277,12 @@ def play(
                     timer.switch("other")
             if timer:
                 timer.batch(lanes)
+    if deferred_credit is not None:
+        raise RuntimeError("missing continuation after GRP boundary")
+    if linked is not None:
+        linked.resolve()
+        if use_linked:
+            linked.metrics()
     # Join before computing metrics, starting paired trials or publishing a shard.
     counts.update(review_counts)
     if time_selection:
@@ -1257,6 +1374,8 @@ def play(
             counts[f"scenario.{name}.second_better"] += int(gap > 0)
             counts[f"scenario.{name}.first_better"] += int(gap < 0)
             counts[f"scenario.{name}.ties"] += int(gap == 0)
+    if use_linked:
+        linked.finish_metrics(supervision)
     if track_forecast and policy.rank_changes:
         # Decision-level support, not independent wins or distinct games.
         for path in paths.values():
@@ -1422,6 +1541,9 @@ def minibatch_update(
         for ix, logical, first, last in batches(n, size, microbatch):
             batch = [steps[i] for i in ix.tolist()]
             obs, actions = [s.obs for s in batch], [s.action for s in batch]
+            linked = (
+                wu_rollout.targets(obs, device) if aux_weight or call_weight else None
+            )
             auxiliary = {}
             if (
                 aux_weight
@@ -1461,7 +1583,10 @@ def minibatch_update(
                 if aux_weight:
                     auxiliary = opponents.losses(
                         pred[0],
-                        [supervision.get(id(o), ignored) for o in obs],
+                        [supervision.get(id(o), ignored) for o in obs]
+                        if linked is None
+                        else None,
+                        linked=linked,
                         public_logits=pred[1] if policy.public_players else None,
                         count_logits=pred[2] if policy.opponent_tiles else None,
                         profiles=pred[3]
@@ -1474,19 +1599,30 @@ def minibatch_update(
                         parts = hand_forecast.losses(
                             estimates,
                             actions,
-                            [supervision.get(("forecast", id(o))) for o in obs],
+                            [supervision.get(("forecast", id(o))) for o in obs]
+                            if linked is None
+                            else [supervision.get(("review", id(o)), ()) for o in obs],
                             rare_yaku_weight=rare_yaku_weight,
+                            linked=linked,
                         )
-                        if estimates.rank_logits is not None and any(
-                            ("rank", id(o)) in supervision for o in obs
+                        if estimates.rank_logits is not None and (
+                            linked is not None
+                            or any(("rank", id(o)) in supervision for o in obs)
                         ):
                             chosen = estimates.rank_logits[
                                 torch.arange(len(batch), device=device),
                                 torch.tensor(actions, device=device),
                             ]
-                            ranks = torch.tensor(
-                                [supervision.get(("rank", id(o)), -100) for o in obs],
-                                device=device,
+                            ranks = (
+                                linked[:, 823].long()
+                                if linked is not None
+                                else torch.tensor(
+                                    [
+                                        supervision.get(("rank", id(o)), -100)
+                                        for o in obs
+                                    ],
+                                    device=device,
+                                )
                             )
                             auxiliary["rank_nll"] = torch.nn.functional.cross_entropy(
                                 chosen, ranks
@@ -1497,7 +1633,14 @@ def minibatch_update(
                 if call_weight:
                     auxiliary.update(
                         open_yaku.losses(
-                            pred[-1], [supervision.get(("open", id(o))) for o in obs]
+                            pred[-1],
+                            [supervision.get(("open", id(o))) for o in obs]
+                            if linked is None
+                            else None,
+                            linked=linked,
+                            actions=torch.as_tensor(actions, device=device)
+                            if linked is not None
+                            else None,
                         )
                     )
             else:
@@ -1917,6 +2060,7 @@ def parse_args(argv=None):
         help="seat-specific public tile counts, structural call readiness and delayed yaku labels",
     )
     ap.add_argument("--wu-lr", choices=("matches", "updates"))
+    ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch", type=json.loads)
@@ -2196,12 +2340,9 @@ def parse_args(argv=None):
         and args.q_weight
         and args.tile_safety
         and args.defense_targets
-        and args.aux_replay
         and args.architecture in FORECAST_ARCHITECTURES
     ):
-        ap.error(
-            "defense PRISM needs paired walls, Q, tile risks, forecasts and replay"
-        )
+        ap.error("defense PRISM needs paired walls, Q, tile risks and forecasts")
     if args.prism_selection and not args.branches_per_match:
         ap.error("--prism-selection requires --branches-per-match")
     if args.drill_batch and (
@@ -2282,6 +2423,10 @@ def parse_args(argv=None):
         ap.error("strategy slots cannot be negative")
     if args.structured_aux and not (args.opponent_aux and args.call_aux):
         ap.error("structured auxiliaries require both auxiliary objectives")
+    if args.replay_half_life and not (
+        args.replay_half_life > 0 and args.wu_tables and args.aux_replay > LEGACY_REPLAY
+    ):
+        ap.error("--replay-half-life requires expanded WU replay")
     if args.aux_replay < 0 or min(args.replay_steps, args.replay_batch) < 1:
         ap.error("nonnegative capacity and positive replay steps and batch required")
     if args.aux_replay and not (args.opponent_aux or args.call_aux):
@@ -2357,6 +2502,7 @@ def training_config(args):
         "final_entropy": None,
         "final_lr": None,
         "compact_replay": False,
+        "replay_half_life": 0,
         "rollout_workers": 1,
         "jax_tables": None,
         "batch_features": None,
@@ -2481,6 +2627,14 @@ def compatible_resume(previous, config, *, completed=None):
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
     if (
         old.get("wu_tables")
+        and old.get("compact_replay")
+        and LEGACY_REPLAY <= old.get("aux_replay", 0) < config.get("aux_replay", 0)
+    ):
+        if old["aux_replay"] == LEGACY_REPLAY and config.get("replay_half_life"):
+            old["replay_half_life"] = config["replay_half_life"]
+        old["aux_replay"] = config["aux_replay"]
+    if (
+        old.get("wu_tables")
         and old.get("device") == "cuda"
         and config.get("batch_features") in ("cpu", "cuda")
     ):
@@ -2577,6 +2731,38 @@ def history_checkpoint(args, i):
         *rng.sample(history[:-1], min(len(history) - 1, args.league_size - 1)),
     ]
     return args.out / f"step-{rng.choice(pool):04}.pt"
+
+
+def next_practice(args, index, games):
+    """Describe a deterministic CPU-only deal. No policy or device data required."""
+    job = wu.plan(args.wu_tables, args.wu_drills)[index - 1]
+    if job.task == "normal" or not args.practice_from_matches:
+        return None
+    first = args.seed + (index - 1) * max(
+        args.batch, args.drill_batch + args.yaku_extra
+    )
+    context = (
+        practice_contexts(games, first, job.size) if job.task in SHAPE_DRILLS else None
+    )
+    return (
+        list(range(first, first + job.size + job.extra)),
+        {
+            "game_type": 169 if args.long else 161,
+            "start": job.task,
+            "round_rewards": args.round_rewards,
+            "shuffle_opening": args.shuffle_opening,
+            "suit_swap": args.suit_swap,
+            "drill_block": first if args.decision_drills else None,
+            "call_offset": scheduled_start(args, index)[1],
+            "coverage": (first + job.size, job.offset // 2, args.seed)
+            if job.extra
+            else None,
+            "single_round": True,
+            "focus_only": True,
+            "contexts": context,
+        },
+        history_checkpoint(args, index) is not None,
+    )
 
 
 def main(argv=None, *, runtime=None):
@@ -2695,7 +2881,9 @@ def main(argv=None, *, runtime=None):
             for index, rng in enumerate(saved["cuda_rng"][: torch.cuda.device_count()]):
                 torch.cuda.set_rng_state(rng, index)
         if replay is not None:
-            replay = AuxiliaryReplay.restore(saved["aux_replay"])
+            replay = AuxiliaryReplay.restore(saved["aux_replay"], args.out).grow(
+                args.aux_replay
+            )
         if args.self_grp:
             grp_state = saved["self_grp"]
         if watch:
@@ -2706,7 +2894,14 @@ def main(argv=None, *, runtime=None):
         from experiments.mahjong_recovery import truncate_metrics
 
         elapsed = truncate_metrics(metrics, begin)
-    if not args.resume or args.schedule_updates is not None or args.situational_drills:
+    if args.wu_tables and args.aux_replay > LEGACY_REPLAY:
+        replay.admissions = LEGACY_REPLAY
+    if (
+        not args.resume
+        or args.wu_tables
+        or args.schedule_updates is not None
+        or args.situational_drills
+    ):
         from experiments.run_storage import write_json
 
         write_json(args.out / "config.json", config)
@@ -2914,6 +3109,8 @@ def main(argv=None, *, runtime=None):
                     stats["normal_matches_seen"] = online.state["seen"]
                     if validation:
                         stats["grp_validation"] = validation
+                if job and online and runtime is not None and i < args.updates:
+                    runtime.prefetch(args, i + 1, online.state["games"])
                 gain = tempo_gain(i, args.tempo_from)
                 if gain is not None:
                     stats["tempo_gain"] = gain
@@ -2988,12 +3185,14 @@ def main(argv=None, *, runtime=None):
                 elif replay is not None:
                     if not staged:
                         replay.collect(paths, supervision)
+                    stats["replay_inserted"] = replay.inserted
                     losses.update(
                         replay.update(
                             policy,
                             opt,
                             steps=args.replay_steps,
                             attention=args.replay_attention,
+                            half_life=args.replay_half_life,
                             batch=args.replay_batch,
                             aux_weight=args.opponent_aux,
                             call_weight=args.call_aux,
@@ -3047,7 +3246,11 @@ def main(argv=None, *, runtime=None):
                 "shuffle_rng": torch.get_rng_state(),
                 **({"self_grp": online.state} if online else {}),
                 **({"yaku_history": list(watch.history)} if watch else {}),
-                **({"aux_replay": replay.state_dict()} if replay is not None else {}),
+                **(
+                    {"aux_replay": replay.state_dict(args.out if runtime else None)}
+                    if replay is not None
+                    else {}
+                ),
             }
             if runtime is not None:
                 if progress:

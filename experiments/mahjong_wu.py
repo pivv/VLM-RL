@@ -104,6 +104,9 @@ def preflight(args, mark=print):
         from experiments import mahjong_wu_scale as scale
 
         scale.describe(plan.wu_tables, plan.wu_drills)
+        print(
+            f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
+        )
         if plan.wu_lr == "matches":
             print(
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
@@ -254,6 +257,14 @@ def show_stats(rows, info):
         f"  직전 {r['start']}  PRISM {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
         f"동률 {r.get('branch_ties', 0)}  누적 {a['branch_pairs']}쌍  예측기 갱신 {a['predictor_update']}회"
     )
+    if r.get("device_rows"):
+        print(
+            f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동·보상과 PRISM 등 메타데이터"
+        )
+    if r.get("prefetch_hits"):
+        print(
+            f"  연습 사전 준비 {r['prefetch_hits']:,}국  CPU 작업자 합산 {r['prefetch_worker_seconds']:.2f}s  수집 요청 이후 남은 준비 최대 {r['prefetch_late_max_seconds']:.3f}s"
+        )
     for label, fields in [
         (
             "PPO",
@@ -265,11 +276,11 @@ def show_stats(rows, info):
         ),
         (
             "실행",
-            "replay_size rollout_seconds ppo_seconds replay_seconds env_steps_per_second cuda_peak_mib",
+            "shard_mib replay_size replay_inserted replay_draws replay_age_mean replay_future_age_mean replay_prism_stored replay_prism_draws rollout_seconds ppo_seconds replay_seconds env_steps_per_second cuda_peak_mib",
         ),
         (
             "세부 시간(초)",
-            "shard_wait_seconds shard_load_seconds grp_prepare_seconds prism_before_seconds ppo_update_seconds predictor_replay_seconds prism_after_seconds",
+            "shard_wait_seconds shard_load_seconds shard_pack_max_seconds grp_prepare_seconds prism_before_seconds ppo_update_seconds replay_collect_seconds replay_wait_seconds predictor_replay_seconds prism_after_seconds",
         ),
     ]:
         parts = [f"{k}={r[k]:.4g}" for k in fields.split() if r.get(k) is not None]

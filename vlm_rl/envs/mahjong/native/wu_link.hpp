@@ -1,0 +1,213 @@
+// Train-only stream. Each step reads the two versions of one physical table.
+// The collector can change policies and batch order between any two events.
+namespace wu_link {
+using namespace wu_table;
+struct Cursor {
+    int tail, fresh, last[4][2], seen[4], stage[4];
+};
+struct Event {
+    int prev, seat, kind, face, pos, done, ready, hand, value, stage[4],
+        rank[4], before[4], after[4], winner[4], price[4][17], live, post_ready;
+};
+struct Truth {
+    int16_t seats[4][205], open[3], rank, shapes[4][34],
+            next[3], moves[3], release[4][34], win, tsumo[3][3],
+            result[3][11], prices[3][17], own[3], valid;
+};
+static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==99*4);
+static_assert(sizeof(Truth)==1200*2);
+inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
+inline void won(Event& e,const Output& pre,const Output& post,int j) {
+    const auto& w=post.wins[j];
+    int s=w.seat;
+    auto* p=e.price[s];
+    e.winner[s]=1+(w.source==s);
+    int value=0;
+    for(int k=10;k<=20;++k) value+=yaku(w,k);
+    int han=w.han+w.ura;
+    p[0]=w.yakuman || han>13 ? 13 : han;
+    p[1]=w.yakuman ? -1 : w.fu==20 ? 0 : w.fu==25 ? 1 : w.fu/10-1;
+    p[2]=w.delta[s]-(j?0:10*pre.sticks+3*pre.honba); // units of 100
+    int closed=post.p[s].closed();
+    int groups[]={yaku(w,0),yaku(w,1)+2*yaku(w,21),yaku(w,2),yaku(w,7),
+                  yaku(w,8),value,2*yaku(w,22),2*yaku(w,28),
+                  (2+closed)*yaku(w,34),(5+closed)*yaku(w,35),w.dora,w.ura,w.red};
+    for(int k=0;k<13;++k) {p[3+k]=groups[k];han-=groups[k];}
+    p[16]=han;
+    if(yaku(w,47)||yaku(w,48)) e.winner[s]|=4;
+}
+inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output& post,
+                   int action,const wu_resident::Labels* raw,Truth* y,
+                   const long long* outcomes,int width,int immediate) {
+    int s=pre.turn;
+    Option a=pre.choices[action];
+    int k=a.kind();
+    e.prev=c.tail; c.tail=index+1;
+    e.seat=s; e.kind=k; e.face=a.tile()/4; e.live=pre.live;
+    e.done=post.result; e.value=raw?raw->opened[action][1]:-1;
+    e.ready=0; e.hand=0;
+    for(int j=0;j<width;++j) {
+        const auto* row=outcomes+232*j;
+        if(row[0]==action+1)
+            for(int f=0;f<34;++f) e.hand|=row[immediate+f]!=0;
+    }
+    for(int p=0;p<4;++p) {
+        const auto& me=pre.p[p];
+        if(bits(me.wait)) e.ready|=1<<p;
+        if(!c.fresh) {
+            c.last[p][0]=me.wait[0];c.last[p][1]=me.wait[1];
+            c.stage[p]=c.seen[p]=bits(me.wait)!=0;
+        }
+        e.stage[p]=c.stage[p];
+        e.before[p]=wu_resident::place(pre,p,nullptr);
+        if(e.done) {
+            e.after[p]=wu_resident::place(post,p,nullptr);
+            e.winner[p]=0;
+            if(post.end) e.rank[p]=post.rank[p];
+        }
+    }
+    c.fresh=!e.done;
+    if(e.done==8) for(int j=0;j<post.accepted;++j) won(e,pre,post,j);
+    if(k==Cut || k==Reach) {
+        e.pos=0; e.post_ready=bits(post.p[s].wait)!=0;
+        while(e.pos<pre.p[s].size && pre.p[s].hand[e.pos]!=a.tile()) ++e.pos;
+        const auto& p=post.p[s];
+        Bits old=bits(c.last[s]), now=bits(p.wait);
+        // See turn_forecast.STAGES. Only a physical discard advances a seat.
+        c.stage[s]=!now?(old?6:0):k==Reach?4:(p.flags&Reached)?5:
+                   !old?(c.seen[s]?7:1):old==now?2:3;
+        c.seen[s]|=now!=0;
+        c.last[s][0]=p.wait[0]; c.last[s][1]=p.wait[1];
+    }
+    if(!y) return;
+    y->valid=pre.n>1 && k!=Ron && k!=Tsumo && k!=Nine;
+    y->open[0]=raw->opened[action][0];
+    y->open[1]=raw->opened[action][1];
+    if(pre.kind!=Cut || pre.n<=1) return;
+    for(int j=0;j<4;++j) {
+        auto* dst=y->seats[j];
+        for(int l=0;l<205;++l) dst[l]=raw->players[j][l];
+        dst[100]=e.stage[(s+j+1)%4];
+        for(int f=0;f<34;++f) {
+            int code=0;
+            if(dst[1+f]==1) {
+                int tiles[34];
+                for(int b=0;b<34;++b) tiles[b]=dst[63+b];
+                wt::Hand h={};
+                code=wt::preview(h,tiles,f,nullptr);
+            }
+            y->shapes[(j+1)%4][f]=code;
+        }
+    }
+}
+struct Future {
+    int next[4], ready[4], held[4][3], called, who, yaku[4];
+    Bits later[4][4];
+};
+inline void resolve(const Event& e,const Event& end,const Event& last, Future& f,Truth* y) {
+    int s=e.seat,k=e.kind;
+    if(y) {
+        y->rank=last.rank[s];
+        y->win=end.winner[s]!=0;
+        if(k>=Chi && k<=Open && e.value!=1) y->open[2]=f.yaku[s];
+        for(int j=0;j<4;++j) {
+            if(j<3) y->own[j]=f.held[s][j];
+            for(int b=0;b<34;++b) y->release[j][b]=(f.later[s][j]>>b)&1;
+            if(j==3) break;
+            int p=(s+j+1)%4;
+            if(k==Cut || k==Reach) {
+                for(int b=0;b<3;++b) y->seats[j][97+b]=f.held[p][b];
+                if(e.pos<14) for(int b=0;b<3;++b)
+                    y->seats[j][163+3*e.pos+b]=f.called==Chi+b && f.who==p;
+            }
+            y->next[j]=f.next[p];
+            int delay=e.live-f.ready[p];
+            y->moves[j]=(e.ready&(1<<p))?0:f.ready[p]<0?5:
+                        1+(delay>4)+(delay>8)+(delay>16);
+            bool win=end.winner[p]!=0;
+            bool tsumo=(end.winner[p]&3)==2;
+            y->tsumo[j][0]=tsumo;
+            if(tsumo) {
+                y->tsumo[j][1]=e.before[p]>e.before[s] && end.after[p]<end.after[s];
+                y->tsumo[j][2]=end.after[s]>e.before[s];
+            }
+            auto* m=y->result[j];
+            m[0]=win;
+            if(!win) continue;
+            auto* v=end.price[p];
+            for(int b=0;b<17;++b) y->prices[j][b]=v[b];
+            m[1]=v[7]>0;m[2]=v[8]>0;m[3]=v[10]>0;m[4]=v[9]>0;
+            m[5]=(end.winner[p]&4)!=0;m[6]=v[11]>0;m[7]=v[12]>0;
+            m[8]=m[6]&&m[4];m[9]=m[7]&&m[4];m[10]=m[6]&&m[2];
+        }
+    }
+    if(e.hand) f.ready[s]=e.live;
+    if(k==Cut || k==Reach) {
+        f.held[s][2]=f.held[s][1]; f.held[s][1]=f.held[s][0];
+        f.held[s][0]=e.post_ready;
+        f.next[s]=e.face;
+        f.later[s][0]|=one<<e.face;
+        if(f.called>=Chi && f.called<=Open)
+            f.later[s][(f.who+4-s)%4]|=one<<e.face;
+        if(k==Cut && e.value==1) f.yaku[s]=1;
+    }
+    if(k!=Pass) {f.called=k; f.who=s;}
+}
+} // namespace wu_link
+
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_record(
+#else
+extern "C" void wu_record(
+#endif
+    const wu_table::Table* states,const wu_resident::Spec* spec,const long long* action,
+    const long long* outcomes, const wu_resident::Labels* labels,
+    wu_link::Cursor* cursor,wu_link::Event* events,wu_link::Truth* truth,
+    int width,int immediate,int base,int learning,int n) {
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n) return;
+#else
+    for(int i=0;i<n;++i) {
+#endif
+    int slot=spec[i].slot;
+    wu_link::record(cursor[slot/2],events[i],base+i,states[slot].o,states[slot^1].o,
+                    int(action[i]),learning?labels+i:nullptr,learning?truth+i:nullptr,
+                    outcomes+i*232*width,width,immediate);
+#ifndef __CUDACC_RTC__
+    }
+#endif
+}
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_resolve(
+#else
+extern "C" void wu_resolve(
+#endif
+    const wu_table::Table*, const wu_link::Cursor* cursor,const wu_link::Event* events,
+    wu_link::Truth* truth,int n) {
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n) return;
+#else
+    for(int i=0;i<n;++i) {
+#endif
+    int tail=cursor[i].tail-1;
+    int end=tail;
+    wu_link::Future f={};
+    for(int row=tail;row>=0;row=events[row].prev-1) {
+        const auto& e=events[row];
+        if(e.done) {
+            end=row;
+            f=wu_link::Future{};
+            for(int s=0;s<4;++s) {
+                f.ready[s]=-1; f.next[s]=34;
+                f.yaku[s]=e.winner[s]!=0;
+                for(int j=0;j<3;++j) f.held[s][j]=2;
+            }
+        }
+        wu_link::resolve(e,events[end],events[tail],f,truth+row);
+    }
+#ifndef __CUDACC_RTC__
+    }
+#endif
+}

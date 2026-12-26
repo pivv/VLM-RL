@@ -11,6 +11,7 @@ import torch
 from experiments.mahjong_aux_replay import expand
 from experiments.mahjong_belief_probe import replay
 from experiments.mahjong_mixed import load
+from experiments.mahjong_replay_pages import packed_state
 from play.mahjong.model import CHECKPOINTS
 from vlm_rl.envs.mahjong.policy import KINDS
 
@@ -176,6 +177,7 @@ if __name__ == "__main__":
     replay_state = torch.load(
         args.checkpoint, weights_only=True, map_location="cpu"
     ).get("aux_replay", {})
+    replay_state = packed_state(replay_state, args.checkpoint.parent)
     if "packed" in replay_state:
         result["final_replay"] = replay_exposure(replay_state)
     result["waits"] = measure(args.folder, args.checkpoint, args.pairs)

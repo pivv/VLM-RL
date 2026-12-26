@@ -699,7 +699,7 @@ def later_targets(labels, like):
     return bits[:, 1:].to(like.dtype), bits[:, :1].bool().expand(-1, 3, -1)
 
 
-def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
+def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
     """Only actual actions. Conditional estimates have separate denominators."""
     raw, _, possible, active, remaining, players = pred[:6]
     index = (
@@ -707,19 +707,28 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
         torch.as_tensor(actions, device=raw.device),
     )
     chosen = raw[index]
-    empty = Target((0,) * YAKU.stop, 0, 0, (0,) * FACES, (FACES,) * 3, (0,) * 3)
-    labels = [t if t is not None else empty for t in targets]
-    y = chosen.new_tensor([t.result for t in labels])
-    when = torch.tensor([t.when for t in labels], device=raw.device)
-    known = active[index] & torch.tensor(
-        [t is not None for t in targets], device=raw.device
-    )
-    # A draw or a rival win is a negative example for our win probability.
-    # It cannot tell us which yaku, han or payout our winning hand would have
-    # had. Tenpai timing and observed waits have their own observation masks.
-    won = known & (y[:, WIN] == 1)
-    future = known & (when > 0)
-    reached = future & (when != NEVER)
+    if linked is not None:
+        if pred.calibration_mask is None or pred.details is not None:
+            raise ValueError("unexpected WU prediction schema")
+        observed = linked[:, 1199].bool()
+        known = active[index] & observed
+        y = linked[:, 1102:1103].to(raw.dtype)
+        other = linked[:, 963:966].long()
+        discard = linked[:, 960:963].long()
+    else:
+        empty = Target((0,) * YAKU.stop, 0, 0, (0,) * FACES, (FACES,) * 3, (0,) * 3)
+        labels = [t if t is not None else empty for t in targets]
+        y = chosen.new_tensor([t.result for t in labels])
+        when = torch.tensor([t.when for t in labels], device=raw.device)
+        known = active[index] & torch.tensor(
+            [t is not None for t in targets], device=raw.device
+        )
+        # A draw or a rival win is a negative example for our win probability.
+        # It cannot tell us which yaku, han or payout our winning hand would have
+        # had. Tenpai timing and observed waits have their own observation masks.
+        won = known & (y[:, WIN] == 1)
+        future = known & (when > 0)
+        reached = future & (when != NEVER)
 
     def mean(cost, mask):
         return cost.masked_fill(~mask, 0).sum() / mask.sum().clamp_min(1)
@@ -770,10 +779,11 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
             F.cross_entropy(logits.movedim(-1, 1), target, reduction="none"), mask
         )
 
-    other = torch.tensor([t.opponents for t in labels], device=raw.device)
-    discard = torch.tensor([t.discards for t in labels], device=raw.device)
-    waits = chosen.new_tensor([t.waits for t in labels])
-    delays = chosen.new_tensor([t.delay for t in labels])
+    if linked is None:
+        other = torch.tensor([t.opponents for t in labels], device=raw.device)
+        discard = torch.tensor([t.discards for t in labels], device=raw.device)
+        waits = chosen.new_tensor([t.waits for t in labels])
+        delays = chosen.new_tensor([t.delay for t in labels])
     if pred.calibration_mask is not None:
         valid = known & pred.calibration_mask[index]
         parts = {"forecast_win": binary(chosen[:, WIN], y[:, WIN], valid)}
@@ -825,7 +835,12 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
         }
     )
     if players.later_calls is not None:
-        later, exposed = later_targets(labels, raw)
+        if linked is not None:
+            future_calls = linked[:, 966:1102].reshape(-1, 4, 34)
+            later = future_calls[:, 1:].to(raw.dtype)
+            exposed = future_calls[:, :1].bool().expand_as(later)
+        else:
+            later, exposed = later_targets(labels, raw)
         parts["forecast_later_calls"] = binary(
             players.later_calls, later, known[:, None, None] & exposed
         )
@@ -914,17 +929,43 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
             ),
         )
     if players.scores is not None:
-        parts.update(score_forecast.losses(players.scores, labels))
+        if linked is not None:
+            price = (
+                linked[:, 1145:1196]
+                .reshape(-1, 3, 17)
+                .float()
+                .masked_fill(~observed[:, None, None], -1)
+            )
+            price[:, :, 2] = torch.where(price[:, :, 2] < 0, -1, price[:, :, 2] * 100)
+            parts.update(
+                score_forecast.distribution_losses(players.scores, price, "opponent")
+            )
+        else:
+            parts.update(score_forecast.losses(players.scores, labels))
     if players.tsumo_logits is not None:
         missing = ((-1, -1, -1),) * 3
-        y_tsumo = chosen.new_tensor([t.tsumo_risks or missing for t in labels])
+        y_tsumo = (
+            linked[:, 1103:1112]
+            .reshape(-1, 3, 3)
+            .to(raw.dtype)
+            .masked_fill(~observed[:, None, None], -1)
+            if linked is not None
+            else chosen.new_tensor([t.tsumo_risks or missing for t in labels])
+        )
         for j, name in enumerate(("tsumo", "tsumo_overtaken", "tsumo_rank_drop")):
             parts["forecast_opponent_" + name] = binary(
                 players.tsumo_logits[..., j], y_tsumo[..., j], y_tsumo[..., j] >= 0
             )
     if players.yaku_logits is not None:
         missing = ((-1,) * (1 + len(GOALS)),) * 3
-        results = chosen.new_tensor([t.opponent_results or missing for t in labels])
+        results = (
+            linked[:, 1112:1145]
+            .reshape(-1, 3, 11)
+            .to(raw.dtype)
+            .masked_fill(~observed[:, None, None], -1)
+            if linked is not None
+            else chosen.new_tensor([t.opponent_results or missing for t in labels])
+        )
         raw_yaku = players.yaku_logits
         results = results[..., : raw_yaku.size(-1)]
         parts["forecast_opponent_win"] = binary(
@@ -937,7 +978,12 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0):
             raw_yaku[..., 1:],
             results[..., 1:],
             observed,
-            [(i, seat, k) for i, t in enumerate(labels) for seat, k in t.yaku_review],
+            [
+                (i, seat, k)
+                for i, t in enumerate(targets)
+                if t is not None
+                for seat, k in (t if linked is not None else t.yaku_review)
+            ],
         )
     return parts
 

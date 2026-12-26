@@ -549,6 +549,10 @@ def pao_table(seed, game_type, swap=False, *, winds, control, rules="tenhou"):
             if c.kind == "discard" and c.tiles[0] // 4 == face
         )
 
+    # A random dealer hand can offer ankan, tsumo or nine terminals before
+    # the very first scripted discard, just as on subsequent draws.
+    while t.choices[0].kind == "pass":
+        t.play(0)
     for face, spent in zip(prefix, junk):
         t.play(discard(face))
         while t.turn != 3 and t.choices[0].kind == "pass":

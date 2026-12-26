@@ -134,6 +134,7 @@ inline Bits score_parts(const Hand& h, const int* tiles, const Parts& p,
 
 // Tile order and tie breaking follow scoring.Scoring.compute_best_agari.
 inline void consider(const Hand& h, const int* tiles, const Parts& p, int win, int wait, Bits* scores, bool heavenly) {
+    if (!scores) return; // A private training label needs shapes only.
     for (int t = 0; t < 2; ++t) {
         Bits candidate = score_parts(h, tiles, p, win, t, wait);
         // For a first-draw yakuman ordinary yaku no longer distinguish

@@ -138,6 +138,8 @@ def timing(row):
                 f"  수집기 대기 {native['async_wait_ns'] / n / 1e6:.2f}ms"
                 f"({native['async_wait_ns'] / 1e9 / elapsed:.1%})"
             )
+        if "report_wait_ns" in native:
+            text += f"  탁 결과 대기 {native['report_wait_ns'] / n / 1e6:.2f}ms/배치"
         if native.get("table_download"):
             text += (
                 f"  탁 전송/배치 ↑{native['table_upload'] / n / 1024:.1f} KiB"

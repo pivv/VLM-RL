@@ -548,8 +548,15 @@ class Discards:
                     c.kind in ("ankan", "daiminkan", "chakan"),
                     any(seat.ippatsu for seat in obs.seats),
                 )
+        # A pass on a self-turn offer can lead to a real tsumogiri.
+        # Its standing hand is known only after selecting that continuation.
+        reference = row.draw_faces
+        if obs.drawn and cuts.get(0) == obs.hand[-1] and obs.choices[0].kind == "pass":
+            reference = plans[0, 1:].reshape(34, 4).copy()
+            reference[:, 3] &= ~32
         return replace(
             row,
+            draw_faces=reference,
             rank_quotes=quotes,
             outcomes=selected[:, :232].copy(),
             choice_draws=plans.copy(),

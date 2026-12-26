@@ -563,6 +563,117 @@ def compare_selection(model, device, seed, tables):
     return rows
 
 
+def check_pipeline(device, seed, workers):
+    """One real match per device and one prefetched drill. Never take an optimizer step."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    from experiments import mahjong_fleet as fleet
+    from experiments import mahjong_ppo as ppo
+    from experiments import mahjong_recipe as recipe
+    from experiments.mahjong_mixed import policy_from_config
+    from vlm_rl.envs.mahjong import wu_rollout
+
+    if workers < 1 or (device == "cuda" and workers > torch.cuda.device_count()):
+        raise ValueError("requested devices unavailable")
+    torch.set_num_threads(1)
+    torch.manual_seed(seed)
+    cmd = recipe.command(
+        "public_players_forecast_critic",
+        "train",
+        experiment="WU",
+        device=device,
+        workers=1,
+        batch_features=device,
+    )
+    args = ppo.parse_args(
+        cmd[4:] + ["--wu-tables", str(workers * 256), "--aux-replay", "0"]
+    )[1]
+    cfg = ppo.training_config(args)
+    policy = policy_from_config(cfg).to(device).eval()
+    settings = {"WU_CHECK_LINKS": "1", "WU_GPU_ROLLOUT": "1", "WU_PREFETCH": "1"}
+    with (
+        TemporaryDirectory(prefix="wu-check-") as folder,
+        patch.dict("os.environ", settings),
+    ):
+        opts = SimpleNamespace(
+            device=device,
+            workers=workers,
+            shards=workers,
+            learner_gpus=workers,
+            out=Path(folder),
+            lease=120,
+            timeout=1200,
+            until=None,
+            check_features=False,
+            wu_tables=workers * 256,
+        )
+        with fleet.local_workers(opts) as poll:
+            runtime = fleet.Runtime(opts, poll)
+            runtime.configure(policy, cfg, 1)
+            if not runtime.device_rows:
+                raise RuntimeError("device transport unavailable, check peer access")
+            print(
+                f"WU {device} × {workers}  일반 대국 라벨 대조 및 수집 입력 전송",
+                flush=True,
+            )
+            params = {
+                "game_type": 169,
+                "round_rewards": True,
+                "compact": True,
+                "grp_checkpoint": None,
+            }
+            rows, stats = runtime.collect(
+                policy,
+                range(seed, seed + workers),
+                supervision={},
+                rival=None,
+                start="normal",
+                **params,
+            )
+            groups = [p.steps[0].obs for p in rows if p.steps]
+            if not groups or wu_rollout.targets(groups, device) is None:
+                raise ValueError("missing natural labels")
+            drills = list(range(seed + 1000, seed + 1000 + workers))
+            options = dict(
+                params,
+                start="yao9_drill",
+                single_round=True,
+                focus_only=True,
+                shuffle_opening=True,
+                suit_swap=True,
+                drill_block=drills[0],
+                call_offset=None,
+                coverage=None,
+                contexts=None,
+            )
+            runtime.queue_practice((drills, options, False))
+            with torch.no_grad():
+                logits, values = (runtime.forward or policy)(policy._inputs(groups))[:2]
+                if (
+                    not torch.isfinite(values).all()
+                    or not torch.isfinite(logits).any(-1).all()
+                ):
+                    raise ValueError("invalid learner minibatch")
+            practice, second = runtime.collect(
+                policy, drills, supervision={}, rival=None, **options
+            )
+            if second.get("prefetch_hits") != workers or any(
+                s.obs.bank.truth is not None for p in practice for s in p.steps
+            ):
+                raise ValueError("prefetch missed or practice targets leaked")
+            return {
+                "result": "PASS",
+                "device": device,
+                "workers": workers,
+                "training": False,
+                "labels": stats["device_rows"],
+                "mib": stats["device_mib"],
+                "prefetched": second["prefetch_hits"],
+            }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
@@ -574,7 +685,17 @@ def main():
         action="store_true",
         help="after compat, replay the same full matches and PRISM trials in three modes",
     )
+    parser.add_argument(
+        "--pipeline",
+        type=int,
+        metavar="DEVICES",
+        help="check WU workers, delayed labels, IPC and practice prefetch",
+    )
     args = parser.parse_args()
+    count = vars(args).pop("pipeline")
+    if count is not None:
+        print(json.dumps(check_pipeline(args.device, args.seed, count)))
+        return
     if min(args.steps, args.tables) <= 0:
         parser.error("steps and tables must be positive")
     print(json.dumps(run(**vars(args)), ensure_ascii=False))

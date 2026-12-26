@@ -1,0 +1,245 @@
+"""Keep WU's frozen actor inputs on the collection device for PPO and PRISM.
+
+The working set lives for one update. Only decision rows are retained, with
+indices and dimensions on the host. No logits or learned latent vectors are
+cached here. Every optimizer step runs the complete model again.
+"""
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+
+@dataclass(slots=True, eq=False)
+class Row:
+    bank: object
+    index: int
+
+
+# Variable fields along axis 1. Others have a fixed shape. Each stored input
+# begins at a 32-bit boundary, even an odd number of int16 wait masks.
+WIDTH = {1: 0, 2: 1, 6: 1, 7: 2, 9: 1, 12: 1, 15: 1, 16: 3, 17: 4, 18: 4, 20: 2}
+
+
+def sizes(obs):
+    c = obs.choices
+    kinds = c[:, 0]
+    decline = int(obs.declaration_cuts is not None)
+    specials = np.count_nonzero((kinds > 1) | ((kinds == 1) & (c[:, 1] == 1)))
+    return (
+        len(obs.tokens),
+        len(c),
+        len(obs.outcomes),
+        specials + decline,
+        len(obs.choice_draws) + decline,
+    )
+
+
+class Capture:
+    def __init__(self, *, check=False):
+        self.check = check
+        self.timeline = None
+        self.blocks = []
+        self.lookup = {}
+        self.offset = 0
+        self.schema = None
+        self.layouts = []
+        self.overflow = []
+
+    def append(self, obs, inputs, lanes):
+        if not lanes:
+            return
+        if len(inputs) != 21:
+            raise ValueError("unexpected WU input schema")
+        schema, words = [], []
+        batch = len(obs)
+        # The native tables use signed shorts for these embedding indices.
+        # Validate the narrowing in bulk, never synchronize per decision.
+        for i, src in enumerate(inputs):
+            logical = src.dtype
+            if logical == torch.int64:
+                narrowed = src.short()
+                self.overflow.append((narrowed != src).any())
+                src = narrowed
+            tail = tuple(src.shape[2:] if i in WIDTH else src.shape[1:])
+            schema.append((logical, src.dtype, tail))
+            flat = src.reshape(batch, -1).contiguous()
+            if not flat.numel():
+                words.append(src.new_empty((batch, 0), dtype=torch.int32))
+                continue
+            x = flat.unsqueeze(-1).view(torch.uint8).reshape(batch, -1)
+            if x.size(1) % 4:
+                x = F.pad(x, (0, -x.size(1) % 4))
+            # A one-row slice can be contiguous with an odd offset or stride.
+            if x.storage_offset() % 4 or x.stride(0) % 4 or x.stride(1) != 1:
+                x = x.clone(memory_format=torch.contiguous_format)
+            words.append(x.view(torch.int32))
+        if self.schema is not None and self.schema != schema:
+            raise ValueError("inconsistent WU input schema across collector batches")
+        self.schema = schema
+        packet = torch.cat(words, dim=1)
+        if len(lanes) != batch:
+            packet = packet.index_select(
+                0, torch.as_tensor(lanes, device=packet.device)
+            )
+        stride = packet.size(1)
+        layout = len(self.layouts)
+        self.layouts.append([x.size(1) for x in words])
+        for j, i in enumerate(lanes):
+            self.lookup[id(obs[i])] = (self.offset + j * stride, layout)
+        self.offset += packet.numel()
+        self.blocks.append(packet.flatten())
+
+    def finish(self, paths):
+        if not self.blocks:
+            if any(p.steps for p in paths):
+                raise ValueError("missing WU input capture")
+            return None
+        if self.overflow and torch.stack(self.overflow).any().item():
+            raise OverflowError("WU indices exceed int16")
+        # The row order is the canonical training order, independent of the
+        # physical interleaving of tables, seats, and 256-step GAE windows.
+        rows = np.asarray(
+            [(*self.lookup[id(s.obs)], *sizes(s.obs)) for p in paths for s in p.steps],
+            dtype=np.int64,
+        )
+        if len(rows) != len(self.lookup):
+            raise ValueError("WU capture and trainable steps differ")
+        data = torch.cat(self.blocks)
+        self.blocks.clear()
+        self.overflow.clear()
+        self.lookup.clear()
+        truth = self.timeline.finish(paths) if self.timeline is not None else None
+        self.timeline = None
+        return Bank(
+            data, rows, np.asarray(self.layouts, dtype=np.int64), self.schema, truth
+        )
+
+
+@dataclass(eq=False)
+class Bank:
+    data: torch.Tensor
+    rows: np.ndarray
+    layouts: np.ndarray
+    schema: list
+    truth: torch.Tensor | None = None
+
+
+def gather(batch, device):
+    """Gather shuffled rows on their source GPUs, then repad on the learner."""
+    by_bank = {}
+    for i, r in enumerate(batch):
+        by_bank.setdefault(r.bank, []).append((i, r.index))
+    schema = batch[0].bank.schema
+    n = len(batch)
+    lengths = np.empty((n, len(schema)), np.int64)
+    dims = np.empty((n, 5), np.int64)
+    groups = []
+    for bank, locations in by_bank.items():
+        if schema != bank.schema:
+            raise ValueError("mismatched WU sources")
+        dst, indices = np.asarray(locations, dtype=np.int64).T
+        records = bank.rows[indices]
+        lengths[dst] = bank.layouts[records[:, 1]]
+        dims[dst] = records[:, 2:]
+        groups.append((bank.data, dst, records[:, 0]))
+    # Read just one contiguous row per lane, then do a single permutation of
+    # all the columns. Bytes beyond each valid field are masked before use.
+    width = int(lengths.sum(1).max())
+    combined = torch.empty((n, width), dtype=torch.int32, device=device)
+    for data, dst, offset in groups:
+        idx = torch.as_tensor(offset, device=data.device)[:, None] + torch.arange(
+            width, device=data.device
+        )
+        gathered = data.index_select(0, idx.clamp_max_(len(data) - 1).flatten()).view(
+            len(dst), width
+        )
+        combined.index_copy_(
+            0,
+            torch.as_tensor(dst, device=device),
+            gathered.to(device, non_blocking=True),
+        )
+
+    maximum = lengths.max(0)
+    starts = lengths.cumsum(1) - lengths
+    field = np.repeat(np.arange(len(schema)), maximum)
+    local = np.arange(len(field)) - (maximum.cumsum() - maximum)[field]
+    layout = torch.as_tensor(np.stack((starts, lengths)), device=device)
+    column = torch.as_tensor(field, device=device)
+    k = torch.as_tensor(local, device=device)
+    src, size = layout.index_select(2, column).unbind()
+    invalid = k >= size
+    values = combined.gather(1, (src + k).masked_fill_(invalid, 0)).masked_fill_(
+        invalid, 0
+    )
+    result = []
+    need = dims.max(0)
+    start = 0
+    for i, (logical, stored, tail) in enumerate(schema):
+        end = start + int(maximum[i])
+        shape = ((int(need[WIDTH[i]]),) + tail) if i in WIDTH else tail
+        count = int(np.prod(shape, dtype=np.int64))
+        x = values[:, start:end].view(stored)[:, :count].reshape(n, *shape)
+        result.append(x.to(logical))
+        start = end
+    return tuple(result)
+
+
+def offer(link, job, index, bank):
+    """Only an inherited socket can carry a local device allocation."""
+    if bank is not None and bank.data.device.type == "cpu":
+        bank.data = bank.data.numpy()
+        if bank.truth is not None:
+            bank.truth = bank.truth.numpy()
+    link.send((job, index, bank))
+    if link.recv() != (job, index):
+        raise RuntimeError("stale WU device acknowledgement")
+
+
+def accept(link, job, index, timeout):
+    # Copy once within the same GPU. A dead worker must never leave PPO
+    # holding an invalid IPC allocation. CPU mode exercises the same protocol.
+    # The shard was already published. Do not wait a full collection timeout
+    # for a device allocation if a worker died between publish and send.
+    if not link.poll(min(timeout, 120)):
+        raise TimeoutError("missing WU device rows")
+    received, shard, bank = link.recv()
+    if (received, shard) != (job, index):
+        raise RuntimeError("stale WU device rows")
+    if bank is not None:
+        if isinstance(bank.data, np.ndarray):
+            bank.data = torch.from_numpy(bank.data)
+            if bank.truth is not None:
+                bank.truth = torch.from_numpy(bank.truth)
+        else:
+            if bank.data.device.index != index:
+                raise RuntimeError("collector CUDA device mismatch")
+            with torch.cuda.device(bank.data.device):
+                owned = bank.data.clone()
+                if bank.truth is not None:
+                    bank.truth = bank.truth.clone()
+                torch.cuda.current_stream().synchronize()
+                bank.data = owned
+    link.send((job, index))
+    return bank
+
+
+def targets(batch, device):
+    """Training only. Hidden labels never enter gather() or the policy."""
+    if not isinstance(batch[0], Row) or batch[0].bank.truth is None:
+        return None
+    groups = {}
+    for dst, row in enumerate(batch):
+        groups.setdefault(row.bank, []).append((dst, row.index))
+    source = batch[0].bank.truth
+    result = source.new_empty((len(batch), source.size(1)), device=device)
+    for bank, indices in groups.items():
+        out, ids = np.asarray(indices, dtype=np.int64).T
+        x = bank.truth
+        vals = x.index_select(0, torch.as_tensor(ids, device=x.device))
+        result.index_copy_(
+            0, torch.as_tensor(out, device=device), vals.to(device, non_blocking=True)
+        )
+    return result

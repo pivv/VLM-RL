@@ -356,6 +356,7 @@ class Dispatch:
     def __init__(self, tables, targets=None, prism=False, defer=False, reservoir=None):
         self.reservoir = reservoir
         self.defer = defer
+        self.timeline = None
         self.sidecar = None
         self.tables = list(tables)
         self.pool = self.tables[0].pool
@@ -467,6 +468,11 @@ class Dispatch:
                     timer.mark(self.review, "resident_review")
                 timer.native["prism_rows"] += n
 
+        if self.timeline is not None:
+            if pool.cuda:
+                self.timeline.record(self, actions, inputs, self.retain)
+            else:
+                self.pending = (actions, inputs, self.retain)
         if (
             self.defer
             and pool.cuda
@@ -495,5 +501,9 @@ class Dispatch:
     def finish(self, batch):
         actions = [r[0] for r in batch]
         if self.report is None:
-            return self.pool.prepare(self.tables, actions)
+            result = self.pool.prepare(self.tables, actions)
+            if self.timeline is not None:
+                self.timeline.record(self, *self.pending)
+                self.pending = None
+            return result
         return self.pool.finish(self.tables, actions, self.report)

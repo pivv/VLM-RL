@@ -50,6 +50,7 @@ class Pool:
             "ttl": ttl,
             "sha256": digest(job / "plan"),
         }
+        meta["published_ns"] = time.monotonic_ns()
         write_json(self.active, meta)
         return meta
 
@@ -61,13 +62,13 @@ class Pool:
         if len(meta["job"]) == 32 and all(c in "0123456789abcdef" for c in meta["job"]):
             shutil.rmtree(self.root / meta["job"], ignore_errors=True)
 
-    def claim(self, meta, *, now=None):
+    def claim(self, meta, *, now=None, assigned=None):
         folder = self.root / meta["job"]
         with lock(folder / "lock"):
             if self.current() != meta:
                 return None
             now = time.time() if now is None else now
-            for i in range(meta["count"]):
+            for i in range(meta["count"]) if assigned is None else (assigned,):
                 if (folder / f"{i}.ok").is_file():
                     continue
                 lease = folder / f"{i}.lease"
@@ -78,9 +79,10 @@ class Pool:
                 return Ticket(self, meta, i, token)
         return None
 
-    def wait(self, meta, timeout, poll=None):
+    def wait(self, meta, timeout, poll=None, *, ready=None):
         job = self.root / meta["job"]
         start = time.monotonic()
+        seen = set()
         while True:
             if poll:
                 poll()
@@ -89,7 +91,12 @@ class Pool:
             if (job / "failed").exists():
                 raise RuntimeError((job / "failed").read_text())
             results = [job / f"{i}.ok" for i in range(meta["count"])]
-            if all(p.exists() for p in results):
+            for index, path in enumerate(results):
+                if index not in seen and path.exists():
+                    if ready:
+                        ready(index, path)
+                    seen.add(index)
+            if len(seen) == len(results):
                 return results
             if time.monotonic() - start > timeout:
                 missing = [p.stem for p in results if not p.exists()]

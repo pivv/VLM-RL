@@ -122,15 +122,28 @@ def targets(board, obs, encoded):
     return out
 
 
-def losses(logits, labels, *, weights=None):
-    y = np.full(tuple(logits.shape), -1, dtype=np.int8)
-    for i, row in enumerate(labels):
-        if row is not None:
-            y[i, : len(row), : row.shape[1]] = row
-    y = logits.new_tensor(y)
+def losses(
+    logits, labels, *, weights=None, future_weights=None, linked=None, actions=None
+):
+    if linked is not None:
+        y = logits.new_full(logits.shape, -1)
+        y[torch.arange(len(logits), device=logits.device), actions] = linked[
+            :, 820:823
+        ].to(y.dtype)
+    else:
+        y = np.full(tuple(logits.shape), -1, dtype=np.int8)
+        for i, row in enumerate(labels):
+            if row is not None:
+                y[i, : len(row), : row.shape[1]] = row
+        y = logits.new_tensor(y)
     mask = y >= 0
     if weights is not None:
         mask = mask * logits.new_tensor(weights)[:, None, None]
+    if future_weights is not None and logits.size(-1) == 3:
+        # The first two tasks check the position. Only the last depends on
+        # what the policy actually does for the rest of the hand.
+        mask = mask.to(logits.dtype)
+        mask[..., 2] = (y[..., 2] >= 0) * logits.new_tensor(future_weights)[:, None]
     cost = F.binary_cross_entropy_with_logits(logits, y.clamp_min(0), reduction="none")
     mass = mask.sum((0, 1))
     value = (cost * mask).sum((0, 1)) / torch.where(mass > 0, mass, 1)

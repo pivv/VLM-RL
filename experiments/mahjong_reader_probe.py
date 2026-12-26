@@ -12,6 +12,7 @@ import torch
 from experiments.mahjong_aux_replay import expand
 from experiments.mahjong_mixed import load
 from experiments.mahjong_own_forecast import score
+from experiments.mahjong_replay_pages import packed_state
 from vlm_rl.envs.mahjong import opponents as op
 from vlm_rl.envs.mahjong import placement, rank_risk
 from vlm_rl.envs.mahjong.policy import KINDS, PAD_HAND, _tile_embeddings, tc
@@ -21,7 +22,7 @@ def replay(path, n, seed, exclude=()):
     data = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if not data["config"].get("normal_only_predictors"):
         raise ValueError("need natural replay")
-    packed = data["aux_replay"]
+    packed = packed_state(data["aux_replay"], Path(path).parent)
     blobs = packed["packed"].numpy()
     limits = np.r_[0, packed["packed_lengths"].numpy().cumsum()]
     seen = set(exclude)
