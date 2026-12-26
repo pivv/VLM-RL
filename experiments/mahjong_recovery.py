@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import torch
@@ -16,7 +17,7 @@ def _file(out, name):
     return out / name
 
 
-def commit(out, state, league):
+def commit(out, state, league, *, before_publish=None):
     """Keep the last two recovery points, plus every regular league snapshot."""
     step = state["iteration"]
     state = dict(state)
@@ -30,10 +31,21 @@ def commit(out, state, league):
         state["cuda_rng"] = torch.cuda.get_rng_state_all()
     name = f"step-{step:04}.pt" if league else f"recovery-{step:04}.pt"
     path = out / name
+    started = time.perf_counter()
     with atomic(path) as f:
         torch.save(state, f)
+    saved = time.perf_counter()
     manifest = out / f"commit-{step:04}.json"
-    write_json(manifest, {"step": step, "file": name, "sha256": digest(path)})
+    sha = digest(path)
+    if before_publish:
+        before_publish(
+            {
+                "checkpoint_write_seconds": saved - started,
+                "checkpoint_hash_seconds": time.perf_counter() - saved,
+                "checkpoint_mib": path.stat().st_size / 2**20,
+            }
+        )
+    write_json(manifest, {"step": step, "file": name, "sha256": sha})
     # Recovery-only snapshots never become league opponents.
     for old in out.glob("recovery-*.pt"):
         number = int(old.stem.split("-")[1])

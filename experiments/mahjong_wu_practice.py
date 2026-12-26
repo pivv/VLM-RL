@@ -1,6 +1,7 @@
 """Bounded CPU preparation of WU opening positions. No model or GPU in helpers."""
 
 import os
+import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -83,7 +84,13 @@ def _part(seeds, options, league, flags):
     return loaded
 
 
-def parallel(pool, cpus, request, policy):
+def _measure_part(*task):
+    start = time.perf_counter()
+    r = _part(*task)
+    return r, time.perf_counter() - start
+
+
+def parallel(pool, cpus, request, policy, *, profile=None):
     seeds, options, league = request
     flags = {
         k: getattr(policy, k, False) for k in ("decision_tokens", "action_payments")
@@ -98,14 +105,23 @@ def parallel(pool, cpus, request, policy):
         if (ctx := options.get("contexts")) is not None:
             opts["contexts"] = {s: ctx[s] for s in group if s in ctx}
         tasks.append((group, opts, league, flags))
-    futures = [pool.submit(_part, *task) for task in tasks[1:]]
-    result = _part(*tasks[0])
+    futures = [pool.submit(_measure_part, *task) for task in tasks[1:]]
+    result, seconds = _measure_part(*tasks[0])
+    parts = [seconds]
+    join = time.perf_counter()
     for future in futures:
-        other = future.result()
+        other, seconds = future.result()
+        parts.append(seconds)
         for dest, src in zip(result, other, strict=True):
             if isinstance(dest, list):
                 dest.extend(src)
             else:
                 # The last field is a Counter and sums the per-block stats.
                 dest.update(src)
+    if profile is not None:
+        profile.update(
+            part_seconds=parts,
+            part_sizes=[len(task[0]) for task in tasks],
+            join_seconds=time.perf_counter() - join,
+        )
     return result

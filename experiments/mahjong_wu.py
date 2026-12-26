@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -259,7 +260,7 @@ def show_stats(rows, info):
     )
     if r.get("device_rows"):
         print(
-            f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동·보상과 PRISM 등 메타데이터"
+            f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동과 PRISM 등 메타데이터"
         )
     if "prism_live_steps" in r:
         print(
@@ -285,12 +286,28 @@ def show_stats(rows, info):
         ),
         (
             "세부 시간(초)",
-            "shard_wait_seconds shard_load_seconds shard_pack_max_seconds grp_prepare_seconds prism_before_seconds ppo_update_seconds replay_collect_seconds replay_wait_seconds predictor_replay_seconds prism_after_seconds",
+            "update_seconds collect_seconds grp_refresh_seconds checkpoint_seconds prefetch_max_seconds setup_max_seconds collector_finish_spread_seconds prism_tail_max_seconds shard_wait_seconds shard_load_seconds shard_pack_max_seconds grp_prepare_seconds prism_before_seconds ppo_update_seconds replay_collect_seconds replay_wait_seconds predictor_replay_seconds prism_after_seconds",
         ),
     ]:
         parts = [f"{k}={r[k]:.4g}" for k in fields.split() if r.get(k) is not None]
         if parts:
             print("  " + label + "  " + "  ".join(parts))
+    if "prism_tail_steps" in r:
+        print(
+            f"  PRISM  본 대국 중 {r.get('prism_live_steps', 0):,}스텝  종료 후 {r['prism_tail_steps']:,}스텝"
+        )
+    for w in r.get("workers_timing", []):
+        line = f"  수집 {w['shard'] + 1}  {w['tables']}탁  초기화 {w['init_seconds']:.2f}초"
+        if w["prefetch"] != "none":
+            line += f"  연습 {w['prefetch']} {w['prep_seconds']:.2f}초  지연 {w['prefetch_late_seconds']:.2f}초"
+        if w.get("prism_pairs"):
+            first = (
+                f"{w['prism_first_seconds']:.2f}초 ({w['prism_first_finished']}탁 종료)"
+                if "prism_first_seconds" in w
+                else "본 대국 후"
+            )
+            line += f"  첫 PRISM {first}  잔여 {w['prism_tail_steps']:,}스텝 {w['prism_tail_seconds']:.2f}초"
+        print(line)
     for i, phases in enumerate(r.get("collector_latency", []), 1):
         for key, row in phases.items():
             if line := progress.timing(row):
@@ -350,15 +367,35 @@ def status(out, *, detail=True, record=False):
         f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
         f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
     )
+    samples = []
     if not (out / "failed.json").exists() and not (out / "complete").exists():
-        for message in progress.details(out, step):
+        for message in progress.details(out, step, samples=samples):
             print("  " + message)
     if info["device"] == "cuda":
         gpu = gpu_line()
         print(gpu)
         if record:
             with (out / "devices.jsonl").open("a") as f:
-                print(json.dumps({"time": now(), "step": step, "gpu": gpu}), file=f)
+                usage = {
+                    index: int(util)
+                    for index, util in re.findall(r"GPU(\d+) (\d+)%", gpu)
+                }
+                print(
+                    json.dumps(
+                        {
+                            "time": now(),
+                            "unix": time.time(),
+                            "step": step,
+                            "stage": next_stage,
+                            "phase": phase,
+                            "progress": samples,
+                            "gpu": gpu,
+                            "util_percent": usage,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    file=f,
+                )
     if detail:
         show_stats(review.committed(out / "metrics.jsonl", step), info)
     return step
@@ -498,6 +535,14 @@ def main():
     chain.add_argument(
         "--wait-only", action="store_true", help="never start or resume training"
     )
+    profile = commands.add_parser(
+        "profile", help="compare WU timing by phase and drill on a live or packed run"
+    )
+    profile.add_argument("--out", type=Path, default=DEFAULT)
+    profile.add_argument(
+        "--last", type=int, default=0, help="last N committed updates (default all)"
+    )
+    profile.add_argument("--json", action="store_true")
     plan = commands.add_parser("plan")
     options.options(plan)
     plan.set_defaults(device="cuda")
@@ -540,7 +585,11 @@ def main():
         args, train_flags = p.parse_known_args()
         return run(args, train_flags)
     args = p.parse_args()
-    if args.action == "compare":
+    if args.action == "profile":
+        from experiments.mahjong_wu_profile import show
+
+        show(args.out, args.last, args.json)
+    elif args.action == "compare":
         arena.compare(args)
     elif args.action == "prepare-arena":
         arena.prepare(args.check_only)

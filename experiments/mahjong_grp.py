@@ -23,7 +23,7 @@ SELF_GRP = {"interval": 64, "window": 2048, "held": 32, "epochs": 20, "seed": 12
 def proxy(boards, utility=BONUS):
     """Compare hard current placement with a progress-weighted, tie-averaged proxy."""
     scores = boards[:, 3:]
-    bonus = scores.new_tensor(utility, dtype=torch.float32)
+    bonus = torch.as_tensor(utility, device=scores.device, dtype=torch.float32)
     current = bonus[(-scores).argsort(stable=True).argsort()]
     same = scores[:, :, None] == scores[:, None, :]
     tied = (same * current[:, None]).sum(-1) / same.sum(-1)
@@ -109,7 +109,7 @@ def placement(model, boards, utility=BONUS):
     if model == PROGRESS:
         return proxy(torch.as_tensor(boards), utility)[1]
     ranks = model(torch.as_tensor(boards)).ranks
-    return ranks @ ranks.new_tensor(utility)
+    return ranks @ torch.as_tensor(utility, device=ranks.device, dtype=ranks.dtype)
 
 
 def examples(games):
@@ -130,12 +130,28 @@ def examples(games):
     return tuple(map(torch.tensor, (boards, order, change, seeds, weights)))
 
 
-def fit(boards, orders, change, weight, test, epochs):
-    model = GlobalReward()
+def device_examples(rows):
+    """Same labels as examples(), with one contiguous block per natural match."""
+    seeds = rows[:, 0].long()
+    x = rows[:, 1:8].long()
+    ranks = rows[:, 8:12].long()
+    orders = ranks.new_tensor(ORDERS)
+    order = (orders[None] == ranks[:, None]).all(-1).long().argmax(1)
+    scores = 25000 + 1000 * rows[:, 12:] - ranks.new_tensor(BONUS)[ranks - 1]
+    change = (scores - x[:, 3:]).float()
+    _, indices, counts = torch.unique_consecutive(
+        seeds, return_inverse=True, return_counts=True
+    )
+    return x, order, change, seeds, (1 / counts[indices].double()).float()
+
+
+def fit(boards, orders, change, weight, test, epochs, *, generator=None):
+    model = GlobalReward().to(boards.device)
     opt = torch.optim.AdamW(model.parameters(), lr=0.002)
+    ix = (~test).nonzero().flatten()
     for _ in range(epochs):
-        ix = (~test).nonzero().flatten()
-        for batch in ix[torch.randperm(len(ix))].split(256):
+        shuffle = torch.randperm(len(ix), device=ix.device, generator=generator)
+        for batch in ix[shuffle].split(256):
             p = model(boards[batch])
             ce = F.cross_entropy(p.order_logits, orders[batch], reduction="none")
             mse = ((p.score_change - change[batch]) / 10000).square().mean(1)
@@ -198,7 +214,9 @@ class SelfGRP:
     or other policy is needed to reconstruct the next update.
     """
 
-    def __init__(self, out, config, state=None, *, utility=BONUS):
+    def __init__(self, out, config, state=None, *, utility=BONUS, device="cpu"):
+        self.device = torch.device(device)
+        self.rows = None
         self.utility = utility
         self.out = out
         self.config = config
@@ -208,7 +226,7 @@ class SelfGRP:
             else {"games": [], "seen": 0, "last_fit": 0, "active": None}
         )
         if self.state["active"]:
-            frozen(*self.source())
+            frozen(*self.source(), device=self.device)
 
     def source(self):
         active = self.state["active"]
@@ -216,14 +234,39 @@ class SelfGRP:
             return PROGRESS
         return str(self.out / active["file"]), active["sha256"]
 
-    def observe(self, stats):
+    def observe(self, stats, *, paths=()):
         if stats["start"] != "normal":
             return
         games = self.state["games"]
         new = stats.get("grp", ())
+        if new and paths:
+            from vlm_rl.envs.mahjong.wu_rollout import placement_rows
+
+            rows = placement_rows(paths, self.device)
+            if rows is not None:
+                if len(rows) != sum(len(g["boundaries"]) for g in new):
+                    raise ValueError("GRP device/archive length mismatch")
+                if self.rows is None and games:
+                    # One upload when resuming an older/portable checkpoint.
+                    self.rows = torch.tensor(
+                        [
+                            [g["seed"], g["length"], *b, *g["ranks"], *g["points"]]
+                            for g in games
+                            for b in g["boundaries"]
+                        ],
+                        device=self.device,
+                        dtype=torch.float64,
+                    )
+                if self.rows is not None:
+                    rows = torch.cat((self.rows, rows))
+            self.rows = rows
+        elif new:
+            self.rows = None
         games.extend(new)
         self.state["seen"] += len(new)
         del games[: -self.config["window"]]
+        if self.rows is not None:
+            self.rows = self.rows[-sum(len(g["boundaries"]) for g in games) :]
 
     def refresh(self, iteration):
         """Validate on the newest untouched walls before collecting iteration."""
@@ -233,16 +276,29 @@ class SelfGRP:
         games = state["games"]
         if len({g["seed"] for g in games}) != len(games):
             raise ValueError("self GRP requires distinct training wall seeds")
-        x, order, change, walls, weights = examples(games)
+        if self.rows is not None:
+            x, order, change, walls, weights = device_examples(self.rows)
+        else:
+            x, order, change, walls, weights = (
+                row.to(self.device) for row in examples(games)
+            )
         held = torch.isin(
-            walls, torch.tensor([g["seed"] for g in games[-cfg["held"] :]])
+            walls,
+            torch.tensor(
+                [g["seed"] for g in games[-cfg["held"] :]], device=self.device
+            ),
         )
+        generator = None
+        if self.device.type == "cuda":
+            generator = torch.Generator(device=self.device).manual_seed(cfg["seed"])
         # Do not perturb policy initialization, minibatch shuffle or CUDA RNGs.
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(cfg["seed"])
-            model = fit(x, order, change, weights, held, cfg["epochs"])
-        target = torch.tensor(self.utility).float()[
-            torch.tensor(ORDERS)[order[held]] - 1
+            model = fit(
+                x, order, change, weights, held, cfg["epochs"], generator=generator
+            )
+        target = torch.tensor(self.utility, device=self.device).float()[
+            torch.tensor(ORDERS, device=self.device)[order[held]] - 1
         ]
         w = weights[held].double()
 
@@ -251,7 +307,11 @@ class SelfGRP:
             return float(((w * error.square().mean(1)).sum() / w.sum()).sqrt())
 
         baseline = rmse(PROGRESS)
-        previous = rmse(frozen(*self.source())) if state["active"] else baseline
+        previous = (
+            rmse(frozen(*self.source(), device=self.device))
+            if state["active"]
+            else baseline
+        )
         candidate = rmse(model)
         report = {
             "iteration": iteration,
@@ -269,7 +329,7 @@ class SelfGRP:
             tmp = path.with_suffix(".tmp")
             torch.save(
                 {
-                    "model": model.state_dict(),
+                    "model": {k: v.cpu() for k, v in model.state_dict().items()},
                     "metrics": report,
                     "config": cfg,
                     "utility": self.utility,

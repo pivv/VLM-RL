@@ -1,0 +1,349 @@
+"""WU self-play schedule and settlement ledger, local to a collector device.
+
+Each table owns a stable pair of rows in wu_table.hpp. One tick steps each
+live table exactly once. Neither settlement nor a change of policy owns a
+new trajectory. The host needs the ordered batches for observation objects
+and review callbacks, but does not choose seats or calculate training pay.
+"""
+
+from dataclasses import replace
+
+import torch
+
+from experiments import mahjong_grp
+from vlm_rl.envs.mahjong import latency, wu_review
+
+
+class Progress:
+    def __init__(
+        self,
+        engine,
+        tables,
+        owners,
+        tracked,
+        *,
+        grp,
+        utility,
+        scale,
+        rank_only,
+        single_round,
+        record,
+        round_rewards=True,
+        focus_only=False,
+    ):
+        self.keys = list(tables)
+        self.lanes = list(tables.values())
+        self.n = len(tables)
+        self.states = torch.as_tensor(engine.states)
+        d = self.states.device
+        self.ids = torch.arange(self.n, device=d)
+        self.slots = torch.tensor([t.slot for t in self.lanes], device=d)
+        self.walls = torch.tensor(
+            [engine.walls.slot[t._state.game] for t in self.lanes], device=d
+        )
+        self.owner = torch.tensor(owners, dtype=torch.long, device=d)
+        self.tracked = torch.tensor(tracked, dtype=torch.bool, device=d)
+        self.active = torch.ones(self.n, dtype=torch.bool, device=d)
+        self.collect = self.tracked if focus_only else self.owner == 0
+        self.round_rewards = round_rewards
+        self.single = single_round
+        self.rank_only = rank_only
+        self.utility = torch.as_tensor(utility, device=d, dtype=torch.float64)
+        self.scale = scale
+        self.model = grp
+        self.record = record
+        self.games = []
+        if record:
+            self.seeds = torch.tensor([k[0] for k in self.keys], device=d)
+            self.results = torch.zeros((self.n, 8), dtype=torch.float64, device=d)
+        self.stats = torch.zeros((), device=d, dtype=torch.float64)
+        self.boundaries = 0
+        # Drills can start mid-hand with a riichi deposit already deducted.
+        self.scores = torch.tensor([t.start_scores for t in self.lanes], device=d)
+        a, b = self.lanes[0].board.rules.uma
+        self.uma = torch.tensor([a, b, -b, -a], dtype=torch.float64, device=d)
+        self.last = torch.zeros_like(self.owner)
+        self.count = torch.zeros((), dtype=torch.long, device=d)
+        self.paid = torch.zeros_like(self.owner, dtype=torch.float64)
+        self.payments = []
+        initial = self.states[:, :38].index_select(0, self.slots)
+        if grp is not None:
+            self.previous = mahjong_grp.placement(
+                grp, self.board(initial, self.scores), self.utility
+            ).double()
+        self._schedule(initial, self.active & False, self.active & False)
+
+    @staticmethod
+    def board(rows, scores):
+        length = 4 + (rows[:, 25:26] & 8) // 2
+        return torch.cat((length, rows[:, 0:1], rows[:, 2:3], scores), 1)
+
+    def _schedule(self, rows, deal, done):
+        # Only the dealer can have the first offer after a fresh deal.
+        turn = torch.where(deal, rows[:, 1], rows[:, 17]).long().clamp(0, 3)
+        owner = self.owner[self.ids, turn]
+        bucket = torch.where(self.active, owner, 2)
+        # No nonzero()/masked_select() on the CUDA hot path. Transfer a fixed
+        # size routing report on the copy stream alongside public observations.
+        order = (bucket * self.n + self.ids).argsort()
+        closed = torch.where(deal, 0, torch.where(done, 1, 2))
+        edges = (closed * self.n + self.ids).argsort()
+        sizes = torch.stack(
+            ((bucket == 0).sum(), (bucket == 1).sum(), deal.sum(), done.sum())
+        )
+        self.edges = edges
+        plan = torch.cat((sizes, order, edges))
+        self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
+
+    @torch.no_grad()
+    @latency.timed("schedule")
+    def advance(self):
+        # Called after all live policy groups issued their writes. Capture
+        # positions are one-based, in learner group order (stable table ID).
+        before = self.states[:, :20].index_select(0, self.slots)
+        turn = before[:, 17].long().clamp(0, 3)
+        keep = self.active & (before[:, 19] > 1) & self.collect[self.ids, turn]
+        index = self.count + keep.cumsum(0)
+        self.count = index[-1]
+        self.last[self.ids, turn] = torch.where(keep, index, self.last[self.ids, turn])
+        self.slots = self.slots ^ self.active.long()
+        rows = self.states[:, :38].index_select(0, self.slots)
+        closed = self.active & (rows[:, 23] != 0)
+        done = closed if self.single else closed & (rows[:, 24] != 0)
+        deal = closed & ~done
+        self.active = self.active & ~done
+        self._schedule(rows, deal, done)
+        self.post = rows
+
+    @latency.timed("schedule")
+    def read(self):
+        ready, host = self.packet
+        if ready is not None:
+            wu_review.wait_report(ready, "schedule_wait_ns")
+        a, b, c, f = host[:4].tolist()
+        order = host[4 : 4 + a + b].tolist()
+        groups = [
+            (i, [self.keys[j] for j in indices])
+            for i, indices in enumerate((order[:a], order[a:]))
+            if indices
+        ]
+        # Match the insertion order of policy groups, including RNG use.
+        if a and b and order[a] < order[0]:
+            groups.reverse()
+        self.deals = self.edges[:c]
+        self.final = self.edges[c : c + f]
+        ids = host[4 + self.n : 4 + self.n + c + f].tolist()
+        return groups, [self.lanes[i] for i in ids[:c]], [self.keys[i] for i in ids[c:]]
+
+    def jobs(self):
+        """Launch the native redeals using the slots selected on device."""
+        ids = self.deals
+        old = self.slots[ids]
+        self.slots[ids] = old ^ 1
+        return torch.stack(
+            (old, old ^ 1, self.walls[ids], torch.full_like(old, -1)), 1
+        ).int()
+
+    def _pay(self, ids, amount):
+        last = self.last[ids]
+        actual = torch.where((last > 0) & self.tracked[ids], amount, 0.0)
+        self.paid[ids] += actual
+        self.payments.append((last, actual))
+
+    @torch.no_grad()
+    @latency.timed("credit")
+    def settle(self):
+        """Calculate PPO payments from native output, before the next deal."""
+        delta = None
+        for terminal, ids in ((False, self.deals), (True, self.final)):
+            if not ids.numel():
+                continue
+            rows = self.post.index_select(0, ids)
+            scores = rows[:, 4:8].long() * 100
+            rank = (-scores).argsort(stable=True).argsort()
+            if terminal and not self.single:
+                points = rows[:, 30:34].double() / 10 + self.uma[rows[:, 34:38].long()]
+                target = self.utility[rank] / 1000 if self.rank_only else points
+                self._pay(ids, target / self.scale - self.paid[ids])
+                if self.record:
+                    self.results[ids] = torch.cat((rank + 1, points), 1)
+                continue
+            payment = (scores - self.scores[ids]).double()
+            self.scores[ids] = scores
+            if self.rank_only:
+                payment.zero_()
+            if self.model is not None or self.record:
+                board = self.board(rows, scores)
+                if self.record:
+                    self.games.append((ids, board))
+                if self.model is not None:
+                    updated = mahjong_grp.placement(
+                        self.model, board, self.utility
+                    ).double()
+                    delta = updated - self.previous[ids]
+                    self.previous[ids] = updated
+                    payment += delta
+                    self.stats += (delta.abs() * self.tracked[ids]).sum()
+                    self.boundaries += len(ids)
+            if self.round_rewards:
+                self._pay(ids, payment / (1000 * self.scale))
+        return delta
+
+    @latency.timed("credit")
+    def history(self, capture):
+        """Retain the device rows and make one archive copy for resume/drills."""
+        if not self.games:
+            return []
+        ids, boards = zip(*self.games, strict=True)
+        lanes = torch.cat(ids)
+        packed = torch.cat(
+            (self.seeds[lanes, None], torch.cat(boards), self.results[lanes]), 1
+        )
+        if capture is not None:
+            capture.grp = packed
+        games = {}
+        for seed, length, *v in packed.tolist():
+            key = int(seed)
+            if key not in games:
+                games[key] = {
+                    "seed": key,
+                    "length": int(length),
+                    "boundaries": [],
+                    "ranks": list(map(int, v[6:10])),
+                    "points": v[10:],
+                }
+            games[key]["boundaries"].append(list(map(int, v[:6])))
+        return list(games.values())
+
+    @latency.timed("credit")
+    def finish(self, paths, capture, *, audit=False, order=None):
+        # A player can miss every decision in a hand. Multiple boundary
+        # payments may therefore target the same earlier decision. Slot zero
+        # is a sink for seats with no recorded decision yet.
+        lookup = order if capture is None else capture.lookup
+        n = len(lookup)
+        rewards = self.paid.new_zeros(n + 1)
+        if self.payments:
+            ids, values = zip(*self.payments, strict=True)
+            rewards.index_add_(0, torch.cat(ids).flatten(), torch.cat(values).flatten())
+        if int(self.count) != n:
+            raise ValueError("WU decision schedule and captured steps differ")
+        if capture is not None:
+            capture.rewards = rewards[1:]
+            if rewards.is_cuda and not audit:
+                return
+        positions = {oid: i for i, oid in enumerate(lookup)}
+        values = rewards[1:].tolist()
+        for path in paths.values():
+            for i, s in enumerate(path):
+                paid = values[positions[id(s.obs)]]
+                if audit:
+                    if abs(s.reward - paid) > 1e-7:
+                        raise ValueError(f"WU reward mismatch {s.reward} vs {paid}")
+                else:
+                    path[i] = replace(s, reward=paid)
+
+
+class TrialSchedule:
+    """PRISM ends each arm at its first settlement, without any redeal."""
+
+    def __init__(self, engine, active, roots, model_for):
+        self.states = torch.as_tensor(engine.states)
+        d = self.states.device
+        models = {}
+        owners = [
+            [models.setdefault(model_for(r.seed, s), len(models)) for s in range(4)]
+            for r in roots
+        ]
+        self.models = list(models)
+        self.lanes = active
+        self.rows = torch.arange(len(active), device=d)
+        index = torch.tensor([i for i, *_ in active], device=d)
+        self.owner = torch.tensor(owners, device=d)[index]
+        self.seats = torch.tensor([r.table.turn for r in roots], device=d)[index]
+        self.initial = torch.tensor([r.table.start_scores for r in roots], device=d)[
+            index, self.seats
+        ]
+        self.slot = self.rows * 2
+        self.ended = torch.zeros_like(self.rows)
+        self.tick = 0
+
+    @latency.timed("schedule")
+    def advance(self):
+        self.tick += 1
+        live = self.ended == 0
+        self.slot ^= live.long()
+        r = self.states[:, :25].index_select(0, self.slot)
+        closed = r[:, 23] != 0
+        self.ended.masked_fill_(live & closed, self.tick)
+        # Forced continuations skip inference. Keep deterministic order within
+        # each model and use the original per-arm random streams.
+        group = self.owner[self.rows, r[:, 17].long().clamp(0, 3)]
+        forced = len(self.models)
+        group = torch.where(r[:, 19] == 1, forced, group)
+        group = torch.where(closed, forced + 1, group)
+        counts = torch.stack(
+            [(group == i).sum() for i in range(forced + 1)] + [r[:, 24].sum()]
+        )
+        plan = torch.cat((counts, (group * len(group) + self.rows).argsort()))
+        self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
+
+    @latency.timed("schedule")
+    def batches(self):
+        ready, host = self.packet
+        if ready is not None:
+            wu_review.wait_report(ready, "prism_schedule_wait_ns")
+        k = len(self.models) + 2
+        *counts, forced, self.terminal = host[:k].tolist()
+        groups = {}
+        for model, n in zip(self.models, counts, strict=True):
+            if n:
+                group = []
+                for i in host[k : k + n].tolist():
+                    _, _, _, t, streams = self.lanes[i]
+                    group.append((t, streams[t.turn].random()))
+                groups[model] = group
+                k += n
+        moves = [(self.lanes[i][3], 0) for i in host[k : k + forced].tolist()]
+        return groups, moves, sum(counts) + forced
+
+    @latency.timed("credit")
+    def outcomes(self, grp, rank_only, utility, repeats, counts):
+        """Evaluate full native settlement rows and transfer only paired metrics."""
+        r = self.states[:, :38].index_select(0, self.slot)
+        seats = self.seats
+        scores = r[:, 4:8].long() * 100
+        raw = scores[self.rows, seats] - self.initial
+        pay = raw.double()
+        if grp is not None:
+            # Preserve settlement-time order within the GRP evaluation batch.
+            order = (self.ended + (r[:, 24] != 0) * (self.tick + 1)).argsort(
+                stable=True
+            )
+            n = len(order) - self.terminal
+            if n:
+                ids = order[:n]
+                boards = Progress.board(r[ids], scores[ids])
+                values = mahjong_grp.placement(grp, boards, utility)
+                if not rank_only:
+                    values = boards[:, 3:] - 25000 + values
+                pay[ids] = values.gather(1, seats[ids, None]).flatten().double()
+                counts["branch_grp_predicted"] += n
+            if self.terminal:
+                ids = order[n:]
+                seat = seats[ids]
+                if rank_only:
+                    rank = (-scores[ids]).argsort(stable=True).argsort()
+                    pay[ids] = pay.new_tensor(utility)[
+                        rank.gather(1, seat[:, None]).flatten()
+                    ]
+                else:
+                    a, b = self.lanes[0][3].board.rules.uma
+                    uma = pay.new_tensor((a, b, -b, -a))
+                    pay[ids] = 1000 * (
+                        r[ids, 30 + seat].double() / 10 + uma[r[ids, 34 + seat].long()]
+                    )
+                counts["branch_grp_terminal"] += self.terminal
+        totals = raw.view(-1, repeats, 2).sum(1)
+        pairs = pay.view(-1, repeats, 2)
+        return totals.tolist(), (pairs[:, :, 1] - pairs[:, :, 0]).tolist()

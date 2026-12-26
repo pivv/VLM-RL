@@ -11,7 +11,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from random import Random
-from time import perf_counter, thread_time_ns
+from time import perf_counter, thread_time_ns, time
 
 import numpy as np
 import torch
@@ -36,8 +36,9 @@ from experiments.mahjong_curriculum import (
 from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer
-from experiments.mahjong_rare import RareReview
+from experiments.mahjong_rare import FLAT, RareReview
 from experiments.mahjong_wu_args import LEGACY_REPLAY
+from experiments.mahjong_wu_schedule import Progress
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
 from play.mahjong.table import Table
@@ -141,6 +142,7 @@ def play(
     Each table is independent. The table adapter handles the same simultaneous
     ron and deal transitions as the web game. Models receive only seat views.
     """
+    init_start = perf_counter()
     training = reference is None
     if (prepare_only or prepared is not None) and not (
         focus_only and single_round and training and native is None
@@ -507,21 +509,64 @@ def play(
             counts,
         ) = prepared
     if timer:
+        timer.details["build_seconds"] = perf_counter() - init_start
         timer.start("practice" if single_round else "normal")
-    wu_wall.deal(pending_deals)
+    eligible = training and use_wu and predict is infer
+    resident_deals = (
+        eligible
+        and start == "normal"
+        and bool(tables)
+        and len(pending_deals) == len(tables)
+    )
+    if not resident_deals:
+        wu_wall.deal(pending_deals)
     walls = wu_wall.WallPool()
     if use_wu:
         for key, t in tables.items():
             if not isinstance(t, wu_table.Lane):
                 tables[key] = wu_table.Lane.from_table(t)
         walls.reset(tables.values())
+        if resident_deals:
+            walls.persist([mirror(seed) for seed, _ in tables])
         engine = wu_table.Engine(tables.values(), walls)
         engine.deal(pending_deals)
     pending_deals.clear()
     # Index by absolute seat in initial East order, including past-policy seats.
     # A synthetic South 4 start can already have a large score disparity.
+    flow = None
+    audit_progress = False
+    host_order = {}
+    if eligible and tables:
+        seats = [[live(seed, s) for s in range(4)] for seed, _ in tables]
+        owners = [
+            [int(not yes and rival is not policy) for yes in row] for row in seats
+        ]
+        tracked = (
+            [[s == drill_seats[seed] for s in range(4)] for seed, _ in tables]
+            if focus_only
+            else seats
+        )
+        flow = Progress(
+            engine,
+            tables,
+            owners,
+            tracked,
+            grp=grp,
+            utility=rank_utility,
+            scale=POINT_SCALE,
+            rank_only=rank_only,
+            single_round=single_round,
+            round_rewards=round_rewards,
+            focus_only=focus_only,
+            record=record_grp and start == "normal",
+        )
+        scheduled, _, _ = flow.read()
+        audit_progress = (
+            rollout_cache is not None and rollout_cache.check
+        ) or os.getenv("WU_CHECK_PROGRESS") == "1"
+    device_pay = flow is not None and not audit_progress
     previous_bonus = {}
-    if grp is not None:
+    if grp is not None and not device_pay:
         initial = [
             [t.board.num_round, t.round, t.honba, *t.start_scores]
             for t in tables.values()
@@ -556,7 +601,6 @@ def play(
 
     # One ordered consumer owns the label timelines, PRISM RNGs and reservoirs.
     # Only immutable pre-action views and completed host columns cross threads.
-    eligible = training and use_wu and predict is infer
     defer = eligible and (
         (engine.cuda and os.environ.get("WU_ASYNC_REVIEW", "1") != "0")
         if async_review is None
@@ -825,6 +869,12 @@ def play(
     # remain alive in paths until the learner is done, so their ids are unique.
     selected = {}
 
+    def review_edges(ready, flags, views):
+        if ready is not None:
+            ready.synchronize()
+        for (seed, t), flat in zip(views, flags.tolist(), strict=True):
+            rare[seed].settle(t, None, rank_utility, review_counts, flat=flat)
+
     def finish_reviews(credits, completed):
         if time_selection:
             started = thread_time_ns()
@@ -970,8 +1020,12 @@ def play(
                 )
 
     deferred_credit = None
+    live_start = perf_counter()
+    if timer:
+        timer.details["init_seconds"] = live_start - init_start
+        timer.details["prism_wave_pairs"] = paired.width if paired else 0
     with wu_review.Reviews(defer, timer) as queue:
-        while tables:
+        while scheduled if flow is not None else tables:
             rare_credits = []
             completed_matches = []
             lanes = len(tables)
@@ -985,16 +1039,22 @@ def play(
                         cuts[key].append(len(path))
             tick += 1
             groups = defaultdict(list)
-            for key, t in tables.items():
-                model = policy if training or t.turn == key[1] else reference
-                if not live(key[0], t.turn):
-                    model = rival
-                groups[model].append(key)
+            if flow is not None:
+                for group, keys in scheduled:
+                    groups[(policy, rival)[group]] = keys
+            else:
+                for key, t in tables.items():
+                    model = policy if training or t.turn == key[1] else reference
+                    if not live(key[0], t.turn):
+                        model = rival
+                    groups[model].append(key)
             # Independent current and league seats can be submitted before
             # the CPU reads either result. Preserve the original commit order.
             pending = (submit(model, keys) for model, keys in groups.items())
             if pipeline:
                 pending = list(pending)
+                if flow is not None:
+                    flow.advance()
                 if deferred_credit is not None:
                     ready, host, settled = deferred_credit
                     ready.synchronize()
@@ -1007,9 +1067,19 @@ def play(
             # branches before reading the live report. No simultaneous writes
             # to the live tables, and never run inference on the review thread.
             if paired is not None:
-                issued = paired.advance()
-                if issued and timer:
-                    timer.native["prism_live_steps"] += issued
+                # Once most tables have finished, issue one tick from each
+                # independent wave. Never change membership or take a partial
+                # wave based on CPU worker timing.
+                waves = max(1, len(paired.active)) if 2 * lanes <= table_count else 1
+                for _ in range(waves):
+                    issued = paired.advance()
+                    if issued and timer:
+                        if "prism_first_seconds" not in timer.details:
+                            timer.details["prism_first_seconds"] = (
+                                perf_counter() - live_start
+                            )
+                            timer.details["prism_first_finished"] = table_count - lanes
+                        timer.native["prism_live_steps"] += issued
             for model, keys, targets, dispatch, obs, snapshots, batch in pending:
                 if callable(batch):
                     batch = batch()
@@ -1062,6 +1132,8 @@ def play(
                             counts["offers." + kind] += 1
                     if training and learner and len(t.choices) > 1:
                         paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
+                        if flow is not None and rollout_cache is None:
+                            host_order[id(o)] = None
                     if defer:
                         before = t.for_review(snapshots[lane] if snapshots else None)
                     else:
@@ -1183,15 +1255,17 @@ def play(
                     if single_round:
                         # Even a real South-4 ending here is a drill. Do not
                         # invent earlier rounds, final-rank labels or GRP rows.
-                        for s in tracked:
-                            credit_round(paths[seed, s], result["delta"][s], None)
+                        if not device_pay:
+                            for s in tracked:
+                                credit_round(paths[seed, s], result["delta"][s], None)
                         counts["practice_rounds"] += 1
                         counts["practice_match_endings"] += int(t.phase == "end")
                         if selectors:
                             completed_matches.append(seed)
-                        del tables[key]
+                        if flow is None:
+                            del tables[key]
                         continue
-                    if t.phase == "round":
+                    if not device_pay and t.phase == "round":
                         boundary = [
                             int(result["next_round"]),
                             int(result["next_honba"]),
@@ -1199,7 +1273,11 @@ def play(
                         ]
                         if record_grp and training and start == "normal":
                             boundaries[seed].append(boundary)
-                    if training and round_rewards:
+                    if device_pay and rare_prism and t.phase == "end":
+                        rare_credits.append(
+                            (seed, t.for_review() if defer else t, None)
+                        )
+                    if not device_pay and training and round_rewards:
                         bonus_delta = [0.0] * 4
                         if grp is not None and t.phase == "round":
                             pending_credit.append(
@@ -1231,11 +1309,15 @@ def play(
                             t._state.game.wall_transform = transform_wall(
                                 None, mirror(seed)
                             )
-                        elif shuffle_opening and key not in scenarios:
+                        elif (
+                            not resident_deals
+                            and shuffle_opening
+                            and key not in scenarios
+                        ):
                             t._state.game.wall_transform = transform_wall(
                                 transform(t.board.oya), mirror(seed)
                             )
-                        if native is None:
+                        if native is None and flow is None:
                             pending_deals.append(t)
                         continue
                     points = result["points"]
@@ -1264,7 +1346,7 @@ def play(
                             ):
                                 for step in steps:
                                     supervision["rank", id(step.obs)] = order.index(s)
-                            if steps and not round_rewards:
+                            if steps and not round_rewards and not device_pay:
                                 steps[-1] = replace(
                                     steps[-1], reward=points[s] / POINT_SCALE
                                 )
@@ -1280,12 +1362,31 @@ def play(
                             )
                     if selectors:
                         completed_matches.append(seed)
-                    del tables[key]
+                    if flow is None:
+                        del tables[key]
                 if defer:
                     queue.submit(
                         process_notes, notes, targets, dispatch.review, dispatch.sidecar
                     )
                     del notes, snapshots
+            if flow is not None:
+                if not pipeline:
+                    flow.advance()
+                scheduled, pending_deals, finished = flow.read()
+                delta = flow.settle()
+                if device_pay and rare_prism and pending_deals:
+                    # Only a comparison bit per seat is needed by PRISM.
+                    flat = delta.abs() <= FLAT * (max(rank_utility) - min(rank_utility))
+                    packet = (
+                        wu_review.stage_report(flat) if flat.is_cuda else (None, flat)
+                    )
+                    views = [
+                        (flow.keys[t.slot // 2][0], t.for_review())
+                        for t in pending_deals
+                    ]
+                    queue.submit(review_edges, *packet, views)
+                for key in finished:
+                    del tables[key]
             if pending_credit:
                 boards = torch.as_tensor(
                     [row[-1] for row in pending_credit], device=grp_device
@@ -1309,9 +1410,12 @@ def play(
                 queue.submit(finish_reviews, rare_credits, completed_matches)
             if pending_deals:
                 if use_wu:
-                    wu_wall.deal(pending_deals)
-                    walls.refresh(pending_deals)
-                    engine.deal(pending_deals)
+                    if not resident_deals:
+                        wu_wall.deal(pending_deals)
+                        walls.refresh(pending_deals)
+                    engine.deal(
+                        pending_deals, jobs=flow.jobs() if flow is not None else None
+                    )
                 else:
                     for t in pending_deals:
                         t.deal()
@@ -1326,8 +1430,23 @@ def play(
                     timer.switch("other")
             if timer:
                 timer.batch(lanes)
+    if timer:
+        timer.details["live_seconds"] = perf_counter() - live_start
+        timer.details["live_ticks"] = tick
     if deferred_credit is not None:
         raise RuntimeError("missing continuation after GRP boundary")
+    if flow is not None:
+        flow.finish(paths, rollout_cache, audit=audit_progress, order=host_order)
+        history = flow.history(rollout_cache)
+        if audit_progress and sorted(history, key=lambda g: g["seed"]) != sorted(
+            grp_games, key=lambda g: g["seed"]
+        ):
+            raise ValueError("WU settlement history mismatch")
+        if device_pay:
+            grp_games = history
+            if flow.boundaries:
+                counts["grp_boundaries"] = flow.boundaries
+                counts["grp_abs_bonus_delta"] = float(flow.stats)
     if linked is not None:
         linked.resolve()
         if use_linked:
@@ -1365,7 +1484,17 @@ def play(
         if paired is not None:
             counts["prism_live_steps"] = paired.live_steps
             counts["prism_live_pairs"] = paired.completed
+            tail_start = perf_counter()
+            counts["prism_tail_steps"] = 0
+            if timer:
+                timer.details.update(
+                    prism_pairs=len(candidates),
+                    prism_live_pairs=paired.completed,
+                    prism_live_steps=paired.live_steps,
+                    prism_unstarted_pairs=len(candidates) - paired.launched,
+                )
             while (issued := paired.advance(drain=True)) is not None:
+                counts["prism_tail_steps"] += issued
                 if issued and timer:
                     timer.batch(issued)
                 report(
@@ -1374,9 +1503,13 @@ def play(
                     total=len(candidates),
                     pending_steps=paired.pending_steps,
                 )
+            counts["prism_tail_seconds"] = perf_counter() - tail_start
+            if timer:
+                timer.details["prism_tail_steps"] = counts["prism_tail_steps"]
             if paired.completed != len(candidates) or paired.pending_steps:
                 raise RuntimeError("incomplete PRISM branch pipeline")
         else:
+            tail_start = perf_counter()
             limit = limit or max(1, len(candidates))
             for offset in range(0, len(candidates), limit):
                 notify = partial(
@@ -1388,6 +1521,16 @@ def play(
                     **trial_args,
                     timer=timer,
                     notify=notify if progress else None,
+                )
+            if timer and eligible:
+                counts["prism_tail_seconds"] = perf_counter() - tail_start
+                counts["prism_tail_steps"] = counts["branch_steps"]
+                timer.details.update(
+                    prism_pairs=len(candidates),
+                    prism_tail_steps=counts["branch_steps"],
+                    prism_unstarted_pairs=len(candidates),
+                    prism_live_steps=0,
+                    prism_live_pairs=0,
                 )
         report("PRISM 정산", current=len(candidates), total=len(candidates))
         if candidates and timer:
@@ -1568,9 +1711,10 @@ def minibatch_update(
         if supervision is None:
             raise ValueError("branch loss requires fresh comparisons")
         n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
-    if old.is_cuda:
+    payments = wu_rollout.payments(steps, device)
+    if old.is_cuda or payments is not None:
         adv, returns, targets = ppo.rollout_targets(
-            paths, steps, cfg, value_lambda, device=device
+            paths, steps, cfg, value_lambda, device=device, rewards=payments
         )
     else:
         adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
@@ -2959,7 +3103,11 @@ def main(argv=None, *, runtime=None):
         return
     online = (
         mahjong_grp.SelfGRP(
-            args.out, config["self_grp"], grp_state, utility=policy.rank_utility
+            args.out,
+            config["self_grp"],
+            grp_state,
+            utility=policy.rank_utility,
+            device=next(policy.parameters()).device if args.wu_tables else "cpu",
         )
         if args.self_grp
         else None
@@ -3009,13 +3157,18 @@ def main(argv=None, *, runtime=None):
         rival = None
         publish = getattr(runtime, "progress", None)
         for i in range(begin, args.updates + 1):
+            update_start = perf_counter()
+            update_unix = time()
+            pending_metrics = None
             progress = partial(publish, update=i) if publish else None
             if i:
                 if progress:
                     progress("정책·커리큘럼 준비")
+                grp_start = perf_counter()
                 if online:
                     validation = online.refresh(i)
                     grp_checkpoint = online.source()
+                grp_refresh = perf_counter() - grp_start
                 start_mode, call_offset = scheduled_start(args, i)
                 diagnosis = {}
                 focus = (
@@ -3078,6 +3231,7 @@ def main(argv=None, *, runtime=None):
                     group["lr"] = lr
                 if progress:
                     progress("수집 작업 배포")
+                collect_start = perf_counter()
                 paths, stats = collect(
                     policy,
                     range(first, first + size),
@@ -3132,6 +3286,14 @@ def main(argv=None, *, runtime=None):
                     and i > schedule_updates // 2
                     and start_mode == "normal",
                 )
+                collected_at = perf_counter()
+                if job:
+                    stats.update(
+                        start_unix=update_unix,
+                        grp_refresh_seconds=grp_refresh,
+                        policy_setup_seconds=collect_start - update_start - grp_refresh,
+                        collect_seconds=collected_at - collect_start,
+                    )
                 if progress:
                     progress("수집 완료 · PRISM 평가 및 GAE 준비")
                 if focus is not None:
@@ -3150,7 +3312,7 @@ def main(argv=None, *, runtime=None):
                 if args.drill_batch:
                     stats["reward_source"] = "round_delta" if single_round else "match"
                 if online:
-                    online.observe(stats)
+                    online.observe(stats, paths=paths)
                     stats["placement_source"] = (
                         None
                         if single_round
@@ -3160,7 +3322,9 @@ def main(argv=None, *, runtime=None):
                     if validation:
                         stats["grp_validation"] = validation
                 if job and online and runtime is not None and i < args.updates:
+                    prefetch_start = perf_counter()
                     runtime.prefetch(args, i + 1, online.state["games"])
+                    stats["prefetch_submit_seconds"] = perf_counter() - prefetch_start
                 gain = tempo_gain(i, args.tempo_from)
                 if gain is not None:
                     stats["tempo_gain"] = gain
@@ -3283,7 +3447,10 @@ def main(argv=None, *, runtime=None):
                             rows, min(len(rows), 8)
                         )
                         del rows
-                log(i, "self_play", stats | losses)
+                if job and runtime is not None:
+                    pending_metrics = stats | losses
+                else:
+                    log(i, "self_play", stats | losses)
                 del paths, supervision
             league = i % args.save_every == 0 or i == args.updates
             if not league and runtime is None:
@@ -3305,7 +3472,29 @@ def main(argv=None, *, runtime=None):
             if runtime is not None:
                 if progress:
                     progress("체크포인트 저장")
-                if runtime.commit(args.out, state, league):
+                if pending_metrics is not None:
+                    # Append metrics after the model file is durable and before
+                    # its manifest, preserving recovery's atomic visibility.
+                    def record(
+                        timing, row=pending_metrics, index=i, since=update_start
+                    ):
+                        log(
+                            index,
+                            "self_play",
+                            dict(
+                                row,
+                                **timing,
+                                end_unix=time(),
+                                update_seconds=perf_counter() - since,
+                            ),
+                        )
+
+                    stopped = runtime.commit(
+                        args.out, state, league, before_publish=record
+                    )
+                else:
+                    stopped = runtime.commit(args.out, state, league)
+                if stopped:
                     return
             else:
                 checkpoint = args.out / f"step-{i:04}.pt"

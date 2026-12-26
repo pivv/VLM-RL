@@ -1,0 +1,189 @@
+"""Check the WU device path against the scalar objectives without needing CUDA."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from experiments import mahjong_grp as grp
+from experiments.mahjong_curriculum import transform_wall
+from experiments.mahjong_wu_schedule import Progress, TrialSchedule
+from vlm_rl import ppo
+from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_wall
+from vlm_rl.envs.mahjong import wu_rollout as wr
+from vlm_rl.rollout import PolicyStep, Rollout
+
+
+def test_deals_keep_rng_per_table_and_mirror_only_once():
+    lanes = [
+        wu_table.Lane(130 + i, 169, wall_transform=transform_wall(None, i % 2))
+        for i in range(4)
+    ]
+    pool = wu_wall.WallPool()
+    with wt_batch.feature_backend("cpu", True):
+        pool.reset(lanes)
+        pool.persist([0, 1, 0, 1])
+        engine = wu_table.Engine(lanes, pool)
+        engine.deal(lanes)
+        for ids in ([2, 0, 1], [3, 2], [2], [1, 0, 2, 3]):
+            values = pool.advance(torch.tensor(ids))
+            for i, row in zip(ids, values, strict=True):
+                game = lanes[i]._state.game
+                game.rng.shuffle(game.mahjong_tiles)
+                if game.wall_transform:
+                    game.wall_transform(game.mahjong_tiles, game.rng)
+                np.testing.assert_array_equal(game.mahjong_tiles, row[:136])
+                np.testing.assert_array_equal(
+                    game.rng.get_state()[1], row[136:760].numpy().view(np.uint32)
+                )
+                assert game.rng.get_state()[2] == row[760].item()
+
+
+def setup_rows(n):
+    tables = {(seed, None): wu_table.Lane(seed, 169) for seed in range(n)}
+    for i, t in enumerate(tables.values()):
+        t.slot = 2 * i
+        t._row = t._snap.tolist()
+        t.start_scores = [25000] * 4
+        t.turn = 0
+    states = torch.zeros((2 * n, 800), dtype=torch.int32)
+    states[:, 4:8] = 250
+    states[:, 25] = 169
+    states[:, 19] = 2
+    engine = SimpleNamespace(
+        states=states,
+        walls=SimpleNamespace(
+            slot={t._state.game: i for i, t in enumerate(tables.values())}
+        ),
+    )
+    return engine, tables
+
+
+def test_routing_redeal_no_decision_and_terminal_residual():
+    e, tables = setup_rows(2)
+    flow = Progress(
+        e,
+        tables,
+        [[1, 0, 0, 0], [0, 1, 0, 0]],
+        [[False, True, True, True], [True, False, True, True]],
+        grp=grp.PROGRESS,
+        utility=grp.BONUS,
+        rank_only=True,
+        scale=50,
+        single_round=False,
+        record=True,
+    )
+    assert flow.read()[0] == [(1, [(0, None)]), (0, [(1, None)])]
+    r = e.states
+    r[1, 23:25] = 1
+    r[3, 23] = 1
+    r[3, 0] = 1
+    r[3, 1] = 1
+    r[3, 4:8] = torch.tensor([280, 220, 250, 250])
+    flow.advance()
+    groups, deals, finished = flow.read()
+    assert groups == [(1, [(1, None)])] and finished == [(0, None)]
+    assert deals == [tables[1, None]]
+    delta = flow.settle()
+    assert delta[0, 0] > 0 and flow.paid[0].sum() == 0
+    assert flow.jobs().tolist() == [[3, 2, 1, -1]]
+    # Another hand finishes on the historical opponent. Seat zero must
+    # receive its final residual on its last decision of the preceding hand.
+    r[2, 17] = 1
+    r[3, 23:25] = 1
+    r[3, 4:8] = torch.tensor([220, 280, 250, 250])
+    flow.advance()
+    assert flow.read() == ([], [], [(1, None)])
+    flow.settle()
+    cache = wr.Capture()
+    cache.lookup[1] = None
+    flow.finish({}, cache)
+    assert cache.rewards.tolist() == pytest.approx([grp.BONUS[-1] / 50000])
+    records = flow.history(cache)
+    assert [row["seed"] for row in records] == [1]
+    torch.testing.assert_close(grp.device_examples(cache.grp), grp.examples(records))
+
+
+def test_placement_ipc_grades_and_window_resume(tmp_path):
+    def rows(i):
+        board = [8, 1, 0, 25000, 25000, 25000, 25000]
+        return [i, *board, 2, 1, 3, 4, 5.0, 35.0, -15.0, -25.0]
+
+    def game(i):
+        return {
+            "seed": i,
+            "length": 8,
+            "boundaries": [rows(i)[2:8]],
+            "ranks": rows(i)[8:12],
+            "points": rows(i)[12:],
+        }
+
+    def path(i):
+        bank = wr.Bank(
+            torch.empty(0),
+            np.empty(0),
+            np.empty(0),
+            [],
+            grp=torch.tensor([rows(i)], dtype=torch.float64),
+        )
+        return Rollout((PolicyStep(wr.Row(bank, 0), 0, 0, 0, 0),), 0, True, False)
+
+    cfg = dict(grp.SELF_GRP, window=3, held=1, interval=3, epochs=1)
+    online = grp.SelfGRP(tmp_path, cfg)
+    online.observe({"start": "normal", "grp": [game(1), game(2)]})
+    resumed = grp.SelfGRP(tmp_path, cfg, online.state)
+    resumed.observe(
+        {"start": "normal", "grp": [game(3), game(4)]}, paths=[path(4), path(3)]
+    )
+    assert resumed.rows[:, 0].tolist() == [2, 3, 4]
+    torch.testing.assert_close(
+        grp.device_examples(resumed.rows), grp.examples(resumed.state["games"])
+    )
+    assert resumed.refresh(1)["held_boards"] == 1
+    assert "rows" not in resumed.state
+
+
+def test_gae_uses_device_payments_even_after_path_slicing():
+    bank = wr.Bank(
+        torch.empty(0),
+        np.empty(0),
+        np.empty(0),
+        [],
+        rewards=torch.tensor([0.5, 2.0, -1.0], dtype=torch.float64),
+    )
+    steps = [PolicyStep(wr.Row(bank, i), 0, 0.0, 0.0, 0.0) for i in (2, 0, 1)]
+    paths = [
+        Rollout(tuple(steps[:2]), 3, False, True),
+        Rollout(tuple(steps[2:]), 0, True, False),
+    ]
+    payments = wr.payments(steps, "cpu")
+    adv, _, td = ppo.rollout_targets(
+        paths,
+        steps,
+        ppo.PPO(gamma=1, gae_lambda=0.5),
+        1,
+        device="cpu",
+        rewards=payments,
+    )
+    assert adv.tolist() == [0.75, 3.5, 2.0]
+    assert td.tolist() == [2.5, 3.5, 2.0]
+
+
+def test_branch_arms_final_and_continuation():
+    engine, tables = setup_rows(2)
+    root = SimpleNamespace(seed=9, table=tables[0, None])
+    active = [(0, 0, i, t, None) for i, t in enumerate(tables.values())]
+    flow = TrialSchedule(engine, active, [root], lambda seed, seat: None)
+    state = engine.states
+    state[1, 23:25] = 1
+    state[3, 23] = 1
+    state[3, 0] = 4
+    state[3, 4:8] = torch.tensor([220, 280, 250, 250])
+    flow.advance()
+    assert flow.batches() == ({}, [], 0)
+    counts = {"branch_grp_terminal": 0, "branch_grp_predicted": 0}
+    sums, gaps = flow.outcomes(grp.PROGRESS, True, grp.BONUS, 1, counts)
+    assert sums == [[0, -3000]]
+    assert gaps == [[grp.BONUS[-1] / 2 - grp.BONUS[0]]]
+    assert list(counts.values()) == [1, 1]

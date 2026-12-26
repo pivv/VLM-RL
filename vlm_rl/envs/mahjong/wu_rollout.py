@@ -40,6 +40,8 @@ def sizes(obs):
 class Capture:
     def __init__(self, *, check=False):
         self.check = check
+        self.grp = None
+        self.rewards = None
         self.timeline = None
         self.blocks = []
         self.lookup = {}
@@ -110,11 +112,29 @@ class Capture:
         data = torch.cat(self.blocks)
         self.blocks.clear()
         self.overflow.clear()
+        rewards = None
+        if self.rewards is not None:
+            # Capture order is table-major within a tick. PPO order is by seat
+            # trajectory, possibly split into several bootstrap windows.
+            index = {oid: i for i, oid in enumerate(self.lookup)}
+            order = np.fromiter(
+                (index[id(s.obs)] for p in paths for s in p.steps), dtype=np.int64
+            )
+            rewards = self.rewards.index_select(
+                0, torch.from_numpy(order).to(data.device, non_blocking=True)
+            )
+            self.rewards = None
         self.lookup.clear()
         truth = self.timeline.finish(paths) if self.timeline is not None else None
         self.timeline = None
         return Bank(
-            data, rows, np.asarray(self.layouts, dtype=np.int64), self.schema, truth
+            data,
+            rows,
+            np.asarray(self.layouts, dtype=np.int64),
+            self.schema,
+            truth,
+            rewards,
+            self.grp,
         )
 
 
@@ -125,6 +145,49 @@ class Bank:
     layouts: np.ndarray
     schema: list
     truth: torch.Tensor | None = None
+    rewards: torch.Tensor | None = None
+    grp: torch.Tensor | None = None
+
+
+def placement_rows(paths, device):
+    """Combine one device block per worker in the same order as archive seeds."""
+    banks = {}
+    for path in paths:
+        if path.steps:
+            obs = path.steps[0].obs
+            if not isinstance(obs, Row):
+                return None
+            if obs.bank.grp is not None:
+                banks[obs.bank] = obs.bank.grp
+    if not banks:
+        return None
+    rows = torch.cat([x.to(device, non_blocking=True) for x in banks.values()])
+    return rows.index_select(0, rows[:, 0].argsort(stable=True))
+
+
+def payments(steps, device):
+    """Read the current rollout once, before minibatch shuffling or GAE."""
+    if (
+        not steps
+        or not isinstance(steps[0].obs, Row)
+        or steps[0].obs.bank.rewards is None
+    ):
+        return None
+    # Groups arrive in deterministic shard order. Also support slices/cuts.
+    from itertools import groupby
+
+    pieces = []
+    for bank, group in groupby(steps, key=lambda s: s.obs.bank):
+        source = bank.rewards
+        if source is None:
+            raise ValueError("mixed WU reward transports")
+        indices = np.fromiter((s.obs.index for s in group), dtype=np.int64)
+        if not np.array_equal(indices, np.arange(len(source))):
+            source = source.index_select(
+                0, torch.from_numpy(indices).to(source.device, non_blocking=True)
+            )
+        pieces.append(source.to(device, non_blocking=True))
+    return torch.cat(pieces) if len(pieces) > 1 else pieces[0]
 
 
 def gather(batch, device):
@@ -191,6 +254,10 @@ def offer(link, job, index, bank):
     """Only an inherited socket can carry a local device allocation."""
     if bank is not None and bank.data.device.type == "cpu":
         bank.data = bank.data.numpy()
+        if bank.grp is not None:
+            bank.grp = bank.grp.numpy()
+        if bank.rewards is not None:
+            bank.rewards = bank.rewards.numpy()
         if bank.truth is not None:
             bank.truth = bank.truth.numpy()
     link.send((job, index, bank))
@@ -211,6 +278,10 @@ def accept(link, job, index, timeout):
     if bank is not None:
         if isinstance(bank.data, np.ndarray):
             bank.data = torch.from_numpy(bank.data)
+            if bank.grp is not None:
+                bank.grp = torch.from_numpy(bank.grp)
+            if bank.rewards is not None:
+                bank.rewards = torch.from_numpy(bank.rewards)
             if bank.truth is not None:
                 bank.truth = torch.from_numpy(bank.truth)
         else:
@@ -218,10 +289,24 @@ def accept(link, job, index, timeout):
                 raise RuntimeError("collector CUDA device mismatch")
             with torch.cuda.device(bank.data.device):
                 owned = bank.data.clone()
+                if bank.grp is not None:
+                    bank.grp = bank.grp.clone()
+                if bank.rewards is not None:
+                    bank.rewards = bank.rewards.clone()
                 if bank.truth is not None:
                     bank.truth = bank.truth.clone()
                 torch.cuda.current_stream().synchronize()
                 bank.data = owned
+    if (
+        bank is not None
+        and bank.rewards is not None
+        and (
+            bank.rewards.shape != (len(bank.rows),)
+            or bank.rewards.device != bank.data.device
+            or bank.rewards.dtype != torch.float64
+        )
+    ):
+        raise ValueError("invalid WU device rewards")
     link.send((job, index))
     return bank
 

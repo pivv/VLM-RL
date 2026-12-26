@@ -138,7 +138,7 @@ def segmented_gae(
     return delta
 
 
-def rollout_targets(paths, steps, cfg, value_lambda, *, device):
+def rollout_targets(paths, steps, cfg, value_lambda, *, device, rewards=None):
     """Prepare both PPO traces on device. Paths are in flattened rollout order."""
     import torch
 
@@ -152,11 +152,19 @@ def rollout_targets(paths, steps, cfg, value_lambda, *, device):
         [len(r.steps) for r in active], device=device, dtype=torch.long
     )
     ends = lengths.cumsum(0)
-    rv = torch.tensor(
-        [(s.reward, s.value) for s in steps], device=device, dtype=torch.float64
-    ).reshape(-1, 2)
-    bootstrap = rv.new_tensor([0.0 if r.terminated else r.bootstrap for r in active])
-    reward, value = rv.unbind(1)
+    if rewards is None:
+        rv = torch.tensor(
+            [(s.reward, s.value) for s in steps], device=device, dtype=torch.float64
+        ).reshape(-1, 2)
+        reward, value = rv.unbind(1)
+    else:
+        value = torch.tensor(
+            [s.value for s in steps], device=device, dtype=torch.float64
+        )
+        if rewards.shape != value.shape or rewards.device != value.device:
+            raise ValueError("incorrect on-device reward shape or device")
+        reward = rewards.detach().to(value.dtype)
+    bootstrap = value.new_tensor([0.0 if r.terminated else r.bootstrap for r in active])
     advantage = segmented_gae(reward, value, ends, bootstrap, cfg)
     returns = (
         advantage

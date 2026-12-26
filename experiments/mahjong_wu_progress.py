@@ -90,6 +90,8 @@ STAGES = {
     "labels": "라벨·후보",
     "environment": "환경",
     "wall": "패산·배패",
+    "schedule": "탁 배정",
+    "credit": "보상·GRP",
     "fork": "PRISM 복제",
     "events": "관측·결과 구성",
     "turn": "탁 전이·전송",
@@ -113,6 +115,12 @@ def timing(row):
         f"\n    배치당  {wall}"
     )
     native = row.get("native", {})
+    if "schedule_wait_ns" in native:
+        text += (
+            f"\n    탁 배정 보고 대기 {native['schedule_wait_ns'] / n / 1e6:.3f}ms/배치"
+        )
+    if native.get("prism_schedule_wait_ns"):
+        text += f"  PRISM 배정 보고 대기 합계 {native['prism_schedule_wait_ns'] / 1e6:.2f}ms"
     if native.get("prism_live_steps"):
         text += f"\n    대국 진행 중 PRISM {native['prism_live_steps']:,}스텝"
     if native.get("prism_report_wait_ns"):
@@ -210,7 +218,7 @@ def describe(row):
     return detail
 
 
-def details(out, step):
+def details(out, step, *, samples=None):
     root = out / "rollouts"
     try:
         active = read(root / "active.json")
@@ -219,7 +227,11 @@ def details(out, step):
             row = read(out / "learner-progress.json")
         except FileNotFoundError:
             return []
-        return [describe(row)] if row["update"] == step + 1 else []
+        if row["update"] != step + 1:
+            return []
+        if samples is not None:
+            samples.append(row)
+        return [describe(row)]
     job = root / active["job"]
     lines = []
     for i in range(active["count"]):
@@ -228,6 +240,25 @@ def details(out, step):
                 continue
             token = read(job / f"{i}.lease")["token"]
             row = read(job / f"{token}.progress")
+            if samples is not None:
+                # Keep progress for interrupted jobs. Full latency counters for
+                # finished jobs are retained in metrics.jsonl.
+                point = {k: v for k, v in row.items() if k != "latency"}
+                point["shard"] = i
+                if stats := row.get("latency"):
+                    point["timing"] = {
+                        k: stats[k]
+                        for k in (
+                            "batches",
+                            "p50_ms",
+                            "p95_ms",
+                            "seconds",
+                            "steps",
+                            "wall",
+                        )
+                        if k in stats
+                    }
+                samples.append(point)
             lines.append(f"수집 {i + 1}  {describe(row)}")
         except FileNotFoundError:
             continue

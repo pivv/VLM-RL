@@ -60,6 +60,7 @@ def pack(
     columns=False,
     zstd=False,
     device_rows=False,
+    device_rewards=False,
     linked=False,
 ):
     started = time.perf_counter()
@@ -94,7 +95,9 @@ def pack(
             for s in path.steps
         ]
         write(
-            shard.encode(group, labels, device_rows=device_rows)
+            shard.encode(
+                group, labels, device_rows=device_rows, device_rewards=device_rewards
+            )
             if columns
             else (group, labels),
             body=True,
@@ -208,7 +211,8 @@ class Runtime:
         print(f"Resuming after committed update {data['iteration']}", flush=True)
         return data
 
-    def commit(self, out, state, league):
+    def commit(self, out, state, league, *, before_publish=None):
+        started = time.perf_counter()
         state["rollout_shards"] = self.opts.shards
         cfg = state["config"]
         if cfg.get("wu_tables"):
@@ -224,7 +228,19 @@ class Runtime:
                 with atomic(folder / name) as stream:
                     torch.save({"config": cfg, "policy": state["policy"]}, stream)
                 print(f"학습 단계 모델 저장  {folder / name}", flush=True)
-        recovery.commit(out, state, league)
+        exported = time.perf_counter()
+
+        def saved(timing):
+            if before_publish:
+                before_publish(
+                    dict(
+                        timing,
+                        model_export_seconds=exported - started,
+                        checkpoint_seconds=time.perf_counter() - started,
+                    )
+                )
+
+        recovery.commit(out, state, league, before_publish=saved)
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
     def prefetch(self, args, index, games):
@@ -272,8 +288,11 @@ class Runtime:
         # between rollout batches or PPO minibatches.
         if getattr(self.opts, "device", None) == "cuda":
             torch.cuda.empty_cache()
+        publish = time.perf_counter()
         meta = self.pool.publish(lambda f: torch.save(plan, f), count, self.opts.lease)
+        published = time.perf_counter()
         pieces = [None] * count
+        transfers = [None] * count
         started = time.perf_counter()
         load = 0.0
 
@@ -291,6 +310,7 @@ class Runtime:
                     bank = wu_rollout.accept(
                         self.links[index], meta["job"], index, self.opts.timeout
                     )
+                handover = time.perf_counter()
                 with file.open("rb") as stream:
                     pieces[index] = unpack(
                         stream, meta["job"], groups[index], supervision, bank=bank
@@ -298,7 +318,14 @@ class Runtime:
             finally:
                 if enabled:
                     gc.enable()
-            load += time.perf_counter() - before
+            unpacked = time.perf_counter()
+            transfers[index] = {
+                "arrived_seconds": before - published,
+                "ipc_seconds": handover - before,
+                "unpack_seconds": unpacked - handover,
+                "mib": file.stat().st_size / 2**20,
+            }
+            load += unpacked - before
 
         try:
             files = self.pool.wait(meta, self.opts.timeout, self.poll, ready=receive)
@@ -311,7 +338,31 @@ class Runtime:
         profiles = [s.pop("collector_latency", {}) for s in stats]
         packing = [s.pop("shard_pack_seconds", 0.0) for s in stats]
         late = [s.pop("prefetch_overrun", 0.0) for s in stats]
+        ready = [s.pop("collector_completed_ns", None) for s in stats]
+        tails = [s.pop("prism_tail_seconds", 0.0) for s in stats]
+        workers = [s.pop("worker_timing", {}) for s in stats]
         result = merge(stats)
+        if self.config.get("wu_tables"):
+            result["publish_seconds"] = published - publish
+            for j, w in enumerate(workers):
+                w.update(
+                    transfers[j] or {},
+                    shard=j,
+                    pack_seconds=packing[j],
+                    prism_tail_seconds=tails[j],
+                    prefetch_late_seconds=late[j],
+                )
+                if self.links and all(ready):
+                    w["finish_lag_seconds"] = (ready[j] - min(ready)) / 1e9
+            result["workers_timing"] = workers
+            result["setup_max_seconds"] = max(w.get("init_seconds", 0) for w in workers)
+            result["prefetch_max_seconds"] = max(
+                w.get("prep_seconds", 0) for w in workers
+            )
+        if self.links and all(ready):
+            result["collector_finish_spread_seconds"] = (max(ready) - min(ready)) / 1e9
+        if any(tails):
+            result["prism_tail_max_seconds"] = max(tails)
         if result.get("prefetch_hits"):
             result["prefetch_late_max_seconds"] = max(late)
             result["prefetch_on_time_workers"] = sum(n == 0 for n in late)
@@ -350,10 +401,15 @@ def prepare(models, request):
     if models.get("policy") is None:
         return
     start = time.perf_counter()
+    profile = {}
     backend = models["config"].get("batch_features")
     if models.get("practice_pool") is not None and backend and len(group) >= 32:
         prepared = practice.parallel(
-            models["practice_pool"], models["practice_cpus"], request, models["policy"]
+            models["practice_pool"],
+            models["practice_cpus"],
+            request,
+            models["policy"],
+            profile=profile,
         )
     else:
         with feature_backend(backend, False):
@@ -364,6 +420,12 @@ def prepare(models, request):
                 rival=models["policy"] if league else None,
                 **options,
             )
+    elapsed = time.perf_counter() - start
+    if not profile:
+        profile.update(
+            part_sizes=[len(group)], part_seconds=[elapsed], join_seconds=0.0
+        )
+    models["prep_timing"] = profile
     models["prepared"] = (
         request,
         prepared,
@@ -389,6 +451,7 @@ def execute(ticket, device, models, native):
             fields["latency"] = timer.snapshot()
         return fields
 
+    assigned = time.monotonic_ns()
     report = Progress(ticket.folder / f"{ticket.token}.progress", diagnostics)
     report("정책과 대국 설정 로드")
     if models.get("job") != ticket.meta["job"]:
@@ -425,6 +488,7 @@ def execute(ticket, device, models, native):
         if models.get("device_rows")
         else None
     )
+    profile = models.pop("prep_timing", {})
     request, prepared, elapsed, ready_ns = models.pop("prepared", (None, None, 0, 0))
     if request is not None and request != (
         group,
@@ -432,6 +496,9 @@ def execute(ticket, device, models, native):
         models["rival"] is not None,
     ):
         prepared = None
+    loaded = time.monotonic_ns()
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
     with (
         feature_backend(cfg.get("batch_features"), models["check"]),
         latency.collect() as timer,
@@ -447,6 +514,7 @@ def execute(ticket, device, models, native):
             rollout_cache=capture,
             **kw,
         )
+    played = time.monotonic_ns()
     if device == "cuda":
         torch.cuda.empty_cache()
     if prepared is not None:
@@ -456,6 +524,29 @@ def execute(ticket, device, models, native):
         stats["prefetch_overrun"] = max(
             0, (ready_ns - ticket.meta["published_ns"]) / 1e9
         )
+    worker = stats["worker_timing"] = timer.details
+    worker.update(
+        tables=len(group),
+        load_seconds=(loaded - assigned) / 1e9,
+        play_seconds=(played - loaded) / 1e9,
+        prep_seconds=elapsed,
+        prep=profile,
+        prefetch="hit"
+        if prepared is not None
+        else "miss"
+        if request
+        else "inline"
+        if kw.get("single_round")
+        else "none",
+    )
+    if os.getenv("WU_LINK_FD") and "published_ns" in ticket.meta:
+        worker["pickup_seconds"] = max(
+            0.0, (assigned - ticket.meta["published_ns"]) / 1e9
+        )
+        if prepared is not None:
+            worker["prefetch_slack_seconds"] = (
+                ticket.meta["published_ns"] - ready_ns
+            ) / 1e9
     bank = capture.finish(paths) if capture is not None else None
     if bank is not None:
         if bank.truth is not None and capture.check:
@@ -464,9 +555,19 @@ def execute(ticket, device, models, native):
             wu_link.validate(bank.truth, paths, supervision)
         stats["device_rows"] = len(bank.rows)
         stats["device_mib"] = (
-            bank.data.nbytes + (bank.truth.nbytes if bank.truth is not None else 0)
+            bank.data.nbytes
+            + (bank.truth.nbytes if bank.truth is not None else 0)
+            + (bank.rewards.nbytes if bank.rewards is not None else 0)
+            + (bank.grp.nbytes if bank.grp is not None else 0)
         ) / 2**20
+    worker.update(finish_seconds=(time.monotonic_ns() - played) / 1e9)
+    if device == "cuda":
+        worker.update(
+            peak_mib=torch.cuda.max_memory_allocated() / 2**20,
+            peak_reserved_mib=torch.cuda.max_memory_reserved() / 2**20,
+        )
     stats["collector_latency"] = timer.completed
+    stats["collector_completed_ns"] = time.monotonic_ns()
     report(
         "수집 결과 압축",
         tables=len(group),
@@ -484,6 +585,9 @@ def execute(ticket, device, models, native):
         columns=models.get("columns", False),
         zstd=models.get("zstd", False),
         device_rows=bank is not None,
+        device_rewards=bank is not None
+        and bank.rewards is not None
+        and not capture.check,
         linked=bank is not None and bank.truth is not None,
     )
     return (data, bank) if capture is not None else data

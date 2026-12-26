@@ -107,6 +107,7 @@ class WallPool:
     def __init__(self):
         self.slot = {}
         self.data = None
+        self.streams = None
 
     @property
     def bound(self):
@@ -114,6 +115,7 @@ class WallPool:
 
     @latency.timed("wall")
     def reset(self, tables, device=None):
+        self.streams = None
         device = device or backend_settings()[0]
         if not device:
             return
@@ -128,6 +130,47 @@ class WallPool:
 
             data = torch.from_numpy(data).to(device, non_blocking=True)
         self.data = data
+
+    def persist(self, mirrored):
+        """Upload each self-play lane's MT19937 state only at match start."""
+        import torch
+
+        packed = np.zeros((len(self.slot), 766), np.uint32)
+        for game, i in self.slot.items():
+            _, keys, pos, _, _ = game.rng.get_state()
+            packed[i, 136:760] = keys
+            packed[i, 760] = pos
+        packed[:, 762] = 136
+        self.streams = torch.from_numpy(packed.view(np.int32))
+        if not isinstance(self.data, np.ndarray):
+            self.streams = self.streams.to(self.data.device, non_blocking=True)
+        self.mirrored = torch.as_tensor(
+            mirrored, device=self.streams.device, dtype=torch.bool
+        )
+
+    @latency.timed("wall")
+    def advance(self, ids):
+        """Draw from the preceding physical wall, including any suit swap."""
+        import torch
+
+        state = self.streams.index_select(0, ids)
+        walls = torch.as_tensor(self.data)
+        state[:, :136] = walls.index_select(0, ids)
+        if state.is_cuda:
+            _, launch = wt_kernels._launcher()
+            launch("wu_walls", (len(ids) + 31) // 32, state, len(ids))
+        else:
+            _shuffle(state.numpy().view(np.uint32), "cpu")
+        tiles = state[:, :136]
+        # Same physical permutation as mahjong_curriculum.swap_suits.
+        tiles.copy_(
+            torch.where(
+                self.mirrored[ids, None] & (tiles < 72), (tiles + 36) % 72, tiles
+            )
+        )
+        self.streams.index_copy_(0, ids, state)
+        walls.index_copy_(0, ids, tiles)
+        return state
 
     @latency.timed("wall")
     def refresh(self, tables):

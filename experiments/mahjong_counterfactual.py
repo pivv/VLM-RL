@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from experiments import mahjong_grp
 from experiments.mahjong_parallel import infer
+from experiments.mahjong_wu_schedule import TrialSchedule
 from vlm_rl.envs.mahjong import (
     latency,
     placement,
@@ -498,58 +499,76 @@ def trial_batches(
 
     if paired is None:
         walls.reset(t for t, _ in initial)
+    schedule = None
     if initial and resident:
-        wu_table.Engine((t for t, _ in initial), walls)
+        engine = wu_table.Engine((t for t, _ in initial), walls)
+        if pipeline and predict is infer:
+            schedule = TrialSchedule(engine, active, roots, model_for)
     device_moves = pipeline and resident and initial[0][0].pool.cuda
     if device_moves:
         commit = initial[0][0].pool.prepare(*zip(*initial, strict=True), deferred=True)
+        if schedule is not None:
+            schedule.advance()
         yield steps
         commit()
         del commit
     else:
         wu_turn.play_batch(initial, walls=walls, roots=source_ids)
+        if schedule is not None:
+            schedule.advance()
     initial.clear()
     totals = [[0, 0] for _ in roots]
-    scores = [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
+    scores = (
+        []
+        if schedule is not None
+        else [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
+    )
     pending = []
     previous_steps = steps if device_moves else 0
     while active:
         if timer:
             timer.switch("environment")
-        groups = defaultdict(list)
-        next_active = []
-        moves = []
-        for row in active:
-            index, trial, arm, t, streams = row
-            if t.phase != "play":
-                seat = roots[index].table.turn
-                totals[index][arm] += t.result["delta"][seat]
-                scores[index][trial][arm] = t.result["delta"][seat]
-                if grp is not None:
-                    if t.result["points"] is not None:
-                        # The engine has already awarded all deposits and placement.
-                        scores[index][trial][arm] = (
-                            rank_utility[placement.index(t.scores(), seat)]
-                            if rank_only
-                            else 1000 * t.result["points"][seat]
-                        )
-                        counts["branch_grp_terminal"] += 1
-                    else:
-                        board = [
-                            t.board.num_round,
-                            t.result["next_round"],
-                            t.result["next_honba"],
-                            *t.scores(),
-                        ]
-                        pending.append((index, trial, arm, seat, board))
-                continue
-            next_active.append(row)
-            steps += 1
-            if len(t.choices) == 1:
-                moves.append((t, 0))
-            else:
-                model = model_for(roots[index].seed, t.turn)
-                groups[model].append((t, streams[t.turn].random()))
+        if schedule is not None:
+            groups, moves, n = schedule.batches()
+            if not n:
+                break
+            steps += n
+            next_active = active
+        else:
+            groups = defaultdict(list)
+            next_active = []
+            moves = []
+            for row in active:
+                index, trial, arm, t, streams = row
+                if t.phase != "play":
+                    seat = roots[index].table.turn
+                    totals[index][arm] += t.result["delta"][seat]
+                    scores[index][trial][arm] = t.result["delta"][seat]
+                    if grp is not None:
+                        if t.result["points"] is not None:
+                            # The engine has already awarded all deposits and placement.
+                            scores[index][trial][arm] = (
+                                rank_utility[placement.index(t.scores(), seat)]
+                                if rank_only
+                                else 1000 * t.result["points"][seat]
+                            )
+                            counts["branch_grp_terminal"] += 1
+                        else:
+                            board = [
+                                t.board.num_round,
+                                t.result["next_round"],
+                                t.result["next_honba"],
+                                *t.scores(),
+                            ]
+                            pending.append((index, trial, arm, seat, board))
+                    continue
+                next_active.append(row)
+                steps += 1
+                if len(t.choices) == 1:
+                    moves.append((t, 0))
+                else:
+                    model = model_for(roots[index].seed, t.turn)
+                    groups[model].append((t, streams[t.turn].random()))
         submitted = []
         for model, group in groups.items():
             lanes = [t for t, _ in group] if resident else None
@@ -586,6 +605,8 @@ def trial_batches(
         forced = None
         if device_moves and moves:
             forced = moves[0][0].pool.prepare(*zip(*moves, strict=True), deferred=True)
+        if schedule is not None and device_moves:
+            schedule.advance()
         if pipeline and steps > previous_steps:
             # Keep all per-seat RNGs and the paired wall private to this wave.
             # Another wave or the live tables can issue work before our D2H wait.
@@ -596,6 +617,8 @@ def trial_batches(
             forced()
         else:
             wu_turn.play_batch(moves, walls=walls)
+        if schedule is not None and not device_moves:
+            schedule.advance()
         active = next_active
         if timer:
             timer.switch("other")
@@ -606,21 +629,26 @@ def trial_batches(
 
     if not roots:
         return
-    device = backend_settings()[0] or "cpu"
-    # Retain float64 subtraction for paired point gaps, including mixed
-    # terminal / unfinished trials. Only copy the final trial gaps to labels.
-    rewards = torch.as_tensor(scores, dtype=torch.float64, device=device)
-    if pending:
-        # Average the predictions, not the boards. Rank changes are nonlinear.
-        boards = torch.tensor([row[-1] for row in pending], device=device)
-        values = mahjong_grp.placement(grp, boards, rank_utility)
-        if not rank_only:
-            values = boards[:, 3:] - 25000 + values
-        indices = torch.tensor([row[:4] for row in pending], device=device)
-        i, j, a, seat = indices.unbind(1)
-        rewards[i, j, a] = values.gather(1, seat[:, None]).flatten().double()
-        counts["branch_grp_predicted"] += len(pending)
-    trials_by_root = (rewards[..., 1] - rewards[..., 0]).tolist()
+    if schedule is not None:
+        totals, trials_by_root = schedule.outcomes(
+            grp, rank_only, rank_utility, repeats, counts
+        )
+    else:
+        device = backend_settings()[0] or "cpu"
+        # Retain float64 subtraction for paired point gaps, including mixed
+        # terminal / unfinished trials. Only copy the final trial gaps to labels.
+        rewards = torch.as_tensor(scores, dtype=torch.float64, device=device)
+        if pending:
+            # Average the predictions, not the boards. Rank changes are nonlinear.
+            boards = torch.tensor([row[-1] for row in pending], device=device)
+            values = mahjong_grp.placement(grp, boards, rank_utility)
+            if not rank_only:
+                values = boards[:, 3:] - 25000 + values
+            indices = torch.tensor([row[:4] for row in pending], device=device)
+            i, j, a, seat = indices.unbind(1)
+            rewards[i, j, a] = values.gather(1, seat[:, None]).flatten().double()
+            counts["branch_grp_predicted"] += len(pending)
+        trials_by_root = (rewards[..., 1] - rewards[..., 0]).tolist()
 
     counts["branch_steps"] += steps
     counts["branch_rollouts"] += len(roots) * repeats * 2

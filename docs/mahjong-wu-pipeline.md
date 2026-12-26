@@ -18,8 +18,31 @@ bash scripts/mahjong_wu.sh train --gpus 8 --out /workspace/runs/wu-fresh
 - 새 대규모 WU에서 한 노드의 로컬 수집기 수와 조각 수가 같고 CUDA 피처, 장치 간 접근 및 리플레이 끄기 조건을 만족하면 시작 로그에 **수집 입력 전송 장치 IPC**가 표시된다. 수집기와 학습기는 같은 순서로 장치를 본다.
 - 수집기에서 추론에 사용한 21개 입력을 GPU에 보관한다. 정수 임베딩 인덱스를 줄여 보관할 때 범위를 검사한다. 학습기에서 같은 장치에 한 번 복제한 후 수집기에 수신 완료를 보낸다. 이전 모델의 은닉 상태를 재사용하지 않는다. 매번 섞인 미니배치에 필요한 행만 모아 역전파한다.
 - 일반 대국에서 장치의 `wu_record`가 행동 전후를 기록하고 `wu_resolve`가 국과 좌석별로 이후 타패, 울기, 텐파이, 화료, 정산 등에서 확정된 예측기 라벨을 연결한다. 256스텝 GAE 절단과 라벨을 연결하는 국 경계를 구분한다. 숨겨진 정답은 네트워크 입력과 별도다. 연습과 PRISM 분기는 상대 예측기의 자연 대국 정답에 섞지 않는다.
-- 파일에는 행동, 기존 로그 확률, 보상, 궤적 경계, PRISM 비교 등 메타데이터가 남는다. 재개하면 마지막으로 확정한 갱신부터 이어가며 중단된 갱신의 장치 메모리는 새로 수집한다.
+- 장치 IPC 경로는 탁 진행과 좌석별 GRP 정산을 장치에서 계산한다. GAE가 쓸 보상과 GRP 대국 기록을 입력·라벨과 함께 장치로 전달한다. 이때 조각 파일에는 행동, 기존 로그 확률, 궤적 경계, PRISM 비교 등을 남기고 장치 보상 벡터는 중복 저장하지 않는다. 재개하면 마지막으로 확정한 갱신부터 이어가며 중단된 갱신의 장치 메모리는 새로 수집한다.
 - 노드 간 작업이나 장기 리플레이를 쓰면 CPU 압축 경로를 이용한다. 이 경로에서는 기존 라벨 연결을 유지한다. 장치 메모리나 IPC 문제가 있으면 `WU_GPU_ROLLOUT=0`, 입력 묶음 전송을 비교하려면 CPU 압축 경로에 `WU_SHARD_COLUMNS=0`을 붙인다. 압축에 Zstandard를 쓰려면 수집기와 학습기 양쪽에 같은 의존성을 설치한다. 기본 대체 코덱은 zlib이다.
+
+## 실제 실험에서 병목 찾기
+
+학습 명령에 `--interval 10`을 붙이면 상태와 장치 사용량을 약 10초마다 표본으로 남긴다. 기본 간격은 30초다. 갱신별 시간은 이 간격과 관계없이 기록한다. 아래 명령은 학습 중인 폴더와 `pack`으로 옮긴 결과 폴더에서 모두 쓸 수 있다.
+
+```bash
+bash scripts/mahjong_wu.sh status --out /workspace/runs/wu-01 --sample 30
+bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --last 20
+bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profile.json
+```
+
+`status`는 현재 진행 중인 수집을 확인한다. `profile`은 저장을 마친 최근 N회 또는 전체 갱신을 커리큘럼 단계와 국면 종류별로 나눈다. 갱신 시간의 중앙값과 p95, 초당 처리량, 수집기별 지연을 함께 확인한다. 옛 로그에서 측정하지 않은 시간은 복원할 수 없다.
+
+| 확인할 질문 | 확인할 기록과 해석 |
+|---|---|
+| 실제 학습은 얼마나 빨라졌나 | `update_seconds`는 정책 준비부터 복구 저장 중 해시 계산까지 포함한다. 일반 반장 수 또는 연습 국수를 이 시간으로 나눠 비교한다. `collect_seconds`, `ppo_update_seconds`, `grp_refresh_seconds`, `checkpoint_seconds`로 긴 구간을 찾는다. |
+| 연습 시작이 늦었나 | `workers_timing`의 `prefetch`가 `inline`이면 즉석 생성, `hit`면 준비분 사용, `miss`면 준비분을 쓰지 못했다. 즉석 생성은 `build_seconds`와 `init_seconds`에 포함된다. 사전 준비는 `prep_seconds`와 `prep`의 분할별 국수·소요 시간·병합 시간을 본다. `prefetch_slack_seconds`가 음수면 수집 요청보다 늦게 준비됐다. |
+| PRISM이 언제 시작하고 얼마가 남았나 | `prism_first_seconds`와 `prism_first_finished`는 본 대국 진행 중 첫 분기 스텝까지의 시간과 당시 종료된 탁 수다. 그때 분기를 실행하지 못했으면 값이 없다. `prism_unstarted_pairs`는 본 대국 종료 시 시작하지 못한 쌍 수다. `prism_tail_steps`와 `prism_tail_seconds`는 이미 진행 중이던 분기의 잔여분까지 포함한다. |
+| 어느 수집기가 늦었나 | 한 노드에서 `collector_finish_spread_seconds`는 조각 압축 직전 첫 수집기와 마지막 수집기의 완료 시차다. `finish_lag_seconds`가 큰 조각의 탁 수와 남은 분기를 비교한다. `pack_seconds`, `ipc_seconds`, `unpack_seconds`로 전달 비용을 분리한다. |
+| CPU에서 무엇을 기다렸나 | `collector_latency`의 `wall`은 배치 처리 단계별 호스트 시간, `towers`는 예측기·Actor·Critic 시간이다. `native`의 `schedule_wait_ns`, `report_wait_ns`, `prism_schedule_wait_ns`, `prism_report_wait_ns`는 탁 배정과 전이 보고에 걸린 대기다. |
+| 저장이 병목인가 | `checkpoint_write_seconds`, `checkpoint_hash_seconds`, `checkpoint_mib`로 매 갱신의 복구 저장 비용을 확인한다. 별도 모델을 내보내는 갱신은 `model_export_seconds`도 확인한다. |
+
+원본은 `metrics.jsonl`에, 포장한 결과는 `metrics.jsonl.gz`에 있다. CUDA 실행 중 `devices.jsonl`에는 시각, 갱신, 작업 단계, 수집기별 진행과 GPU 사용률·메모리·전력을 남긴다. 재시작 시 같은 갱신을 다시 시도할 수 있으므로 요약에는 확정된 갱신의 시작과 종료 사이에 관측된 표본만 쓴다. GPU 사용률 0% 표본 수로 전체 유휴 시간을 추정할 수 없다. 병렬 작업과 하위 단계는 시간이 겹치므로 합산하지 않는다.
 
 ## 커리큘럼을 준비하는 동안 GPU가 기다리는가
 
@@ -40,13 +63,13 @@ bash scripts/mahjong_wu.sh train --gpus 8 --out /workspace/runs/wu-fresh
 
 - `prefetch_hits`는 실제 사용한 연습 국수, `prefetch_worker_seconds`는 준비한 작업자 시간의 합이다. `prefetch_late_max_seconds`는 수집 요청이 게시된 후에야 준비가 끝난 작업자의 최대 초과 시간이다. 작업자 초기화와 겹칠 수도 있어 GPU 유휴 시간의 근사 상한으로만 본다. 0이면 준비 자체가 수집 시작을 지연시키지 않았다. 비교할 때 `WU_PREFETCH=0`을 사용한다.
 - 배패와 패 재배치는 장치 병렬화에 적합하다. 합법적인 공개 이력 구성은 탁마다 재생 길이가 다르며 울기 조건을 만족하지 못하면 재시도한다. 우선 종류별 초과 시간과 갱신 전체 시간을 함께 보고 CPU 준비가 계속 늦는 종류만 장치 이관 대상으로 정한다.
-- 서로 독립인 묶음이 있으면 전이 보고와 GRP 결과의 비동기 전송 중 다음 장치 작업을 발행한다. `WU_PIPELINE=0`으로 비교할 수 있다. 같은 탁의 다음 행동, 일부 예외 처리, 특수 PRISM 후보의 정산 후 선별과 중복 제거, GRP 보상 반영, 로그와 체크포인트에 CPU가 관여한다. `report_wait_ns`는 전이 보고를 기다린 시간이다.
+- 서로 독립인 묶음이 있으면 전이 보고 전송 중 다음 장치 작업을 발행한다. `WU_PIPELINE=0`으로 비교할 수 있다.
 
 ## GPU 이관 판단
 
 전체 연습의 CPU 준비 시간은 GPU 이관으로 절약할 수 있는 시간의 근사 상한이다. 실제로 비교할 값은 연습별 `prefetch_late_max_seconds`를 누적한 시간과 갱신 전체 시간이다. 준비 작업이 모두 PPO 안에서 끝나면 추가 GPU 작업으로 절약할 대기 시간이 없다. CPU 여유가 부족하거나 연습 횟수를 늘려 반복적으로 지연된다면 지연이 큰 종류부터 이관한다. 이때 시드별 패산·공개 이력·첫 결정의 합법 행동·연습 목표를 원본과 대조한다.
 
-CPU에는 공개 관측 구성과 가변 후보 인덱스, 탁 보고 처리, 일부 GRP 보상 연결, 특수 후보 최종 선별, 미니배치 구성과 저장이 남는다. 일반 국의 패산 셔플과 PRISM 패산 생성은 장치가 수행하고 호스트가 시드 및 복원용 사본을 유지한다. 같은 탁의 다음 결정을 위해 보고를 기다리는 비용은 연습을 옮겨도 남는다.
+CPU에는 공개 관측 객체와 가변 후보 인덱스 구성, 탁 보고 처리, 특수 후보 최종 선별, 미니배치 구성과 저장이 남는다. 일반 국의 패산 셔플과 PRISM 패산 생성은 장치가 수행한다. 호스트는 공개 관측과 검토에 필요한 정보를 유지한다. 같은 탁의 다음 결정을 위해 보고를 기다리는 비용은 연습을 옮겨도 남는다.
 
 ## PRISM 대기 시간 줄이기
 

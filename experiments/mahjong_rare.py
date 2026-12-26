@@ -191,7 +191,7 @@ class RareReview:
             tag, alt = result
             self.offer(tag, t, id(obs), (played, alt))
 
-    def settle(self, t, delta, utility, counts):
+    def settle(self, t, delta, utility, counts, *, flat=None):
         wins = [w for w in t.result["wins"] if w["kind"] == "ron"]
         double = len(wins) == 2
         if double:
@@ -220,7 +220,11 @@ class RareReview:
                     t.scores(), seat, dealer
                 ):
                     self.offer("terminal_flat_ron", before, oid, actions)
-            elif abs(delta[seat]) <= FLAT * (max(utility) - min(utility)):
+            elif (
+                flat[seat]
+                if flat is not None
+                else abs(delta[seat]) <= FLAT * (max(utility) - min(utility))
+            ):
                 self.offer("flat_ron", before, oid, actions)
         self.pending.clear()
         self.source = None

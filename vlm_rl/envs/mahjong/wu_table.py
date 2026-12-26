@@ -228,6 +228,9 @@ class Lane:
         game.mahjong_tiles = game.__dict__.pop("_shuffled").astype(np.int64)
         if game.wall_transform:
             game.wall_transform(game.mahjong_tiles, game.rng)
+        self._clear_hand()
+
+    def _clear_hand(self):
         self.log = []
         self._wins = ()
         self._seats = _EMPTY
@@ -698,7 +701,47 @@ class Engine:
             )
         return {id(t): row for t, row in zip(tables, rows.tolist(), strict=True)}
 
-    def deal(self, tables):
-        results = self.prepare(tables, [-1] * len(tables))
+    def deal(self, tables, *, jobs=None):
+        state = None
+        if self.walls.streams is not None and tables:
+            import torch
+
+            if jobs is None:
+                # Initial normal deals cover the full pool, before any step.
+                ids = torch.arange(
+                    len(tables), device=self.walls.streams.device, dtype=torch.int32
+                )
+                jobs = torch.stack(
+                    (ids * 2, ids * 2 + 1, ids, torch.full_like(ids, -1)), 1
+                )
+            state = self.walls.advance(jobs[:, 2].long())
+        if jobs is None or not self.cuda:
+            results = self.prepare(tables, [-1] * len(tables))
+        else:
+            report = self.launch(jobs)
+            # The public-view / PRISM mirror is downstream of the actual deal.
+            if state is not None:
+                host = torch.cat((report, state[:, :136]), 1).cpu()
+                report, state = host[:, :_REPORT], host[:, _REPORT:]
+            results = self.finish(tables, [-1] * len(tables), report.cpu().numpy())
+        if state is not None:
+            from .wt_batch import backend_settings
+
+            check = backend_settings()[1]
+            for t, row in zip(tables, state[:, :136].numpy(), strict=True):
+                game = t._state.game
+                if check:
+                    expected = game.mahjong_tiles.copy()
+                    game.rng.shuffle(expected)
+                    if game.wall_transform:
+                        game.wall_transform(expected, game.rng)
+                    if not np.array_equal(expected, row):
+                        raise ValueError("WU resident shuffle mismatch")
+                game.mahjong_tiles = row.astype(np.int64)
+                t._clear_hand()
+            timer = latency.current()
+            if timer and timer.phase:
+                timer.native["resident_deals"] += len(tables)
+                timer.native["deals"] += len(tables)
         for t in tables:
             t.commit(-1, results.pop(id(t)))

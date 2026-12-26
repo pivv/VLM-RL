@@ -45,6 +45,7 @@ class Timer:
     def __init__(self):
         self.phase = None
         self.completed = {}
+        self.details = {}
 
     def start(self, phase):
         self.phase = phase

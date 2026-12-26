@@ -584,6 +584,7 @@ def check_pipeline(device, seed, workers):
     from unittest.mock import patch
 
     from experiments import mahjong_fleet as fleet
+    from experiments import mahjong_grp
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
     from experiments.mahjong_mixed import policy_from_config
@@ -636,7 +637,9 @@ def check_pipeline(device, seed, workers):
                 "game_type": 169,
                 "round_rewards": True,
                 "compact": True,
-                "grp_checkpoint": None,
+                "grp_checkpoint": mahjong_grp.PROGRESS,
+                "rank_only": True,
+                "record_grp": True,
             }
             rows, stats = runtime.collect(
                 policy,
@@ -649,6 +652,31 @@ def check_pipeline(device, seed, workers):
             groups = [p.steps[0].obs for p in rows if p.steps]
             if not groups or wu_rollout.targets(groups, device) is None:
                 raise ValueError("missing natural labels")
+
+            def verify_payments(paths):
+                steps = [s for p in paths for s in p.steps]
+                actual = wu_rollout.payments(steps, device)
+                if actual is None:
+                    raise ValueError("missing WU device payments")
+                torch.testing.assert_close(
+                    actual,
+                    actual.new_tensor([s.reward for s in steps]),
+                    rtol=0,
+                    atol=1e-7,
+                )
+                return len(steps)
+
+            paid = verify_payments(rows)
+            history = wu_rollout.placement_rows(rows, device)
+            if history is None:
+                raise ValueError("missing natural GRP examples")
+            for x, y in zip(
+                mahjong_grp.device_examples(history),
+                mahjong_grp.examples(stats["grp"]),
+                strict=True,
+            ):
+                torch.testing.assert_close(x.cpu(), y)
+
             drills = list(range(seed + 1000, seed + 1000 + workers))
             options = dict(
                 params,
@@ -677,12 +705,21 @@ def check_pipeline(device, seed, workers):
                 s.obs.bank.truth is not None for p in practice for s in p.steps
             ):
                 raise ValueError("prefetch missed or practice targets leaked")
+            for block in (stats, second):
+                if len(block["workers_timing"]) != workers or any(
+                    w["live_ticks"] < 1 for w in block["workers_timing"]
+                ):
+                    raise ValueError("incomplete WU worker timings")
             return {
                 "result": "PASS",
                 "device": device,
                 "workers": workers,
+                "prefetch_max_seconds": second["prefetch_max_seconds"],
+                "prefetch_late_max_seconds": second["prefetch_late_max_seconds"],
                 "training": False,
                 "labels": stats["device_rows"],
+                "payments": paid + verify_payments(practice),
+                "grp_boards": len(history),
                 "mib": stats["device_mib"],
                 "prefetched": second["prefetch_hits"],
             }
