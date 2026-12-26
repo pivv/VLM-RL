@@ -34,6 +34,7 @@ NAMES = (
     "wu_forms",
     "wu_labels",
     "wu_prism",
+    "wu_select_roots",
 )
 
 
@@ -131,6 +132,7 @@ using namespace cuda::std;
         .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
         .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
         .replace('#include "wu_resident.hpp"', (ROOT / "wu_resident.hpp").read_text())
+        .replace('#include "wu_select.hpp"', (ROOT / "wu_select.hpp").read_text())
         .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
     )
 

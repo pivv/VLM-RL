@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from collections import Counter, defaultdict
 from contextlib import nullcontext
 from copy import deepcopy
@@ -10,7 +11,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from random import Random
-from time import perf_counter
+from time import perf_counter, thread_time_ns
 
 import numpy as np
 import torch
@@ -18,7 +19,7 @@ import torch
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_grp, mahjong_tactics, mahjong_yaku_drills
 from experiments import mahjong_wu_scale as wu
-from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow
+from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow, stage_replay
 from experiments.mahjong_changes import ChangeReview
 from experiments.mahjong_curriculum import (
     SHAPE_DRILLS,
@@ -47,6 +48,7 @@ from vlm_rl.envs.mahjong import (
     opponents,
     placement,
     wu_resident,
+    wu_review,
     wu_table,
     wu_wall,
 )
@@ -123,6 +125,8 @@ def play(
     native=None,
     window=0,
     prism_batch=0,
+    async_review=None,
+    native_prism=None,
     progress=None,
     timer=None,
 ):
@@ -513,482 +517,659 @@ def play(
                 **fields,
             )
 
-    while tables:
-        lanes = len(tables)
-        report("연습" if single_round else "자기대국")
-        if window and tick and tick % window == 0:
-            for key, path in paths.items():
-                if path and (not cuts[key] or len(path) != cuts[key][-1]):
-                    cuts[key].append(len(path))
-        tick += 1
-        groups = defaultdict(list)
-        for key, t in tables.items():
-            model = policy if training or t.turn == key[1] else reference
-            if not live(key[0], t.turn):
-                model = rival
-            groups[model].append(key)
-        for model, keys in groups.items():
-            targets = (
-                wu_resident.Targets(backend_settings()[1])
-                if (
-                    use_wu
-                    and model is policy
-                    and track_calls
-                    and turns
-                    and policy.rank_changes
-                    and policy.public_players
-                    and policy.opponent_tiles
-                    and not policy.opponent_shanten
-                    and policy.whole_waits
-                    and not policy.opponent_history
-                    and policy.match_format
+    # One ordered consumer owns the label timelines, PRISM RNGs and reservoirs.
+    # Only immutable pre-action views and completed host columns cross threads.
+    eligible = training and use_wu and predict is infer
+    defer = eligible and (
+        (engine.cuda and os.environ.get("WU_ASYNC_REVIEW", "1") != "0")
+        if async_review is None
+        else async_review
+    )
+    reservoir = None
+    if native_prism is None:
+        native_prism = (
+            eligible and engine.cuda and os.environ.get("WU_NATIVE_PRISM", "1") != "0"
+        )
+    if eligible and selectors and start == "normal" and native_prism:
+        reservoir = wu_resident.Reservoir(
+            engine, tables, selectors, risk=risk_branches and track_forecast
+        )
+    archive = wu_review.Snapshots(engine, table_count) if defer and selectors else None
+    review_counts = Counter()
+    # Measure only the review thread's CPU consumption. This excludes CUDA
+    # waits, other thread work and time preempted by unrelated CPU processes.
+    review_times = Counter()
+    time_selection = bool(timer and selectors)
+
+    def annotate(
+        key, t, o, a, logp, forecast, learner, drill, ours, lane, targets, reviews
+    ):
+        seed = key[0]
+        seat = t.turn
+        c = t.choices[a]
+        counts = review_counts
+        proposal = (
+            reviews[lane, :32] if reviews is not None and len(t.choices) <= 28 else None
+        )
+        risk = None
+        signal = None
+        if defense_prism and forecast is not None:
+            forecast, signal = forecast
+            if risk_branches:
+                risk = signal[0]
+        elif risk_branches and forecast is not None:
+            forecast, risk = forecast
+        if forecast is not None:
+            forecast_rows[id(o)] = forecast
+        if track_forecast:
+            rounds[key].record(o, a, t, learn=learner)
+        if track_calls:
+            pending_calls[key] = discard_calls.observe(
+                pending_calls.get(key), seat, c.kind
+            )
+        if training and learner and len(t.choices) > 1:
+            if time_selection:
+                started = thread_time_ns()
+            if tactics_prism:
+                tactics[seed].observe(t, o, a, proposal=proposal)
+                if seed in changes:
+                    changes[seed].observe(t, o, a, proposal=proposal)
+            if time_selection:
+                main_start = thread_time_ns()
+                review_times["special_cpu_ns"] += main_start - started
+            if reservoir is not None:
+                selectors[seed].apply_pick(t, o, a, reviews[lane, 32:])
+            elif selectors:
+                selectors[seed].observe(
+                    t,
+                    o,
+                    a,
+                    logp,
+                    drill=drill,
+                    risk=risk,
+                    proposal=proposal,
+                    practice=single_round and seat == drill_seats.get(seed, seat),
                 )
-                else None
-            )
-            lanes_in = [tables[key] for key in keys] if use_wu else None
-            dispatch = (
-                wu_resident.Dispatch(
-                    lanes_in, targets, prism=bool(selectors) or defense_prism
-                )
-                if use_wu and predict is infer
-                else None
-            )
-            obs = encode_batch(
-                model,
-                (tables[key].observation for key in keys),
-                tables=lanes_in,
-                targets=targets,
-                dispatch=dispatch,
-            )
-            if compact:
-                obs[:] = [narrow(o) for o in obs]
-            batch = predict(
-                model,
-                obs,
-                [rngs[k].random() for k in keys],
-                ("defense" if defense_prism else "risk" if risk_branches else True)
-                if track_forecast and model is policy
-                else False,
-                **({"dispatch": dispatch} if dispatch is not None else {}),
-            )
-            transitions = {}
-            if use_wu:
-                transitions = (
-                    dispatch.finish(batch)
-                    if dispatch is not None
-                    else engine.prepare(
-                        (tables[key] for key in keys), (row[0] for row in batch)
+            if time_selection:
+                review_times["selector_cpu_ns"] += thread_time_ns() - main_start
+            if (
+                label_predictors
+                and policy.opponents is not None
+                and t.choices[0].kind == "discard"
+            ):
+                # Separate, rollout-local labels. No hidden information in o.
+                supervision[id(o)] = (
+                    targets.discard(lane, t)
+                    if targets is not None
+                    else opponents.discard_targets(
+                        t.board,
+                        t.observation,
+                        points=policy.opponents.points is not None,
+                        public_players=policy.public_players,
+                        calls=track_calls,
+                        opponent_tiles=policy.opponent_tiles,
+                        opponent_shanten=getattr(policy, "opponent_shanten", False),
+                        turn_forecasts=turns,
+                        rank_changes=policy.rank_changes,
                     )
                 )
-            for lane, (key, o, (a, logp, v, forecast)) in enumerate(
-                zip(keys, obs, batch, strict=True)
-            ):
-                if timer:
-                    timer.switch("labels")
-                proposal = (
-                    dispatch.review[lane]
-                    if dispatch is not None
-                    and dispatch.review is not None
-                    and len(tables[key].choices) <= 28
+                if track_calls:
+                    pending_calls[key] = discard_calls.begin(
+                        supervision[id(o)],
+                        seat,
+                        t.observation.hand.index(c.tiles[0]),
+                    )
+            if time_selection:
+                started = thread_time_ns()
+            if watch:
+                hands[key].observe(
+                    t,
+                    o,
+                    a,
+                    yaku_focus if rare_prism else {},
+                    rare.get(seed),
+                    forecast,
+                    proposal=proposal,
+                )
+            if rare_prism:
+                rare[seed].observe(t, o, a, supervision.get(id(o)), proposal=proposal)
+            if time_selection:
+                review_times["special_cpu_ns"] += thread_time_ns() - started
+            if label_predictors and policy.open_hand is not None:
+                labels = (
+                    targets.opened(lane, t, o)
+                    if targets is not None
+                    else open_yaku.targets(t.board, t.observation, o)
+                )
+                if labels is not None:
+                    if policy.structured_aux:
+                        labels = np.pad(labels, ((0, 0), (0, 1)), constant_values=-1)
+                        later[key, seat].observe(c, a, labels)
+                    if t.choices[0].kind == "pass":
+                        known = labels[:, 1]
+                        group = (
+                            "with_yaku"
+                            if (known == 1).any()
+                            else ("no_yaku" if (known == 0).any() else "other")
+                        )
+                        counts["call_offers." + group] += 1
+                        counts["calls." + group] += int(a != 0)
+                    # Keep the diagnostic classification above, but WG
+                    # only trains the chosen row, including in replay.
+                    if getattr(policy, "independent_hand", False):
+                        labels[np.arange(len(labels)) != a] = -1
+                    supervision[("open", id(o))] = labels
+        elif (key, seat) in later and later[key, seat].pending and c.kind == "discard":
+            # Forced discards can resolve a past call but are not PPO examples.
+            labels = (
+                targets.opened(lane, t, o)
+                if targets is not None
+                else open_yaku.targets(t.board, t.observation, o)
+            )
+            later[key, seat].observe(c, a, labels)
+        if defense_prism and ours:
+            if time_selection:
+                started = thread_time_ns()
+            defense[seed].observe(
+                t, o, a, signal, supervision, counts, proposal=proposal
+            )
+
+            if time_selection:
+                review_times["special_cpu_ns"] += thread_time_ns() - started
+
+    def after_action(key, seat, c, t, row, settled):
+        counts = review_counts
+        if turns and track_forecast and c.kind in ("discard", "riichi"):
+            # Also record league players and forced tsumogiri. Read the
+            # real post-discard waits before dealing the next hand.
+            board = t.board if t is not None else wu_table.LabelView(row)
+            player = board.players[seat]
+            rounds[key].timeline.advance(
+                seat,
+                player.waiting_type,
+                declared=c.kind == "riichi",
+                reached=player.is_reached,
+            )
+        if settled is None:
+            return
+        seed, t = key[0], settled
+        pending_calls.pop(key, None)
+        result = t.result
+        if time_selection:
+            started = thread_time_ns()
+        if defense_prism:
+            defense[seed].settle(t)
+        if tactics_prism:
+            tactics[seed].settle(t)
+        if time_selection:
+            review_times["special_cpu_ns"] += thread_time_ns() - started
+        if key in rounds:
+            rounds.pop(key).settle(
+                result["wins"],
+                t.board.remain_tile_num,
+                supervision,
+                final_scores=t.board.player_scores if policy.rank_changes else None,
+            )
+        if watch:
+            samples.extend(
+                hands.pop(key, HandReview()).settle(result["wins"], supervision, counts)
+            )
+        if later:
+            for s in range(4):
+                pending = later.pop((key, s), None)
+                if pending and any(w["seat"] == s for w in result["wins"]):
+                    pending.success()
+
+    def process_notes(notes, targets, reviews, sidecar):
+        if sidecar is not None:
+            reviews = sidecar.receive()
+        for (
+            key,
+            before,
+            o,
+            a,
+            logp,
+            forecast,
+            learner,
+            drill,
+            ours,
+            lane,
+            row,
+            settled,
+        ) in notes:
+            annotate(
+                key,
+                before,
+                o,
+                a,
+                logp,
+                forecast,
+                learner,
+                drill,
+                ours,
+                lane,
+                targets,
+                reviews,
+            )
+            after_action(key, before.turn, before.choices[a], None, row, settled)
+
+    # Candidate collisions are local to a match. All learnable observations
+    # remain alive in paths until the learner is done, so their ids are unique.
+    selected = {}
+
+    def finish_reviews(credits, completed):
+        if time_selection:
+            started = thread_time_ns()
+        for seed, t, delta in credits:
+            rare[seed].settle(t, delta, rank_utility, review_counts)
+        for seed in completed:
+            selected[seed] = cf.finalize_match(
+                selectors[seed],
+                defense.pop(seed, None),
+                tactics.pop(seed, None),
+                rare.pop(seed, None),
+                changes.pop(seed, None),
+                review_counts,
+                split=review_contrasts,
+            )
+
+        if time_selection:
+            review_times["finalize_cpu_ns"] += thread_time_ns() - started
+
+    with wu_review.Reviews(defer, timer) as queue:
+        while tables:
+            rare_credits = []
+            completed_matches = []
+            lanes = len(tables)
+            report("연습" if single_round else "자기대국")
+            if window and tick and tick % window == 0:
+                for key, path in paths.items():
+                    if path and (not cuts[key] or len(path) != cuts[key][-1]):
+                        cuts[key].append(len(path))
+            tick += 1
+            groups = defaultdict(list)
+            for key, t in tables.items():
+                model = policy if training or t.turn == key[1] else reference
+                if not live(key[0], t.turn):
+                    model = rival
+                groups[model].append(key)
+            for model, keys in groups.items():
+                targets = (
+                    wu_resident.Targets(backend_settings()[1])
+                    if (
+                        use_wu
+                        and model is policy
+                        and track_calls
+                        and turns
+                        and policy.rank_changes
+                        and policy.public_players
+                        and policy.opponent_tiles
+                        and not policy.opponent_shanten
+                        and policy.whole_waits
+                        and not policy.opponent_history
+                        and policy.match_format
+                    )
                     else None
                 )
-                risk = None
-                signal = None
-                if defense_prism and forecast is not None:
-                    forecast, signal = forecast
-                    if risk_branches:
-                        risk = signal[0]
-                elif risk_branches and forecast is not None:
-                    forecast, risk = forecast
-                if forecast is not None:
-                    forecast_rows[id(o)] = forecast
-                seed, focus = key
-                t = tables[key]
-                seat = t.turn
-                learner = model is policy and (
-                    not focus_only or seat == drill_seats[seed]
+                lanes_in = [tables[key] for key in keys] if use_wu else None
+                dispatch = (
+                    wu_resident.Dispatch(
+                        lanes_in,
+                        targets,
+                        prism=bool(selectors) or defense_prism,
+                        defer=defer,
+                        reservoir=reservoir if model is policy else None,
+                    )
+                    if use_wu and predict is infer
+                    else None
                 )
-                c = t.choices[a]
-                drill = exercises.pop(key, None)
-                if drill:
-                    name, pair = drill
-                    chosen = (
-                        "first"
-                        if a == pair[0]
-                        else "second"
-                        if a == pair[1]
-                        else "other"
+                obs = encode_batch(
+                    model,
+                    (tables[key].observation for key in keys),
+                    tables=lanes_in,
+                    targets=targets,
+                    dispatch=dispatch,
+                )
+                if compact:
+                    obs[:] = [narrow(o) for o in obs]
+                if defer:
+                    notes = []
+                    snapshots = (
+                        archive.capture(lanes_in, dispatch.specs)
+                        if archive and model is policy
+                        else None
                     )
-                    counts[f"scenario.{name}.{chosen}"] += 1
-                    exercise_rows[id(o)] = name
-                if key in endgame_offers:
-                    name = endgame_offers.pop(key)
-                    counts[f"scenario.endgame_{name}.{c.kind}"] += 1
-                if key in scenarios:
-                    scenarios[key].log_choice(counts, t.observation, c, learner=learner)
-                if track_forecast:
-                    rounds[key].record(o, a, t, learn=learner)
-                if track_calls:
-                    pending_calls[key] = discard_calls.observe(
-                        pending_calls.get(key), seat, c.kind
+                batch = predict(
+                    model,
+                    obs,
+                    [rngs[k].random() for k in keys],
+                    ("defense" if defense_prism else "risk" if risk_branches else True)
+                    if track_forecast and model is policy
+                    else False,
+                    **({"dispatch": dispatch} if dispatch is not None else {}),
+                )
+                transitions = {}
+                if use_wu:
+                    transitions = (
+                        dispatch.finish(batch)
+                        if dispatch is not None
+                        else engine.prepare(
+                            (tables[key] for key in keys), (row[0] for row in batch)
+                        )
                     )
-                counts["env_steps"] += 1
-                if learner:
-                    counts["actions." + c.kind] += 1
-                    for kind in {choice.kind for choice in t.choices}:
-                        counts["offers." + kind] += 1
-                if training and learner and len(t.choices) > 1:
-                    paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
-                    if tactics_prism:
-                        tactics[seed].observe(t, o, a, proposal=proposal)
-                        if seed in changes:
-                            changes[seed].observe(t, o, a, proposal=proposal)
-                    if selectors:
-                        selectors[seed].observe(
+                for lane, (key, o, (a, logp, v, forecast)) in enumerate(
+                    zip(keys, obs, batch, strict=True)
+                ):
+                    if timer:
+                        timer.switch("labels")
+                    seed, focus = key
+                    t = tables[key]
+                    seat = t.turn
+                    learner = model is policy and (
+                        not focus_only or seat == drill_seats[seed]
+                    )
+                    c = t.choices[a]
+                    drill = exercises.pop(key, None)
+                    if drill:
+                        name, pair = drill
+                        chosen = (
+                            "first"
+                            if a == pair[0]
+                            else "second"
+                            if a == pair[1]
+                            else "other"
+                        )
+                        counts[f"scenario.{name}.{chosen}"] += 1
+                        exercise_rows[id(o)] = name
+                    if key in endgame_offers:
+                        name = endgame_offers.pop(key)
+                        counts[f"scenario.endgame_{name}.{c.kind}"] += 1
+                    if key in scenarios:
+                        scenarios[key].log_choice(
+                            counts, t.observation, c, learner=learner
+                        )
+                    counts["env_steps"] += 1
+                    if learner:
+                        counts["actions." + c.kind] += 1
+                        for kind in {choice.kind for choice in t.choices}:
+                            counts["offers." + kind] += 1
+                    if training and learner and len(t.choices) > 1:
+                        paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
+                    if defer:
+                        before = t.for_review(snapshots[lane] if snapshots else None)
+                    else:
+                        annotate(
+                            key,
                             t,
                             o,
                             a,
                             logp,
-                            drill=drill,
-                            risk=risk,
-                            proposal=proposal,
-                            practice=single_round
-                            and seat == drill_seats.get(seed, seat),
-                        )
-                    if (
-                        label_predictors
-                        and policy.opponents is not None
-                        and t.choices[0].kind == "discard"
-                    ):
-                        # Separate, rollout-local labels. No hidden information in o.
-                        supervision[id(o)] = (
-                            targets.discard(lane, t)
-                            if targets is not None
-                            else opponents.discard_targets(
-                                t.board,
-                                t.observation,
-                                points=policy.opponents.points is not None,
-                                public_players=policy.public_players,
-                                calls=track_calls,
-                                opponent_tiles=policy.opponent_tiles,
-                                opponent_shanten=getattr(
-                                    policy, "opponent_shanten", False
-                                ),
-                                turn_forecasts=turns,
-                                rank_changes=policy.rank_changes,
-                            )
-                        )
-                        if track_calls:
-                            pending_calls[key] = discard_calls.begin(
-                                supervision[id(o)],
-                                seat,
-                                t.observation.hand.index(c.tiles[0]),
-                            )
-                    if watch:
-                        hands[key].observe(
-                            t,
-                            o,
-                            a,
-                            yaku_focus if rare_prism else {},
-                            rare.get(seed),
                             forecast,
-                            proposal=proposal,
+                            learner,
+                            drill,
+                            model is policy,
+                            lane,
+                            targets,
+                            dispatch.review if dispatch else None,
                         )
-                    if rare_prism:
-                        rare[seed].observe(
-                            t, o, a, supervision.get(id(o)), proposal=proposal
-                        )
-                    if label_predictors and policy.open_hand is not None:
-                        labels = (
-                            targets.opened(lane, t, o)
-                            if targets is not None
-                            else open_yaku.targets(t.board, t.observation, o)
-                        )
-                        if labels is not None:
-                            if policy.structured_aux:
-                                labels = np.pad(
-                                    labels, ((0, 0), (0, 1)), constant_values=-1
-                                )
-                                later[key, seat].observe(c, a, labels)
-                            if t.choices[0].kind == "pass":
-                                known = labels[:, 1]
-                                group = (
-                                    "with_yaku"
-                                    if (known == 1).any()
-                                    else ("no_yaku" if (known == 0).any() else "other")
-                                )
-                                counts["call_offers." + group] += 1
-                                counts["calls." + group] += int(a != 0)
-                            # Keep the diagnostic classification above, but WG
-                            # only trains the chosen row, including in replay.
-                            if getattr(policy, "independent_hand", False):
-                                labels[np.arange(len(labels)) != a] = -1
-                            supervision[("open", id(o))] = labels
-                elif (
-                    (key, seat) in later
-                    and later[key, seat].pending
-                    and c.kind == "discard"
-                ):
-                    # Forced discards can resolve a past call but are not PPO examples.
-                    labels = (
-                        targets.opened(lane, t, o)
-                        if targets is not None
-                        else open_yaku.targets(t.board, t.observation, o)
-                    )
-                    later[key, seat].observe(c, a, labels)
-                if defense_prism and model is policy:
-                    defense[seed].observe(
-                        t, o, a, signal, supervision, counts, proposal=proposal
-                    )
-                if timer:
-                    timer.switch("environment")
-                if use_wu:
-                    t.commit(a, transitions.pop(id(t)))
-                elif native is None:
-                    t.play(a)
-                else:
-                    native.play(seed, t, a)
-                if timer:
-                    timer.switch("other")
-                if turns and track_forecast and c.kind in ("discard", "riichi"):
-                    # Also record league players and forced tsumogiri. Read the
-                    # real post-discard waits before dealing the next hand.
-                    player = t.board.players[seat]
-                    rounds[key].timeline.advance(
-                        seat,
-                        player.waiting_type,
-                        declared=c.kind == "riichi",
-                        reached=player.is_reached,
-                    )
-                if t.phase == "play":
-                    continue
-                counts["rounds"] += 1
-                pending_calls.pop(key, None)
-                result = t.result
-                if defense_prism:
-                    defense[seed].settle(t)
-                if tactics_prism:
-                    tactics[seed].settle(t)
-                if key in scenarios:
-                    scenarios[key].log_result(counts, result)
-                if key in liability_exercises:
-                    # Distinguish offering the tile, becoming liable, and
-                    # actually paying. Never count the quote as a settlement.
-                    name = liability_exercises[key]
-                    learner_seat = drill_seats[seed]
-                    liable = {
-                        s
-                        for s, p in enumerate(t.board.players)
-                        if p.pao_who == learner_seat
-                    }
-                    counts[f"scenario.{name}.liable"] += int(bool(liable))
-                    counts[f"scenario.{name}.paid_points"] += sum(
-                        w["payments"][learner_seat]
-                        for w in result["wins"]
-                        if w["seat"] in liable
-                    )
-                if key in yaku_exercises:
-                    name = yaku_exercises[key]
-                    for win in result["wins"]:
-                        if win["seat"] == drill_seats[seed]:
-                            counts[f"scenario.{name}.wins"] += 1
-                            counts[f"scenario.{name}.yakuman_{win['yakuman']}"] += int(
-                                bool(win["yakuman"])
+                    if timer:
+                        timer.switch("environment")
+                    if use_wu:
+                        t.commit(a, transitions.pop(id(t)))
+                    elif native is None:
+                        t.play(a)
+                    else:
+                        native.play(seed, t, a)
+                    if timer:
+                        timer.switch("other")
+                    if defer:
+                        settled = t.for_review() if t.phase != "play" else None
+                        notes.append(
+                            (
+                                key,
+                                before,
+                                o,
+                                a,
+                                logp,
+                                forecast,
+                                learner,
+                                drill,
+                                model is policy,
+                                lane,
+                                t._row,
+                                settled,
                             )
-                            for yaku_id, _ in win["yaku"]:
-                                counts[f"scenario.{name}.yaku_{yaku_id}"] += 1
-                    if drill_seats[seed] in result["nagashi"]:
-                        counts[f"scenario.{name}.nagashi"] += 1
-                if result["draw"]:
-                    counts["draws." + result["draw"]] += 1
-                if key in rounds:
-                    rounds.pop(key).settle(
-                        result["wins"],
-                        t.board.remain_tile_num,
-                        supervision,
-                        final_scores=t.board.player_scores
-                        if policy.rank_changes
-                        else None,
-                    )
-                if watch:
-                    samples.extend(
-                        hands.pop(key, HandReview()).settle(
-                            result["wins"], supervision, counts
-                        )
-                    )
-                if later:
-                    for s in range(4):
-                        pending = later.pop((key, s), None)
-                        if pending and any(w["seat"] == s for w in result["wins"]):
-                            pending.success()
-                tracked = (
-                    [drill_seats[seed]]
-                    if focus_only
-                    else [s for s in range(4) if live(seed, s)]
-                    if training
-                    else [focus]
-                )
-                counts["seat_rounds"] += len(tracked)
-                if result["draw"] in ("exhaustive", "nm"):
-                    counts["draw_seats"] += len(tracked)
-                    counts["tenpai"] += sum(s in tracked for s in result["tenpai"])
-                counts["wins"] += sum(w["seat"] in tracked for w in result["wins"])
-                if training and drill_block is not None:
-                    for win in result["wins"]:
-                        if win["seat"] in tracked:
-                            for kind, _ in win["yaku"]:
-                                yaku = YAKUS[kind].replace(" ", "_")
-                                counts[f"settled.learner_yaku.{yaku}"] += 1
-                # Each winning seat contributes once even when many earlier
-                # decisions received the same delayed forecast label.
-                if track_forecast:
-                    for win in result["wins"]:
-                        counts["settled.winners"] += 1
-                        for goal, hit in zip(
-                            hand_forecast.GOALS, hand_forecast.goals(win), strict=True
-                        ):
-                            if hit:
-                                counts["settled." + goal] += 1
-                counts["dealt_in"] += any(
-                    w.get("from") in tracked for w in result["wins"]
-                )
-                if single_round:
-                    # Even a real South-4 ending here is a drill. Do not
-                    # invent earlier rounds, final-rank labels or GRP rows.
-                    for s in tracked:
-                        credit_round(paths[seed, s], result["delta"][s], None)
-                    counts["practice_rounds"] += 1
-                    counts["practice_match_endings"] += int(t.phase == "end")
-                    del tables[key]
-                    continue
-                if t.phase == "round":
-                    boundary = [
-                        int(result["next_round"]),
-                        int(result["next_honba"]),
-                        *t.scores(),
-                    ]
-                    if record_grp and training and start == "normal":
-                        boundaries[seed].append(boundary)
-                if training and round_rewards:
-                    bonus_delta = [0.0] * 4
-                    if grp is not None and t.phase == "round":
-                        pending_credit.append(
-                            (key, t, tracked, [t.board.num_round, *boundary])
                         )
                     else:
-                        if rare_prism:
-                            rare[seed].settle(t, bonus_delta, rank_utility, counts)
-                        for s in tracked:
-                            final = (
-                                None
-                                if result["points"] is None
-                                else result["points"][s]
-                            )
-                            if rank_only and final is not None:
-                                final = (
-                                    rank_utility[placement.index(t.scores(), s)] / 1000
-                                )
-                            credit_round(
-                                paths[seed, s],
-                                0 if rank_only else result["delta"][s],
-                                final,
-                            )
-                if t.phase == "round":
-                    if start in ("defense", "endgame"):
-                        t._state.game.wall_transform = transform_wall(
-                            None, mirror(seed)
+                        after_action(
+                            key, seat, c, t, None, t if t.phase != "play" else None
                         )
-                    elif shuffle_opening and key not in scenarios:
-                        t._state.game.wall_transform = transform_wall(
-                            transform(t.board.oya), mirror(seed)
-                        )
-                    if native is None:
-                        pending_deals.append(t)
-                    continue
-                points = result["points"]
-                scores = t.scores()
-                counts["ties"] += len(set(scores)) == 1
-                counts["matches"] += 1
-                # Settlement awards placement bonuses and initial-seat tiebreaks.
-                order = sorted(range(4), key=lambda i: (-scores[i], i))
-                if seed in boundaries:
-                    grp_games.append(
-                        {
-                            "seed": seed,
-                            "length": t.board.num_round,
-                            "boundaries": boundaries.pop(seed),
-                            "ranks": [order.index(s) + 1 for s in range(4)],
-                            "points": points,
+                    if t.phase == "play":
+                        continue
+                    counts["rounds"] += 1
+                    result = t.result
+                    if key in scenarios:
+                        scenarios[key].log_result(counts, result)
+                    if key in liability_exercises:
+                        # Distinguish offering the tile, becoming liable, and
+                        # actually paying. Never count the quote as a settlement.
+                        name = liability_exercises[key]
+                        learner_seat = drill_seats[seed]
+                        liable = {
+                            s
+                            for s, p in enumerate(t.board.players)
+                            if p.pao_who == learner_seat
                         }
+                        counts[f"scenario.{name}.liable"] += int(bool(liable))
+                        counts[f"scenario.{name}.paid_points"] += sum(
+                            w["payments"][learner_seat]
+                            for w in result["wins"]
+                            if w["seat"] in liable
+                        )
+                    if key in yaku_exercises:
+                        name = yaku_exercises[key]
+                        for win in result["wins"]:
+                            if win["seat"] == drill_seats[seed]:
+                                counts[f"scenario.{name}.wins"] += 1
+                                counts[f"scenario.{name}.yakuman_{win['yakuman']}"] += (
+                                    int(bool(win["yakuman"]))
+                                )
+                                for yaku_id, _ in win["yaku"]:
+                                    counts[f"scenario.{name}.yaku_{yaku_id}"] += 1
+                        if drill_seats[seed] in result["nagashi"]:
+                            counts[f"scenario.{name}.nagashi"] += 1
+                    if result["draw"]:
+                        counts["draws." + result["draw"]] += 1
+                    tracked = (
+                        [drill_seats[seed]]
+                        if focus_only
+                        else [s for s in range(4) if live(seed, s)]
+                        if training
+                        else [focus]
                     )
-                for s in tracked:
-                    if training:
-                        steps = paths[seed, s]
-                        if track_forecast and policy.rank_forecast:
-                            for step in steps:
-                                supervision["rank", id(step.obs)] = order.index(s)
-                        if steps and not round_rewards:
-                            steps[-1] = replace(
-                                steps[-1], reward=points[s] / POINT_SCALE
+                    counts["seat_rounds"] += len(tracked)
+                    if result["draw"] in ("exhaustive", "nm"):
+                        counts["draw_seats"] += len(tracked)
+                        counts["tenpai"] += sum(s in tracked for s in result["tenpai"])
+                    counts["wins"] += sum(w["seat"] in tracked for w in result["wins"])
+                    if training and drill_block is not None:
+                        for win in result["wins"]:
+                            if win["seat"] in tracked:
+                                for kind, _ in win["yaku"]:
+                                    yaku = YAKUS[kind].replace(" ", "_")
+                                    counts[f"settled.learner_yaku.{yaku}"] += 1
+                    # Each winning seat contributes once even when many earlier
+                    # decisions received the same delayed forecast label.
+                    if track_forecast:
+                        for win in result["wins"]:
+                            counts["settled.winners"] += 1
+                            for goal, hit in zip(
+                                hand_forecast.GOALS,
+                                hand_forecast.goals(win),
+                                strict=True,
+                            ):
+                                if hit:
+                                    counts["settled." + goal] += 1
+                    counts["dealt_in"] += any(
+                        w.get("from") in tracked for w in result["wins"]
+                    )
+                    if single_round:
+                        # Even a real South-4 ending here is a drill. Do not
+                        # invent earlier rounds, final-rank labels or GRP rows.
+                        for s in tracked:
+                            credit_round(paths[seed, s], result["delta"][s], None)
+                        counts["practice_rounds"] += 1
+                        counts["practice_match_endings"] += int(t.phase == "end")
+                        if selectors:
+                            completed_matches.append(seed)
+                        del tables[key]
+                        continue
+                    if t.phase == "round":
+                        boundary = [
+                            int(result["next_round"]),
+                            int(result["next_honba"]),
+                            *t.scores(),
+                        ]
+                        if record_grp and training and start == "normal":
+                            boundaries[seed].append(boundary)
+                    if training and round_rewards:
+                        bonus_delta = [0.0] * 4
+                        if grp is not None and t.phase == "round":
+                            pending_credit.append(
+                                (key, t, tracked, [t.board.num_round, *boundary])
                             )
-                    else:
-                        results.append(
+                        else:
+                            if rare_prism:
+                                rare_credits.append(
+                                    (seed, t.for_review() if defer else t, bonus_delta)
+                                )
+                            for s in tracked:
+                                final = (
+                                    None
+                                    if result["points"] is None
+                                    else result["points"][s]
+                                )
+                                if rank_only and final is not None:
+                                    final = (
+                                        rank_utility[placement.index(t.scores(), s)]
+                                        / 1000
+                                    )
+                                credit_round(
+                                    paths[seed, s],
+                                    0 if rank_only else result["delta"][s],
+                                    final,
+                                )
+                    if t.phase == "round":
+                        if start in ("defense", "endgame"):
+                            t._state.game.wall_transform = transform_wall(
+                                None, mirror(seed)
+                            )
+                        elif shuffle_opening and key not in scenarios:
+                            t._state.game.wall_transform = transform_wall(
+                                transform(t.board.oya), mirror(seed)
+                            )
+                        if native is None:
+                            pending_deals.append(t)
+                        continue
+                    points = result["points"]
+                    scores = t.scores()
+                    counts["ties"] += len(set(scores)) == 1
+                    counts["matches"] += 1
+                    # Settlement awards placement bonuses and initial-seat tiebreaks.
+                    order = sorted(range(4), key=lambda i: (-scores[i], i))
+                    if seed in boundaries:
+                        grp_games.append(
                             {
                                 "seed": seed,
-                                "seat": s,
-                                "points": points[s],
-                                "score": scores[s],
-                                "rank": order.index(s) + 1,
+                                "length": t.board.num_round,
+                                "boundaries": boundaries.pop(seed),
+                                "ranks": [order.index(s) + 1 for s in range(4)],
+                                "points": points,
                             }
                         )
-                del tables[key]
-        # No table can advance or receive another action until all boards
-        # settled in this wave have their pre-deal placement credit.
-        if pending_credit:
-            boards = torch.as_tensor(
-                [row[-1] for row in pending_credit], device=grp_device
-            )
-            bonuses = mahjong_grp.placement(grp, boards, rank_utility).tolist()
-            for (key, t, tracked, _), bonus in zip(
-                pending_credit, bonuses, strict=True
-            ):
-                seed = key[0]
-                delta = [
-                    new - old
-                    for new, old in zip(bonus, previous_bonus[key], strict=True)
-                ]
-                previous_bonus[key] = bonus
-                counts["grp_boundaries"] += 1
-                counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
-                if rare_prism:
-                    rare[seed].settle(t, delta, rank_utility, counts)
-                for s in tracked:
-                    credit_round(
-                        paths[seed, s],
-                        0 if rank_only else t.result["delta"][s],
-                        None,
-                        bonus_delta=delta[s],
+                    for s in tracked:
+                        if training:
+                            steps = paths[seed, s]
+                            if track_forecast and policy.rank_forecast:
+                                for step in steps:
+                                    supervision["rank", id(step.obs)] = order.index(s)
+                            if steps and not round_rewards:
+                                steps[-1] = replace(
+                                    steps[-1], reward=points[s] / POINT_SCALE
+                                )
+                        else:
+                            results.append(
+                                {
+                                    "seed": seed,
+                                    "seat": s,
+                                    "points": points[s],
+                                    "score": scores[s],
+                                    "rank": order.index(s) + 1,
+                                }
+                            )
+                    if selectors:
+                        completed_matches.append(seed)
+                    del tables[key]
+                if defer:
+                    queue.submit(
+                        process_notes, notes, targets, dispatch.review, dispatch.sidecar
                     )
-            pending_credit.clear()
-        if pending_deals:
-            if use_wu:
-                wu_wall.deal(pending_deals)
-                walls.refresh(pending_deals)
-                engine.deal(pending_deals)
-            else:
-                for t in pending_deals:
-                    t.deal()
-            pending_deals.clear()
-        if native is not None:
-            # Advance all live lanes together, including historical seats.
-            # New deals and settlement checks precede the next policy call.
+                    del notes, snapshots
+            # No table can advance or receive another action until all boards
+            # settled in this wave have their pre-deal placement credit.
+            if pending_credit:
+                boards = torch.as_tensor(
+                    [row[-1] for row in pending_credit], device=grp_device
+                )
+                bonuses = mahjong_grp.placement(grp, boards, rank_utility).tolist()
+                for (key, t, tracked, _), bonus in zip(
+                    pending_credit, bonuses, strict=True
+                ):
+                    seed = key[0]
+                    delta = [
+                        new - old
+                        for new, old in zip(bonus, previous_bonus[key], strict=True)
+                    ]
+                    previous_bonus[key] = bonus
+                    counts["grp_boundaries"] += 1
+                    counts["grp_abs_bonus_delta"] += sum(abs(delta[s]) for s in tracked)
+                    if rare_prism:
+                        rare_credits.append(
+                            (seed, t.for_review() if defer else t, delta)
+                        )
+                    for s in tracked:
+                        credit_round(
+                            paths[seed, s],
+                            0 if rank_only else t.result["delta"][s],
+                            None,
+                            bonus_delta=delta[s],
+                        )
+                pending_credit.clear()
+            if rare_credits or completed_matches:
+                queue.submit(finish_reviews, rare_credits, completed_matches)
+            if pending_deals:
+                if use_wu:
+                    wu_wall.deal(pending_deals)
+                    walls.refresh(pending_deals)
+                    engine.deal(pending_deals)
+                else:
+                    for t in pending_deals:
+                        t.deal()
+                pending_deals.clear()
+            if native is not None:
+                # Advance all live lanes together, including historical seats.
+                # New deals and settlement checks precede the next policy call.
+                if timer:
+                    timer.switch("environment")
+                native.advance()
+                if timer:
+                    timer.switch("other")
             if timer:
-                timer.switch("environment")
-            native.advance()
-            if timer:
-                timer.switch("other")
-        if timer:
-            timer.batch(lanes)
+                timer.batch(lanes)
+    # Join before computing metrics, starting paired trials or publishing a shard.
+    counts.update(review_counts)
+    if time_selection:
+        timer.native.update(review_times)
     report("대국 정산 완료")
     if timer:
         timer.finish()
@@ -1004,38 +1185,15 @@ def play(
             )
         if prism_selection and start == "normal":
             counts["final_win_reviews"] = sum(len(s.finals) for s in selectors.values())
-        # Only after all original trajectories are complete. The learner
-        # owns the same frozen parameters during both sets of simulations.
-        roots = [
-            root
-            for s in selectors.values()
-            for root in ([r for _, r in s.saved] + s.finals)
-        ] + [
-            root
-            for seed, review in defense.items()
-            for root in review.extra(selectors[seed], counts)
-        ]
-        used = {r.obs_id for r in roots}
-        if review_contrasts:
-            folds = [
-                r for review in defense.values() for r in review.sacrifice(used, counts)
-            ]
-            roots.extend(folds)
-            used.update(r.obs_id for r in folds)
-        extra = [
-            root
-            for review in tactics.values()
-            for root in review.extra(used, counts, split=review_contrasts)
-        ]
-        used.update(r.obs_id for r in extra)
-        uncommon = [r for review in rare.values() for r in review.extra(used, counts)]
-        if changes:
-            used.update(r.obs_id for r in uncommon)
-            for i, root in enumerate(extra):
-                if root.kind in ("tactics_wide", "tactics_narrow"):
-                    extra[i] = changes[root.seed].replace_width(
-                        root, used - {root.obs_id}, counts
-                    )
+
+        # Preserve the old family-major order and branch batching, even if
+        # the matches finished out of order on different collector ticks.
+        def gathered(group):
+            return [r for seed in selectors for r in selected[seed][group]]
+
+        roots = gathered(0) + gathered(1) + gathered(2)
+        extra = gathered(3)
+        uncommon = gathered(4)
         candidates = roots + extra + uncommon
         # A single root expands into two arms on each paired wall.
         limit = (
@@ -2781,39 +2939,55 @@ def main(argv=None, *, runtime=None):
                 )
                 if args.normal_only_predictors:
                     stats["predictor_update"] = int(train_predictors)
-                losses = (
-                    minibatch_update(
-                        policy,
-                        opt,
-                        paths,
-                        args.epochs,
-                        args.minibatch,
-                        args.gae_lambda,
-                        supervision=supervision,
-                        aux_weight=args.opponent_aux if train_predictors else 0.0,
-                        call_weight=args.call_aux if train_predictors else 0.0,
-                        gate_balance=args.gate_balance,
-                        value_lambda=args.value_lambda,
-                        entropy_coef=entropy,
-                        q_weight=args.q_weight,
-                        rare_yaku_weight=args.rare_yaku_weight,
-                        microbatch=wu.MICRO_BATCH if job else 0,
-                        progress=progress,
-                        **({"forward": runtime.forward} if runtime is not None else {}),
-                        branch_weight=args.branch_weight
-                        if args.branches_per_match
-                        else 0.0,
-                    )
-                    if args.minibatch
-                    else update(policy, opt, paths, args.epochs)
+                staged = (
+                    job is not None
+                    and train_predictors
+                    and replay is not None
+                    and os.environ.get("WU_ASYNC_REPLAY", "1") != "0"
                 )
-                optimized = perf_counter()
+                with stage_replay(
+                    replay if staged else None, paths, supervision
+                ) as timing:
+                    losses = (
+                        minibatch_update(
+                            policy,
+                            opt,
+                            paths,
+                            args.epochs,
+                            args.minibatch,
+                            args.gae_lambda,
+                            supervision=supervision,
+                            aux_weight=args.opponent_aux if train_predictors else 0.0,
+                            call_weight=args.call_aux if train_predictors else 0.0,
+                            gate_balance=args.gate_balance,
+                            value_lambda=args.value_lambda,
+                            entropy_coef=entropy,
+                            q_weight=args.q_weight,
+                            rare_yaku_weight=args.rare_yaku_weight,
+                            microbatch=wu.MICRO_BATCH if job else 0,
+                            progress=progress,
+                            **(
+                                {"forward": runtime.forward}
+                                if runtime is not None
+                                else {}
+                            ),
+                            branch_weight=args.branch_weight
+                            if args.branches_per_match
+                            else 0.0,
+                        )
+                        if args.minibatch
+                        else update(policy, opt, paths, args.epochs)
+                    )
+                    optimized = perf_counter()
+                if timing is not None:
+                    stats.update(timing)
                 if progress:
                     progress("예측기 리플레이 및 PRISM 사후 평가")
                 if replay is not None and not train_predictors:
                     losses.update(replay_size=len(replay.rows), replay_draws=0)
                 elif replay is not None:
-                    replay.collect(paths, supervision)
+                    if not staged:
+                        replay.collect(paths, supervision)
                     losses.update(
                         replay.update(
                             policy,

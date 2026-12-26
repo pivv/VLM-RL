@@ -129,6 +129,15 @@ def timing(row):
                 f"  인덱스 ↑{native.get('layout_upload', 0) / n / 1024:.1f} KiB/배치"
                 f"  정답 ↓{native.get('label_download', 0) / n / 1024:.1f} KiB/배치"
             )
+        if native.get("reservoir_rows"):
+            text += f"  일반 PRISM 선별 {native['reservoir_rows']:,}건"
+        if native.get("async_review_tasks"):
+            text += (
+                f"\n    비동기 정답·PRISM  {native['async_review_tasks']:,}묶음"
+                f"  배치당 처리 {native['async_review_ns'] / n / 1e6:.2f}ms"
+                f"  수집기 대기 {native['async_wait_ns'] / n / 1e6:.2f}ms"
+                f"({native['async_wait_ns'] / 1e9 / elapsed:.1%})"
+            )
         if native.get("table_download"):
             text += (
                 f"  탁 전송/배치 ↑{native['table_upload'] / n / 1024:.1f} KiB"

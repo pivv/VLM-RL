@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import latency, wt_kernels
+from . import latency, wt_kernels, wu_review
 from .board import MahjongBoard
 from .calls import Calls
 from .constants import AKADORAS
@@ -224,7 +224,8 @@ class Lane:
 
     def deal(self):
         game = self._state.game
-        game.mahjong_tiles[:] = game.__dict__.pop("_shuffled")
+        # Pending reviews still refer to the previous immutable wall.
+        game.mahjong_tiles = game.__dict__.pop("_shuffled").astype(np.int64)
         if game.wall_transform:
             game.wall_transform(game.mahjong_tiles, game.rng)
         self.log = []
@@ -233,6 +234,16 @@ class Lane:
         self._state.history = ()
         self.phase = "play"
         self.result = None
+
+    def for_review(self, snapshot=None):
+        """Freeze metadata without issuing CUDA work from the CPU consumer."""
+        t = object.__new__(Lane)
+        t.__dict__ = self.__dict__.copy()
+        t._state = copy(self._state)
+        t._state.game = copy(self._state.game)
+        t.log = self.log.copy()
+        t.pool, t._snap = None, snapshot
+        return t
 
     def fork(self):
         t = copy(self)
@@ -554,12 +565,15 @@ class Engine:
             raise ValueError("WU tables require installed walls")
         self.cuda = not isinstance(walls.data, np.ndarray)
         n = len(tables)
-        snapshots = [t._snap for t in tables]
+        snapshots = [
+            t._snap.read() if isinstance(t._snap, wu_review.Snapshot) else t._snap
+            for t in tables
+        ]
         if any(t.pool is not None or t._state.game not in walls.slot for t in tables):
             raise ValueError("WU lane already active or missing its wall")
         timer = latency.current()
         if timer and timer.phase:
-            timer.native["fork_rows"] += n - len({id(s) for s in snapshots})
+            timer.native["fork_rows"] += n - len({id(t._snap) for t in tables})
         if self.cuda:
             import torch
 

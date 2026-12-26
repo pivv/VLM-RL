@@ -170,6 +170,33 @@ class Selector:
         self.finals = []
         self.required = False
 
+    def apply_pick(self, table, encoded, played, decision):
+        """Bind a native selection to a replay observation and immutable fork."""
+        tag = int(decision[0])
+        if not tag:
+            return
+        alt, erase, insert = map(int, decision[1:4])
+        if tag == 8:
+            kind = "final_" + table.choices[1].kind
+        elif tag == 1:
+            kind = table.choices[1].kind
+        else:
+            kind = ("riichi", "defense", "tenpai", "pressure", "discard", "belief")[
+                tag - 2
+            ]
+        nonce = int(decision[4:6].view(np.uint64)[0])
+        root = Root(
+            self.seed, id(encoded), kind, (played, alt), fork_table(table), nonce
+        )
+        if tag == 8:
+            self.finals.append(root)
+            return
+        if erase >= 0:
+            self.saved.pop(erase)
+        if insert < 0 or insert > len(self.saved) or len(self.saved) >= self.budget:
+            raise RuntimeError("PRISM reservoir and replay have diverged")
+        self.saved.insert(insert, (float(decision[6:].view(np.float64)[0]), root))
+
     def observe(
         self,
         table,
@@ -312,6 +339,24 @@ class Selector:
         )
         self.saved.append((priority, root))
         self.saved.sort(key=lambda item: item[0])
+
+
+def finalize_match(selector, defense, tactics, rare, changes, counts, *, split):
+    """Resolve duplicate candidates after the final settlement of one match."""
+    base = [r for _, r in selector.saved] + selector.finals
+    threats = defense.extra(selector, counts) if defense else []
+    used = {r.obs_id for r in base + threats}
+    folds = defense.sacrifice(used, counts) if defense and split else []
+    used.update(r.obs_id for r in folds)
+    extra = tactics.extra(used, counts, split=split) if tactics else []
+    used.update(r.obs_id for r in extra)
+    uncommon = rare.extra(used, counts) if rare else []
+    if changes:
+        used.update(r.obs_id for r in uncommon)
+        for i, root in enumerate(extra):
+            if root.kind in ("tactics_wide", "tactics_narrow"):
+                extra[i] = changes.replace_width(root, used - {root.obs_id}, counts)
+    return base, threats, folds, extra, uncommon
 
 
 def _wall_spec(root, trial):

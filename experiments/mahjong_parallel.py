@@ -79,7 +79,7 @@ def infer(model, obs, uniforms, forecast, *, actor_only=False, dispatch=None):
             q_best = q.argmax(-1)
         risk = danger.sum(1)
     if dispatch is not None:
-        dispatch.submit(actions, inputs, risk)
+        dispatch.submit(actions, inputs, risk, log_probs)
     return _host_results(
         obs,
         actions,

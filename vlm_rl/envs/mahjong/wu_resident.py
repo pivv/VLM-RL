@@ -288,10 +288,75 @@ class Targets:
         return row
 
 
+class Reservoir:
+    """Per-match screening and weighted replacement on the table device."""
+
+    def __init__(self, pool, tables, selectors, *, risk):
+        items = [(t.slot // 2, selectors[k[0]]) for k, t in tables.items()]
+        if sorted(i for i, _ in items) != list(range(len(pool.states) // 2)):
+            raise ValueError("each match must own one resident table")
+        self.pool = pool
+        first = items[0][1]
+        self.budget = first.budget
+        self.flags = int(first.prism) + 2 * int(risk)
+        if self.budget < 1:
+            raise ValueError("empty PRISM budget")
+        rng = np.zeros((len(items), 766), np.uint32)
+        for i, selector in items:
+            if (
+                selector.budget != first.budget
+                or selector.prism != first.prism
+                or selector.late_wins
+                or selector.saved
+                or selector.finals
+            ):
+                raise ValueError("expected fresh normal-game selectors")
+            rng[i, 136:761] = selector.rng.getstate()[1]
+        self.rng = upload(pool, rng.view(np.int32))
+        self.priorities = upload(
+            pool, np.zeros((len(items), self.budget + 1), np.float64)
+        )
+
+    def advance(self, specs, reviews, choices, risk, actions, logp):
+        n = len(actions)
+        if (
+            choices.shape != (n, choices.shape[1], 11)
+            or logp.shape != (n,)
+            or (self.flags & 2 and risk is None)
+        ):
+            raise ValueError("incomplete PRISM inputs")
+        decisions = zeros(self.pool, n, 8)
+        run(
+            self.pool,
+            "wu_select_roots",
+            n,
+            specs,
+            reviews,
+            choices,
+            risk if risk is not None else specs,
+            actions,
+            logp,
+            self.rng,
+            self.priorities,
+            decisions,
+            choices.shape[1],
+            self.budget,
+            self.flags,
+        )
+        if self.pool.cuda:
+            import torch
+
+            return torch.cat((reviews, decisions), 1)
+        return np.concatenate((reviews, decisions), 1)
+
+
 class Dispatch:
     """One inference batch. Keep the source bank intact until Lane.commit."""
 
-    def __init__(self, tables, targets=None, prism=False):
+    def __init__(self, tables, targets=None, prism=False, defer=False, reservoir=None):
+        self.reservoir = reservoir
+        self.defer = defer
+        self.sidecar = None
         self.tables = list(tables)
         self.pool = self.tables[0].pool
         if len({t.slot for t in self.tables}) != len(self.tables):
@@ -305,12 +370,14 @@ class Dispatch:
             raise ValueError("WU inference order differs from the table batch")
         self.specs = layout.view_specs[: len(self.tables)]
 
-    def submit(self, actions, inputs=None, risk=None):
+    def submit(self, actions, inputs=None, risk=None, log_probs=None):
         import torch
 
         # The explicit --features cpu diagnostic may run a CUDA model.
         # Its fallback advances the CPU pool with the collected actions.
         if self.specs is None or actions.is_cuda != self.pool.cuda:
+            if self.reservoir is not None:
+                raise RuntimeError("cannot skip a native PRISM reservoir update")
             return
         n = len(self.tables)
         if actions.shape != (n,) or actions.dtype != torch.int64:
@@ -359,16 +426,18 @@ class Dispatch:
                 232,
             ):
                 raise ValueError("invalid WU route layout")
+            decision_rows = array(choices, torch.int64)
+            risks = array(risk, torch.float32) if risk is not None else None
             self.review = zeros(pool, n, 32)
             run(
                 pool,
                 "wu_prism",
                 n,
                 self.specs,
-                array(choices, torch.int64),
+                decision_rows,
                 array(shape, torch.float32),
                 array(safety, torch.uint8),
-                array(risk, torch.float32) if risk is not None else self.specs,
+                risks if risks is not None else self.specs,
                 truth,
                 array(actions, torch.int64),
                 array(candidates, torch.int64),
@@ -378,10 +447,35 @@ class Dispatch:
                 outcomes.shape[1],
                 int(risk is not None) + 2 * labels + 4,
             )
+            if self.reservoir is not None:
+                if self.reservoir.pool is not pool or log_probs is None:
+                    raise ValueError(
+                        "PRISM state and action batch must share the same pool"
+                    )
+                self.review = self.reservoir.advance(
+                    self.specs,
+                    self.review,
+                    decision_rows,
+                    risks,
+                    array(actions, torch.int64),
+                    array(log_probs, torch.float64),
+                )
+                if timer and timer.phase:
+                    timer.native["reservoir_rows"] += n
             if timer and timer.phase:
                 if pool.cuda:
                     timer.mark(self.review, "resident_review")
                 timer.native["prism_rows"] += n
+
+        if (
+            self.defer
+            and pool.cuda
+            and (self.review is not None or self.targets is not None)
+        ):
+            from .wu_review import Sidecar
+
+            self.sidecar = Sidecar(self.review, self.targets)
+            self.review = None
 
     def fields(self):
         return (

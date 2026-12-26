@@ -1,6 +1,7 @@
 """Standalone WU equivalence check. No training, opponents, or checkpoint writes."""
 
 import argparse
+import hashlib
 import json
 from collections import Counter
 from random import Random
@@ -25,6 +26,7 @@ from vlm_rl.envs.mahjong import (
     wt_batch,
     wt_kernels,
     wu_resident,
+    wu_review,
     wu_table,
     wu_turn,
     wu_wall,
@@ -212,7 +214,7 @@ def check_review(t, o, a, proposal, risk, labels):
 
 
 @torch.inference_mode()
-def run(device, seed, tables, steps):
+def run(device, seed, tables, steps, compare_reviews=False):
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable. GPU compatibility has NOT been tested.")
     torch.manual_seed(seed)
@@ -225,14 +227,33 @@ def run(device, seed, tables, steps):
     rng = Random(seed)
     counts = Counter()
 
+    # Separate streams from the games. Match identity survives changes in
+    # batch width, seat and which bank contains the pre-action state.
+    selectors, reference_selectors = {}, {}
+    active_pool = reservoir = archive = None
+
     def inputs(views, lanes=None):
         # check=True compares each encoded field, including the greedy follow-up
         # discards. Compare the assembled inputs and all three heads as well.
         with wt_batch.feature_backend(device, check=True):
             targets = wu_resident.Targets(check=True) if lanes else None
-            dispatch = (
-                wu_resident.Dispatch(lanes, targets, prism=True) if lanes else None
-            )
+            nonlocal active_pool, reservoir, archive, selectors, reference_selectors
+            dispatch = None
+            if lanes:
+                if lanes[0].pool is not active_pool:
+                    active_pool = lanes[0].pool
+                    index = {(seed + i, None): t for i, t in enumerate(lanes)}
+                    selectors = {k: cf.Selector(k, 2, prism=True) for k, _ in index}
+                    reference_selectors = {
+                        k: cf.Selector(k, 2, prism=True) for k, _ in index
+                    }
+                    reservoir = wu_resident.Reservoir(
+                        active_pool, index, selectors, risk=True
+                    )
+                    archive = wu_review.Snapshots(active_pool, len(lanes))
+                dispatch = wu_resident.Dispatch(
+                    lanes, targets, prism=True, defer=True, reservoir=reservoir
+                )
             encoded = wt_batch.encode_batch(
                 model, views, tables=lanes, targets=targets, dispatch=dispatch
             )
@@ -242,17 +263,53 @@ def run(device, seed, tables, steps):
                     model, encoded, [0.37] * len(lanes), "defense", dispatch=dispatch
                 )
                 reports = dispatch.finish(samples)
-                for j, (t, o, (action, _, _, forecast)) in enumerate(
+                saved = archive.capture(lanes, dispatch.specs)
+                if device == "cuda" and dispatch.sidecar is None:
+                    raise ValueError("missing private PRISM transfer")
+
+                def receive():
+                    if dispatch.sidecar:
+                        dispatch.review = dispatch.sidecar.receive()
+
+                with wu_review.Reviews(True) as worker:
+                    worker.submit(receive)
+                for j, (t, o, (action, logp, _, forecast)) in enumerate(
                     zip(lanes, encoded, samples, strict=True)
                 ):
                     labels = None
                     if t.choices[0].kind == "discard" and len(t.choices) > 1:
                         labels = targets.discard(j, t)
                     targets.opened(j, t, o)
-                    if len(t.choices) <= 28:
-                        check_review(
-                            t, o, action, dispatch.review[j], forecast[1][0], labels
+                    risk = forecast[1][0]
+                    proposal = dispatch.review[j, :32] if len(t.choices) <= 28 else None
+                    if proposal is not None:
+                        check_review(t, o, action, proposal, risk, labels)
+                    before = t.for_review(saved[j])
+                    if device == "cuda":
+                        torch.testing.assert_close(
+                            saved[j].read(), active_pool.states[t.slot], rtol=0, atol=0
                         )
+                    elif not (saved[j].read() == active_pool.states[t.slot]).all():
+                        raise ValueError("PRISM fork differs from pre-action bank")
+                    if len(t.choices) > 1:
+                        k = seed + t.slot // 2
+                        ref, actual_selector = reference_selectors[k], selectors[k]
+                        ref.observe(
+                            before, o, action, logp, risk=risk, proposal=proposal
+                        )
+                        actual_selector.apply_pick(
+                            before, o, action, dispatch.review[j, 32:]
+                        )
+
+                        def signature(obj):
+                            return [
+                                (r.obs_id, r.kind, r.actions, r.nonce)
+                                for r in ([row for _, row in obj.saved] + obj.finals)
+                            ]
+
+                        if signature(ref) != signature(actual_selector):
+                            raise ValueError(f"PRISM reservoir mismatch in lane {k}")
+                        counts["checked_reservoir"] += 1
                     if reports[id(t)][38] != t._row[38] + 1:
                         raise ValueError(f"sampled transition in lane {j}")
                     counts["checked_reviews"] += 1
@@ -397,13 +454,113 @@ def run(device, seed, tables, steps):
             or not timer.native["table_steps"]
         ):
             raise RuntimeError("missing native turn coverage")
-        return {
+        summary = {
             "result": "PASS",
             "device": device,
             "actions": dict(counts),
             "native": dict(timer.native),
             "training": False,
         }
+
+    if compare_reviews:
+        summary["modes"] = compare_selection(model, device, seed, tables)
+    return summary
+
+
+def _signature(paths, labels):
+    # IDs change between runs. Recover the path order and include branch
+    # wall seeds and trial returns as well as per-seat training targets.
+    digest = hashlib.sha256()
+    positions = {}
+
+    def add(value):
+        digest.update(repr(value).encode() + b"\0")
+
+    for path in paths:
+        add((len(path.steps), path.bootstrap))
+        for step in path.steps:
+            positions[id(step.obs)] = len(positions)
+            add((step.action, step.log_prob, step.value, step.reward))
+
+    def index(key):
+        tag, oid = key if isinstance(key, tuple) else ("discard", key)
+        return positions[oid], tag
+
+    for key in sorted(labels, key=index):
+        add(index(key))
+        value = labels[key]
+        if hasattr(value, "tobytes"):
+            add((value.dtype.str, value.shape))
+            digest.update(value.tobytes())
+        else:
+            add(value)
+    return digest.hexdigest()
+
+
+def compare_selection(model, device, seed, tables):
+    """Three fixed-policy runs, with real delayed labels and paired branches."""
+    from experiments import mahjong_grp, mahjong_ppo
+
+    rows = {}
+    expected = None
+    for name, background, native in (
+        ("serial", False, False),
+        ("worker", True, False),
+        ("native_worker", True, True),
+    ):
+        print(f"PRISM {name}  일반 {tables}반장과 분기 평가 중", flush=True)
+        labels = {}
+        with wt_batch.feature_backend(device), latency.collect() as timer:
+            paths, stats = mahjong_ppo.play(
+                model,
+                range(seed, seed + tables),
+                game_type=169,
+                branches_per_match=2,
+                grp_branches=True,
+                grp_checkpoint=mahjong_grp.PROGRESS,
+                rank_only=True,
+                round_rewards=True,
+                prism_selection=True,
+                paired_walls=True,
+                risk_branches=True,
+                defense_prism=True,
+                tactics_prism=True,
+                rare_prism=True,
+                review_contrasts=True,
+                yaku_focus={"honitsu": "weak"},
+                compact=True,
+                supervision=labels,
+                timer=timer,
+                async_review=background,
+                native_prism=native,
+            )
+        signature = _signature(paths, labels)
+        if expected is not None and signature != expected:
+            raise ValueError(f"PRISM actions, labels or branches changed in {name}")
+        expected = signature
+        phase = timer.completed["normal"]
+        counters = phase["native"]
+        if native and not counters.get("reservoir_rows"):
+            raise ValueError("PRISM reservoir not exercised")
+        elapsed = phase["seconds"]
+        rows[name] = {
+            "steps": stats["env_steps"],
+            "normal_steps_s": round(phase["steps"] / elapsed, 2),
+            "normal_seconds": round(elapsed, 3),
+            "p95_ms": round(phase["p95_ms"], 2),
+            "wait_percent": round(counters.get("async_wait_ns", 0) * 1e-7 / elapsed, 3),
+            "selector_cpu_ms": round(counters.get("selector_cpu_ns", 0) * 1e-6, 3),
+            "special_cpu_ms": round(counters.get("special_cpu_ns", 0) * 1e-6, 3),
+            "finalize_cpu_ms": round(counters.get("finalize_cpu_ns", 0) * 1e-6, 3),
+            "branch_pairs": stats.get("branch_pairs", 0),
+            "prism_seconds": round(
+                timer.completed.get("prism", {}).get("seconds", 0), 3
+            ),
+            "labels": len(labels),
+        }
+        print(name, json.dumps(rows[name]), flush=True)
+        del paths, labels
+    return rows
 
 
 def main():
@@ -412,6 +569,11 @@ def main():
     parser.add_argument("--seed", type=int, default=1222)
     parser.add_argument("--steps", type=int, default=320)
     parser.add_argument("--tables", type=int, default=8)
+    parser.add_argument(
+        "--compare-reviews",
+        action="store_true",
+        help="after compat, replay the same full matches and PRISM trials in three modes",
+    )
     args = parser.parse_args()
     if min(args.steps, args.tables) <= 0:
         parser.error("steps and tables must be positive")

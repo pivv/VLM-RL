@@ -3,7 +3,10 @@
 import json
 import zlib
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -90,6 +93,31 @@ def expand(blob):
     if offset != len(data):
         raise ValueError("bad replay layout")
     return Example(Encoded(*values[:-2]), *values[-2:])
+
+
+@contextmanager
+def stage_replay(replay, paths, supervision):
+    """Build the next CPU ring while PPO reads the frozen rollout.
+
+    No draws, optimizer updates or checkpoint publications from the worker.
+    A staging error aborts the learner before a partial ring can be consumed.
+    """
+    if replay is None:
+        yield None
+        return
+
+    def collect():
+        start = perf_counter()
+        replay.collect(paths, supervision)
+        return perf_counter() - start
+
+    with ThreadPoolExecutor(1, thread_name_prefix="wu-replay") as worker:
+        task = worker.submit(collect)
+        timing = {}
+        yield timing
+        started = perf_counter()
+        timing["replay_collect_seconds"] = task.result()
+        timing["replay_wait_seconds"] = perf_counter() - started
 
 
 class AuxiliaryReplay:
