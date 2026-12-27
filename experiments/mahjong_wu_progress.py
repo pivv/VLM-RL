@@ -251,11 +251,16 @@ def timing(row):
             f"  기존 입력 복원 {native.get('archive_bytes', 0) / 2**20:.2f} MiB"
         )
         if batches := native.get("device_input_batches"):
-            rows = native["preview_rows"]
+            rows = native.get("preview_rows", 0)
+            label = (
+                "후속 Actor"
+                if not native.get("rolling_preview_rows")
+                else "별도 후속 Actor"
+            )
             text += (
-                f"\n    후속 Actor {native['preview_batches']:,}/{batches:,}배치"
+                f"\n    {label} {native['preview_batches']:,}/{batches:,}배치"
                 f"  추가 {rows:,}행 (본 추론 대비 {rows / total:.1%})"
-                f"  치·퐁 {native['preview_meld_rows']:,}행  리치·다마 {native['preview_declarations']:,}행"
+                f"  치·퐁 {native.get('preview_meld_rows', 0):,}행  리치·다마 {native.get('preview_declarations', 0):,}행"
             )
             if "preview" in row:
                 text += "\n    " + preview_text(preview_summary([row]))

@@ -112,7 +112,11 @@ def preview_summary(profiles):
             main_saved=native.get("joint_main_saved", 0),
             preview_saved=native.get("joint_preview_saved", 0),
             shared_rows=native.get("joint_live_prism_rows", 0),
-            rows=native["preview_rows"],
+            rows=native.get("preview_rows", 0),
+            rolling_rows=native.get("rolling_preview_rows", 0),
+            rolling_calls=native.get("rolling_preview_calls", 0),
+            mixed_calls=native.get("rolling_mixed_calls", 0),
+            ready_rows=native.get("rolling_ready_rows", 0),
             elapsed=row["seconds"],
         )
         for key in ("prepare", "infer", "main_join", "measured", "pending"):
@@ -135,6 +139,11 @@ def preview_summary(profiles):
             ms_per_batch=1000 * extra / totals["batches"],
             fraction=extra / totals["elapsed"] if totals["elapsed"] else 0,
         )
+        if totals["rolling_calls"]:
+            result["rolling"] = {
+                k: totals[k]
+                for k in ("rolling_rows", "rolling_calls", "mixed_calls", "ready_rows")
+            }
         if totals["main_saved"] or totals["preview_saved"]:
             result["joint"] = {
                 k: totals[k] for k in ("main_saved", "preview_saved", "shared_rows")
@@ -154,7 +163,12 @@ def preview_summary(profiles):
 
 def preview_text(stats):
     parts = []
-    if "batches" in stats:
+    if rolling := stats.get("rolling"):
+        parts.append(
+            f"후속 타패 {rolling['rolling_rows']:,}행  결정과 동시 추론 {rolling['mixed_calls']:,}/{rolling['rolling_calls']:,}회"
+            f"  함께 진행한 결정 {rolling['ready_rows']:,}행 (본 추론 시간에 포함)"
+        )
+    if "batches" in stats and (stats["calls"] or not rolling):
         parts.append(
             f"후속 타패 {stats['calls']:,}/{stats['batches']:,}배치  전체 배치당 {stats['ms_per_batch']:.2f}ms  수집 시간 대비 {stats['fraction']:.1%}"
         )

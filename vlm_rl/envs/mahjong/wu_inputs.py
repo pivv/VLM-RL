@@ -291,7 +291,7 @@ class Builder:
         )
 
     @torch.no_grad()
-    def encode(self, model, targets=None, *, stage=False):
+    def encode(self, model, targets=None, *, stage=False, preview_stage=None):
         timer = latency.current()
         if self.ready is not None:
             start = perf_counter_ns()
@@ -306,13 +306,18 @@ class Builder:
             raise ValueError("WU resident input extent or action mismatch")
         lanes = self.lanes
         if timer and timer.phase:
-            timer.native["device_inputs"] += lanes
-            timer.native["linked_previews"] += n
-            timer.native["device_input_batches"] += 1
-            timer.native["preview_batches"] += int(n > 0)
-            timer.native["preview_rows"] += n
-            timer.native["preview_meld_rows"] += n - shared
-            timer.native["preview_declarations"] += reach
+            # A rolling lane is assembled twice but its preview runs only once.
+            if preview_stage == "draft":
+                timer.native["draft_input_rows"] += lanes
+            else:
+                timer.native["device_inputs"] += lanes
+                timer.native["device_input_batches"] += 1
+            timer.native["preview_batches"] += int(n > 0 and preview_stage is None)
+            if preview_stage != "ready":
+                timer.native["linked_previews"] += n
+                timer.native["preview_rows"] += n
+                timer.native["preview_meld_rows"] += n - shared
+                timer.native["preview_declarations"] += reach
         lookup = self.starts.new_zeros(lanes)
         links = preview_reuse.DeviceLinks(lookup, shared, reach) if shared else None
         if stage:

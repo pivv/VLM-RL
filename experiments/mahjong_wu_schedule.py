@@ -1,7 +1,7 @@
 """WU self-play schedule and settlement ledger, local to a collector device.
 
 Each table owns a stable pair of rows in wu_table.hpp. One tick steps each
-live table exactly once. Neither settlement nor a change of policy owns a
+ready table exactly once. Follow-up-only rows keep their current slot. Neither settlement nor a change of policy owns a
 new trajectory. The host needs the ordered batches for observation objects
 and review callbacks, but does not choose seats or calculate training pay.
 """
@@ -12,7 +12,7 @@ from random import Random
 
 import torch
 
-from experiments import mahjong_grp
+from experiments import mahjong_grp, mahjong_wu_rolling
 from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review, wu_wall
 
 
@@ -41,6 +41,7 @@ class Progress:
         self.lanes = list(tables.values())
         self.n = len(tables)
         self.engine = engine
+        self.rolling = None
         self.auto_deal = False
         self.ahead = False
         self.utilities = None
@@ -102,34 +103,52 @@ class Progress:
         turn = torch.where(deal, rows[:, 1], rows[:, 17]).long().clamp(0, 3)
         owner = self.owner[self.ids, turn]
         bucket = torch.where(self.active, owner, 2)
+        routes = self.slots
+        if self.auto_deal:
+            self.engine.auto_deal(self.slots, self.walls, deal)
+            routes = self.slots ^ deal.long()
+            self.next_slots = routes
+        if self.rolling:
+            self.planned = self.rolling.schedule(
+                self.engine, routes, self.walls, bucket, 2
+            )
+            bucket = self.planned.group
+        else:
+            self.planned = wu_jobs.Scheduled.build(
+                self.engine,
+                routes,
+                self.walls,
+                bucket,
+                2,
+                None if self.auto_deal else deal,
+            )
         # No nonzero()/masked_select() on the CUDA hot path. Transfer a fixed
         # size routing report on the copy stream alongside public observations.
         order = (bucket * self.n + self.ids).argsort()
         closed = torch.where(deal, 0, torch.where(done, 1, 2))
         edges = (closed * self.n + self.ids).argsort()
         sizes = torch.stack(
-            ((bucket == 0).sum(), (bucket == 1).sum(), deal.sum(), done.sum())
+            [
+                *((bucket == i).sum() for i in range(4 if self.rolling else 2)),
+                deal.sum(),
+                done.sum(),
+            ]
         )
-        if self.rng is not None:
-            self.uniforms = self.rng.draw(self.ids.masked_fill(~self.active, -1))
+        if self.rng is not None and not first:
+            self.uniforms = self.rng.draw(self.ids.masked_fill(bucket >= 2, -1))
         self.order = order
         self.edges = edges
         plan = torch.cat((sizes, order, edges))
-        routes = self.slots
-        if self.auto_deal:
-            # Retain the post-action slots until the special PRISM selector
-            # has consumed the settled state. The other bank now holds the deal.
-            self.engine.auto_deal(self.slots, self.walls, deal)
-            routes = self.slots ^ deal.long()
-        self.planned = wu_jobs.Scheduled.build(
-            self.engine, routes, self.walls, bucket, 2, None if self.auto_deal else deal
-        )
-        if self.auto_deal:
-            self.next_slots = routes
         if self.ahead and self.planned is not None:
             self.planned.enqueue(
                 self.group_ids, self.limit, labels=True, utilities=self.utilities
             )
+            if self.rolling:
+                self.planned.enqueue(
+                    [g + 2 for g in self.group_ids],
+                    min(self.limit, max(32, self.limit // 3)),
+                    utilities=self.utilities * 2,
+                )
         # The caller selects the initial prefetch mode after construction.
         # Include the opening's input sizes in this same schedule transfer.
         if first:
@@ -150,13 +169,14 @@ class Progress:
         # positions are one-based, in learner group order (stable table ID).
         before = self.states[:, :20].index_select(0, self.slots)
         turn = before[:, 17].long().clamp(0, 3)
-        keep = self.active & (before[:, 19] > 1) & self.collect[self.ids, turn]
+        move = self.active & ~self.rolling.held if self.rolling else self.active
+        keep = move & (before[:, 19] > 1) & self.collect[self.ids, turn]
         index = self.count + keep.cumsum(0)
         self.count = index[-1]
         self.last[self.ids, turn] = torch.where(keep, index, self.last[self.ids, turn])
-        self.slots = self.slots ^ self.active.long()
+        self.slots = self.slots ^ move.long()
         rows = self.states[:, :38].index_select(0, self.slots)
-        closed = self.active & (rows[:, 23] != 0)
+        closed = move & (rows[:, 23] != 0)
         done = closed if self.single else closed & (rows[:, 24] != 0)
         deal = closed & ~done
         self.active = self.active & ~done
@@ -166,6 +186,12 @@ class Progress:
     @latency.timed("schedule")
     def read(self):
         if self.opening is not None:
+            if self.rng is not None:
+                self.uniforms = self.rng.draw(
+                    self.ids.masked_fill(self.rolling.held, -1)
+                    if self.rolling
+                    else self.ids
+                )
             self._publish(self.opening)
             self.opening = None
         ready, host = self.packet
@@ -173,21 +199,22 @@ class Progress:
             wu_review.wait_report(ready, "schedule_wait_ns")
         if self.planned is not None:
             self.planned.receive(host)
-        a, b, c, f = host[:4].tolist()
-        self.limit = a + b
-        self.batch_ids = (self.order[:a], self.order[a : a + b])
-        order = host[4 : 4 + a + b].tolist()
-        groups = [
-            (i, [self.keys[j] for j in indices])
-            for i, indices in enumerate((order[:a], order[a:]))
-            if indices
-        ]
-        # Match the insertion order of policy groups, including RNG use.
-        if a and b and order[a] < order[0]:
-            groups.reverse()
+        k = 6 if self.rolling and self.planned.groups == 4 else 4
+        *counts, c, f = host[:k].tolist()
+        self.limit = sum(counts)
+        self.batch_ids = self.order[: self.limit].split(counts)
+        order = host[k : k + self.limit].tolist()
+        groups = []
+        pos = 0
+        for i, count in enumerate(counts):
+            if count:
+                groups.append((i, [self.keys[j] for j in order[pos : pos + count]]))
+                pos += count
+        if counts[0] and counts[1] and order[counts[0]] < order[0]:
+            groups[0], groups[1] = groups[1], groups[0]
         self.deals = self.edges[:c]
         self.final = self.edges[c : c + f]
-        ids = host[4 + self.n : 4 + self.n + c + f].tolist()
+        ids = host[k + self.n : k + self.n + c + f].tolist()
         return groups, [self.lanes[i] for i in ids[:c]], [self.keys[i] for i in ids[c:]]
 
     def decisions(self, n):
@@ -339,7 +366,7 @@ class Progress:
 class TrialSchedule:
     """PRISM ends each arm at its first settlement, without any redeal."""
 
-    def __init__(self, engine, active, roots, model_for):
+    def __init__(self, engine, active, roots, model_for, *, rotate=False):
         self.engine = engine
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
@@ -381,6 +408,7 @@ class TrialSchedule:
         ]
         self.slot = self.rows * 2
         self.ended = torch.zeros_like(self.rows)
+        self.rolling = mahjong_wu_rolling.Rolling(self.rows) if rotate else None
         self.tick = 0
 
     def arm_jobs(self, roots):
@@ -397,6 +425,8 @@ class TrialSchedule:
     def advance(self):
         self.tick += 1
         live = self.ended == 0
+        if self.rolling:
+            live = live & ~self.rolling.held
         self.slot ^= live.long()
         r = self.states[:, :25].index_select(0, self.slot)
         closed = r[:, 23] != 0
@@ -407,22 +437,37 @@ class TrialSchedule:
         forced = len(self.models)
         group = torch.where(r[:, 19] == 1, forced, group)
         group = torch.where(closed, forced + 1, group)
+        if self.rolling:
+            self.planned = self.rolling.schedule(
+                self.engine, self.slot, self.walls, group, forced
+            )
+            group = self.planned.group
+            forced *= 2
+        else:
+            self.planned = wu_jobs.Scheduled.build(
+                self.engine, self.slot, self.walls, group, forced
+            )
         counts = torch.stack(
             [(group == i).sum() for i in range(forced + 1)] + [r[:, 24].sum()]
         )
         if self.rng is not None:
             cursor = self.rows * 4 + r[:, 17].long().clamp(0, 3)
-            self.uniforms = self.rng.draw(cursor.masked_fill(group >= forced, -1))
+            self.uniforms = self.rng.draw(
+                cursor.masked_fill(group >= len(self.models), -1)
+            )
         self.order = (group * len(group) + self.rows).argsort()
         plan = torch.cat((counts, self.order))
-        self.planned = wu_jobs.Scheduled.build(
-            self.engine, self.slot, self.walls, group, forced
-        )
         if self.planned is not None:
             if getattr(self.engine, "cuda", False):
                 self.planned.enqueue(
-                    range(forced), self.limit, utilities=self.utilities
+                    range(len(self.models)), self.limit, utilities=self.utilities
                 )
+                if self.rolling:
+                    self.planned.enqueue(
+                        range(len(self.models), forced),
+                        min(self.limit, max(32, self.limit // 3)),
+                        utilities=self.utilities * 2,
+                    )
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
 
@@ -433,20 +478,29 @@ class TrialSchedule:
             wu_review.wait_report(ready, "prism_schedule_wait_ns")
         if self.planned is not None:
             self.planned.receive(host)
-        k = len(self.models) + 2
+        k = len(self.models) * (2 if self.rolling else 1) + 2
         *counts, forced, self.terminal = host[:k].tolist()
         groups = {}
         self.routes = {}
         self.layouts = {}
         self.draws = {}
         pos = 0
-        for group_id, (model, n) in enumerate(zip(self.models, counts, strict=True)):
+        for group_id, n in enumerate(counts):
             if n:
+                draft = group_id >= len(self.models)
+                model = self.models[group_id % len(self.models)]
+                if draft:
+                    model = (model, group_id)
                 group = []
                 for i in host[k : k + n].tolist():
                     _, _, _, t, streams = self.lanes[i]
                     group.append(
-                        (t, None if self.rng is not None else streams[t.turn].random())
+                        (
+                            t,
+                            None
+                            if self.rng is not None or draft
+                            else streams[t.turn].random(),
+                        )
                     )
                 groups[model] = group
                 ids = self.order[pos : pos + n]
@@ -471,7 +525,7 @@ class TrialSchedule:
                 (slots, slots ^ 1, self.walls[ids], torch.zeros_like(slots)), 1
             ).int()
         moves = [(self.lanes[i][3], 0) for i in host[k : k + forced].tolist()]
-        return groups, moves, sum(counts) + forced
+        return groups, moves, sum(counts[: len(self.models)]) + forced
 
     @latency.timed("credit")
     def outcomes(self, grp, rank_only, utility, repeats, counts, *, deferred=False):

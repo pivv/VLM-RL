@@ -104,3 +104,85 @@ def test_two_waves_keep_actions_and_branch_targets(monkeypatch):
     a = run(False)
     assert a[-1] > 0
     assert run(True) == a
+
+
+def test_one_preview_does_not_hold_other_1023_tables(monkeypatch):
+    from types import SimpleNamespace
+
+    from experiments.mahjong_wu_rolling import Rolling, wu_jobs
+
+    ids = torch.arange(1024)
+    engine = SimpleNamespace(states=torch.zeros(1024, 258, dtype=torch.int))
+    sizes = torch.zeros(1024, 6, dtype=torch.int)
+    sizes[8, 2] = 1
+    monkeypatch.setattr(wu_jobs, "Scheduled", lambda *_: SimpleNamespace(sizes=sizes))
+    queue = Rolling(ids)
+
+    def tick():
+        return queue.schedule(engine, ids, ids, torch.zeros_like(ids), 1).group
+
+    first = tick()
+    assert (first == 0).sum() == 1023 and first[8] == 1
+    engine.states[32, 19] = 1
+    engine.states[32, 152] = 2
+    second = tick()
+    assert (second == 0).sum() == 1023 and second[8] == 0 and second[32] == 1
+
+
+def test_rolling_preview_keeps_ppo_and_prism_rows(monkeypatch):
+    from experiments.mahjong_wu_profile import preview_summary, preview_text
+
+    for flag in [
+        "WU_LAYOUT_AHEAD",
+        "WU_DEVICE_INPUTS",
+        "WU_DEVICE_RNG",
+        "WU_AHEAD_FORWARD",
+        "WU_JOINT_INFERENCE",
+    ]:
+        monkeypatch.setenv(flag, "1")
+    torch.manual_seed(1222)
+    model = policy("WU")
+
+    def run(enabled):
+        monkeypatch.setenv("WU_ROLLING_PREVIEW", str(enabled))
+        labels = {}
+        cache = wu_rollout.Capture()
+        with wt_batch.feature_backend("cpu"), latency.collect() as timer:
+            paths, stats = mahjong_ppo.play(
+                model,
+                range(1279, 1287),
+                game_type=169,
+                start="tenpai",
+                single_round=True,
+                round_rewards=True,
+                supervision=labels,
+                branches_per_match=1,
+                prism_selection=True,
+                paired_walls=True,
+                timer=timer,
+                compact=True,
+                prism_pipeline=True,
+                prism_batch=8,
+                rollout_cache=cache,
+                async_review=True,
+                window=16,
+            )
+            bank = cache.finish(paths)
+        if enabled:
+            report = preview_summary(timer.completed.values())
+            assert report["rolling"]["mixed_calls"] > 0
+            assert report["rows"] == report["rolling"]["rolling_rows"]
+            assert "동시 추론" in preview_text(report)
+        return (
+            [(len(p.steps), p.terminated, p.truncated) for p in paths],
+            [labels.get(("branch", id(s.obs))) for p in paths for s in p.steps],
+            stats["env_steps"],
+            stats["branch_steps"],
+            bank.frozen,
+            bank.rewards,
+            bank.truth,
+        )
+
+    baseline = run(0)
+    assert baseline[3] > 0
+    torch.testing.assert_close(run(1), baseline, rtol=1e-5, atol=1e-5)

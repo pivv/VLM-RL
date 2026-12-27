@@ -18,6 +18,7 @@ import torch
 
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_grp, mahjong_tactics, mahjong_yaku_drills
+from experiments import mahjong_wu_rolling as rolling
 from experiments import mahjong_wu_scale as wu
 from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow, stage_replay
 from experiments.mahjong_changes import ChangeReview
@@ -1037,24 +1038,35 @@ def play(
         and (not label_predictors or use_linked)
         and not (legacy_reviews and (defense or tactics or rare))
     )
+    ahead_forward = (
+        device_inputs and ahead and os.getenv("WU_AHEAD_FORWARD", "1") != "0"
+    )
     if ahead:
         flow.ahead = True
         flow.auto_deal = resident_deals and not single_round
         if device_inputs:
             flow.utilities = [(m or policy).rank_utility for m in (policy, rival)]
-        flow.planned.enqueue(
-            flow.group_ids, flow.limit, labels=True, utilities=flow.utilities
-        )
+        if ahead_forward and rolling.enabled():
+            flow.rolling = rolling.Rolling(flow.ids)
+            initial = flow.states[:, :38].index_select(0, flow.slots)
+            flow._schedule(
+                initial, flow.active & False, flow.active & False, first=True
+            )
+        else:
+            flow.planned.enqueue(
+                flow.group_ids, flow.limit, labels=True, utilities=flow.utilities
+            )
     if flow is not None:
         scheduled, _, _ = flow.read()
     prepared_groups = {}
 
-    def setup(model, keys):
+    def setup(model, keys, group_id=None):
         targets = (
             wu_resident.Targets(backend_settings()[1])
             if (
                 use_wu
                 and model is policy
+                and (group_id is None or group_id < 2)
                 and track_calls
                 and turns
                 and policy.rank_changes
@@ -1083,12 +1095,13 @@ def play(
             dispatch.link_previews = True
             dispatch.device_inputs = device_inputs
         if flow is not None and dispatch is not None:
-            flow.bind(dispatch, int(model is not policy))
+            flow.bind(
+                dispatch, group_id if group_id is not None else int(model is not policy)
+            )
         return targets, lanes_in, dispatch
 
-    ahead_forward = (
-        device_inputs and ahead and os.getenv("WU_AHEAD_FORWARD", "1") != "0"
-    )
+    rotating = bool(flow and flow.rolling)
+    lane_steps = Counter()
 
     def forecast_for(model):
         if not track_forecast or model is not policy:
@@ -1105,9 +1118,11 @@ def play(
         )
         live_jobs = []
         for group, upcoming in groups:
-            next_model = (policy, rival)[group]
-            future = setup(next_model, upcoming)
-            prepared_groups[next_model] = future
+            draft = group >= 2
+            next_model = (policy, rival)[group % 2]
+            future = setup(next_model, upcoming, group)
+            if not draft:
+                prepared_groups[next_model] = future
             targets, lanes_in, dispatch = future
             prefetch_inputs(next_model, dispatch)
             if not ahead_forward:
@@ -1116,18 +1131,31 @@ def play(
             # deal. Its host mirrors still describe the previous turn. Never
             # use those choices for sampling, labels or trajectory ownership.
             packet, _ = dispatch.prepared_inputs
-            if engine.cuda and getattr(packet.builder, "ready", None) is not None:
+            split = rotating and flow.planned.groups == 4
+            if (
+                not split
+                and engine.cuda
+                and getattr(packet.builder, "ready", None) is not None
+            ):
                 # Overflow needs a new shape report. Overlap its transfer
                 # with bookkeeping instead of introducing a wait here.
                 continue
-            dispatch.joint = next_model in pending_models
+            dispatch.joint = split or next_model in pending_models
+            if split:
+                dispatch.preview_stage = "draft" if draft else "ready"
             obs = encode_batch(
                 next_model, (), tables=lanes_in, targets=targets, dispatch=dispatch
             )
             if dispatch.joint:
                 live_jobs.append(
                     cf.joint.Request(
-                        next_model, obs, dispatch, True, forecast_for(next_model)
+                        next_model,
+                        obs,
+                        dispatch,
+                        not draft,
+                        False if draft else forecast_for(next_model),
+                        rolling=flow.rolling if split else None,
+                        draft=draft,
                     )
                 )
                 continue
@@ -1139,8 +1167,12 @@ def play(
                 timer.native["ahead_forward_rows"] += len(obs)
         if paired is not None:
             paired.flush(live_jobs)
-            if timer and timer.phase:
-                timer.native["ahead_forward_rows"] += sum(len(j.obs) for j in live_jobs)
+        elif live_jobs:
+            cf.joint.resolve(live_jobs)
+        if timer and timer.phase:
+            timer.native["ahead_forward_rows"] += sum(
+                len(j.obs) for j in live_jobs if not j.draft
+            )
 
     if ahead:
         prepare_groups(scheduled)
@@ -1244,7 +1276,7 @@ def play(
                 "연습" if single_round else "자기대국",
                 pending_steps=paired.pending_steps if paired else 0,
             )
-            if window and tick and tick % window == 0:
+            if not rotating and window and tick and tick % window == 0:
                 for key, path in paths.items():
                     if path and (not cuts[key] or len(path) != cuts[key][-1]):
                         cuts[key].append(len(path))
@@ -1252,7 +1284,8 @@ def play(
             groups = defaultdict(list)
             if flow is not None:
                 for group, keys in scheduled:
-                    groups[(policy, rival)[group]] = keys
+                    if group < 2:
+                        groups[(policy, rival)[group]] = keys
             else:
                 for key, t in tables.items():
                     model = policy if training or t.turn == key[1] else reference
@@ -1343,6 +1376,17 @@ def play(
                         not focus_only or seat == drill_seats[seed]
                     )
                     c = t.choices[a]
+                    if rotating and window:
+                        if lane_steps[key] and lane_steps[key] % window == 0:
+                            for player in range(4):
+                                seat_key = (seed, player)
+                                path = paths.get(seat_key)
+                                if path and (
+                                    not cuts[seat_key]
+                                    or len(path) != cuts[seat_key][-1]
+                                ):
+                                    cuts[seat_key].append(len(path))
+                        lane_steps[key] += 1
                     drill = exercises.pop(key, None)
                     if drill:
                         name, pair = drill
@@ -1685,13 +1729,19 @@ def play(
                 if timer:
                     timer.switch("other")
             if timer:
-                timer.batch(lanes)
+                timer.batch(sum(map(len, groups.values())) if rotating else lanes)
+    if rotating:
+        flow.rolling.finish()
     if timer:
         timer.details["live_seconds"] = perf_counter() - live_start
         timer.details["live_ticks"] = tick
     if deferred_credit is not None:
         raise RuntimeError("missing continuation after GRP boundary")
     if flow is not None:
+        if rollout_cache is not None:
+            # First decisions can arrive in a different order as only some
+            # tables need a preview. The archive stays in seed/seat order.
+            paths = dict(sorted(paths.items()))
         flow.finish(paths, rollout_cache, audit=audit_progress, order=host_order)
         history = flow.history(rollout_cache)
         if audit_progress and sorted(history, key=lambda g: g["seed"]) != sorted(

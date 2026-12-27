@@ -23,6 +23,8 @@ class Request:
     live: bool = False
     forecast: object = False
     obs: object = None
+    rolling: object = None
+    draft: bool = False
 
 
 @dataclass
@@ -54,21 +56,33 @@ def main_group(requests):
     jobs = sorted(requests, key=lambda j: not j.live)
     active = jobs[0]
     model = active.model
-    chunks = [model._inputs(j.obs) for j in jobs]
+    chunks = [
+        j.builder.preview_inputs() if j.draft else model._inputs(j.obs) for j in jobs
+    ]
     batch = combine(chunks)
+    drafts = any(j.draft for j in jobs)
     forecast = active.forecast
     output = model(
         batch,
         actor_only=not active.live,
+        return_discard_risks=drafts,
         forecast_predictions=bool(forecast),
         predictions=forecast in ("risk", "defense"),
         action_values=forecast == "defense",
     )
+    if drafts:
+        risks = output[2]
+        output = (*output[:2], *output[3:])
     start = 0
     for job, inputs in zip(jobs, chunks, strict=True):
         end = start + len(inputs[0])
         logits = output[0][start:end, : inputs[2].size(1)].contiguous()
-        if job.live:
+        if job.draft:
+            picks = model.preview_choices(
+                inputs, logits, risks[start:end, : logits.size(1)]
+            )
+            job.rolling.save(job, picks.float().contiguous())
+        elif job.live:
             if start:
                 raise ValueError("multiple live batches for one frozen policy")
             # Forecast fields are indexed only at the selected action. Q is
@@ -119,10 +133,18 @@ def resolve(requests):
         groups[job.model].append(job)
     timer = latency.current()
     measure = timer and timer.phase
-    for jobs in groups.values():
+    for pending in groups.values():
+        jobs = []
         needs = []
-        for job in jobs:
-            if not job.builder.preview_rows:
+        for job in pending:
+            if job.draft:
+                if job.builder.preview_rows:
+                    jobs.append(job)
+                continue
+            jobs.append(job)
+            if job.rolling is not None:
+                job.obs = job.rolling.resolve(job)
+            elif not job.builder.preview_rows:
                 job.obs = job.builder.resolve()
             else:
                 needs.append(job)
@@ -140,11 +162,28 @@ def resolve(requests):
                 # The existing split timer accounts for original calls.
                 # These spans track the merged call once, never per source.
                 timer.preview_spans.append((start, prepared, chosen, timer.stamp(key)))
-        for group in bounded(jobs, lambda j: len(j.obs)):
+        # Pair a ready live batch with its own previews first. Fold branch
+        # calls into the remaining space without waiting for a larger batch.
+        jobs.sort(key=lambda j: not j.live and not j.draft)
+        for group in bounded(
+            jobs,
+            lambda j: j.builder.preview_rows if j.draft else len(j.obs),
+            cap=1536 if any(j.rolling for j in jobs) else 1024,
+        ):
             main_group(group)
             if measure:
-                timer.native["joint_main_saved"] += len(group) - 1
-                if any(j.live for j in group):
-                    timer.native["joint_live_prism_rows"] += sum(
-                        len(j.obs) for j in group if not j.live
+                native = timer.native
+                ready = [j for j in group if not j.draft]
+                drafts = [j for j in group if j.draft]
+                native["joint_main_saved"] += max(0, len(ready) - 1)
+                if drafts:
+                    native["rolling_preview_rows"] += sum(
+                        j.builder.preview_rows for j in drafts
+                    )
+                    native["rolling_mixed_calls"] += int(bool(ready))
+                    native["rolling_ready_rows"] += sum(len(j.obs) for j in ready)
+                    native["rolling_preview_calls"] += 1
+                if any(j.live for j in ready):
+                    native["joint_live_prism_rows"] += sum(
+                        len(j.obs) for j in ready if not j.live
                     )

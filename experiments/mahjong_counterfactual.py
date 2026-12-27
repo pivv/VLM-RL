@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from experiments import mahjong_grp
 from experiments import mahjong_wu_joint as joint
+from experiments import mahjong_wu_rolling as rolling
 from experiments.mahjong_parallel import infer
 from experiments.mahjong_wu_schedule import TrialSchedule
 from vlm_rl.envs.mahjong import (
@@ -507,7 +508,13 @@ def trial_batches(
     if initial and resident:
         engine = wu_table.Engine((t for t, _ in initial), walls)
         if pipeline and predict is infer:
-            schedule = TrialSchedule(engine, active, roots, model_for)
+            schedule = TrialSchedule(
+                engine,
+                active,
+                roots,
+                model_for,
+                rotate=bool(coalesce and rolling.enabled()),
+            )
     device_moves = pipeline and resident and initial[0][0].pool.cuda
     if device_moves:
         if schedule is not None:
@@ -538,7 +545,9 @@ def trial_batches(
             timer.switch("environment")
         if schedule is not None:
             groups, moves, n = schedule.batches()
-            if not n:
+            if not n and not groups:
+                if schedule.rolling:
+                    schedule.rolling.finish()
                 break
             steps += n
             next_active = active
@@ -579,7 +588,9 @@ def trial_batches(
                     groups[model].append((t, streams[t.turn].random()))
         submitted = []
         waiting = []
-        for model, group in groups.items():
+        for key, group in groups.items():
+            draft = isinstance(key, tuple)
+            model = key[0] if draft else key
             lanes = [t for t, _ in group] if resident else None
             dispatch = (
                 wu_resident.Dispatch(lanes)
@@ -595,19 +606,21 @@ def trial_batches(
                 )
                 dispatch.pipeline = pipeline
                 dispatch.joint = coalesce and dispatch.device_inputs and pipeline
+                if dispatch.joint and schedule and schedule.rolling:
+                    dispatch.preview_stage = "draft" if draft else "ready"
                 if schedule is not None:
-                    routes = schedule.routes[model]
+                    routes = schedule.routes[key]
                     dispatch.routes = (
                         routes.numpy()
                         if torch.is_tensor(routes) and not routes.is_cuda
                         else routes
                     )
-                    dispatch.planned = schedule.layouts.get(model)
+                    dispatch.planned = schedule.layouts.get(key)
                     if schedule.planned is not None and schedule.planned.fronts:
                         from vlm_rl.envs.mahjong.wt_batch import prefetch_inputs
 
                         dispatch.front = schedule.planned.fronts.pop(
-                            schedule.models.index(model)
+                            key[1] if draft else schedule.models.index(model)
                         )
                         prefetch_inputs(model, dispatch)
             obs = encode_batch(
@@ -617,12 +630,19 @@ def trial_batches(
                 dispatch=dispatch,
             )
             draws = (
-                schedule.draws[model]
+                schedule.draws[key]
                 if schedule is not None and schedule.rng is not None
                 else [u for _, u in group]
             )
             if getattr(dispatch, "joint", False):
-                waiting.append((joint.Request(model, obs, dispatch), draws))
+                request = joint.Request(
+                    model,
+                    obs,
+                    dispatch,
+                    rolling=schedule.rolling if schedule else None,
+                    draft=draft,
+                )
+                waiting.append((request, draws))
                 continue
             batch = predict(
                 model,
@@ -640,9 +660,12 @@ def trial_batches(
                 continue
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 moves.append((t, action))
+        staged = bool(waiting)
         if waiting:
             yield joint.Pending(steps - previous_steps, [j for j, _ in waiting])
             for work, draws in waiting:
+                if work.draft:
+                    continue
                 batch = predict(
                     work.model,
                     work.obs,
@@ -665,7 +688,7 @@ def trial_batches(
                 forced = engine.prepare(*zip(*moves, strict=True), deferred=True)
         if schedule is not None and device_moves:
             schedule.advance()
-        if pipeline and steps > previous_steps:
+        if pipeline and (staged or steps > previous_steps):
             # Keep all per-seat RNGs and the paired wall private to this wave.
             # Another wave or the live tables can issue work before our D2H wait.
             yield steps - previous_steps
@@ -769,7 +792,7 @@ class PairedPipeline:
         self.inbox.put(tuple(r for group in groups for r in group))
 
     def flush(self, live=()):
-        if not self.staged:
+        if not self.staged and not live:
             return
         requests = [*live, *(j for _, pending in self.staged for j in pending.requests)]
         joint.resolve(requests)
