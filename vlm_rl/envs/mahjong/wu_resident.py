@@ -501,6 +501,15 @@ class Dispatch:
                 )
                 if timer and timer.phase:
                     timer.native["reservoir_rows"] += n
+            if getattr(self, "wide", False):
+                from . import wu_contrasts
+
+                ranked = wu_contrasts.hints(choices, shape, safety, outcomes, actions)
+                self.review = (
+                    torch.cat((self.review, ranked), 1)
+                    if pool.cuda
+                    else np.concatenate((self.review, ranked.numpy()), 1)
+                )
             if timer and timer.phase:
                 if pool.cuda:
                     timer.mark(self.review, "resident_review")

@@ -331,7 +331,7 @@ bash scripts/mahjong_wu.sh verify runs/reviews/wu-01-1018
 `WU_DDP=1`은 단일 노드에서 수집기와 학습 GPU가 일대일이고 장치 IPC가 활성일 때 일반 대국의 PPO를 장치별 프로세스에서 실행한다. 연습은 기존 경로다. 재시작할 때도 같은 환경 변수를 지정한다. `WU_ROLLING_PREVIEW=1`은 별개로 조절할 수 있다. 처음에는 새 출력 폴더에서 일반 갱신 한 번을 측정한다.
 
 ```bash
-export WU_DDP=1 WU_ROLLING_PREVIEW=1 WU_CUBIN_REQUIRED=1
+export WU_DDP=1 WU_ROLLING_PREVIEW=1 WU_CUBIN_REQUIRED=1 WU_PRISM_ACTIONS=wide
 bash scripts/mahjong_wu.sh launch 2 --out runs/wu-ddp-test --until 1 --normal-ppo mahjax --ppo-microbatch 4096
 bash scripts/mahjong_wu.sh profile --out runs/wu-ddp-test --last 1
 ```
@@ -341,3 +341,5 @@ bash scripts/mahjong_wu.sh profile --out runs/wu-ddp-test --last 1
 - 수집기별 실제 결정 수에 비례해 각 미니배치에 행을 배분한다. 뒤쪽 행을 버리거나 반복하지 않는다. 한 미니배치의 마지막 역전파에서만 기울기를 동기화한다. GAE와 정책 이점은 분배 전에 계산하며 PRISM 분모도 전체 기준이다. 예측기 등의 마스킹된 보조 손실은 장치별 유효 라벨 평균을 행 수로 가중하므로 단일 학습기와 차이가 날 수 있다.
 - 매 일반 갱신에서 프로세스를 시작하고 임시 디렉터리로 모델과 Adam 상태를 인계한다. 모든 프로세스가 성공한 뒤 갱신 결과를 반영한다. `ppo_ddp_seconds`에는 이 비용이 포함된다. 큰 수집 뱅크는 GPU에 남는다. 진행 중 최대 할당은 첫 장치 수치이며 최종 기록은 전 장치를 포함한다.
 - H100 두 장에서 한 반장 반복과 GPU당 24 GiB 모사 점유분으로 측정한 4,096행 DDP는 11,631행/초, 최대 예약 60,900 MiB였다. 실제 전체 수집에서는 입력 폭과 사용 중인 메모리가 달라진다. 메모리가 부족하면 `--ppo-microbatch 2048`로 시작할 수 있다.
+
+속도 비교 시 수집 단계와 PPO 단계를 구분한다. 같은 시드와 새 폴더로 `WU_ROLLING_PREVIEW=0`과 1을 비교하고, 같은 수집 설정에서 `WU_DDP=0`과 1을 비교한다. PRISM의 여러 행동을 평가하는 비용까지 분리하려면 `WU_PRISM_ACTIONS=pair`와 `wide`를 비교한다. [후보 선택 방식과 측정 지표](mahjong-wu-pipeline.md#prism에서-같은-국면의-여러-행동-비교)를 참고한다. 각 실행의 요청 설정은 `run.json`의 `sessions`에 남는다.

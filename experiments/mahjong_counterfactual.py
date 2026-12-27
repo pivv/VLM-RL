@@ -40,6 +40,10 @@ class Comparison:
     seed: int | None = None
     wall_seeds: tuple[int, ...] = ()
     q_target_gap: float | None = None
+    additional: tuple["Comparison", ...] = ()
+
+    def contrasts(self):
+        return (self, *self.additional)
 
 
 def contrast(view, encoded, played, rng, proposal=None):
@@ -123,7 +127,7 @@ class Root:
     seed: int
     obs_id: int
     kind: str
-    actions: tuple[int, int]
+    actions: tuple[int, ...]
     table: object
     nonce: int
 
@@ -463,9 +467,9 @@ def trial_batches(
     pipeline=False,
     coalesce=False,
 ):
-    """Run both arms to settlement, batching by frozen model across tables.
+    """Run every arm to settlement, batching by frozen model across tables.
 
-    Couple the two continuations by seat and decision count. Repetitions vary
+    Couple continuations by seat and decision count. Repetitions vary
     policy sampling and optionally the unused wall, never hidden hands.
     Nothing here appends PPO steps.
     """
@@ -532,11 +536,12 @@ def trial_batches(
         if schedule is not None:
             schedule.advance()
     initial.clear()
-    totals = [[0, 0] for _ in roots]
+    width = max((len(r.actions) for r in roots), default=2)
+    totals = [[0] * width for _ in roots]
     scores = (
         []
         if schedule is not None
-        else [[[0.0, 0.0] for _ in range(repeats)] for _ in roots]
+        else [[[0.0] * width for _ in range(repeats)] for _ in roots]
     )
     pending = []
     previous_steps = steps if device_moves else 0
@@ -738,23 +743,48 @@ def trial_batches(
             i, j, a, seat = indices.unbind(1)
             rewards[i, j, a] = values.gather(1, seat[:, None]).flatten().double()
             counts["branch_grp_predicted"] += len(pending)
-        trials_by_root = (rewards[..., 1] - rewards[..., 0]).tolist()
+        # Flatten only genuine alternatives, never padded entries.
+        pairs = [(i, j) for i, r in enumerate(roots) for j in range(1, len(r.actions))]
+        totals = [(totals[i][0], totals[i][j]) for i, j in pairs]
+        by_root = (rewards[..., 1:] - rewards[..., :1]).transpose(1, 2).tolist()
+        trials_by_root = [by_root[i][j - 1] for i, j in pairs]
 
     counts["branch_steps"] += steps
-    counts["branch_rollouts"] += len(roots) * repeats * 2
+    counts["branch_rollouts"] += sum(len(r.actions) for r in roots) * repeats
     counts["branch_pairs"] += len(roots)
+    cursor = 0
     for i, root in enumerate(roots):
-        played, alt = totals[i]
-        trials = tuple(trials_by_root[i])
-        gap = means[i] if means is not None else sum(trials) / repeats
-        if grp is not None:
-            # Both arms share their pre-action board, so its value cancels.
-            old_gap = (alt - played) / repeats
-            counts["branch_grp_ties_broken"] += int(old_gap == 0 and gap != 0)
-            counts["branch_grp_reversed"] += int(old_gap * gap < 0)
-        labels["branch", root.obs_id] = Comparison(
-            *root.actions, gap, root.kind, trials, root.seed, tuple(wall_seeds[i])
-        )
+        comparisons = []
+        for other in root.actions[1:]:
+            played, alt = totals[cursor]
+            trials = tuple(trials_by_root[cursor])
+            gap = means[cursor] if means is not None else sum(trials) / repeats
+            cursor += 1
+            if grp is not None and not comparisons:
+                old_gap = (alt - played) / repeats
+                counts["branch_grp_ties_broken"] += int(old_gap == 0 and gap != 0)
+                counts["branch_grp_reversed"] += int(old_gap * gap < 0)
+            comparisons.append(
+                Comparison(
+                    root.actions[0],
+                    other,
+                    gap,
+                    root.kind,
+                    trials,
+                    root.seed,
+                    tuple(wall_seeds[i]),
+                )
+            )
+        first = replace(comparisons[0], additional=tuple(comparisons[1:]))
+        labels["branch", root.obs_id] = first
+        if first.additional:
+            counts["branch_extra_actions"] += len(first.additional)
+            counts["branch_wide_roots"] += 1
+            counts["branch_extra_best"] += int(
+                max(c.gap for c in first.additional) > max(0, first.gap)
+            )
+        # Preserve primary-pair diagnostics across wide and paired runs.
+        trials, gap = first.trial_gaps, first.gap
         if paired_walls:
             counts["branch_wall_trials"] += len(trials)
             counts["branch_wall_reversals"] += int(min(trials) < 0 < max(trials))
@@ -768,6 +798,19 @@ def _commit_branch(dispatch, batch):
     reports = dispatch.finish(batch)
     for t, (action, *_) in zip(dispatch.tables, batch, strict=True):
         t.commit(action, reports.pop(id(t)))
+
+
+def waves(roots, limit):
+    """Use the budget in concurrent actions, never splitting a root."""
+    offset = used = 0
+    for i, root in enumerate(roots):
+        if used and used + len(root.actions) > limit:
+            yield offset, roots[offset:i]
+            offset = i
+            used = 0
+        used += len(root.actions)
+    if used:
+        yield offset, roots[offset:]
 
 
 class PairedPipeline:
@@ -808,9 +851,19 @@ class PairedPipeline:
             except Empty:
                 break
         while len(self.active) < self.capacity and self.waiting:
-            if not drain and len(self.waiting) < self.width:
+            # Charge actual arms against the historical two-action capacity.
+            # Never split one root across waves or duplicate its anchor.
+            n = used = 0
+            for root in self.waiting:
+                cost = len(getattr(root, "actions", (0, 1)))
+                if n and used + cost > 2 * self.width:
+                    break
+                used += cost
+                n += 1
+                if used >= 2 * self.width:
+                    break
+            if not drain and used < 2 * self.width and n == len(self.waiting):
                 break
-            n = min(len(self.waiting), self.width)
             roots = [self.waiting.popleft() for _ in range(n)]
             self.active.append((self.run(roots), n, 0))
             self.launched += n
@@ -870,15 +923,21 @@ def review_before(
         # Freeze once before the first PPO minibatch. Retain the unsmoothed
         # observations for actor preference, audits and review selection.
         logits, _, q = policy(policy._inputs(obs), action_values=True)
-        ix = torch.arange(len(rows), device=q.device)
-        old = (
-            q[ix, [c.alternative for _, c in rows]] - q[ix, [c.played for _, c in rows]]
-        )
-        for i, ((step, pair), prior) in enumerate(
-            zip(rows, (old * scale).tolist(), strict=True)
-        ):
-            target = (1 - tempo_gain) * prior + tempo_gain * pair.gap
-            updated = replace(pair, q_target_gap=target)
+        indices = [
+            (i, c.alternative, c.played)
+            for i, (_, pair) in enumerate(rows)
+            for c in pair.contrasts()
+        ]
+        ix, alt, base = torch.tensor(indices, device=q.device).unbind(1)
+        priors = iter(((q[ix, alt] - q[ix, base]) * scale).tolist())
+        for i, (step, pair) in enumerate(rows):
+            updated_group = [
+                replace(
+                    c, q_target_gap=(1 - tempo_gain) * next(priors) + tempo_gain * c.gap
+                )
+                for c in pair.contrasts()
+            ]
+            updated = replace(updated_group[0], additional=tuple(updated_group[1:]))
             supervision["branch", id(step.obs)] = updated
             rows[i] = (step, updated)
     # Compare like decision types. Padding and masked duplicate tile copies
@@ -922,6 +981,20 @@ def review_after(policy, review, *, batch_size=None):
             "after": new,
             "actions": actions,
             "gaps": pair.trial_gaps,
+            **(
+                {
+                    "additional": [
+                        {
+                            "action": c.alternative,
+                            "gaps": c.trial_gaps,
+                            "q_target_gap": c.q_target_gap,
+                        }
+                        for c in pair.additional
+                    ]
+                }
+                if pair.additional
+                else {}
+            ),
             **({"wall_seeds": pair.wall_seeds} if pair.wall_seeds else {}),
             **(
                 {"q_target_gap": pair.q_target_gap}
@@ -958,13 +1031,29 @@ def review_after(policy, review, *, batch_size=None):
 
 def comparison_bank(steps, supervision, device):
     """Upload only tested pairs once per rollout, then shuffle with the PPO indices."""
+    return _pack_comparisons(
+        (
+            (i, supervision.get(("branch", id(step.obs))))
+            for i, step in enumerate(steps)
+        ),
+        len(steps),
+        device,
+    )
+
+
+def _pack_comparisons(indexed, length, device):
     rows = []
-    for i, step in enumerate(steps):
-        c = supervision.get(("branch", id(step.obs)))
-        if c is not None:
+    n = width = 0
+    for i, pair in indexed:
+        if pair is None:
+            continue
+        n += 1
+        width = max(width, 1 + len(pair.additional))
+        for j, c in enumerate(pair.contrasts()):
             rows.append(
                 (
                     i,
+                    j,
                     c.played,
                     c.alternative,
                     c.gap,
@@ -975,9 +1064,40 @@ def comparison_bank(steps, supervision, device):
     if not rows:
         return None, 0
     sparse = torch.tensor(rows, dtype=torch.float64).to(device, non_blocking=True)
-    table = sparse.new_zeros((len(steps), 5))
-    table.index_copy_(0, sparse[:, 0].long(), sparse[:, 1:])
-    return table, len(rows)
+    table = sparse.new_zeros((length * width, 5))
+    table.index_copy_(
+        0, sparse[:, 0].long() * width + sparse[:, 1].long(), sparse[:, 2:]
+    )
+    return (table if width == 1 else table.view(length, width, 5)), n
+
+
+def _wide_loss(values, comparisons, *, scale=None):
+    if not torch.is_tensor(comparisons):
+        if not any(c is not None and c.additional for c in comparisons):
+            return None
+        comparisons, _ = _pack_comparisons(
+            enumerate(comparisons), len(comparisons), values.device
+        )
+    if comparisons.ndim == 2:
+        return None
+    # Normalize once per selected observation, including ties. A pass against
+    # three distinct chi choices has the same total weight as a binary offer.
+    n, width, _ = comparisons.shape
+    left, right = (
+        values.gather(1, comparisons[..., :2].long().reshape(n, -1))
+        .view(n, width, 2)
+        .unbind(-1)
+    )
+    valid = comparisons[..., 4].bool()
+    count = valid.sum(1).clamp_min(1)
+    gap = comparisons[..., 2 if scale is None else 3].to(values.dtype)
+    keep = valid & gap.ne(0) if scale is None else valid
+    margin = right.masked_fill(~keep, 0) - left.masked_fill(~keep, 0)
+    if scale is None:
+        terms = (gap.abs() / 8000).clamp_max(1) * F.softplus(-gap.sign() * margin)
+    else:
+        terms = (margin - gap / scale).square()
+    return (terms.sum(1) / count).sum()
 
 
 def _pair_differences(values, comparisons, *, critic):
@@ -994,6 +1114,8 @@ def _pair_differences(values, comparisons, *, critic):
 
 def preference_sum(logits, comparisons):
     """Pairwise logistic loss. Each branch contributes once, regardless of M."""
+    if (wide := _wide_loss(logits, comparisons)) is not None:
+        return wide
     if torch.is_tensor(comparisons):
         margin, gap = _pair_differences(logits, comparisons, critic=False)
         return (
@@ -1018,6 +1140,8 @@ def q_gap_sum(q, comparisons, *, scale):
     The two arms can both differ from the action taken in the PPO episode.
     Gaps are in raw points, whereas the critic uses normalized returns.
     """
+    if (wide := _wide_loss(q, comparisons, scale=scale)) is not None:
+        return wide
     if torch.is_tensor(comparisons):
         margin, gap = _pair_differences(q, comparisons, critic=True)
         return (margin - gap / scale).square().sum()

@@ -32,8 +32,11 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch):
     sample = []
     for n in (13, 17):
         sample.extend(speed.repeated(paths, bank, torch.device("cpu"), n, {}, sup))
-    for step in sample[0].steps[:1]:
-        sup["branch", id(step.obs)] = Comparison(0, 1, 1200)
+    # Only rank 0 has a PRISM label. Three tested actions are still one
+    # decision in the global denominator and must survive the IPC handoff.
+    sup["branch", id(sample[0].steps[0].obs)] = Comparison(
+        0, 1, 1200, additional=(Comparison(0, 2, -1800),)
+    )
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     params = [t.detach().clone() for t in policy.parameters()]
     result = ppo.minibatch_update(

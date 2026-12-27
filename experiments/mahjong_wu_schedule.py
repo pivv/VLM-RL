@@ -388,6 +388,7 @@ class TrialSchedule:
             ):
                 self.utilities = [m.rank_utility for m in self.models]
         self.lanes = active
+        self.arms = [len(getattr(r, "actions", (0, 1))) for r in roots]
         self.limit = len(active)
         self.rng = (
             wu_wall.Uniforms(
@@ -412,12 +413,8 @@ class TrialSchedule:
         self.tick = 0
 
     def arm_jobs(self, roots):
-        # The same pair of decisions is reused for every trial wall.
-        actions = self.slot.new_tensor([r.actions for r in roots])
-        actions = (
-            actions[:, None, :]
-            .expand(-1, len(self.rows) // (2 * len(roots)), 2)
-            .reshape(-1)
+        actions = self.slot.new_tensor(
+            [roots[i].actions[arm] for i, _, arm, _, _ in self.lanes]
         )
         return torch.stack((self.slot, self.slot ^ 1, self.walls, actions), 1).int()
 
@@ -564,8 +561,26 @@ class TrialSchedule:
                         r[ids, 30 + seat].double() / 10 + uma[r[ids, 34 + seat].long()]
                     )
                 counts["branch_grp_terminal"] += self.terminal
-        totals = raw.view(-1, repeats, 2).sum(1)
-        pairs = pay.view(-1, repeats, 2)
+        # A common anchor was actually played just once on each trial wall.
+        # Reuse its outcome when computing all other deltas at the same root.
+        if max(self.arms) == 2:
+            totals = raw.view(-1, repeats, 2).sum(1)
+            pairs = pay.view(-1, repeats, 2)
+        else:
+            pairs_ix = []
+            base = 0
+            for width in self.arms:
+                for other in range(1, width):
+                    pairs_ix.append(
+                        [
+                            (base + j * width, base + j * width + other)
+                            for j in range(repeats)
+                        ]
+                    )
+                base += width * repeats
+            indices = self.rows.new_tensor(pairs_ix)
+            totals = raw[indices].sum(1)
+            pairs = pay[indices]
         gaps = pairs[:, :, 1] - pairs[:, :, 0]
         if not deferred:
             return totals.tolist(), gaps.tolist()

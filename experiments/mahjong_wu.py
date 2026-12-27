@@ -267,7 +267,7 @@ def show_stats(rows, info):
                 f"유국 텐파이 {rate(s['draw_tenpai_rate'])}  학습 좌석 합계 {s['seat_rounds']}"
             )
     print(
-        f"  직전 {r['start']}  PRISM {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
+        f"  직전 {r['start']}  PRISM 기본 {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
         f"동률 {r.get('branch_ties', 0)}  누적 {a['branch_pairs']}쌍  예측기 갱신 {a['predictor_update']}회"
     )
     if r.get("branch_rollouts"):
@@ -278,6 +278,14 @@ def show_stats(rows, info):
             f"  PRISM 비교 지점 {r['branch_pairs']:,}개{per_game}  실행 {r['branch_rollouts']:,}분기"
             f"  분기 전이 {r['branch_steps']:,}스텝"
         )
+        if added := r.get("branch_extra_actions"):
+            print(
+                f"  후보 확장 {r['branch_wide_roots']:,}지점  추가 {added:,}행동  기본 두 수보다 우세 {r.get('branch_extra_best', 0):,}지점"
+            )
+        if r.get("ppo_steps") and "ppo_prism_pairs" in r:
+            print(
+                f"  PPO {r['ppo_steps']:,}결정 중 PRISM {r['ppo_prism_pairs']:,}개 ({r['ppo_prism_pairs'] / r['ppo_steps']:.3%})"
+            )
     if r.get("device_rows"):
         print(
             f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동과 PRISM 등 메타데이터"
@@ -514,11 +522,15 @@ def watch(args, info):
 def train(args):
     from experiments.rollout_pool import lock
 
+    if os.environ.setdefault("WU_PRISM_ACTIONS", "wide") not in ("wide", "pair"):
+        raise ValueError("WU_PRISM_ACTIONS must be wide or pair")
+
     out = args.out
     review.name(out.name)
     out.mkdir(parents=True, exist_ok=True)
     with lock(out / "wu.lock", wait=False):
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
+        print("PRISM 후보", os.environ["WU_PRISM_ACTIONS"])
         with progress.preflight(out, args.interval) as mark:
             info = preflight(args, mark)
         meta = out / "run.json"
@@ -539,6 +551,7 @@ def train(args):
                 "normal_ppo": info.get("normal_ppo"),
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
+                "prism_actions": os.environ["WU_PRISM_ACTIONS"],
             }
         )
         write_json(meta, info)

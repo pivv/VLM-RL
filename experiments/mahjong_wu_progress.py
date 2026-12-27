@@ -322,7 +322,11 @@ def describe(row):
         detail += f"  {label}{row['current']:,}/{row['total']:,} ({100 * row['current'] / max(1, row['total']):.1f}%)"
     if "prism_rollouts" in row:
         walls = "미래 패산 재배열" if row["prism_shuffle"] else "원 패산 유지"
-        detail += f"  실행 {row['prism_rollouts']:,}분기 (2행동 × {row['prism_repeats']}회, {walls})"
+        arms = row.get("prism_actions", 0)
+        description = (
+            f"총 {arms:,}행동" if arms and arms != 2 * row.get("total", 0) else "2행동"
+        )
+        detail += f"  실행 {row['prism_rollouts']:,}분기 ({description} × {row['prism_repeats']}회, {walls})"
     detail += f"  최근 보고 {elapsed:.0f}초 전"
     if "cuda_mib" in row:
         used, reserved = row["cuda_mib"]

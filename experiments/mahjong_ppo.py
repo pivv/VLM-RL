@@ -51,6 +51,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    wu_contrasts,
     wu_inputs,
     wu_resident,
     wu_review,
@@ -630,6 +631,10 @@ def play(
         if async_review is None
         else async_review
     )
+    wide = (
+        eligible and bool(selectors) and os.getenv("WU_PRISM_ACTIONS", "pair") == "wide"
+    )
+    hints = defaultdict(dict)
     reservoir = None
     if native_prism is None:
         native_prism = (
@@ -709,6 +714,18 @@ def play(
         if training and learner and len(t.choices) > 1:
             if time_selection:
                 started = thread_time_ns()
+            if (
+                wide
+                and reviews is not None
+                and (
+                    reservoir is None
+                    or reviews[lane, 32]
+                    or (special and reviews[lane, 40])
+                )
+            ):
+                # Copy six integers only. Retaining a NumPy row would pin the
+                # entire report to this match until the last settlement.
+                hints[seed][id(o)] = reviews[lane, -wu_contrasts.HINTS :].copy()
             if special is not None and reviews is not None and reviews[lane, 40]:
                 special.remember(seed, t, o)
             if tactics_prism and legacy_reviews:
@@ -740,7 +757,10 @@ def play(
                 ):
                     # A required practice contrast permanently closes this
                     # selector. Both arms can start before the hand ends.
-                    paired.publish(([selectors[seed].saved[0][1]],))
+                    root = selectors[seed].saved[0][1]
+                    if wide:
+                        wu_contrasts.expand(root, hints[seed].get(root.obs_id))
+                    paired.publish(([root],))
             if time_selection:
                 review_times["selector_cpu_ns"] += thread_time_ns() - main_start
             if (
@@ -974,6 +994,11 @@ def play(
                         )
             else:
                 selected[seed] = expected
+            if wide:
+                options = hints.pop(seed, {})
+                for family in selected[seed]:
+                    for root in family:
+                        wu_contrasts.expand(root, options.get(root.obs_id))
             if paired is not None and not (single_round and selectors[seed].required):
                 paired.publish(selected[seed])
 
@@ -1093,6 +1118,7 @@ def play(
         )
         if dispatch is not None:
             dispatch.link_previews = True
+            dispatch.wide = wide and model is policy
             dispatch.device_inputs = device_inputs
         if flow is not None and dispatch is not None:
             flow.bind(
@@ -1823,13 +1849,13 @@ def play(
         else:
             tail_start = perf_counter()
             limit = limit or max(1, len(candidates))
-            for offset in range(0, len(candidates), limit):
+            for offset, wave in cf.waves(candidates, 2 * limit):
                 notify = partial(
                     report, "PRISM 후보 평가", current=offset, total=len(candidates)
                 )
                 notify()
                 cf.evaluate(
-                    candidates[offset : offset + limit],
+                    wave,
                     **trial_args,
                     timer=timer,
                     notify=notify if progress else None,
@@ -1850,6 +1876,7 @@ def play(
             total=len(candidates),
             prism_rollouts=counts["branch_rollouts"],
             prism_repeats=branch_repeats,
+            prism_actions=counts["branch_rollouts"] // branch_repeats,
             prism_shuffle=paired_walls,
         )
         if candidates and timer:

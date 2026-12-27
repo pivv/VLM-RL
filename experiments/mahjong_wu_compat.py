@@ -858,6 +858,9 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
             "special_cpu_ms": round(counters.get("special_cpu_ns", 0) * 1e-6, 3),
             "finalize_cpu_ms": round(counters.get("finalize_cpu_ns", 0) * 1e-6, 3),
             "branch_pairs": stats.get("branch_pairs", 0),
+            "branch_rollouts": stats.get("branch_rollouts", 0),
+            "branch_extra_actions": stats.get("branch_extra_actions", 0),
+            "branch_wide_roots": stats.get("branch_wide_roots", 0),
             "prism_seconds": round(
                 timer.completed.get("prism", {}).get("seconds", 0), 3
             ),

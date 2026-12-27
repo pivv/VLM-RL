@@ -23,6 +23,7 @@ if [[ "${1:-}" == launch ]]; then
             exit 2
         fi
     done
+    export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-wide}"
     echo "[1/4] CUDA 입력 및 대국 전이 검사"
     bash scripts/mahjong_wu.sh compat --tables 8 --steps 320
     echo "[2/4] GPU ${gpus}개 수집 및 라벨·정산·커리큘럼 전송 검사"
