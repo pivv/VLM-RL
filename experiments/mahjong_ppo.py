@@ -168,6 +168,7 @@ def play(
     window=0,
     prism_batch=0,
     practice_limit=0,
+    normal_limit=0,
     async_review=None,
     native_prism=None,
     prism_pipeline=None,
@@ -618,6 +619,7 @@ def play(
             focus_only=focus_only,
             record=record_grp and start == "normal",
             practice_limit=practice_limit,
+            normal_limit=normal_limit,
         )
         audit_progress = (
             rollout_cache is not None and rollout_cache.check
@@ -664,6 +666,7 @@ def play(
                     prism_peak=paired.peak,
                     prism_queue=len(paired.waiting),
                     prism_refills=paired.refills,
+                    prism_early_roots=paired.early_roots,
                 )
             progress(
                 phase,
@@ -1019,6 +1022,8 @@ def play(
                 reviews,
             )
             after_action(key, before.turn, before.choices[a], None, row, settled)
+        if paired is not None and single_round:
+            paired.end_batch()
 
     # Candidate collisions are local to a match. All learnable observations
     # remain alive in paths until the learner is done, so their ids are unique.
@@ -1093,6 +1098,8 @@ def play(
             if paired is not None and not (single_round and selectors[seed].required):
                 paired.publish(selected[seed])
 
+        if paired is not None:
+            paired.end_batch()
         if time_selection:
             review_times["finalize_cpu_ns"] += thread_time_ns() - started
 
@@ -1137,12 +1144,15 @@ def play(
         and not backend_settings()[1]
         and os.getenv("WU_JOINT_INFERENCE", "1") != "0"
     )
+    overlap = coalesce and os.getenv("WU_PRISM_OVERLAP", "1") != "0"
     paired = (
         cf.PairedPipeline(
             limit,
             partial(cf.trial_batches, pipeline=True, coalesce=coalesce, **trial_args),
             repeats=branch_repeats,
             refill=coalesce and prism_batch >= 2048,
+            sources=table_count if overlap else 0,
+            arm_budget=prism_batch if overlap else 0,
         )
         if eligible and prism_pipeline and limit
         else None
@@ -1450,23 +1460,22 @@ def play(
             # branches before reading the live report. No simultaneous writes
             # to the live tables, and never run inference on the review thread.
             if paired is not None:
-                # Once most tables have finished, issue one tick from each
-                # independent wave. Never change membership or take a partial
-                # wave based on CPU worker timing.
-                waves = (
-                    max(1, len(paired.active))
-                    if coalesce or 2 * lanes <= table_count
-                    else 1
-                )
-                for _ in range(waves):
-                    issued = paired.advance()
-                    if issued and timer:
-                        if "prism_first_seconds" not in timer.details:
-                            timer.details["prism_first_seconds"] = (
-                                perf_counter() - live_start
-                            )
-                            timer.details["prism_first_finished"] = table_count - lanes
-                        timer.native["prism_live_steps"] += issued
+                if paired.overlap:
+                    issued = paired.tick()
+                else:
+                    waves = (
+                        len(paired.active)
+                        if coalesce or 2 * lanes <= table_count
+                        else 1
+                    )
+                    issued = sum(paired.advance() or 0 for _ in range(max(1, waves)))
+                if issued and timer:
+                    if "prism_first_seconds" not in timer.details:
+                        timer.details["prism_first_seconds"] = (
+                            perf_counter() - live_start
+                        )
+                        timer.details["prism_first_finished"] = table_count - lanes
+                    timer.native["prism_live_steps"] += issued
             if ahead:
                 scheduled, pending_deals, finished, delta, report_special = (
                     read_schedule()
@@ -1838,6 +1847,8 @@ def play(
                     )
             elif rare_credits or completed_matches:
                 queue.submit(finish_reviews, rare_credits, completed_matches)
+            if paired is not None and not defer and single_round:
+                paired.end_batch()
             if pending_deals:
                 if commit_deal:
                     commit_deal()
@@ -1874,12 +1885,13 @@ def play(
         timer.details["live_ticks"] = tick
     if deferred_credit is not None:
         raise RuntimeError("missing continuation after GRP boundary")
-    if flow is not None:
-        if rollout_cache is not None:
-            # First decisions can arrive in a different order as only some
-            # tables need a preview. The archive stays in seed/seat order.
-            paths = dict(sorted(paths.items()))
-        flow.finish(paths, rollout_cache, audit=audit_progress, order=host_order)
+    if flow is not None and rollout_cache is not None:
+        # First decisions can arrive in a different order as only some
+        # tables need a preview. The archive stays in seed/seat order.
+        paths = dict(sorted(paths.items()))
+
+    def finish_history():
+        nonlocal grp_games
         history = flow.history(rollout_cache)
         if audit_progress:
             check_history(history, grp_games)
@@ -1888,10 +1900,26 @@ def play(
             if flow.boundaries:
                 counts["grp_boundaries"] = flow.boundaries
                 counts["grp_abs_bonus_delta"] = float(flow.stats)
-    if linked is not None:
-        linked.resolve()
-        if use_linked:
-            linked.metrics()
+
+    prep_event = None
+    if (
+        paired is not None
+        and paired.overlap
+        and flow is not None
+        and engine.cuda
+        and rollout_cache is not None
+        and not audit_progress
+        and paired.completed < paired.published
+    ):
+        prep_event = flow.prepare_targets(paths, rollout_cache, linked)
+    else:
+        if flow is not None:
+            flow.finish(paths, rollout_cache, audit=audit_progress, order=host_order)
+            finish_history()
+        if linked is not None:
+            linked.resolve()
+            if use_linked:
+                linked.metrics()
     # All finalized matches have been published. Drain any remaining trials.
     counts.update(review_counts)
     if time_selection:
@@ -1936,11 +1964,20 @@ def play(
                     prism_live_steps=paired.live_steps,
                     prism_unstarted_pairs=len(candidates) - paired.launched,
                 )
+            if paired.remaining:
+                raise RuntimeError(f"missing {paired.remaining} PRISM sources")
+            counts["prism_early_waves"] = paired.early_waves
+            counts["prism_early_roots"] = paired.early_roots
+            counts["prism_unstarted_pairs"] = len(candidates) - paired.launched
             while True:
-                issued = paired.advance(drain=True)
+                issued = (
+                    paired.tick(drain=True)
+                    if paired.overlap
+                    else paired.advance(drain=True)
+                )
                 if issued is None:
                     break
-                if coalesce and issued:
+                if not paired.overlap and coalesce and issued:
                     for _ in range(len(paired.active) - 1):
                         issued += paired.advance(drain=True) or 0
                 paired.flush()
@@ -1954,12 +1991,19 @@ def play(
                     pending_steps=paired.pending_steps,
                 )
             counts["prism_tail_seconds"] = perf_counter() - tail_start
+            counts["prism_queue_budget"] = paired.queued_budget
+            counts["prism_queue_idle"] = paired.idle
+            counts["prism_queue_below_half"] = paired.blocked
+            counts["prism_overlap_workers"] = int(paired.overlap)
+            counts["prism_refill_waves"] = paired.refills
             if timer:
                 timer.details.update(
                     prism_tail_steps=counts["prism_tail_steps"],
                     prism_peak=paired.peak,
                     prism_limit=prism_batch,
                     prism_refills=paired.refills,
+                    prism_early_roots=paired.early_roots,
+                    prism_overlap=paired.overlap,
                 )
             if paired.completed != len(candidates) or paired.pending_steps:
                 raise RuntimeError("incomplete PRISM branch pipeline")
@@ -2000,6 +2044,13 @@ def play(
         )
         if candidates and timer:
             timer.finish()
+        if prep_event is not None:
+            # GPU-side dependency only. No policy update runs until both
+            # real targets and all same-policy comparisons are available.
+            counts["prism_prep_workers"] = 1
+            counts["prism_prep_ready"] = int(prep_event.query())
+            torch.cuda.current_stream(flow.states.device).wait_event(prep_event)
+            finish_history()
         for root in roots:
             if root.kind == "defense_ron_error":
                 gap = supervision["branch", root.obs_id].gap
@@ -2498,22 +2549,24 @@ def _optimize(
                 if accumulate and first and not last:
                     local = forward.accumulation()
                     broadcasts += 1
-                logits, v, *pred = (local or forward or policy)(
-                    inputs,
-                    predictions=bool(aux_weight),
-                    public_predictions=bool(aux_weight and policy.public_players),
-                    count_predictions=bool(aux_weight and policy.opponent_tiles),
-                    wait_predictions=bool(
-                        aux_weight and getattr(policy, "wait_profiles", False)
-                    ),
-                    call_predictions=bool(call_weight),
-                    forecast_predictions=forecast,
-                    return_gate=bool(gate_balance),
-                    **({"value_logits": True} if histogram else {}),
-                    **({"action_values": True} if q_weight else {}),
-                    **({"vector_q": True} if vector_targets is not None else {}),
-                    **({"practice": True} if practice else {}),
-                )
+                detail = timing.detail if timing else None
+                with timing.forward_detail() if detail else nullcontext():
+                    logits, v, *pred = (local or forward or policy)(
+                        inputs,
+                        predictions=bool(aux_weight),
+                        public_predictions=bool(aux_weight and policy.public_players),
+                        count_predictions=bool(aux_weight and policy.opponent_tiles),
+                        wait_predictions=bool(
+                            aux_weight and getattr(policy, "wait_profiles", False)
+                        ),
+                        call_predictions=bool(call_weight),
+                        forecast_predictions=forecast,
+                        return_gate=bool(gate_balance),
+                        **({"value_logits": True} if histogram else {}),
+                        **({"action_values": True} if q_weight else {}),
+                        **({"vector_q": True} if vector_targets is not None else {}),
+                        **({"practice": True} if practice else {}),
+                    )
                 if timing:
                     timing.mark("forward")
                 if histogram:
@@ -2535,6 +2588,8 @@ def _optimize(
                     torch._assert_async(
                         logp.isfinite().all(), "invalid WU action probability"
                     )
+                if detail and (aux_weight or call_weight):
+                    detail.mark(old)
                 if aux_weight:
                     if (
                         epoch == 0
@@ -2612,6 +2667,8 @@ def _optimize(
                             actions=selected if linked is not None else None,
                         )
                     )
+                if detail and (aux_weight or call_weight):
+                    detail.mark(old, "prediction_loss")
             else:
                 logp, v, entropy = policy.evaluate(obs, actions)
             terms = ppo.clipped_terms(

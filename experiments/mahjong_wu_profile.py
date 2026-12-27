@@ -9,6 +9,40 @@ from statistics import median
 from experiments import mahjong_wu_review as review
 
 
+def tower_ms(samples):
+    """Collector inference spans only, weighted by completed collector ticks."""
+    batches = sum(s.get("batches", 0) for s in samples)
+    if not batches:
+        return {}
+    return {
+        k: seconds * 1000 / batches
+        for k in ("observer", "actor", "critic")
+        if (seconds := sum(s.get("towers", {}).get(k, 0) for s in samples))
+    }
+
+
+def tower_text(costs):
+    return "  ".join(
+        f"{label} {costs[k]:.1f}ms"
+        for k, label in (
+            ("observer", "예측기"),
+            ("actor", "Actor"),
+            ("critic", "Critic"),
+        )
+        if k in costs
+    )
+
+
+def learner_detail(stats):
+    costs = stats.get("detail_ms_per_step", {})
+    if not costs:
+        return ""
+    spans = [tower_text(costs)]
+    if "prediction_loss" in costs:
+        spans.append(f"예측 손실·진단 {costs['prediction_loss']:.1f}ms")
+    return "  ".join(filter(None, spans))
+
+
 def device_samples(sample):
     """Pair whole-device samples with recent local reports only."""
     from experiments.mahjong_wu_display import phase_name
@@ -272,6 +306,8 @@ def ppo_text(stats):
                 if k in stats["ms_per_step"]
             )
         )
+        if detail := learner_detail(stats):
+            parts.append(f"\n    optimizer 표본 {stats['detail_samples']}회  {detail}")
     return "  ".join(parts)
 
 
@@ -358,6 +394,9 @@ def summarize(rows):
         ]
         duration = sum(r["update_seconds"] for r in measured)
         tail_seconds = sum(r["prism_after_play_seconds"] for r in measured)
+        overlap = [r for r in group if r.get("prism_overlap_workers")]
+        slots = sum(r.get("prism_queue_budget", 0) for r in overlap)
+        idle = sum(r.get("prism_queue_idle", 0) for r in overlap)
         result.append(
             {
                 "phase": phase,
@@ -390,6 +429,26 @@ def summarize(rows):
                     k: cost for k, v in previews.items() if (cost := preview_summary(v))
                 },
                 "prism_started_during_play_workers": active,
+                "inference_ms_per_batch": {
+                    k: costs for k, v in previews.items() if (costs := tower_ms(v))
+                },
+                "prism_overlap": {
+                    "updates": len(overlap),
+                    "queued_utilization": 1 - idle / slots if slots else None,
+                    **{
+                        key: sum(r.get("prism_" + key, 0) for r in overlap)
+                        for key in (
+                            "early_roots",
+                            "refill_waves",
+                            "unstarted_pairs",
+                            "queue_below_half",
+                            "prep_ready",
+                            "prep_workers",
+                        )
+                    },
+                }
+                if overlap
+                else None,
                 "prism_after_play": {
                     "updates": len(measured),
                     "seconds": tail_seconds,
@@ -551,6 +610,19 @@ def show(out, last, as_json):
             )
         if (ratio := section["prism_tail_step_fraction"]) is not None:
             print(f"  수집기별 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
+        if info := section["prism_overlap"]:
+            util = info["queued_utilization"]
+            print(
+                f"  PRISM 보충 적용 {info['updates']}회  조기 투입 {info['early_roots']:,}지점"
+                f"  종료 시 미투입 {info['unstarted_pairs']:,}지점"
+                + (f"  대기열 있을 때 가동 {util:.1%}" if util is not None else "")
+            )
+            if info["prep_workers"]:
+                print(
+                    f"  분기 종료 시 GPU 학습 자료 준비 완료 {info['prep_ready']}/{info['prep_workers']}건"
+                )
+        for name, costs in section["inference_ms_per_batch"].items():
+            print(f"  {name} 수집 추론/배치  {tower_text(costs)}")
         for name, parts in section["host_ms_per_batch"].items():
             if tail := section["slowest_5pct"].get(name):
                 print(f"  {name} {tail_text(tail)}")

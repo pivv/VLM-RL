@@ -76,6 +76,7 @@ class Progress:
         round_rewards=True,
         focus_only=False,
         practice_limit=0,
+        normal_limit=0,
     ):
         self.keys = list(tables)
         self.lanes = list(tables.values())
@@ -88,7 +89,11 @@ class Progress:
         self.group_ids = sorted({seat for row in owners for seat in row})
         if practice_limit < 0 or (practice_limit and not single_round):
             raise ValueError("active table limits apply only to single-hand practice")
-        self.capacity = self.limit = min(practice_limit or self.n, self.n)
+        if normal_limit < 0 or (normal_limit and single_round):
+            raise ValueError("normal table limits apply only to full matches")
+        self.capacity = self.limit = min(
+            practice_limit or normal_limit or self.n, self.n
+        )
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
         self.ids = torch.arange(self.n, device=d)
@@ -106,7 +111,7 @@ class Progress:
         self.owner = torch.tensor(owners, dtype=torch.long, device=d)
         self.tracked = torch.tensor(tracked, dtype=torch.bool, device=d)
         self.active = self.ids < self.capacity
-        # Openings and their RNGs already live on device. Waiting hands do
+        # Openings and their RNGs already live on device. Waiting tables do
         # not move, earn credit, or draw a uniform until their first turn.
         self.admitted = (
             self.ids.new_full((), self.capacity) if self.capacity < self.n else None
@@ -375,6 +380,38 @@ class Progress:
             games[key]["boundaries"].append(list(map(int, v[:6])))
         return list(games.values())
 
+    def prepare_targets(self, paths, capture, linked):
+        """Enqueue only real-game settlement, VRPO traces and hidden labels.
+
+        The collector continues draining branches on the original stream.
+        Neither the roll-in archive nor the comparison dictionary is accessed
+        on the preparation stream. The caller waits on the returned event
+        before consuming any of the results.
+        """
+        device = self.states.device
+        main = torch.cuda.current_stream(device)
+        work = torch.cuda.Stream(device=device)
+        work.wait_stream(main)
+        with torch.cuda.stream(work):
+            # finish() and resolve() retire these input lists. Prevent the
+            # next branch allocation on the main stream from reusing them.
+            for parts in (capture.records, capture.trajectory):
+                for tensor in parts:
+                    tensor.record_stream(work)
+            if linked is not None:
+                for parts in (linked.events, linked.truth):
+                    for tensor in parts:
+                        tensor.record_stream(work)
+            self.finish(paths, capture)
+            if linked is not None:
+                linked.resolve()
+                linked.metrics()
+                linked.truth.record_stream(main)
+            for tensor in (capture.rewards, capture.device_order, *capture.records):
+                if tensor is not None:
+                    tensor.record_stream(main)
+            return work.record_event()
+
     @latency.timed("credit")
     def finish(self, paths, capture, *, audit=False, order=None):
         # A player can miss every decision in a hand. Multiple boundary
@@ -435,7 +472,17 @@ class Progress:
 class TrialSchedule:
     """PRISM ends each arm at its first settlement, without any redeal."""
 
-    def __init__(self, engine, active, roots, model_for, *, rotate=False, rollin=None):
+    def __init__(
+        self,
+        engine,
+        active,
+        roots,
+        model_for,
+        *,
+        rotate=False,
+        rollin=None,
+        paired_rng=False,
+    ):
         self.engine = engine
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
@@ -464,13 +511,36 @@ class TrialSchedule:
             self.rollin = Wave(rollin, active, d)
         self.arms = [len(getattr(r, "actions", (0, 1))) for r in roots]
         self.limit = len(active)
-        self.rng = (
-            wu_wall.Uniforms(
+        self.rng = None
+        if paired_rng:
+            # All actions of a trial start at the same RNG state. Upload it
+            # once and materialize private per-arm cursors on the device.
+            def streams(i, trial):
+                return [Random(f"{roots[i].nonce}:{trial}:{s}") for s in range(4)]
+
+            if _use_streams(self.states):
+                trials = {}
+                expand = [
+                    trials.setdefault((i, trial), len(trials))
+                    for i, trial, *_ in active
+                ]
+                self.rng = wu_wall.Uniforms(
+                    [s for key in trials for s in streams(*key)], d
+                )
+                state = self.rng.state
+                ids = torch.tensor(expand, dtype=torch.long).to(d, non_blocking=True)
+                self.rng.state = (
+                    state.view(len(trials), 4, -1).index_select(0, ids).flatten(0, 1)
+                )
+            else:
+                self.lanes = [
+                    (i, trial, arm, t, streams(i, trial))
+                    for i, trial, arm, t, _ in active
+                ]
+        elif _use_streams(self.states) and all(row[-1] is not None for row in active):
+            self.rng = wu_wall.Uniforms(
                 [stream for *_, streams in active for stream in streams], d
             )
-            if _use_streams(self.states) and all(row[-1] is not None for row in active)
-            else None
-        )
         self.walls = torch.tensor(
             [engine.walls.slot[t._state.game] for _, _, _, t, _ in active], device=d
         )

@@ -2181,7 +2181,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 else tc.summarize(hand, mask[:, 1:])
             )
         public_ready = river_fields = None
-        timer = latency.current()
+        timer = latency.forward_timer()
         if timer:
             timer.mark(state)
         source = preview_reuse.consume(inputs, self, seat_memory)

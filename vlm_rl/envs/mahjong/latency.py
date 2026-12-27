@@ -10,6 +10,11 @@ from time import perf_counter, perf_counter_ns
 
 _active = ContextVar("mahjong_latency", default=None)
 current = _active.get
+_forward = ContextVar("mahjong_forward_detail", default=None)
+
+
+def forward_timer():
+    return _forward.get() or current()
 
 
 @contextmanager
@@ -255,6 +260,19 @@ class Timer:
         self.phase = None
 
 
+class _ForwardDetail:
+    """Nested spans on the same stream as the learner's enclosing step."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def mark(self, tensor, name=None):
+        now = Timer.stamp(tensor)
+        if name:
+            self.events.append(("detail." + name, self.previous, now))
+        self.previous = now
+
+
 class LearnerTimer:
     """Time learner-device intervals without a host wait per microbatch.
 
@@ -276,6 +294,16 @@ class LearnerTimer:
         self.active = []
         self.totals = Counter()
         self.completed = 0
+        self.submitted = self.samples = 0
+        self.detail = _ForwardDetail(self.active)
+
+    @contextmanager
+    def forward_detail(self):
+        token = _forward.set(self.detail)
+        try:
+            yield
+        finally:
+            _forward.reset(token)
 
     def mark(self, stage=None):
         now = Timer.stamp(self.tensor)
@@ -284,19 +312,26 @@ class LearnerTimer:
             if stage == "step":
                 self.events.append(self.active)
                 self.active = []
+                self.submitted += 1
+                self.detail = (
+                    _ForwardDetail(self.active) if self.submitted % 16 == 0 else None
+                )
         self.before = now
 
     def report(self, rows):
         while self.events:
             if self.tensor.is_cuda and not self.events[0][-1][2].query():
                 break
+            sampled = False
             for stage, begin, end in self.events.popleft():
+                sampled |= stage.startswith("detail.")
                 self.totals[stage] += (
                     begin.elapsed_time(end)
                     if self.tensor.is_cuda
                     else (end - begin) * 1000
                 )
             self.completed += 1
+            self.samples += sampled
         peaks = []
         if self.devices:
             import torch
@@ -309,7 +344,17 @@ class LearnerTimer:
             "microbatch": self.microbatch,
             "rows_per_second": rows / max(1e-9, perf_counter() - self.start),
             "measured_steps": self.completed,
-            "ms_per_step": {k: v / self.completed for k, v in self.totals.items()}
+            "detail_samples": self.samples,
+            "detail_ms_per_step": {
+                k.removeprefix("detail."): v / self.samples
+                for k, v in self.totals.items()
+                if k.startswith("detail.")
+            },
+            "ms_per_step": {
+                k: v / self.completed
+                for k, v in self.totals.items()
+                if not k.startswith("detail.")
+            }
             if self.completed
             else {},
         }

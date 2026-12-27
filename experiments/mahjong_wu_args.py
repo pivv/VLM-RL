@@ -8,6 +8,7 @@ from experiments.mahjong_wu_scale import MICRO_BATCH, PRISM_BATCH, repack
 LEGACY_REPLAY = 32_768
 DEFAULT_REPLAY = 0
 LIMITS = {
+    "normal_tables_per_gpu": (0, 128, 256, 384, 512, 768, 896, 1024),
     "practice_tables_per_gpu": (0, 128, 256, 384, 512, 768, 1024, 1536, 1920, 2048),
     "practice_prism_batch": (256, 512, 1024, 2048, 4096),
     "prism_batch": (256, 512, 1024, 2048, 4096),
@@ -21,6 +22,7 @@ def collection_options(parser):
             type=int,
             choices=choices,
             help={
+                "normal_tables_per_gpu": "concurrent full matches per collector, refill at match end (0 = all)",
                 "practice_tables_per_gpu": "active hands per practice collector, refill at settlement (0 = all)",
                 "practice_prism_batch": "concurrent PRISM arms per practice collector",
                 "prism_batch": "concurrent PRISM arms per normal collector",
@@ -309,7 +311,7 @@ def settings(args, count, saved=None, *, completed=0):
             value = getattr(args, key, None)
             if value is None:
                 value = saved.get(
-                    key, 0 if key == "practice_tables_per_gpu" else PRISM_BATCH
+                    key, 0 if key.endswith("_tables_per_gpu") else PRISM_BATCH
                 )
             if value not in choices:
                 raise ValueError(f"invalid WU {key}")

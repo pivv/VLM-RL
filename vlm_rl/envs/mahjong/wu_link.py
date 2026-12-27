@@ -76,11 +76,11 @@ class Timeline:
     def metrics(self):
         # Only calibration logs require a CPU copy. PRISM runs concurrently
         # with this small transfer, not on the path to the next turn.
-        ids = torch.as_tensor(
-            list(self.index.values()), device=self.truth.device, dtype=torch.long
+        ids = torch.as_tensor(list(self.index.values()), dtype=torch.long).to(
+            self.truth.device, non_blocking=True
         )
-        columns = torch.as_tensor(
-            [*range(960, 966), *range(1102, 1145), 1199], device=self.truth.device
+        columns = torch.as_tensor([*range(960, 966), *range(1102, 1145), 1199]).to(
+            self.truth.device, non_blocking=True
         )
         values = self.truth.index_select(1, columns).index_select(0, ids)
         self.ready = None

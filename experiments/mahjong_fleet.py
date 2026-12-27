@@ -322,10 +322,9 @@ class Runtime:
             key = "practice_prism_batch" if practice else "prism_batch"
             if width := getattr(self.opts, key, None):
                 kwargs["prism_batch"] = width
-            if practice and (
-                cap := getattr(self.opts, "practice_tables_per_gpu", None)
-            ):
-                kwargs["practice_limit"] = cap
+            stage = "practice" if practice else "normal"
+            if cap := getattr(self.opts, f"{stage}_tables_per_gpu", None):
+                kwargs[f"{stage}_limit"] = cap
         # All workers use one immutable policy and rival snapshot. No league
         # checkpoint is selected on a worker and no PPO steps happen in flight.
         plan = {

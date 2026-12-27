@@ -8,6 +8,7 @@ from statistics import median
 from unicodedata import east_asian_width
 
 from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_profile import learner_detail, tower_ms, tower_text
 from experiments.mahjong_wu_progress import STAGES, STALE_SECONDS
 
 TASKS = {
@@ -149,7 +150,9 @@ class Panel:
                 cap = row["active_limit"]
                 parts = [f"진행 {min(remaining, cap):,}/{cap:,}탁"]
                 if remaining > cap:
-                    parts.append(f"투입 대기 {remaining - cap:,}국")
+                    parts.append(
+                        f"투입 대기 {remaining - cap:,}{row.get('unit', '국')}"
+                    )
                 elif 0 < remaining < cap // 2:
                     parts.append("남은 탁 감소")
                 native = stats.get("native", {})
@@ -167,6 +170,9 @@ class Panel:
                     f"대기 {queued:,}지점",
                     f"추가 투입 {row['prism_refills']:,}회"
                     if row["prism_refills"]
+                    else "",
+                    f"조기 투입 {row['prism_early_roots']:,}지점"
+                    if row.get("prism_early_roots")
                     else "",
                     "잔여 분기 정리"
                     if phase == "PRISM 후보 평가"
@@ -207,6 +213,8 @@ class Panel:
                 ]
                 if costs:
                     self.add("최적화", *costs)
+                if detail := learner_detail(ppo):
+                    self.add("학습 표본", detail)
                 if peaks := ppo.get("peak_mib"):
                     self.add(
                         "학습 최대",
@@ -253,6 +261,8 @@ class Panel:
                 ),
                 f"(GC 포함 {gc / elapsed:.0%})" if gc / elapsed >= 0.01 else "",
             )
+        if (costs := tower_ms(group)) and len(costs) > 1:
+            self.add("추론/배치", tower_text(costs))
         waits = sum(
             s.get("native", {}).get(k, 0)
             for s in group
@@ -392,6 +402,13 @@ class Panel:
                 if "env_steps" in r
                 else "",
             )
+            if r.get("prism_overlap_workers") and r.get("prism_queue_budget"):
+                busy = 1 - r["prism_queue_idle"] / r["prism_queue_budget"]
+                self.add(
+                    "분기 배정",
+                    f"대기열 있을 때 가동 {busy:.0%}",
+                    f"대국 종료 시 미투입 {r['prism_unstarted_pairs']:,}지점",
+                )
         if (
             eta := remaining(rows, info["schedule"], info.get("wu_packing"))
         ) is not None:

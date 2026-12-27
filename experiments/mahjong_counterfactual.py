@@ -530,6 +530,7 @@ def trial_batches(
     steps = 0
     initial = []
     resident = bool(roots) and isinstance(roots[0].table, wu_table.Lane)
+    scheduled_rng = resident and pipeline and predict is infer
     source_ids = {} if not resident and repeats > 1 and backend_settings()[0] else None
     walls = wu_wall.WallPool()
     paired = _paired(roots, repeats, walls) if paired_walls else None
@@ -554,7 +555,11 @@ def trial_batches(
                     source_ids[id(t)] = index
                 initial.append((t, action))
                 steps += 1
-                streams = [Random(f"{root.nonce}:{trial}:{s}") for s in range(4)]
+                streams = (
+                    None
+                    if scheduled_rng
+                    else [Random(f"{root.nonce}:{trial}:{s}") for s in range(4)]
+                )
                 active.append((index, trial, arm, t, streams))
 
     if paired is None:
@@ -570,6 +575,7 @@ def trial_batches(
                 model_for,
                 rotate=bool(coalesce and rolling.enabled()),
                 rollin=rollin,
+                paired_rng=True,
             )
     if rollin is not None and initial and schedule is None:
         raise ValueError("WU roll-in requires the resident PRISM schedule")
@@ -883,11 +889,12 @@ class PairedPipeline:
     """Run finalized PRISM pairs between live ticks on the same frozen policies.
 
     The CPU reviewer publishes one whole match at a time in FIFO order. Only
-    the collector advances generators or touches CUDA. Full waves have fixed
-    membership regardless of thread timing. The short tail starts after join.
+    the collector advances generators or touches CUDA. With a known number
+    of sources, completed review batches can seal a short wave before join.
+    Cuts follow the producer's ordered publications, never polling time.
     """
 
-    def __init__(self, limit, run, *, repeats=1, refill=False):
+    def __init__(self, limit, run, *, repeats=1, refill=False, sources=0, arm_budget=0):
         self.inbox = SimpleQueue()
         self.waiting = deque()
         self.active = deque()
@@ -895,13 +902,24 @@ class PairedPipeline:
         self.width = max(1, limit // 2)
         self.capacity = min(2, limit)
         self.repeats = repeats
-        self.budget = limit * 2 * repeats
-        # Allow one extra partially resident wave only when its entire initial
-        # population fits in the lanes released by the first two. The waves
-        # retain their own tables, wall, RNG and any recorded roll-in data.
-        self.refill = refill and self.capacity == 2
+        # Small practice packs can have more than two actions per root.
+        # Limit their wave width separately from the actual device budget.
+        self.budget = arm_budget or limit * 2 * repeats
+        # Keep the old active-arm limit even when replacing finished lanes.
+        # Bound the number of retained tables/archives when there are stragglers.
+        self.overlap = sources > 0
+        self.max_waves = (
+            (8 if self.overlap else 2 + int(refill)) if self.capacity == 2 else 1
+        )
+        self.remaining = sources
+        self.published = 0
+        self.next_cut = min(self.width // 4, sources // 4)
+        self.cuts = deque()
+        self.early_waves = self.early_roots = 0
         self.live = {}
-        self.peak = self.refills = 0
+        self.resident = {}
+        self.blocked = self.idle = self.queued_budget = 0
+        self.peak = self.refills = self.waves = 0
         self.run = run
         self.launched = self.completed = self.live_steps = self.pending_steps = 0
 
@@ -910,7 +928,24 @@ class PairedPipeline:
         return sum(self.live.values())
 
     def publish(self, groups):
-        self.inbox.put(tuple(r for group in groups for r in group))
+        roots = tuple(r for group in groups for r in group)
+        self.published += len(roots)
+        self.inbox.put(roots)
+        if self.overlap:
+            # Each match publishes once, including those without a candidate.
+            # A reserved practice decision closes its source at the first offer.
+            self.remaining -= 1
+            if self.remaining < 0:
+                raise RuntimeError("duplicate PRISM source")
+            if not self.remaining:
+                self.end_batch()
+
+    def end_batch(self):
+        """Producer only. Shrink the last few waves at logical batch boundaries."""
+        if not self.overlap or self.remaining > self.next_cut:
+            return
+        self.inbox.put(None)
+        self.next_cut = self.remaining // 4 if self.remaining else -1
 
     def flush(self, live=()):
         if not self.staged and not live:
@@ -922,18 +957,32 @@ class PairedPipeline:
                 raise RuntimeError("unbalanced joint PRISM turn")
         self.staged.clear()
 
-    def advance(self, *, drain=False):
+    def _admit(self, drain):
         while True:
             try:
-                self.waiting.extend(self.inbox.get_nowait())
+                item = self.inbox.get_nowait()
             except Empty:
                 break
-        while len(self.active) < self.capacity + int(self.refill) and self.waiting:
+            if item is not None:
+                self.waiting.extend(item)
+            elif self.waiting:
+                end = self.launched + len(self.waiting)
+                if not self.cuts or end > self.cuts[-1]:
+                    self.cuts.append(end)
+        while len(self.active) < self.max_waves and self.waiting:
             topping_up = len(self.active) >= self.capacity
+            until = self.cuts[0] - self.launched if self.cuts else None
+            # Start with two dense waves. Then admit a third-budget refill
+            # instead of waiting for half of all arms to finish. Base the
+            # cut on the FIFO position rather than a racing completion count.
+            target = 2 * self.width
+            if self.overlap and self.width >= 4 and self.waves >= 2:
+                target = 4 * self.width // 3
             if (
                 topping_up
-                and (not drain or len(self.waiting) >= self.width)
-                and self.running + 2 * self.width * self.repeats > self.budget
+                and until is None
+                and not drain
+                and (self.running + target * self.repeats > self.budget)
             ):
                 break
             # Charge actual arms against the historical two-action capacity.
@@ -941,30 +990,68 @@ class PairedPipeline:
             n = used = 0
             for root in self.waiting:
                 cost = len(getattr(root, "actions", (0, 1)))
-                if n and used + cost > 2 * self.width:
+                if n and used + cost > target:
                     break
                 used += cost
                 n += 1
-                if used >= 2 * self.width:
+                if used >= target or n == until:
                     break
-            if not drain and used < 2 * self.width and n == len(self.waiting):
+            short = used < target and n == until
+            if not drain and not short and used < target and n == len(self.waiting):
                 break
             size = used * self.repeats
-            if topping_up and self.running + size > self.budget:
+            if (
+                (topping_up or self.overlap)
+                and self.running
+                and self.running + size > self.budget
+            ):
                 break
+            # Finished arms retain their wall and roll-in offsets until
+            # settlement of the whole wave. Bound that storage separately.
+            if (
+                self.overlap
+                and self.resident
+                and sum(self.resident.values()) + size > 2 * self.budget
+            ):
+                break
+            if n == until:
+                self.cuts.popleft()
+            if short and not drain:
+                self.early_waves += 1
+                self.early_roots += n
             roots = [self.waiting.popleft() for _ in range(n)]
             wave = self.run(roots)
             self.live[wave] = size
+            self.resident[wave] = size
             self.peak = max(self.peak, self.running)
             self.refills += int(topping_up)
             self.active.append((wave, n, 0))
+            self.waves += 1
             self.launched += n
+
+    def tick(self, *, drain=False):
+        """Stage each admitted wave exactly once before a shared inference."""
+        self._admit(drain)
+        if self.waiting:
+            self.queued_budget += self.budget
+            self.idle += max(0, self.budget - self.running)
+            self.blocked += int(self.running * 2 < self.budget)
         if not self.active:
             return None
+        return sum(self._step(drain) for _ in range(len(self.active)))
+
+    def advance(self, *, drain=False):
+        self._admit(drain)
+        if not self.active:
+            return None
+        return self._step(drain)
+
+    def _step(self, drain):
         wave, n, issued = self.active.popleft()
         steps = next(wave, None)
         if steps is None:
             del self.live[wave]
+            del self.resident[wave]
             self.completed += n
             self.pending_steps -= issued
             return 0

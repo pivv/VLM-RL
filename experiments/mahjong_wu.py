@@ -198,6 +198,14 @@ def preflight(args, mark=print):
             default=0,
         )
         cap = config["practice_tables_per_gpu"] or peak
+        normal_cap = min(
+            config.get("normal_tables_per_gpu") or config["tables_per_gpu"],
+            config["tables_per_gpu"],
+        )
+        print(
+            f"일반 수집기당 동시 최대 {normal_cap:,}탁  PRISM 빈자리 보충 "
+            + ("요청" if os.getenv("WU_PRISM_OVERLAP", "1") != "0" else "기존 방식")
+        )
         print(
             f"연습 수집기당 동시 최대 {min(cap, (peak + config['shards'] - 1) // config['shards']):,}탁  PRISM 분기 상한 연습 {config['practice_prism_batch']:,} · 일반 {config['prism_batch']:,}"
         )
@@ -465,6 +473,12 @@ def show_stats(rows, info):
         print(
             f"  대국 진행 중 PRISM {r['prism_live_steps']:,}/{r.get('branch_steps', 0):,}스텝"
             f"  비교 완료 {r['prism_live_pairs']:,}/{r.get('branch_pairs', 0):,}쌍"
+        )
+    if r.get("prism_overlap_workers"):
+        print(
+            f"  PRISM  추가 투입 {r['prism_refill_waves']:,}회"
+            f"  작은 묶음 조기 투입 {r['prism_early_roots']:,}지점"
+            f"  대국 종료 시 미투입 {r['prism_unstarted_pairs']:,}지점"
         )
     if r.get("prefetch_hits"):
         print(
@@ -896,6 +910,7 @@ def train(args):
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "optimizations": info.get("optimizations"),
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
+                "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
             }
         )

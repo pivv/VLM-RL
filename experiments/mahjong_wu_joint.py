@@ -4,6 +4,7 @@ A branch never enters the learner archive. Only network calls are shared.
 Each dispatch owns its own RNG, native transition, labels and action width.
 """
 
+import os
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -127,16 +128,20 @@ def preview_group(requests, timer):
 
 
 def bounded(jobs, field, cap=1024):
-    group = []
-    rows = 0
+    """Fill gaps beside live tables with smaller ready waves, without splitting jobs."""
+    bins = []
+    pack = os.getenv("WU_PRISM_OVERLAP", "1") != "0"
     for job in jobs:
         size = field(job)
-        if group and rows + size > cap:
-            yield group
-            group, rows = [], 0
-        group.append(job)
-        rows += size
-    if group:
+        for pos in range(0 if pack else max(0, len(bins) - 1), len(bins)):
+            rows, group = bins[pos]
+            if rows + size <= cap:
+                group.append(job)
+                bins[pos] = rows + size, group
+                break
+        else:
+            bins.append((size, [job]))
+    for _, group in bins:
         yield group
 
 
