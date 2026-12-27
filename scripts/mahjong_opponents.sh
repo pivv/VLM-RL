@@ -94,17 +94,36 @@ if [[ $target == mortal || $target == all ]]; then
         if ! command -v cargo >/dev/null && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
             export PATH="$HOME/.cargo/bin:$PATH"
         fi
-        if ! command -v cargo >/dev/null; then
-            echo "Mortal-S42 weights verified. Building the optional libriichi adapter requires Rust (cargo). The standard WU suite runs without Mortal." >&2
-            exit 1
+        if ! cargo --version >/dev/null 2>&1 || ! rustc --version 2>/dev/null | awk -F '[ .]' 'NR==1 && $2==1 && $3>=90 { ok=1 } END {exit !ok}'; then
+            # Install only the compiler, standard library and Cargo in a
+            # disposable prefix. No rustup, shell profile or sudo required.
+            [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Mortal requires Rust 1.90+ on this platform." >&2; exit 1; }
+            echo "Mortal-S42 weights verified. Preparing temporary Rust 1.90.0 for libriichi."
+            toolchain="$dir/rust-1.90.0"
+            mkdir -p "$toolchain"
+            # SHA-256 from the upstream channel-rust-1.90.0 manifest.
+            for component in rustc rust-std cargo; do
+                case $component in
+                    rustc) sha=48c2a42de9e92fcae8c24568f5fe40d5734696a6f80e83cc6d46eef1a78f13c9 ;;
+                    rust-std) sha=663f4ab7945b392d5e5294dec1b050a66820a20e86f084ec37eeb0f2f7ff5569 ;;
+                    cargo) sha=9853db03d68578a30972e2755c89c66aec035fec641cf8f3a7117c81eec2578d ;;
+                esac
+                pkg="$component-1.90.0-x86_64-unknown-linux-gnu"
+                fetch "https://static.rust-lang.org/dist/2025-09-18/$pkg.tar.xz" "$toolchain/$pkg.tar.xz" "$sha"
+                tar -xJf "$toolchain/$pkg.tar.xz" -C "$tmp"
+                bash "$tmp/$pkg/install.sh" --prefix="$tmp/rust" --disable-ldconfig
+            done
+            export PATH="$tmp/rust/bin:$PATH" CARGO_HOME="$toolchain/cargo-home"
         fi
         # The release omits this workspace member. Only the Python encoder is needed.
         cp -a "$root/runtime" "$tmp/runtime"
         sed -i '/"exe-wrapper",/d' "$tmp/runtime/Cargo.toml"
         (cd "$tmp/runtime" && PYO3_PYTHON="$py" CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false \
             CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p libriichi --lib)
-        cp "$tmp/runtime/target/release/libriichi.so" "$root/runtime/mortal/"
+        cp "$tmp/runtime/target/release/libriichi.so" "$root/runtime/mortal/libriichi.so.part"
+        mv "$root/runtime/mortal/libriichi.so.part" "$root/runtime/mortal/libriichi.so"
     fi
+    echo "Mortal-S42 weights and libriichi ready  $root"
 fi
 
 if [[ $target == epsilon || $target == all ]]; then
