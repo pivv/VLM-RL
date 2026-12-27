@@ -50,6 +50,8 @@ bash scripts/mahjong_wu.sh launch 2 --out /workspace/runs/wu-01
 
 `launch 2`는 먼저 CUDA에서 8탁 320턴을 대조하고 GPU 2장으로 수집·보상·예측 정답과 연습 전송을 검사한다. 이어 두 반장으로 PRISM 순차 실행과 병행 실행을 대조한다. 세 검사를 모두 통과해야 같은 GPU 수로 학습을 시작하거나 재개한다. 검사에는 기본 WU 모델을 사용하며 학습 경로에서 지정한 모델 설정을 다시 검사한다. 8장을 쓸 때는 `launch 8`을 쓴다. 최종 대결도 원하면 상대를 미리 준비한 뒤 `launch 2 --arena --out /workspace/runs/wu-01`을 쓴다. 기존 `train`은 이 세 단계의 추가 검사 없이 기본 사전 검사부터 시작한다.
 
+`[1/4]`에서 오래 걸리면 마지막 단계명을 확인한다. Python 환경과 패키지 검사, 모듈 로드, CUDA 장치 확인, 모델 배치, 커널 준비, 특수 행동 검사, 대국 전이 순으로 진행한다. 장치 확인부터 한 단계가 90초 이상 걸리면 표준 오류에 Python 호출 위치를 한 번 출력한다. 프로세스는 계속 실행된다. 이미 호환성 검사를 통과한 환경에서 학습 전 입력 검사와 새 실행의 E2E 검사를 유지하려면 `launch 2 --arena` 대신 `train-arena --gpus 2`를 쓴다.
+
 이미 검사를 마친 환경에서 다시 시작할 때는 `--skip-checks`로 1~3단계와 학습 직전의 행렬 연산, 입력 대조, 모델 순전파 검사를 한 번 생략할 수 있다. GPU 수와 저장된 설정의 일치 여부는 계속 확인한다. `train`과 `train-arena`에서도 같은 옵션을 쓸 수 있다. 다음 실행에는 이 옵션을 다시 지정하지 않으면 기본 검사를 수행한다.
 
 ```bash
@@ -240,6 +242,27 @@ bash scripts/mahjong_wu.sh arena-test --with-mortal
 ```
 
 `--with-mortal`은 선택이다. [Mortal-S42](https://huggingface.co/haor/Mortal-S42) 빌드에는 C/C++ 도구와 네트워크가 필요하다. 시스템 Rust가 없으면 고정한 Rust 1.90.0 도구를 임시 경로에 설치해서 쓴다. 체크섬을 확인한 다운로드 파일은 보관한다. Python 버전이 다르면 각 버전으로 준비한다. GPU 노드에서 `WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh arena-test --arena-gpus 2`로 학습 없이 WU·WH·WT의 4탁 추론과 전이, 필수 외부 모델들의 첫 행동을 검사할 수 있다.
+
+### MahJax와 Epsilon만 평가하기
+
+`--arena-suite core`는 일반 대국 54,400반장과 102,400반장에 두 상대와 각각 32반장, 최종 204,800반장에 각각 256반장을 둔다. 총 640반장이다. 중간 평가는 CPU에서 학습과 병행한다. `--no-interim`은 최종 평가만 남기고 `--pairs 32`는 최종 평가를 상대당 64반장으로 줄인다. 기본 전체 평가와 동일하게 `analysis.jsonl.gz`에 결과를 기록한다.
+
+이미 두 상대가 준비되어 있다면 다운로드를 건너뛴다. 새 환경에서는 인터넷이 되는 CPU 노드에서 먼저 준비한다.
+
+```bash
+bash scripts/mahjong_wu.sh prepare-arena --arena-suite core
+bash scripts/mahjong_wu.sh arena-test --arena-suite core
+bash scripts/mahjong_wu.sh plan --gpus 2 --arena-suite core
+```
+
+GPU 노드에서 시작하는 예시는 다음과 같다.
+
+```bash
+WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
+  --arena-suite core --critic-mode vrpo --ppo-microbatch 2048 --out runs/wu-vrpo-6x128
+```
+
+재개하거나 `arena-watch`를 따로 실행할 때는 실행 폴더의 `arena-options.json`에서 상대 목록 설정을 읽는다. 새 실행의 기본값은 `all`이다. 학습이 끝난 모델은 `bash scripts/mahjong_wu.sh compare runs/wu-vrpo-6x128 core --arena-gpus 2`로 따로 평가할 수 있다.
 
 ### 중간 아레나와 분석 파일
 

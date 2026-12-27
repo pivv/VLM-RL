@@ -3,6 +3,7 @@ from dataclasses import replace
 import numpy as np
 
 from experiments.mahjong_mahjax import (
+    ABORT,
     CHI,
     KAN,
     PON,
@@ -14,6 +15,7 @@ from experiments.mahjong_mahjax import (
     tile,
 )
 from play.mahjong.table import Table
+from vlm_rl.envs.mahjong.wu_table import Lane
 
 from .test_riichi_kan import READY, added_kan, deal
 
@@ -62,6 +64,20 @@ def test_initial_view_is_relative_and_riichi_is_two_decisions():
     assert v["last_player"] == v["target"] == -1
     assert v["wall_remaining"] == 69 and v["round_limit"] == 7
     assert v["scores"].tolist() == [250] * 4
+
+
+def test_native_draw_offer_matches_scalar_riichi_eligibility():
+    t = deal([0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 1, 2], [5])
+    lane = Lane.from_table(t)
+    scores = np.zeros(87)
+    scores[ABORT] = 5
+    for table in (t, lane):
+        table.observation = replace(table.observation, game_type=169)
+        assert table.choices[1].kind == "yao9"
+        scores[RIICHI] = 10
+        assert choose(table, lambda _: scores) == 0
+        scores[RIICHI] = 0
+        assert choose(table, lambda _: scores) == 1
 
 
 def test_added_kan_replaces_pon():

@@ -26,6 +26,8 @@ CHECKPOINTS = ROOT / "checkpoints/mahjong"
 EXTERNAL = ("mahjax", "epsilon", "miai")
 VARIANTS = ("miai-a", "miai-c", "miai-h")
 SUITE = (*REFERENCES, *EXTERNAL, *VARIANTS)
+CORE = ("mahjax", "epsilon")
+SUITES = {"all": SUITE, "core": CORE}
 STAGES = {
     "curriculum": "curriculum.pt",
     "102400": "hanchan-102400.pt",
@@ -49,7 +51,7 @@ def options(p):
     p.add_argument(
         "b",
         type=Path,
-        help=f"same as A, or mortal, all ({', '.join(SUITE)}) or any individual opponent",
+        help=f"same as A, mortal, core (mahjax, epsilon), all ({', '.join(SUITE)}) or any individual opponent",
     )
     p.add_argument("--stage", choices=(*STAGES, "latest"), default="final")
     p.add_argument(
@@ -116,8 +118,8 @@ def compare(args):
 
     candidate = adapter(args.a)
     a = args.a if candidate else resolve(args.a, args.stage)
-    suite = str(args.b).lower() == "all" and not args.b.exists()
-    refs = [Path(x) for x in SUITE if x != candidate] if suite else [args.b]
+    suite = None if args.b.exists() else SUITES.get(str(args.b).lower())
+    refs = [Path(x) for x in suite if x != candidate] if suite else [args.b]
     devices = args.arena_gpus or 0
     if devices < 0 or (args.arena_tables is not None and args.arena_tables < 0):
         raise ValueError("invalid arena resources")
@@ -157,7 +159,9 @@ def compare(args):
     failed = []
     if args.arena_log:
         if not suite or args.out is None:
-            raise ValueError("final arena log needs all and an output directory")
+            raise ValueError(
+                "final arena log needs all or core and an output directory"
+            )
         meta = review.read(args.arena_log / "run.json")
         final = evaluation.Stage(
             len(meta["schedule"]), meta["goals"]["matches"], "model.pt", ()
@@ -217,10 +221,9 @@ def setup_opponent(opponent, env):
         opponent = "miai"
     refs = ROOT / "runs/refs"
     refs.mkdir(parents=True, exist_ok=True)
-    if (
-        opponent == "miai-h"
-        and "WU_ARENA_OFFLINE" not in env
-        and (refs / "players/.wu-ready").exists()
+    if "WU_ARENA_OFFLINE" not in env and (
+        (opponent == "miai-h" and (refs / "players/.wu-ready").exists())
+        or (opponent in CORE and (refs / "players/.wu-core-ready").exists())
     ):
         env = dict(env, WU_ARENA_OFFLINE="1")
     family = "miai" if opponent == "miai-h" else opponent
@@ -230,7 +233,7 @@ def setup_opponent(opponent, env):
         )
 
 
-def prepare(check_only, mortal=False):
+def prepare(check_only, mortal=False, suite="all"):
     """Prepare a shared checkout from a network-enabled CPU node."""
     import torch
 
@@ -240,7 +243,9 @@ def prepare(check_only, mortal=False):
 
     torch.set_num_threads(1)
     print(f"CPU  {sys.executable}  {ROOT}", flush=True)
-    for name in REFERENCES:
+    for name in SUITES[suite]:
+        if name not in REFERENCES:
+            continue
         model = load(resolve(Path(name), "final"))
         t = Table((), 1000570000, 169)
         t.play(choose_greedy(t.choices, model.action_logits([t.observation])[0], model))
@@ -253,7 +258,9 @@ def prepare(check_only, mortal=False):
     )
     # Use the JDK in the shared checkout even if the CPU node has a system JDK.
     env.pop("JAVA_HOME", None)
-    for name in (*EXTERNAL, *VARIANTS, *(["mortal"] if mortal else [])):
+    for name in (*SUITES[suite], *(["mortal"] if mortal else [])):
+        if name in REFERENCES:
+            continue
         print(f"{name}  {'오프라인 검사' if check_only else '준비'}", flush=True)
         if name not in ("miai-a", "miai-c"):
             setup_opponent(name, env)
@@ -263,9 +270,11 @@ def prepare(check_only, mortal=False):
             check=True,
         )
     if not check_only:
-        (ROOT / "runs/refs/players/.wu-ready").touch()
+        marker = ".wu-ready" if suite == "all" else ".wu-core-ready"
+        (ROOT / "runs/refs/players" / marker).touch()
     print(
-        "WU 대결 준비 완료  WH, WT, MahJax, Epsilon, Miai A/B/C/H"
+        "WU 대결 준비 완료  "
+        + ", ".join(SUITES[suite])
         + (", Mortal-S42" if mortal else "")
     )
 
@@ -366,7 +375,7 @@ def match(args, a, reference, out):
         print(f"비교 결과  {out.resolve()}")
 
 
-def smoke(devices, mortal=False):
+def smoke(devices, mortal=False, suite="all"):
     """Offline inference through each adapter, collecting all failures at once."""
     import torch
 
@@ -390,7 +399,9 @@ def smoke(devices, mortal=False):
             walls = wu_wall.WallPool()
             walls.reset(lanes)
             wu_table.Engine(lanes, walls).deal(lanes)
-            for name in ("wu", *REFERENCES):
+            for name in ("wu", *SUITES[suite]):
+                if name != "wu" and name not in REFERENCES:
+                    continue
                 try:
                     if name == "wu":
                         cmd = recipe.command(
@@ -417,7 +428,9 @@ def smoke(devices, mortal=False):
         WU_ARENA_OFFLINE="1",
         CUDA_VISIBLE_DEVICES="",
     )
-    for name in (*EXTERNAL, *VARIANTS, *(["mortal"] if mortal else [])):
+    for name in (*SUITES[suite], *(["mortal"] if mortal else [])):
+        if name in REFERENCES:
+            continue
         try:
             setup_opponent(name, env)
             subprocess.run(

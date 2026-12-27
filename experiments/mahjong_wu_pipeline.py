@@ -39,14 +39,15 @@ def finished(out):
     return folder
 
 
-def bundle(folder, results, pairs):
+def bundle(folder, results, pairs, suite="all"):
     """Keep the training review immutable and make a portable tournament report."""
     manifest = review.verify(folder)
     stem, step = manifest["id"].rsplit("-", 1)
-    run_id = review.name(f"{stem}-arena{pairs}-{step}")
+    suffix = "" if suite == "all" else f"-{suite}"
+    run_id = review.name(f"{stem}-arena{pairs}{suffix}-{step}")
     target = folder.parent / run_id
     report = {}
-    for name in arena.SUITE:
+    for name in arena.SUITES[suite]:
         row = review.read(results / name / "comparison.json")
         cfg = review.read(results / name / "config.json")
         if row["pairs"] != pairs or row["A"]["sha256"] != manifest["files"]["model.pt"]:
@@ -108,9 +109,10 @@ def run(args, train_flags):
     if args.wait_only and (train_flags or not (out / "wu.lock").exists()):
         raise SystemExit("--wait-only requires an existing run and no training options")
     out.mkdir(exist_ok=True, parents=True)
+    suite = getattr(args, "arena_suite", None) or evaluation.suite_for(out)
     with (
         lock(out / "train-arena.lock", wait=False),
-        evaluation.alongside(out, getattr(args, "interim", False), args.workers),
+        evaluation.alongside(out, getattr(args, "interim", False), args.workers, suite),
     ):
         try:
             with lock(out / "wu.lock", wait=False):
@@ -132,7 +134,7 @@ def run(args, train_flags):
             )
         results = out / "arena"
         print(
-            f"2/2  최종 모델 대결  {', '.join(arena.SUITE)}  상대당 {2 * args.pairs}반장",
+            f"2/2  최종 모델 대결  {', '.join(arena.SUITES[suite])}  상대당 {2 * args.pairs}반장",
             flush=True,
         )
         subprocess.run(
@@ -140,7 +142,7 @@ def run(args, train_flags):
                 *SCRIPT,
                 "compare",
                 str(folder / "model.pt"),
-                "all",
+                suite,
                 "--pairs",
                 str(args.pairs),
                 "--workers",
@@ -153,7 +155,7 @@ def run(args, train_flags):
             ],
             check=True,
         )
-        target = bundle(folder, results, args.pairs)
+        target = bundle(folder, results, args.pairs, suite)
         print(f"분석용 파일  {out / 'analysis.jsonl.gz'}")
         print(f"대결 완료  {target.resolve() / 'arena.json'}")
         print(f"bash scripts/mahjong_wu.sh receive 'SERVER:{target.resolve()}'")

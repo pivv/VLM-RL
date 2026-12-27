@@ -166,7 +166,8 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
         wu.main()
 
 
-def test_train_arena_chain(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suite", ["all", "core"])
+def test_train_arena_chain(tmp_path, monkeypatch, suite):
     import sys
 
     from experiments import mahjong_wu_pipeline as pipeline
@@ -184,12 +185,12 @@ def test_train_arena_chain(tmp_path, monkeypatch):
             (result_dir / "complete").touch()
             review.pack(result_dir)
             return
-        assert cmd[2] == "compare" and cmd[4] == "all"
+        assert cmd[2] == "compare" and cmd[4] == suite
         assert cmd[cmd.index("--workers") + 1] == "3"
         assert cmd[cmd.index("--pairs") + 1] == "128"
         assert cmd[3] == str(out / "review/wu-test-0002/model.pt")
         checksum = review.digest(out / "review/wu-test-0002/model.pt")
-        for key in pipeline.arena.SUITE:
+        for key in pipeline.arena.SUITES[suite]:
             folder = out / "arena" / key
             folder.mkdir(parents=True, exist_ok=True)
             local = key in pipeline.arena.REFERENCES
@@ -208,16 +209,21 @@ def test_train_arena_chain(tmp_path, monkeypatch):
             )
 
     monkeypatch.setattr(pipeline.subprocess, "run", process)
-    monkeypatch.setattr(
-        sys, "argv", ["wu", "train-arena", *flags, "--out", str(out), "--workers", "3"]
-    )
+    args = ["wu", "train-arena", *flags, "--out", str(out), "--workers", "3"]
+    extra = ["--arena-suite", suite] if suite == "core" else []
+    monkeypatch.setattr(sys, "argv", [*args, *extra])
     wu.main()
     assert [c[2] for c in calls] == ["train", "compare"]
-    combined = out / "review/wu-test-arena128-0002"
+    suffix = "-core" if suite == "core" else ""
+    combined = out / f"review/wu-test-arena128{suffix}-0002"
+    assert set(review.read(combined / "arena.json")) == set(
+        pipeline.arena.SUITES[suite]
+    )
     assert "arena.json" in review.verify(combined)["files"]
     assert "arena.json" not in review.verify(out / "review/wu-test-0002")["files"]
     assert "/server/private" not in (combined / "arena.json").read_text()
     calls.clear()
+    monkeypatch.setattr(sys, "argv", args)
     wu.main()
     assert [c[2] for c in calls] == ["compare"]
 

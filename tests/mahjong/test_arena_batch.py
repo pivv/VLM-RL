@@ -92,11 +92,12 @@ def test_paired_match_is_replayable_with_external_seats():
     assert arena.pair_row(records[0, "one"], records[0, "two"])["seed"] == 1222
 
 
-def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch):
+@pytest.mark.parametrize("suite", ["all", "core"])
+def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch, suite):
     assert compare.adapter(Path("web")) == "web"
     parser = argparse.ArgumentParser()
     compare.options(parser)
-    args = parser.parse_args(["web", "all", "--arena-gpus", "2"])
+    args = parser.parse_args(["web", suite, "--arena-gpus", "2"])
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     barrier = Barrier(2, timeout=10)
     completed = []
@@ -108,5 +109,5 @@ def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch):
 
     monkeypatch.setattr(compare, "match", match)
     compare.compare(args)
-    assert {b for _, b in completed} == set(compare.SUITE)
+    assert {b for _, b in completed} == set(compare.SUITES[suite])
     assert {slot for slot, _ in completed} == {0, 1}

@@ -43,6 +43,15 @@ def test_stable_schedule_and_previous():
     assert len(ev.stages(8192, 10)) == len(jobs)
 
 
+def test_core_only_at_milestones(tmp_path):
+    run = {"tables_per_gpu": 1024, "shards": 2}
+    with ev.alongside(tmp_path, False, 2, "core"):
+        jobs = ev.plan_for_run(run, tmp_path)
+    assert [s.matches for s in jobs if s.pairs] == [54400, 102400]
+    assert all(dict(s.pairs) == {"mahjax": 16, "epsilon": 16} for s in jobs if s.pairs)
+    assert [s.model for s in jobs] == [s.model for s in ev.stages(2048, 1)]
+
+
 def test_committed_only_and_deduplication(tmp_path):
     out = tmp_path
     write_json(out / "run.json", {"schedule": ["normal", "yaku"]})

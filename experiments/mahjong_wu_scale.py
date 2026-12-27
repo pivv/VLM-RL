@@ -150,7 +150,7 @@ def configure(args):
     args.defense_prism_from = normal[4]
 
 
-def describe(tables, multiplier):
+def describe(tables, multiplier, suite="all"):
     from experiments.mahjong_wu_evaluation import stages
 
     jobs = plan(tables, multiplier)
@@ -161,7 +161,7 @@ def describe(tables, multiplier):
             f"{phase + 1}. {name}  {len(rows)}회 갱신  연습 {budget['practice_rounds']:,}국  일반 {budget['matches']:,}반장"
         )
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
-    for stage in stages(tables, multiplier):
+    for stage in stages(tables, multiplier, suite):
         if stage.pairs:
             print(
                 f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",

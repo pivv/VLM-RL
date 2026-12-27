@@ -196,7 +196,9 @@ def choose(t, infer):
         alternatives = [TSUMOGIRI]
         if not o.seats[o.seat].reached:
             alternatives.extend(tile(t) for t in o.hand[:-1])
-            if me.is_reach_available:
+            # Native arena lanes expose the same eligibility check as the
+            # scalar board but do not store its cached per-player flag.
+            if t.board.check_reach_available(o.seat):
                 alternatives.append(RIICHI)
         no = max(scores[i] for i in alternatives)
     else:

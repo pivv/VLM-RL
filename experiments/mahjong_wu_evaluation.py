@@ -13,8 +13,9 @@ from threading import Event, Thread
 
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scale as scale
+from experiments.mahjong_wu_compare import CORE
 from experiments.rollout_pool import lock
-from experiments.run_storage import atomic
+from experiments.run_storage import atomic, write_json
 
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 INTERIM_SEED = 1000670000
@@ -29,7 +30,7 @@ class Stage:
 
 
 @lru_cache(maxsize=16)
-def stages(tables, multiplier):
+def stages(tables, multiplier, suite="all"):
     if not tables:
         return ()
     plan = scale.plan(tables, multiplier)
@@ -46,7 +47,10 @@ def stages(tables, multiplier):
         if matches >= threshold:
             threshold += 20480
         pairs = {}
-        if step != len(plan):
+        if suite == "core":
+            if step in files and step != len(plan):
+                pairs = dict.fromkeys(CORE, 16)
+        elif step != len(plan):
             large = step in files
             pairs["wh"] = 32 if large else 16
             if rows:
@@ -68,10 +72,16 @@ def checkpoint_name(tables, multiplier, step):
     return next((s.model for s in stages(tables, multiplier) if s.step == step), None)
 
 
-def plan_for_run(run):
+def suite_for(out):
+    path = out / "arena-options.json"
+    return review.read(path)["suite"] if path.is_file() else "all"
+
+
+def plan_for_run(run, out=None):
     return stages(
         (run.get("tables_per_gpu") or 0) * run.get("shards", 1),
         run.get("drill_multiplier") or 1,
+        suite_for(out) if out is not None else "all",
     )
 
 
@@ -177,7 +187,8 @@ def archive(out):
                     "run": run,
                     "config": cfg,
                     "commit": mark,
-                    "schedule": [vars(x) for x in plan_for_run(run)],
+                    "arena_suite": suite_for(out),
+                    "schedule": [vars(x) for x in plan_for_run(run, out)],
                     "totals": review.summary(rows, len(run["schedule"])),
                 }
             )
@@ -284,7 +295,7 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
                 run = review.read(out / "run.json")
                 step = review.read(pointer)["step"]
                 previous = None
-                for stage in plan_for_run(run):
+                for stage in plan_for_run(run, out):
                     if stage.step > step:
                         break
                     for name, pairs in stage.pairs:
@@ -337,8 +348,9 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
 
 
 @contextmanager
-def alongside(out, enabled, workers):
+def alongside(out, enabled, workers, suite="all"):
     """Keep interim matches off learner GPUs and outside the commit transaction."""
+    write_json(out / "arena-options.json", {"suite": suite})
     if not enabled:
         yield
         return

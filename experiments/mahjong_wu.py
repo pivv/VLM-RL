@@ -128,8 +128,9 @@ def preflight(args, mark=print):
     goals = {"matches": matches, "practice_rounds": drills}
     if plan.wu_tables:
         from experiments import mahjong_wu_scale as scale
+        from experiments.mahjong_wu_evaluation import suite_for
 
-        scale.describe(plan.wu_tables, plan.wu_drills)
+        scale.describe(plan.wu_tables, plan.wu_drills, suite_for(args.out))
         print(
             f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
         )
@@ -777,6 +778,13 @@ def main():
     profile.add_argument("--json", action="store_true")
     plan = commands.add_parser("plan")
     options.options(plan)
+    for parser in (chain, plan, setup, test):
+        parser.add_argument(
+            "--arena-suite",
+            choices=arena.SUITES,
+            default=None if parser is chain else "all",
+            help="core uses only MahJax and Epsilon. Defaults to all on new runs.",
+        )
     plan.set_defaults(device="cuda")
     probe = commands.add_parser(
         "e2e",
@@ -847,7 +855,7 @@ def main():
     elif args.action == "compare":
         arena.compare(args)
     elif args.action == "arena-test":
-        arena.smoke(args.arena_gpus, args.with_mortal)
+        arena.smoke(args.arena_gpus, args.with_mortal, args.arena_suite)
     elif args.action == "analysis":
         from experiments.mahjong_wu_evaluation import archive
 
@@ -866,7 +874,7 @@ def main():
         ):
             raise SystemExit("일부 비교 실패. arena.jsonl을 확인한 뒤 다시 실행하세요.")
     elif args.action == "prepare-arena":
-        arena.prepare(args.check_only, args.with_mortal)
+        arena.prepare(args.check_only, args.with_mortal, args.arena_suite)
     elif args.action == "plan":
         from experiments import mahjong_wu_scale as scale
 
@@ -874,7 +882,9 @@ def main():
         print(config)
         if config["profile"] == "large":
             scale.describe(
-                config["shards"] * config["tables_per_gpu"], config["drill_multiplier"]
+                config["shards"] * config["tables_per_gpu"],
+                config["drill_multiplier"],
+                args.arena_suite,
             )
         else:
             print("388회 갱신  연습 9,120국  일반 1,024반장")
