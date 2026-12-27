@@ -15,6 +15,7 @@ from experiments import mahjong_recovery as recovery
 from experiments import mahjong_wu_evaluation as evaluation
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_wu_progress import probe_status
+from experiments.mahjong_wu_sample import collectors
 from experiments.run_storage import write_json
 
 
@@ -25,7 +26,19 @@ def _progress(out, stop, stream):
             stage = json.loads((out / "learner-progress.json").read_text())
         except (OSError, ValueError):
             stage = {}
-        message = f"WU E2E +{perf_counter() - start:.0f}s  {stage.get('update', 0)}/2  {stage.get('phase', '수집기 준비')}"
+        # The learner stays at "dispatched" for an entire match. Report
+        # actual progress from the current leases, including during PRISM.
+        try:
+            live = collectors(out)
+        except (OSError, ValueError, KeyError):
+            live = {}
+        phase = stage.get("phase", "수집기 준비")
+        if live:
+            phase = "  ".join(
+                f"수집 {i + 1} {row.get('phase', '')} {row.get('rounds', 0)}국 {row.get('steps', 0):,}스텝"
+                for i, (_, row) in live.items()
+            )
+        message = f"WU E2E +{perf_counter() - start:.0f}s  {stage.get('update', 0)}/2  {phase}"
         print(message, file=stream, flush=True)
         if (out.parent / "preflight.json").exists():
             probe_status(out.parent, message)

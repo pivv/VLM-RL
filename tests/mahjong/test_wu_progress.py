@@ -58,6 +58,23 @@ def test_e2e_status_before_train_log(tmp_path, capsys, monkeypatch, fail):
     assert not (tmp_path / "preflight.json").exists()
 
 
+def test_e2e_reports_live_steps_while_learner_waits(tmp_path):
+    write_json(
+        tmp_path / "learner-progress.json", {"update": 1, "phase": "수집 작업 배포"}
+    )
+    pool = Pool(tmp_path / "rollouts")
+    meta = pool.publish(lambda f: f.write(b"test"), 1, ttl=10)
+    lease = pool.claim(meta, now=0)
+    live.Progress(lease.folder / f"{lease.token}.progress")(
+        "자기대국", tables=1, done=0, unit="반장", rounds=7, steps=670
+    )
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    stream = Mock()
+    probe._progress(tmp_path, stop, stream)
+    assert "수집 1 자기대국 7국 670스텝" in stream.write.call_args_list[0].args[0]
+
+
 def test_only_current_worker_and_update_are_visible(tmp_path, capsys):
     write_json(tmp_path / "run.json", {"schedule": ["normal"], "device": "cpu"})
     pool = Pool(tmp_path / "rollouts")
