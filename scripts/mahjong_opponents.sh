@@ -4,9 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-all}" in all|mahjax|mortal|epsilon|miai|miai-h) target=${1:-all} ;; *) echo "Expected all, mahjax, mortal, epsilon, miai or miai-h" >&2; exit 2 ;; esac
-py="${PYTHON_BIN:-$PWD/.venv/bin/python}"
-if [[ ! -x "$py" && -z "${PYTHON_BIN:-}" ]]; then py="$PWD/.venv-cuda/bin/python"; fi
-py=$("$py" -c 'import sys; print(sys.executable)')
+py=""
+for candidate in "${PYTHON_BIN:-}" .venv/bin/python .venv-cuda/bin/python .venv-wu-eval/bin/python python3 python; do
+    [[ -n "$candidate" ]] || continue
+    if py=$("$candidate" -c 'import sys; assert sys.version_info >= (3,11); print(sys.executable)' 2>/dev/null); then
+        break
+    fi
+done
+if [[ -z "$py" ]]; then echo 'Set PYTHON_BIN to a working Python 3.11+ interpreter.' >&2; exit 1; fi
+echo "Arena Python $py"
 dir="$PWD/runs/refs/players"
 mkdir -p "$dir"
 offline=${WU_ARENA_OFFLINE:-0}
@@ -42,6 +48,10 @@ if [[ $target == miai || $target == miai-h || $target == all ]]; then
     fetch "$base/riichi-4p-2613.safetensors" "$root/riichi-4p-2613.safetensors" 18fcb4e40aab77cb4d652614c27719f87ad446c97b5a6a218fa3cb1c30ef6a69
     if [[ $target == miai-h || $target == all || $offline != 1 ]]; then
         fetch "$base/riichi-4p-H-2613.safetensors" "$root/riichi-4p-H-2613.safetensors" cc3edb79e24d804e14a33300029aba920b00d701b7e6d000c56cbc04f65d90d1
+    fi
+    echo "Miai A/B/C weights checked"
+    if [[ $target == miai-h || $target == all || $offline != 1 ]]; then
+        echo "Miai H weights checked  $(wc -c < "$root/riichi-4p-H-2613.safetensors") bytes  $root/riichi-4p-H-2613.safetensors"
     fi
     fetch https://codeload.github.com/nanomena/mikiri/tar.gz/refs/tags/v2613 "$root/mikiri-source.tgz" 29e9ea6789db2b8b80991b2f61c1d04360c276ae384d56805c8016784ab6429a
     if [[ $offline == 1 ]]; then
@@ -81,6 +91,13 @@ if [[ $target == mortal || $target == all ]]; then
     (cd "$root" && sha256sum --quiet -c SHA256SUMS.txt)
     if [[ ! -f "$root/runtime/mortal/libriichi.so" ]]; then
         require_online "Mortal runtime"
+        if ! command -v cargo >/dev/null && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+            export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        if ! command -v cargo >/dev/null; then
+            echo "Mortal-S42 weights verified. Building the optional libriichi adapter requires Rust (cargo). The standard WU suite runs without Mortal." >&2
+            exit 1
+        fi
         # The release omits this workspace member. Only the Python encoder is needed.
         cp -a "$root/runtime" "$tmp/runtime"
         sed -i '/"exe-wrapper",/d' "$tmp/runtime/Cargo.toml"
