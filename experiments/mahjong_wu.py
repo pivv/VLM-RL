@@ -262,6 +262,11 @@ def show_stats(rows, info):
         print(
             f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동과 PRISM 등 메타데이터"
         )
+    if "ppo_device_rows" in r:
+        print(
+            f"  GPU 미니배치 {r['ppo_device_rows']:,}행  수집 GPU에서 직접 순전파 {r['ppo_local_forward_rows']:,}행  "
+            f"GPU 0으로 모으지 않은 압축 입력 {r['ppo_local_peer_input_mib_saved']:,.1f} MiB"
+        )
     if "prism_live_steps" in r:
         print(
             f"  대국 진행 중 PRISM {r['prism_live_steps']:,}/{r.get('branch_steps', 0):,}스텝"

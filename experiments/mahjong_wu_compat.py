@@ -756,9 +756,46 @@ def check_pipeline(device, seed, workers):
                 start="normal",
                 **params,
             )
-            groups = [p.steps[0].obs for p in rows if p.steps]
-            if not groups or wu_rollout.targets(groups, device) is None:
+            from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalInputs
+
+            sample = [p.steps[0] for p in rows if p.steps]
+            groups = [step.obs for step in sample]
+            truth = wu_rollout.targets(groups, device) if groups else None
+            if truth is None:
                 raise ValueError("missing natural labels")
+            device_batches = DeviceBatches(
+                sample, device, labels=True, forward=runtime.forward
+            )
+            expected = policy._inputs(groups)
+            seen = []
+            for ids, _, _, _, inputs, labels in device_batches.epoch(len(sample), 0):
+                seen.append(ids)
+                if isinstance(inputs, LocalInputs):
+                    # Materialize the reference on device 0 only in this audit.
+                    with torch.no_grad():
+                        local = runtime.forward(inputs, action_values=True)
+                        reference = (runtime.forward or policy)(
+                            tuple(field.index_select(0, ids) for field in expected),
+                            action_values=True,
+                        )
+                        for left, right in zip(local, reference, strict=True):
+                            torch.testing.assert_close(
+                                left, right, rtol=1e-5, atol=1e-5
+                            )
+                    inputs = tuple(
+                        torch.cat([x.to(device) for x in parts])
+                        for parts in zip(*inputs, strict=True)
+                    )
+                for actual, ref in zip(inputs, expected, strict=True):
+                    torch.testing.assert_close(
+                        actual, ref.index_select(0, ids), rtol=0, atol=0
+                    )
+                torch.testing.assert_close(
+                    labels, truth.index_select(0, ids), rtol=0, atol=0
+                )
+            torch.testing.assert_close(
+                torch.cat(seen).sort().values, torch.arange(len(sample), device=device)
+            )
 
             def verify_payments(paths):
                 steps = [s for p in paths for s in p.steps]
@@ -864,6 +901,8 @@ def check_pipeline(device, seed, workers):
             return {
                 "result": "PASS",
                 "device": device,
+                "minibatch_rows": len(sample),
+                "local_forward_rows": device_batches.local_rows,
                 "ahead_price_views": native["ahead_price_views"],
                 "fixed_inputs": native["fixed_inputs"],
                 "capacity_reissues": native["capacity_reissues"],

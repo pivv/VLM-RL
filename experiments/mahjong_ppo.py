@@ -1925,32 +1925,61 @@ def minibatch_update(
     metrics = Counter()
     forecast = bool(aux_weight and policy.has_forecast)
     processed = 0
+    with_heads = bool(
+        aux_weight
+        or call_weight
+        or gate_balance
+        or histogram
+        or branch_weight
+        or q_weight
+    )
+    labels = bool(aux_weight or call_weight)
+    plan = None
+    if (
+        resident
+        and with_heads
+        and (not labels or steps[0].obs.bank.truth is not None)
+        and os.getenv("WU_DEVICE_MINIBATCH", "1" if old.is_cuda else "0") != "0"
+    ):
+        from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches
+
+        plan = DeviceBatches(
+            steps,
+            device,
+            labels=labels,
+            reviews=supervision if forecast else None,
+            forward=forward,
+        )
+
     for epoch in range(epochs):
         metrics.clear()
         # Split into nearly equal batches so the tail isn't over-weighted.
-        for ix, logical, first, last in batches(n, size, microbatch):
-            batch = [steps[i] for i in ix.tolist()]
-            obs, actions = [s.obs for s in batch], [s.action for s in batch]
-            if resident:
-                # Keep the original seeded CPU permutation for checkpoint replay.
-                ix = ix.to(device, non_blocking=True)
+        stream = plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
+        for item in stream:
+            review = ()
+            if plan:
+                ix, logical, first, last, inputs, linked = item
                 selected = chosen_ids.index_select(0, ix)
+                if plan.reviews is not None:
+                    review = plan.reviews.index_select(0, ix)
             else:
-                selected = torch.as_tensor(actions, device=device)
-            linked = (
-                wu_rollout.targets(obs, device) if aux_weight or call_weight else None
-            )
+                ix, logical, first, last = item
+                batch = [steps[i] for i in ix.tolist()]
+                obs, actions = [s.obs for s in batch], [s.action for s in batch]
+                if resident:
+                    ix = ix.to(device, non_blocking=True)
+                    selected = chosen_ids.index_select(0, ix)
+                else:
+                    selected = torch.as_tensor(actions, device=device)
+                linked = wu_rollout.targets(obs, device) if labels else None
+                if forecast and linked is not None:
+                    review = [supervision.get(("review", id(o)), ()) for o in obs]
+                if with_heads:
+                    inputs = policy._inputs(obs)
             auxiliary = {}
-            if (
-                aux_weight
-                or call_weight
-                or gate_balance
-                or histogram
-                or branch_weight
-                or q_weight
-            ):
+            if with_heads:
                 logits, v, *pred = (forward or policy)(
-                    policy._inputs(obs),
+                    inputs,
                     predictions=bool(aux_weight),
                     public_predictions=bool(aux_weight and policy.public_players),
                     count_predictions=bool(aux_weight and policy.opponent_tiles),
@@ -2003,7 +2032,7 @@ def minibatch_update(
                             selected if linked is not None else actions,
                             [supervision.get(("forecast", id(o))) for o in obs]
                             if linked is None
-                            else [supervision.get(("review", id(o)), ()) for o in obs],
+                            else review,
                             rare_yaku_weight=rare_yaku_weight,
                             linked=linked,
                         )
@@ -2012,7 +2041,7 @@ def minibatch_update(
                             or any(("rank", id(o)) in supervision for o in obs)
                         ):
                             chosen = estimates.rank_logits[
-                                torch.arange(len(batch), device=device),
+                                torch.arange(len(ix), device=device),
                                 selected,
                             ]
                             ranks = (
@@ -2030,7 +2059,7 @@ def minibatch_update(
                                 chosen, ranks
                             )
                         for key, term in parts.items():
-                            metrics[key] += len(batch) / n * term.detach()
+                            metrics[key] += len(ix) / n * term.detach()
                         auxiliary["forecast"] = sum(parts.values()) / len(parts)
                 if call_weight:
                     auxiliary.update(
@@ -2061,13 +2090,11 @@ def minibatch_update(
                 taken = q.gather(1, selected[:, None]).squeeze(1)
                 error = torch.nn.functional.mse_loss(taken, targets[ix].detach())
                 loss = loss + q_weight * error
-                metrics["q_loss"] += len(batch) / n * error.detach()
+                metrics["q_loss"] += len(ix) / n * error.detach()
                 # Same-update diagnostic, not a held-out or frozen-policy V.
                 with torch.no_grad():
                     avg = (logits.softmax(-1) * q).sum(1)
-                    metrics["q_policy_v_mse"] += (
-                        len(batch) / n * (avg - v).square().mean()
-                    )
+                    metrics["q_policy_v_mse"] += len(ix) / n * (avg - v).square().mean()
             if n_pairs:
                 pairs = (
                     pair_bank.index_select(0, ix)
@@ -2078,20 +2105,20 @@ def minibatch_update(
                     # A branch observes only a conditional hand-end gap. Its
                     # unknown pre-hand GRP baseline cancels in the difference.
                     gaps = cf.q_gap_sum(q, pairs, scale=1000 * POINT_SCALE) / n_pairs
-                    loss = loss + q_weight * gaps * (n / len(batch))
+                    loss = loss + q_weight * gaps * (n / len(ix))
                     metrics["q_gap_loss"] += gaps.detach()
             if branch_weight and n_pairs:
                 # Each selected decision gets 1/B over a whole epoch, even
                 # when the shuffled batches have different numbers of roots.
                 part = cf.preference_sum(logits, pairs) / n_pairs
-                loss = loss + branch_weight * part * (n / len(batch))
+                loss = loss + branch_weight * part * (n / len(ix))
                 metrics["branch_loss"] += part.detach()
             if gate_balance:
                 # Estimate usage on each shuffled PPO minibatch. The teacher
                 # slot is closed. No reward or rollout distribution is changed.
                 penalty = policy.actor_decoder.gate.balance(scores)
                 loss = loss + gate_balance * penalty
-                metrics["gate_balance"] += len(batch) / n * penalty.detach()
+                metrics["gate_balance"] += len(ix) / n * penalty.detach()
             if auxiliary:
                 for key, term in auxiliary.items():
                     loss = (
@@ -2099,8 +2126,8 @@ def minibatch_update(
                         + (call_weight if key.startswith("open_") else aux_weight)
                         * term
                     )
-                    metrics["aux_" + key] += len(batch) / n * term.detach()
-            (loss * (len(batch) / logical)).backward()
+                    metrics["aux_" + key] += len(ix) / n * term.detach()
+            (loss * (len(ix) / logical)).backward()
             if last:
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.parameters(), 1.0, error_if_nonfinite=not asynchronous
@@ -2117,11 +2144,11 @@ def minibatch_update(
                     )
             with torch.no_grad():
                 diff = logp - old[ix]
-                metrics["approx_kl"] += len(batch) / n * (diff.expm1() - diff).mean()
+                metrics["approx_kl"] += len(ix) / n * (diff.expm1() - diff).mean()
                 if last:
                     metrics["grad_norm"] += logical / n * norm
                 for key in ("actor", "critic", "entropy"):
-                    metrics[key] += len(batch) / n * getattr(terms, key)
+                    metrics[key] += len(ix) / n * getattr(terms, key)
     var = targets.var(unbiased=False)
     metrics["value_explained_variance"] = 1 - returns.var(
         unbiased=False
@@ -2133,7 +2160,12 @@ def minibatch_update(
     # Transfer logged scalars once per update. Calling item() on each loss
     # inside the minibatch loop forces repeated synchronization on CUDA.
     values = torch.stack(list(metrics.values())).tolist()
-    return {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
+    result = {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
+    if plan and old.is_cuda:
+        result["ppo_device_rows"] = n * epochs
+        result["ppo_local_forward_rows"] = plan.local_rows
+        result["ppo_local_peer_input_mib_saved"] = plan.local_bytes / 2**20
+    return result
 
 
 def parse_args(argv=None):

@@ -197,7 +197,9 @@ class Runtime:
         if self.opts.learner_gpus > 1:
             # Shard only the dense minibatch forward. Exact GAE, masked means,
             # entropy, clipping, Q, optimizer and replay remain on one learner.
-            self.forward = torch.nn.DataParallel(
+            from vlm_rl.envs.mahjong.wu_minibatch import LocalParallel
+
+            self.forward = LocalParallel(
                 policy, device_ids=list(range(self.opts.learner_gpus))
             )
         return self.opts.until is None or begin <= self.opts.until

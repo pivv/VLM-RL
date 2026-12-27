@@ -130,7 +130,7 @@ def test_bank_repad_and_sparse_shard_labels():
         fleet.unpack(payload, "test", [1], {})
 
 
-def test_native_training_rows_and_grads():
+def test_native_training_rows_and_grads(monkeypatch):
     m = policy("WU")
     sup = {}
     c = w.Capture(check=True)
@@ -154,9 +154,8 @@ def test_native_training_rows_and_grads():
     new = {}
     loaded, _ = fleet.unpack(data, "test", [1279], new, bank=bank)
     assert not new
-    ref = copy.deepcopy(m)
 
-    def fit(model, rows, labels):
+    def fit(model, rows, labels, size):
         torch.manual_seed(44)
         sample = [replace(p, steps=p.steps[:6]) for p in rows]
         return ppo.minibatch_update(
@@ -164,7 +163,7 @@ def test_native_training_rows_and_grads():
             torch.optim.Adam(model.parameters(), lr=0.0001),
             sample,
             1,
-            64,
+            size,
             0.95,
             supervision=labels,
             aux_weight=0.1,
@@ -172,9 +171,14 @@ def test_native_training_rows_and_grads():
             q_weight=0.1,
         )
 
-    assert fit(ref, paths, sup) == fit(m, loaded, new)
-    for x, y in zip(ref.parameters(), m.parameters(), strict=True):
-        torch.testing.assert_close(x, y, rtol=0, atol=0)
+    # Compare gradients bit for bit with identical padding. The device plan
+    # pads to update-wide maxima, the legacy reader to minibatch maxima.
+    for use_plan, size in (("0", 64), ("1", 128)):
+        monkeypatch.setenv("WU_DEVICE_MINIBATCH", use_plan)
+        ref, actual = copy.deepcopy(m), copy.deepcopy(m)
+        assert fit(ref, paths, sup, size) == fit(actual, loaded, new, size)
+        for x, y in zip(ref.parameters(), actual.parameters(), strict=True):
+            torch.testing.assert_close(x, y, rtol=0, atol=0)
 
 
 def test_decline_ankan_then_discard_draw(monkeypatch):
@@ -264,3 +268,93 @@ def test_paired_pipeline_two_live_waves_and_short_tail():
     assert [row for key, group in events if key == "done" for row in group] == list(
         range(1, 6)
     )
+
+
+def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeypatch):
+    from experiments.mahjong_wu_compat import fixtures
+    from vlm_rl.envs.mahjong.wu_minibatch import (
+        DeviceBatches,
+        LocalInputs,
+        LocalParallel,
+    )
+
+    m = policy("WU")
+    instances = iter(fixtures())
+    steps = []
+    reviews = {}
+    for count in (1, 3, 7):
+        obs = [m.encode(next(instances).observation) for _ in range(count)]
+        capture = w.Capture()
+        for o in obs:
+            capture.append([o], m._inputs([o]), [0])
+        path = Rollout(
+            tuple(PolicyStep(o, 0, 0.0, -1.0, 0.0) for o in reversed(obs)),
+            0.0,
+            True,
+            False,
+        )
+        bank = capture.finish([path])
+        bank.truth = torch.arange(
+            len(steps), len(steps) + count, dtype=torch.int16
+        ).reshape(count, 1)
+        for i, step in enumerate(path.steps):
+            row = w.Row(bank, i)
+            if i % 2 == 0:
+                reviews["review", id(row)] = [(1, 2)]
+            steps.append(replace(step, obs=row))
+    steps = steps[::2] + steps[1::2]
+    batch = [s.obs for s in steps]
+    expected = w.gather(batch, "cpu")
+    truth = w.targets(batch, "cpu")
+    review = torch.tensor([o.index % 2 == 0 for o in batch])
+    plan = DeviceBatches(steps, "cpu", labels=True, reviews=reviews)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            torch.Tensor, "tolist", lambda self: pytest.fail("downloaded indices")
+        )
+        state = torch.get_rng_state()
+        chunks = list(plan.epoch(6, 2))
+    assert [(len(ix), n, first, last) for ix, n, first, last, *_ in chunks] == [
+        (2, 6, True, False),
+        (2, 6, False, False),
+        (2, 6, False, True),
+        (2, 5, True, False),
+        (2, 5, False, False),
+        (1, 5, False, True),
+    ]
+    ids = torch.cat([x[0] for x in chunks])
+    assert torch.equal(ids.sort().values, torch.arange(len(batch)))
+    torch.set_rng_state(state)
+    assert torch.equal(ids, torch.cat([x[0] for x in plan.epoch(6, 2)]))
+    for ix, _, _, _, inputs, linked in chunks:
+        assert torch.equal(truth[ix], linked)
+        assert torch.equal(plan.reviews[ix, 1, 2], review[ix])
+        for got, ref in zip(inputs, expected, strict=True):
+            torch.testing.assert_close(got, ref[ix], atol=0, rtol=0)
+    practice = DeviceBatches(steps, "cpu", labels=False)
+    assert all(t is None for *_, t in practice.epoch(1, 0))
+
+    # Model the multi-device scatter with unequal numbers of local actions.
+    # The per-branch comparison and Q margins must use the same observation.
+    chosen = steps[3].obs
+    pair, n_pairs = ppo.cf.comparison_bank(
+        steps,
+        {("branch", id(chosen)): ppo.cf.Comparison(0, 1, 1250, q_target_gap=925)},
+        "cpu",
+    )
+    assert n_pairs == 1
+    plan.replica_devices = (torch.device("cpu"),) * 3
+    ix, _, _, _, inputs, linked = next(plan.epoch(len(steps), 0))
+    assert isinstance(inputs, LocalInputs) and plan.local_rows == len(steps)
+    assert torch.equal(linked, truth[ix])
+    chunks, flags = LocalParallel.scatter(
+        None, (inputs,), {"predictions": True}, [None] * 3
+    )
+    assert all(f == {"predictions": True} for f in flags)
+    for i, ref in enumerate(expected):
+        torch.testing.assert_close(
+            torch.cat([x[0][i] for x in chunks]), ref[ix], atol=0, rtol=0
+        )
+    assert pair[ix, 4].bool().equal(ix == 3)
+    assert pair[ix, 2:4][ix == 3].tolist() == [[1250, 925]]
+    assert all(not isinstance(x, LocalInputs) for _, _, _, _, x, _ in plan.epoch(1, 0))

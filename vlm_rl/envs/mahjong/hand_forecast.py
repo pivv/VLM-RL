@@ -745,7 +745,7 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
         if players.yaku_logits is not None:
             n = players.yaku_logits.size(-1) - 1
             logits, target, mask = logits[..., :n], target[..., :n], mask[..., :n]
-        if rare_yaku_weight == 1 and not review:
+        if rare_yaku_weight == 1 and not torch.is_tensor(review) and not review:
             return binary(logits, target, mask)
         # Weight families, not positive examples. This preserves the target
         # prevalence within each task. Keep the scale stable across batches.
@@ -767,7 +767,9 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
         cost = F.binary_cross_entropy_with_logits(
             logits, target.clamp_min(0), reduction="none"
         )
-        if review:
+        if torch.is_tensor(review):
+            scale = scale * (1 + review[..., : logits.size(-1)].to(scale.dtype))
+        elif review:
             # One extra copy per matched real observer/seat/task. The sign
             # still comes from settlement, never from a branch or distance.
             scale = scale.expand_as(cost).clone()
@@ -978,7 +980,9 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
             raw_yaku[..., 1:],
             results[..., 1:],
             observed,
-            [
+            targets
+            if torch.is_tensor(targets)
+            else [
                 (i, seat, k)
                 for i, t in enumerate(targets)
                 if t is not None
