@@ -56,6 +56,9 @@ class Capture:
         self.trajectory = []
         self.records = []
         self.device_order = None
+        self.trace_lambdas = None
+        self.central_hands = False
+        self.rollin = None
 
     def order_paths(self, keys, paths):
         # One small permutation per shard of *seats*. No observation ids or
@@ -78,10 +81,34 @@ class Capture:
     def append(self, obs, inputs, lanes, decision=None):
         if not lanes:
             return
-        if len(inputs) != 21:
+        if len(inputs) != 21 + int(self.central_hands):
             raise ValueError("unexpected WU input schema")
-        schema, words = [], []
         batch = len(obs)
+        packet, layout = self.pack(inputs)
+        if decision is not None:
+            selected, tags, records = decision
+            if self.check:
+                torch.testing.assert_close(selected.cpu(), torch.tensor(lanes))
+            self.trajectory.append(tags)
+            self.records.append(records)
+        elif len(lanes) != batch:
+            selected = torch.as_tensor(lanes).to(packet.device, non_blocking=True)
+        if len(lanes) != batch:
+            packet = packet.index_select(0, selected)
+        stride = packet.size(1)
+        for j, i in enumerate(lanes):
+            # A deferred preview can replace its temporary observation key.
+            self.lookup[id(obs[i])] = (
+                self.offset + j * stride,
+                layout,
+                len(self.lookup),
+            )
+        self.offset += packet.numel()
+        self.blocks.append(packet.flatten())
+
+    def pack(self, inputs):
+        schema, words = [], []
+        batch = len(inputs[0])
         # The native tables use signed shorts for these embedding indices.
         # Validate the narrowing in bulk, never synchronize per decision.
         for i, src in enumerate(inputs):
@@ -107,29 +134,9 @@ class Capture:
             raise ValueError("inconsistent WU input schema across collector batches")
         self.schema = schema
         packet = torch.cat(words, dim=1)
-        if decision is not None:
-            selected, tags, records = decision
-            if self.check:
-                torch.testing.assert_close(selected.cpu(), torch.tensor(lanes))
-            self.trajectory.append(tags)
-            self.records.append(records)
-        elif len(lanes) != batch:
-            selected = torch.as_tensor(lanes).to(packet.device, non_blocking=True)
-        if len(lanes) != batch:
-            packet = packet.index_select(0, selected)
-        stride = packet.size(1)
         layout = len(self.layouts)
         self.layouts.append([x.size(1) for x in words])
-        for j, i in enumerate(lanes):
-            # A deferred preview can replace its temporary observation key
-            # after append. Payment order must survive that replacement.
-            self.lookup[id(obs[i])] = (
-                self.offset + j * stride,
-                layout,
-                len(self.lookup),
-            )
-        self.offset += packet.numel()
-        self.blocks.append(packet.flatten())
+        return packet, layout
 
     def finish(self, paths):
         if not self.blocks:
@@ -198,6 +205,7 @@ class Capture:
             rewards,
             self.grp,
             frozen,
+            self.rollin.finish() if self.rollin is not None else None,
         )
 
 
@@ -211,6 +219,7 @@ class Bank:
     rewards: torch.Tensor | None = None
     grp: torch.Tensor | None = None
     frozen: torch.Tensor | None = None
+    rollin: "Bank | None" = None
 
 
 def placement_rows(paths, device):
@@ -333,6 +342,9 @@ def offer(link, job, index, bank):
     """Only an inherited socket can carry a local device allocation."""
     if bank is not None and bank.data.device.type == "cpu":
         bank.data = bank.data.numpy()
+        if bank.rollin is not None:
+            bank.rollin.data = bank.rollin.data.numpy()
+            bank.rollin.frozen = bank.rollin.frozen.numpy()
         if bank.grp is not None:
             bank.grp = bank.grp.numpy()
         if bank.rewards is not None:
@@ -359,6 +371,9 @@ def accept(link, job, index, timeout):
     if bank is not None:
         if isinstance(bank.data, np.ndarray):
             bank.data = torch.from_numpy(bank.data)
+            if bank.rollin is not None:
+                bank.rollin.data = torch.from_numpy(bank.rollin.data)
+                bank.rollin.frozen = torch.from_numpy(bank.rollin.frozen)
             if bank.grp is not None:
                 bank.grp = torch.from_numpy(bank.grp)
             if bank.rewards is not None:
@@ -372,6 +387,9 @@ def accept(link, job, index, timeout):
                 raise RuntimeError("collector CUDA device mismatch")
             with torch.cuda.device(bank.data.device):
                 owned = bank.data.clone()
+                if bank.rollin is not None:
+                    bank.rollin.data = bank.rollin.data.clone()
+                    bank.rollin.frozen = bank.rollin.frozen.clone()
                 if bank.grp is not None:
                     bank.grp = bank.grp.clone()
                 if bank.rewards is not None:
@@ -396,12 +414,26 @@ def accept(link, job, index, timeout):
         bank is not None
         and bank.frozen is not None
         and (
-            bank.frozen.shape != (len(bank.rows), 3)
+            bank.frozen.shape
+            not in (
+                [(len(bank.rows), 3), (len(bank.rows), 8)]
+                if len(bank.schema) == 22
+                else [(len(bank.rows), 3)]
+            )
             or bank.frozen.device != bank.data.device
             or bank.frozen.dtype != torch.float64
         )
     ):
         raise ValueError("invalid WU device decisions")
+    if bank is not None and bank.rollin is not None:
+        extra = bank.rollin
+        if (
+            extra.schema != bank.schema[:21]
+            or extra.data.device != bank.data.device
+            or extra.frozen.device != bank.data.device
+            or extra.frozen.shape != (len(extra.rows), 3)
+        ):
+            raise ValueError("invalid WU roll-in bank")
     link.send((job, index))
     return bank
 

@@ -501,6 +501,13 @@ class Dispatch:
                 )
                 if timer and timer.phase:
                     timer.native["reservoir_rows"] += n
+            if getattr(self, "oracle_review", None) is not None:
+                side = self.oracle_review
+                self.review = (
+                    torch.cat((self.review, side), 1)
+                    if pool.cuda
+                    else np.concatenate((self.review, side.numpy()), 1)
+                )
             if getattr(self, "wide", False):
                 from . import wu_contrasts
 

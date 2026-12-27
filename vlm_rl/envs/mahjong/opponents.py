@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import discard_calls, rank_risk, wait_profiles
+from . import discard_calls, rank_risk, ron_prices, wait_profiles
 from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import AKADORAS, PAD_HAND
@@ -351,11 +351,19 @@ def losses(
     ]
     if logits.size(-1) > SCORE_START:
         expected = F.softplus(logits[..., SCORE_START:CALL_START])
-        costs = torch.cat(
-            (costs, (expected - y[..., SCORE_START:CALL_START] / POINT_UNIT).square()),
-            -1,
-        )
-        tasks.append(("ron_points", slice(SCORE_START, CALL_START)))
+        payments = y[..., SCORE_START:CALL_START]
+        price_cost = (expected - payments / POINT_UNIT).square()
+        if profiles is not None and profiles.ron_prices is not None:
+            # Labels in hundreds. Unknown offers, blocked ron and non-waits
+            # are not examples of winning a zero-point hand.
+            legal = (y[..., 1 + FACES : SCORE_START] == 1) & (payments > 0)
+            price_cost = (
+                ron_prices.cost(profiles.ron_prices, profiles.ron_codes, payments)
+                + 0.1 * price_cost
+            )
+            reduce("ron_points", price_cost, payments.masked_fill(~legal, -1))
+        else:
+            reduce("ron_points", price_cost, payments)
     if logits.size(-1) > CALL_START:
         ce, labels = discard_calls.loss(
             logits[..., -discard_calls.SIZE :], y[..., -discard_calls.SIZE :]
@@ -712,7 +720,11 @@ class OpponentHeads(nn.Module):
             estimates = torch.cat((ready, ready * pred[:, :, 1:].sigmoid()), -1)
             memory = self.memory_norm(player + self.projection(estimates.detach()))
             if self.points is not None:
-                raw = self.points(pair).squeeze(-1)
+                if isinstance(self.points, ron_prices.RonPrices):
+                    codes = t[:, :PAD_HAND, 1]
+                    raw, price_logits = self.points(queries[0][:, 1:], codes)
+                else:
+                    raw = self.points(pair).squeeze(-1)
                 amount = F.softplus(raw)
                 # Keep absolute probabilities, conditional severities and their
                 # products separate for each opponent and candidate hand tile.
@@ -782,6 +794,10 @@ class OpponentHeads(nn.Module):
                         )
                         profile = profile._replace(
                             local_ready_wait=pre, local_counts=initial
+                        )
+                    if isinstance(self.points, ron_prices.RonPrices):
+                        profile = profile._replace(
+                            ron_prices=price_logits, ron_codes=codes
                         )
                     result = (*result, profile)
                 return (*result, public_logits)

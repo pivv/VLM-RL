@@ -62,13 +62,24 @@ def main_group(requests):
     batch = combine(chunks)
     drafts = any(j.draft for j in jobs)
     forecast = active.forecast
+    central = getattr(active.dispatch, "central", False) and active.live
+    practice = getattr(active.dispatch, "practice", False) and active.live
+    if central or practice:
+        from vlm_rl.envs.mahjong import vrpo
+
+        other = vrpo.hands(active.dispatch)
+        chunks[0] = (*chunks[0], other)
+        # Other rows are actor-only PRISM and previews. No hidden data.
+        batch = (*batch, pad(other, (0, 0, 0, 0, 0, len(batch[0]) - len(other))))
     output = model(
         batch,
         actor_only=not active.live,
         return_discard_risks=drafts,
         forecast_predictions=bool(forecast),
         predictions=forecast in ("risk", "defense"),
-        action_values=forecast == "defense",
+        action_values=central or forecast == "defense",
+        vector_q=central,
+        **({"practice": True} if practice else {}),
     )
     if drafts:
         risks = output[2]
@@ -90,12 +101,14 @@ def main_group(requests):
             heads = tree_map(
                 lambda x, end=end: x[:end] if torch.is_tensor(x) else x, output[1:]
             )
-            if forecast == "defense":
+            if central or forecast == "defense":
                 heads = (*heads[:-1], heads[-1][:, : logits.size(1)].contiguous())
             job.dispatch.prepared_obs = job.obs
             job.dispatch.prepared_forward = inputs, (logits, *heads)
         else:
             job.dispatch.joint_logits = logits
+            if getattr(job.dispatch, "rollin", None) is not None:
+                job.dispatch.rollin_inputs = inputs
         start = end
 
 

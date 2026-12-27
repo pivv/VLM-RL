@@ -1297,10 +1297,70 @@ def check_pipeline(device, seed, workers):
             }
 
 
+@torch.no_grad()
+def check_rollin(device, seed, tables):
+    """Replay every retained decision through the actor, without training."""
+    from experiments.mahjong_wu_review import prism_metrics
+    from experiments.mahjong_wu_speed import example
+    from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches
+
+    if tables < 1:
+        raise ValueError("at least one match is required")
+    print(f"WU VRPO {device} 일반 {tables}반장 및 PRISM 롤인 대조", flush=True)
+    stats = {}
+    model, _, paths, bank, labels = example(
+        seed, tables, "vrpo", device=device, rollin=True, stats_out=stats
+    )
+    extra = bank.rollin
+    if extra is None or len(extra.rows) != stats["prism_rollin_rows"]:
+        raise RuntimeError("no usable roll-ins or row count mismatch")
+    for tensor in (bank.data, bank.frozen, extra.data, extra.frozen):
+        if tensor.device.type != device:
+            raise RuntimeError("rollout left the requested device")
+    if len(extra.schema) != 21 or len(bank.schema) != 22:
+        raise RuntimeError("unexpected actor or oracle inputs")
+    batches = DeviceBatches([], torch.device(device), labels=False, banks=[extra])
+    actions, old, delta = extra.frozen.unbind(1)
+    if not torch.isfinite(extra.frozen).all():
+        raise RuntimeError("nonfinite PRISM data")
+    seen = torch.zeros_like(actions, dtype=torch.int32)
+    errors = []
+    for ids, _, _, _, inputs, _ in batches.epoch(128, 64):
+        logits = model(inputs, actor_only=True)[0]
+        logp = (
+            logits.float()
+            .log_softmax(-1)
+            .gather(1, actions[ids, None].long())
+            .flatten()
+        )
+        expected = old.index_select(0, ids)
+        torch.testing.assert_close(logp, expected, atol=5e-5, rtol=1e-5)
+        errors.append((logp - expected).abs().max())
+        seen.index_add_(0, ids, torch.ones_like(ids, dtype=seen.dtype))
+    torch.testing.assert_close(seen, torch.ones_like(seen))
+    stats.update(
+        ppo_steps=sum(len(s.steps) for s in paths),
+        ppo_prism_pairs=sum("branch" in x for x in labels.values()),
+        rollin_nonzero_rows=int(delta.count_nonzero()),
+    )
+    return {
+        "result": "PASS",
+        "device": device,
+        "training": False,
+        "max_logp_error": float(torch.stack(errors).max()),
+        "prism": prism_metrics([stats]),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--seed", type=int, default=1222)
+    parser.add_argument(
+        "--rollin",
+        action="store_true",
+        help="verify VRPO inputs and all same-hand PRISM actor rows",
+    )
     parser.add_argument("--steps", type=int, default=320)
     parser.add_argument("--tables", type=int, default=8)
     parser.add_argument(
@@ -1331,6 +1391,11 @@ def main():
         help="synchronize each PyTorch operation in --replicas only",
     )
     args = parser.parse_args()
+    if vars(args).pop("rollin"):
+        os.environ.setdefault("WU_DEVICE_INPUTS", "1")
+        os.environ.setdefault("WU_PRISM_ACTIONS", "wide")
+        print(json.dumps(check_rollin(args.device, args.seed, args.tables)))
+        return
     trace = vars(args).pop("trace_ops")
     replicas = vars(args).pop("replicas")
     if replicas is not None:

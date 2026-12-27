@@ -304,6 +304,8 @@ class SeatPrediction(NamedTuple):
     local_counts: torch.Tensor | None = None
     whole_logits: torch.Tensor | None = None
     later_calls: torch.Tensor | None = None
+    ron_prices: torch.Tensor | None = None
+    ron_codes: torch.Tensor | None = None
 
     def tiles(self, ids):
         by_face = self.joint.transpose(1, 2).flatten(2)

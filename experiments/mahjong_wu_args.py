@@ -1,5 +1,6 @@
 """Serializable WU experiment knobs shared by the server and learner."""
 
+import argparse
 import json
 
 from experiments.mahjong_wu_scale import MICRO_BATCH
@@ -22,6 +23,16 @@ DEFAULTS = {
 
 
 def options(parser):
+    parser.add_argument("--critic-mode", choices=("ppo", "vrpo"))
+    parser.add_argument("--prism-rollin", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--no-normal-prism", action="store_true", default=None)
+    parser.add_argument("--self-play-only", action="store_true", default=None)
+    parser.add_argument(
+        "--prism-step-share",
+        type=float,
+        help="normal branch steps / total steps, 0 for unbounded (default)",
+    )
+    parser.add_argument("--ron-distribution", action=argparse.BooleanOptionalAction)
     parser.add_argument(
         "--normal-ppo",
         choices=("mahjax", "original"),
@@ -128,7 +139,56 @@ def settings(args, count, saved=None):
         raise ValueError("table and practice scaling require --profile large")
     default = min(1024, 2048 // shards)
     default = max(x for x in (256, 512, 1024) if x <= default)
+    prices = getattr(args, "ron_distribution", None)
+    if prices is None:
+        prices = saved.get("ron_distribution", not saved)
+    if saved and prices != saved.get("ron_distribution", False):
+        raise ValueError("changing the ron head requires a new run")
+    mode = getattr(args, "critic_mode", None) or saved.get("critic_mode", "ppo")
+    pure = (
+        mode == "vrpo"
+        or getattr(args, "self_play_only", None)
+        or saved.get("self_play_only", False)
+    )
+    share = getattr(args, "prism_step_share", None)
+    if share is None:
+        share = saved.get("prism_step_share", 0.0)
+    off = getattr(args, "no_normal_prism", None) or saved.get("no_normal_prism", False)
+    if saved and off != saved.get("no_normal_prism", False):
+        raise ValueError("changing PRISM requires a new run")
+    if mode == "vrpo" and (
+        not large or args.replay_capacity or saved.get("replay_capacity")
+    ):
+        raise ValueError(
+            "VRPO needs --profile large with device rollouts and replay disabled"
+        )
+    if not 0 <= share < 1:
+        raise ValueError("invalid PRISM step share")
+    if saved and (
+        mode != saved.get("critic_mode", "ppo")
+        or pure != saved.get("self_play_only", False)
+        or share != saved.get("prism_step_share", 0.0)
+    ):
+        raise ValueError(
+            "changing critic, opponents or branch budget requires a new run"
+        )
+    rollin = getattr(args, "prism_rollin", None)
+    if rollin is None:
+        rollin = saved.get(
+            "prism_rollin",
+            bool(large and not saved and not off and not args.replay_capacity),
+        )
+    if rollin and (not large or off or args.replay_capacity):
+        raise ValueError("roll-in needs large WU with normal PRISM and device rollouts")
+    if saved and rollin != saved.get("prism_rollin", False):
+        raise ValueError("changing roll-in requires a new run")
     config = {
+        "prism_rollin": rollin,
+        "no_normal_prism": off,
+        "critic_mode": mode,
+        "self_play_only": pure,
+        "prism_step_share": share,
+        "ron_distribution": prices,
         "arch": architecture(arch),
         "profile": profile,
         "shards": shards,
@@ -187,7 +247,19 @@ def settings(args, count, saved=None):
 
 
 def flags(config):
-    result = []
+    result = [] if config.get("ron_distribution", False) else ["--no-ron-distribution"]
+    result += [
+        "--critic-mode",
+        config.get("critic_mode", "ppo"),
+        "--prism-step-share",
+        str(config.get("prism_step_share", 0.0)),
+    ]
+    if config.get("no_normal_prism"):
+        result += ["--no-normal-prism"]
+    if config.get("prism_rollin"):
+        result += ["--prism-rollin"]
+    if config.get("self_play_only"):
+        result += ["--league-size", "0"]
     if config["profile"] == "large":
         result += [
             "--wu-tables",

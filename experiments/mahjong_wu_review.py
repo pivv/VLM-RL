@@ -63,6 +63,52 @@ def committed(log, step):
     return rows
 
 
+def prism_metrics(rows):
+    """Sum distinct decisions before dividing. Epochs and alternate actions
+    do not multiply the count of labelled roots in the original PPO paths.
+    """
+    keys = (
+        "matches practice_rounds env_steps branch_steps branch_pairs branch_rollouts "
+        "branch_extra_actions ppo_steps ppo_prism_pairs prism_rollin_rows rollin_nonzero_rows"
+    )
+    data = {k: sum(int(r.get(k, 0)) for r in rows) for k in keys.split()}
+    n = data["ppo_steps"]
+    extra = data["prism_rollin_rows"]
+    nz = data["rollin_nonzero_rows"]
+    roots = data["ppo_prism_pairs"]
+    total = n + extra
+    points = data["branch_pairs"]
+    branches = data["branch_steps"]
+    data.update(
+        total_training_rows=total,
+        prism_training_rows=roots + extra,
+        rollin_zero_rows=extra - nz,
+        prism_step_share=branches / max(1, branches + data["env_steps"]),
+        prism_root_row_share=roots / max(1, n),
+        prism_rollin_share=extra / max(1, total),
+        prism_training_share=(roots + extra) / max(1, total),
+        rollin_nonzero_share=nz / max(1, total),
+        rollin_nonzero_rate=nz / max(1, extra),
+        points_per_match=points / data["matches"]
+        if data["matches"] and not data["practice_rounds"]
+        else None,
+        actions_per_point=(2 * points + data["branch_extra_actions"]) / points
+        if points
+        else None,
+    )
+    return data
+
+
+def prism_text(p):
+    return (
+        f"PRISM 분기 스텝 {p['prism_step_share']:.2%}  "
+        f"원본 {p['ppo_steps']:,}행 중 비교 {p['ppo_prism_pairs']:,}행 ({p['prism_root_row_share']:.2%})  "
+        f"롤인 +{p['prism_rollin_rows']:,}행 ({p['prism_rollin_share']:.2%})  "
+        f"비교 포함 {p['prism_training_rows']:,}/{p['total_training_rows']:,}행 ({p['prism_training_share']:.2%})  "
+        f"롤인 중 정산 차이 있음 {p['rollin_nonzero_rows']:,}행 ({p['rollin_nonzero_rate']:.2%}, 전체 {p['rollin_nonzero_share']:.2%})"
+    )
+
+
 def totals(rows):
     keys = (
         "matches rounds practice_rounds seat_rounds wins dealt_in draw_seats tenpai "
@@ -75,6 +121,8 @@ def totals(rows):
         ("draw_tenpai_rate", "tenpai", "draw_seats"),
     ):
         counts[metric] = counts[num] / counts[den] if counts[den] else None
+    if any("prism_rollin_share" in r for r in rows):
+        counts["prism"] = prism_metrics(rows)
     return counts
 
 

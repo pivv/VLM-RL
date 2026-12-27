@@ -21,13 +21,15 @@ from vlm_rl.envs.mahjong import wt_batch, wu_rollout
 from vlm_rl.envs.mahjong.wu_minibatch import LocalParallel
 
 
-def example(seed, matches=0):
+def example(
+    seed, matches=0, critic_mode="ppo", *, device="cpu", rollin=False, stats_out=None
+):
     # A real East-only game, not a constructed drill. Keep the linked targets,
     # rewards and old log probabilities in the same order as the collector.
     cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
-    _, args = ppo.parse_args(cmd[4:])
+    _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", critic_mode])
     torch.manual_seed(seed)
-    model = policy_from_config(ppo.training_config(args)).eval()
+    model = policy_from_config(ppo.training_config(args)).to(device).eval()
     capture = wu_rollout.Capture()
     labels = {}
     options = {}
@@ -50,8 +52,8 @@ def example(seed, matches=0):
             native_prism=True,
             prism_batch=1024,
         )
-    with wt_batch.feature_backend("cpu"):
-        paths, _ = ppo.play(
+    with wt_batch.feature_backend(device):
+        paths, stats = ppo.play(
             model,
             range(seed, seed + max(1, matches)),
             game_type=169 if matches else 161,
@@ -62,7 +64,10 @@ def example(seed, matches=0):
             window=256,
             async_review=True,
             rollout_cache=capture,
+            prism_rollin=rollin,
         )
+    if stats_out is not None:
+        stats_out.update(stats)
     bank = capture.finish(paths)
     if bank.truth is None or bank.frozen is None or bank.rewards is None:
         raise RuntimeError("WU benchmark requires linked labels and frozen decisions")
@@ -149,6 +154,7 @@ def measure(
             policy,
             device_ids=[primary.index] if primary.type == "cuda" else None,
             gradient_as_bucket_view=True,
+            find_unused_parameters=policy.central is not None,
         )
     elif len(devices) > 1:
         parallel = LocalParallel(policy, device_ids=[d.index for d in devices])
@@ -308,6 +314,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1222)
     parser.add_argument("--microbatches", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--batch", type=int, default=8192)
+    parser.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
     parser.add_argument("--steps", type=int, default=1)
     parser.add_argument("--skip-baseline", action="store_true")
     parser.add_argument(
@@ -352,7 +359,7 @@ def main():
         + " 라벨 생성 중  저장 없음",
         flush=True,
     )
-    sample = example(args.seed, args.matches)
+    sample = example(args.seed, args.matches, args.critic_mode)
     bank, targets = sample[-2:]
     pairs = sum("branch" in labels for labels in targets.values())
     print(

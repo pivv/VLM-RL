@@ -47,7 +47,9 @@ def partitions(counts, size, microbatch):
 def local_plan(plan, shard, schedule, tensors):
     local = copy(plan)
     part = copy(shard)
-    part.bank = SimpleNamespace(data=shard.bank.data, truth=shard.bank.truth)
+    part.bank = SimpleNamespace(
+        data=shard.bank.data, truth=shard.bank.truth, rollin=shard.bank.rollin
+    )
     local.shards = [part]
     local.partition = schedule
     local.device = part.bank.data.device
@@ -59,7 +61,8 @@ def local_plan(plan, shard, schedule, tensors):
 
     def select(value):
         if value is not None:
-            return value.index_select(0, ids).to(local.device, non_blocking=True)
+            selected = value.index_select(0, ids) if value.ndim else value
+            return selected.to(local.device, non_blocking=True)
 
     local.reviews = select(plan.reviews)
     return local, {key: select(value) for key, value in tensors.items()}
@@ -95,6 +98,8 @@ def _rank(rank, root, mailboxes, devices, config, options, training, seed):
             model,
             device_ids=[device.index] if cuda else None,
             gradient_as_bucket_view=True,
+            # The one-hand reward marker is unused in normal matches.
+            find_unused_parameters=config.get("critic_mode") == "vrpo",
         )
         torch.manual_seed(seed + rank)
         report = (

@@ -285,6 +285,7 @@ class TableContext(nn.Module):
         faces=None,
         details=None,
         hand=None,
+        face_adjustment=None,
     ):
         # Current round, counters, live wall, match format. Per-seat scores
         # and riichi status have their own keys, in relative seat order.
@@ -315,6 +316,8 @@ class TableContext(nn.Module):
             # Same face identities as the hand. A distinct group prior keeps
             # 34 keys from outweighing the round at equal attention logits.
             faces = tower.face.weight[None, 1:35] + self.faces(faces)
+            if face_adjustment is not None:
+                faces = faces + face_adjustment
             keys.append(faces if tags is None else faces + tags.face)
             bias = F.pad(bias, (0, 34), value=-log(34))
         return Table(self.norm(torch.cat(keys, 1)), bias)

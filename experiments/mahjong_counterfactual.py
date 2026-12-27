@@ -369,6 +369,55 @@ def finalize_match(selector, defense, tactics, rare, changes, counts, *, split):
     return base, threats, folds, extra, uncommon
 
 
+def rollout_budget(share, stats=None, previous=None):
+    """Estimate branch rollouts per match from the last complete normal update.
+
+    The cold-start estimate is specific to the first paired WU H100 log.
+    Durations are stochastic, so the target is an expectation, never a cutoff
+    inside a paired comparison.
+    """
+    if not share:
+        return None
+    if not stats:
+        steps, duration = 1209.7, 26.79
+    elif (
+        stats.get("branch_steps")
+        and stats.get("branch_rollouts")
+        and stats.get("matches")
+    ):
+        steps = stats["env_steps"] / stats["matches"]
+        duration = stats["branch_steps"] / stats["branch_rollouts"]
+    else:
+        return previous
+    estimate = steps * share / ((1 - share) * duration)
+    if previous is None:
+        return estimate
+    return (previous + estimate) * 0.5
+
+
+def budgeted(groups, seed, repeats, budget):
+    """Sample whole action sets. Final wins are always kept, even over budget."""
+    if budget is None:
+        return groups
+    roots = [root for group in groups for root in group]
+    rng = Random(f"wu-review-budget:{seed}")
+    rng.shuffle(roots)
+    roots.sort(key=lambda r: not r.kind.startswith("final_"))
+    selected = set()
+    for root in roots:
+        cost = repeats * len(root.actions)
+        if not root.kind.startswith("final_") and budget <= 0:
+            break
+        if (
+            root.kind.startswith("final_")
+            or budget >= cost
+            or rng.random() < budget / cost
+        ):
+            selected.add(root.obs_id)
+        budget -= cost
+    return tuple([r for r in group if r.obs_id in selected] for group in groups)
+
+
 def _wall_spec(root, trial):
     table = root.table
     game = table._state.game
@@ -466,6 +515,7 @@ def trial_batches(
     notify=None,
     pipeline=False,
     coalesce=False,
+    rollin=None,
 ):
     """Run every arm to settlement, batching by frozen model across tables.
 
@@ -518,7 +568,10 @@ def trial_batches(
                 roots,
                 model_for,
                 rotate=bool(coalesce and rolling.enabled()),
+                rollin=rollin,
             )
+    if rollin is not None and initial and schedule is None:
+        raise ValueError("WU roll-in requires the resident PRISM schedule")
     device_moves = pipeline and resident and initial[0][0].pool.cuda
     if device_moves:
         if schedule is not None:
@@ -601,7 +654,11 @@ def trial_batches(
                 wu_resident.Dispatch(lanes)
                 if resident
                 and predict is infer
-                and (lanes[0].pool.cuda or wu_inputs.enabled(lanes[0].pool))
+                and (
+                    lanes[0].pool.cuda
+                    or wu_inputs.enabled(lanes[0].pool)
+                    or rollin is not None
+                )
                 else None
             )
             if dispatch is not None:
@@ -614,6 +671,7 @@ def trial_batches(
                 if dispatch.joint and schedule and schedule.rolling:
                     dispatch.preview_stage = "draft" if draft else "ready"
                 if schedule is not None:
+                    dispatch.rollin = schedule.selections.get(key)
                     routes = schedule.routes[key]
                     dispatch.routes = (
                         routes.numpy()
@@ -758,6 +816,9 @@ def trial_batches(
         for other in root.actions[1:]:
             played, alt = totals[cursor]
             trials = tuple(trials_by_root[cursor])
+            if len(trials) > 1:
+                counts["prism_repeated_contrasts"] += 1
+                counts["prism_sign_reversals"] += int(min(trials) < 0 < max(trials))
             gap = means[cursor] if means is not None else sum(trials) / repeats
             cursor += 1
             if grp is not None and not comparisons:

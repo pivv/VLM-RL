@@ -320,6 +320,13 @@ def describe(row):
             "비교 지점 " if row["phase"] in ("PRISM 정산", "PRISM 후보 평가") else ""
         )
         detail += f"  {label}{row['current']:,}/{row['total']:,} ({100 * row['current'] / max(1, row['total']):.1f}%)"
+    if mix := row.get("prism_data"):
+        n, roots, extra = mix["original"], mix["roots"], mix["rollin"]
+        total = max(1, n + extra)
+        detail += (
+            f"  이번 갱신 원본 {n:,}행 중 비교 {roots:,}행"
+            f"  롤인 +{extra:,}행 ({extra / total:.2%})  비교 포함 {(roots + extra) / total:.2%}"
+        )
     if "prism_rollouts" in row:
         walls = "미래 패산 재배열" if row["prism_shuffle"] else "원 패산 유지"
         arms = row.get("prism_actions", 0)

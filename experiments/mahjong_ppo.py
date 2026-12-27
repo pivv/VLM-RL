@@ -51,10 +51,12 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    vrpo,
     wu_contrasts,
     wu_inputs,
     wu_resident,
     wu_review,
+    wu_rollin,
     wu_rollout,
     wu_table,
     wu_wall,
@@ -145,6 +147,9 @@ def play(
     prepare_only=False,
     prepared=None,
     rollout_cache=None,
+    trace_lambdas=(0.8, 0.95),
+    prism_budget=None,
+    prism_rollin=False,
 ):
     """Train all four seats or rotate one candidate through all four positions.
 
@@ -587,6 +592,17 @@ def play(
         audit_progress = (
             rollout_cache is not None and rollout_cache.check
         ) or os.getenv("WU_CHECK_PROGRESS") == "1"
+    shared_critic = training and getattr(policy, "central", None) is not None
+    central = shared_critic and start == "normal"
+    if shared_critic:
+        if flow is None or rollout_cache is None or rival is not None:
+            raise ValueError(
+                "VRPO requires WU device rollouts and four live policy seats"
+            )
+        if not central and not single_round:
+            raise ValueError("VRPO practice must settle at the end of one hand")
+        rollout_cache.central_hands = True
+        rollout_cache.trace_lambdas = trace_lambdas if central else None
     device_pay = flow is not None and not audit_progress
     previous_bonus = {}
     if grp is not None and not device_pay:
@@ -679,6 +695,7 @@ def play(
         linked = rollout_cache.timeline = wu_link.Timeline(engine)
     use_linked = linked is not None and not rollout_cache.check
     archive = wu_review.Snapshots(engine, table_count) if defer and selectors else None
+    oracle_picks = defaultdict(dict)
     review_counts = Counter()
     # Measure only the review thread's CPU consumption. This excludes CUDA
     # waits, other thread work and time preempted by unrelated CPU processes.
@@ -714,6 +731,27 @@ def play(
         if training and learner and len(t.choices) > 1:
             if time_selection:
                 started = thread_time_ns()
+            if central and selectors and reviews is not None:
+                stop = len(reviews[lane]) - (wu_contrasts.HINTS if wide else 0)
+                picks = oracle_picks[seed]
+                for j, kind in enumerate(vrpo.REASONS):
+                    score, alternative = reviews[
+                        lane, stop - 6 + 2 * j : stop - 4 + 2 * j
+                    ]
+                    if score > picks.get(kind, (0,))[0] and alternative != a:
+                        root = cf.Root(
+                            seed,
+                            id(o),
+                            "vrpo_" + kind,
+                            (a, int(alternative)),
+                            cf.fork_table(t),
+                            31000 + j,
+                        )
+                        if wide:
+                            wu_contrasts.expand(
+                                root, reviews[lane, -wu_contrasts.HINTS :]
+                            )
+                        picks[kind] = (score, root)
             if (
                 wide
                 and reviews is not None
@@ -999,6 +1037,20 @@ def play(
                 for family in selected[seed]:
                     for root in family:
                         wu_contrasts.expand(root, options.get(root.obs_id))
+            if central:
+                taken = {r.obs_id for group in selected[seed] for r in group}
+                picks = oracle_picks.pop(seed, {})
+                for offset in range(len(vrpo.REASONS)):
+                    kind = vrpo.REASONS[(seed + offset) % len(vrpo.REASONS)]
+                    if kind in picks and picks[kind][1].obs_id not in taken:
+                        selected[seed][0].append(picks[kind][1])
+                        review_counts["vrpo_nominated." + kind] += 1
+                        break
+            if start == "normal" and prism_budget is not None:
+                review_counts["prism_nominated"] += sum(map(len, selected[seed]))
+                selected[seed] = cf.budgeted(
+                    selected[seed], seed, branch_repeats, prism_budget
+                )
             if paired is not None and not (single_round and selectors[seed].required):
                 paired.publish(selected[seed])
 
@@ -1016,7 +1068,18 @@ def play(
         # At most one required contrast per drill. Even a small practice
         # group should be able to fill its first wave before the last offer.
         limit = min(limit, table_count)
+    rollin = None
+    if prism_rollin and selectors and start == "normal":
+        from vlm_rl.envs.mahjong.wu_rollin import Archive
+
+        if not eligible or not limit or rollout_cache is None or branch_repeats < 2:
+            raise ValueError(
+                "roll-in requires resident WU, PRISM batches and repeated trials"
+            )
+        prism_pipeline = True
+        rollin = rollout_cache.rollin = Archive()
     trial_args = {
+        "rollin": rollin,
         "repeats": branch_repeats,
         "model_for": lambda seed, seat: policy if live(seed, seat) else rival,
         "predict": predict,
@@ -1117,6 +1180,9 @@ def play(
             else None
         )
         if dispatch is not None:
+            live_critic = shared_critic and (group_id is None or group_id < 2)
+            dispatch.central = live_critic and central
+            dispatch.practice = live_critic and not central
             dispatch.link_previews = True
             dispatch.wide = wide and model is policy
             dispatch.device_inputs = device_inputs
@@ -1187,7 +1253,7 @@ def play(
                 continue
             dispatch.prepared_obs = obs
             dispatch.prepared_forward = policy_forward(
-                next_model, obs, forecast_for(next_model)
+                next_model, obs, forecast_for(next_model), dispatch
             )
             if timer and timer.phase:
                 timer.native["ahead_forward_rows"] += len(obs)
@@ -1905,6 +1971,8 @@ def play(
                     counts["change.reversal"] += 1
             else:
                 mahjong_tactics.record_result(root, comparison, counts)
+        if rollin is not None:
+            counts["prism_rollin_rows"] = rollin.n
         counts["total_env_steps"] = counts["env_steps"] + counts["branch_steps"]
         for obs_id, name in exercise_rows.items():
             # The reserved pair is independent of the action sampled for PPO.
@@ -2090,7 +2158,18 @@ def minibatch_update(
         else:
             n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
     payments = wu_rollout.payments(steps, device)
-    if old.is_cuda or payments is not None:
+    central = frozen is not None and frozen.size(1) == 8
+    if getattr(policy, "central", None) is not None and (
+        not q_weight or frozen is None
+    ):
+        raise ValueError("VRPO needs Q supervision and frozen WU decisions")
+    if central:
+        if not q_weight or getattr(policy, "central", None) is None:
+            raise ValueError("VRPO records need the central Q critic")
+        adv = frozen[:, 3].float()
+        targets = frozen[:, 4].float()
+        returns = targets - frozen[:, 2].float()
+    elif old.is_cuda or payments is not None:
         adv, returns, targets = ppo.rollout_targets(
             paths,
             steps,
@@ -2108,7 +2187,7 @@ def minibatch_update(
             returns = old.new_tensor([a for path in paths for a in ppo.gae(path, vcfg)])
         rollout_values = old.new_tensor([s.value for s in steps])
         targets = returns + rollout_values
-    histogram = getattr(policy, "value_head", "mse") == "hlgauss"
+    histogram = not central and getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     forecast = bool(aux_weight and policy.has_forecast)
     with_heads = bool(
@@ -2121,11 +2200,19 @@ def minibatch_update(
     )
     labels = bool(aux_weight or call_weight)
     plan = None
+    has_rollin = resident and any(
+        getattr(path.steps[0].obs.bank, "rollin", None) is not None
+        for path in paths
+        if path.steps
+    )
     if (
         resident
-        and with_heads
+        and (with_heads or has_rollin)
         and (not labels or steps[0].obs.bank.truth is not None)
-        and os.getenv("WU_DEVICE_MINIBATCH", "1" if old.is_cuda else "0") != "0"
+        and (
+            has_rollin
+            or os.getenv("WU_DEVICE_MINIBATCH", "1" if old.is_cuda else "0") != "0"
+        )
     ):
         from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches
 
@@ -2137,14 +2224,22 @@ def minibatch_update(
             forward=forward,
         )
 
+    if has_rollin and plan is None:
+        raise ValueError(
+            "WU roll-ins require resident inputs with matching target labels"
+        )
     tensors = {
+        "rollin_scale": wu_rollin.rms(plan, device),
         "old": old,
         "adv": adv,
         "targets": targets,
         "chosen_ids": chosen_ids,
         "pair_bank": pair_bank,
+        "vector_targets": frozen[:, 4:].float() if central else None,
     }
+    extra = sum(len(b.rows) for b in wu_rollin.banks(plan))
     options = {
+        "rollin_rows": extra,
         "cfg": cfg,
         "n": n,
         "epochs": epochs,
@@ -2199,6 +2294,15 @@ def minibatch_update(
         zip(diagnostics, torch.stack(list(diagnostics.values())).tolist(), strict=True)
     )
     result["ppo_prism_pairs"] = n_pairs
+    result["prism_root_row_share"] = n_pairs / n
+    result["prism_rollin_rows"] = extra
+    result["prism_rollin_share"] = extra / (n + extra)
+    result["prism_training_rows"] = extra + n_pairs
+    result["prism_training_share"] = (extra + n_pairs) / (n + extra)
+    nonzero = result["rollin_nonzero_rows"] = int(result["rollin_nonzero_rows"])
+    result["rollin_zero_rows"] = extra - nonzero
+    result["rollin_nonzero_rate"] = nonzero / extra if extra else 0.0
+    result["rollin_nonzero_share"] = nonzero / (n + extra)
     return result
 
 
@@ -2231,6 +2335,9 @@ def _optimize(
     targets,
     chosen_ids,
     pair_bank,
+    vector_targets=None,
+    rollin_scale=None,
+    rollin_rows=0,
     steps=None,
     supervision=None,
     ignored=None,
@@ -2238,6 +2345,10 @@ def _optimize(
 ):
     """Use identical PPO math for local and rank-local frozen inputs."""
     device = old.device
+    practice = getattr(policy, "central", None) is not None and vector_targets is None
+    step_optimizer = (
+        vrpo.practice_step(policy, optimizer) if practice else optimizer.step
+    )
     metrics = Counter()
     processed = 0
     asynchronous = resident and hasattr(torch, "_assert_async")
@@ -2252,8 +2363,16 @@ def _optimize(
     )
     local = None
     broadcasts = 0
+    suffix = wu_rollin.learner(plan, device, forward, rollin_scale)
     for epoch in range(epochs):
         metrics.clear()
+        if suffix is not None:
+            rolled = wu_rollin.updates(suffix, n, size, microbatch)
+        # All ranks report the same keys even on a shard without roll-ins.
+        metrics["rollin_actor_loss"] = old.new_zeros(())
+        metrics["rollin_nonzero_rows"] = (
+            (suffix[-1] != 0).float().sum() if suffix else old.new_zeros(())
+        )
         # Split into nearly equal batches so the tail isn't over-weighted.
         stream = plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
         if isinstance(forward, torch.nn.parallel.DistributedDataParallel):
@@ -2281,6 +2400,25 @@ def _optimize(
                     review = [supervision.get(("review", id(o)), ()) for o in obs]
                 if with_heads:
                     inputs = policy._inputs(obs)
+            if first:
+                optimizer.zero_grad(set_to_none=True)
+                if suffix is not None:
+                    # Accumulate locally before the ordinary synchronized
+                    # backward. No extra optimizer or rank collectives here.
+                    distributed = isinstance(
+                        forward, torch.nn.parallel.DistributedDataParallel
+                    )
+                    with forward.no_sync() if distributed else nullcontext():
+                        total = wu_rollin.accumulate(
+                            rolled,
+                            suffix,
+                            policy if distributed else forward or policy,
+                            cfg.clip,
+                            world / logical,
+                        )
+                    metrics["rollin_actor_loss"] += total / n
+                    if timing:
+                        timing.mark("rollin")
             auxiliary = {}
             if with_heads:
                 if timing:
@@ -2301,6 +2439,8 @@ def _optimize(
                     return_gate=bool(gate_balance),
                     **({"value_logits": True} if histogram else {}),
                     **({"action_values": True} if q_weight else {}),
+                    **({"vector_q": True} if vector_targets is not None else {}),
+                    **({"practice": True} if practice else {}),
                 )
                 if timing:
                     timing.mark("forward")
@@ -2393,10 +2533,26 @@ def _optimize(
                 terms = replace(
                     terms, critic=policy.critic.loss(value_logits, targets[ix])
                 )
-            if first:
-                optimizer.zero_grad(set_to_none=True)
+            if vector_targets is not None:
+                # Frozen four-seat returns. V is a policy expectation, so no
+                # separate regression on V or backprop through policy logits.
+                vector = q.gather(1, selected[:, None, None].expand(-1, 1, 4)).squeeze(
+                    1
+                )
+                error = (vector - vector_targets[ix]).square()
+                terms = replace(terms, critic=error.mean())
+                metrics["vrpo_own_mse"] += len(ix) / n * error[:, 0].detach().mean()
+                metrics["vrpo_other_mse"] += len(ix) / n * error[:, 1:].detach().mean()
+                q = q[..., 0]
+            if practice:
+                # The focused seat has a real one-hand settlement. No labels
+                # for the other three returns and no second regression on V.
+                taken = q.gather(1, selected[:, None]).squeeze(1)
+                error = torch.nn.functional.mse_loss(taken, targets[ix].detach())
+                terms = replace(terms, critic=error)
+                metrics["vrpo_practice_own_mse"] += len(ix) / n * error.detach()
             loss = terms.combine(1, cfg.value_coef, cfg.entropy_coef)
-            if q_weight:
+            if q_weight and vector_targets is None and not practice:
                 # Regress only the actual action to the same frozen lambda
                 # return as V. This never replaces GAE or the PPO ratio.
                 taken = q.gather(1, selected[:, None]).squeeze(1)
@@ -2457,7 +2613,7 @@ def _optimize(
                 )
                 if asynchronous:
                     torch._assert_async(norm.isfinite(), "non-finite WU gradient norm")
-                optimizer.step()
+                step_optimizer()
                 processed += logical
                 if timing:
                     timing.mark("step")
@@ -2466,6 +2622,11 @@ def _optimize(
                         f"PPO {epoch + 1}/{epochs} epoch",
                         current=processed,
                         total=n * epochs,
+                        prism_data={
+                            "original": n,
+                            "roots": n_pairs,
+                            "rollin": rollin_rows,
+                        },
                         **({"ppo": timing.report(processed)} if timing else {}),
                     )
             with torch.no_grad():
@@ -2487,6 +2648,8 @@ def _optimize(
         scalars[list(metrics).index("grad_norm")] /= world
     values = scalars.tolist()
     result = {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
+    if practice:
+        result["vrpo_practice_critic_lr_factor"] = vrpo.PRACTICE_LR_FACTOR
     if timing:
         result["ppo_timing"] = timing.report(processed)
         result["ppo_replica_groups"] = broadcasts
@@ -2639,7 +2802,14 @@ def parse_args(argv=None):
     ap.add_argument("--observer-face-self", action="store_true")
     ap.add_argument("--hand-late-context", action="store_true")
     ap.add_argument("--token-roles", action="store_true")
+    ap.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
+    ap.add_argument("--prism-step-share", type=float, default=0.0)
+    ap.add_argument("--prism-rollin", action="store_true")
+    ap.add_argument("--no-normal-prism", action="store_true")
     ap.add_argument("--decision-tokens", action="store_true")
+    ap.add_argument(
+        "--ron-distribution", action=argparse.BooleanOptionalAction, default=False
+    )
     ap.add_argument(
         "--draw-gate-layer",
         type=int,
@@ -2926,6 +3096,12 @@ def parse_args(argv=None):
         ap.error("joint decision encoding requires --face-memory")
     if args.table_details and not args.face_memory:
         ap.error("--table-details requires --face-memory")
+    if not 0 <= args.prism_step_share < 1:
+        ap.error("--prism-step-share must be in [0,1)")
+    if args.critic_mode == "vrpo":
+        if not args.decision_tokens or not args.q_weight or not args.defense_prism_from:
+            ap.error("VRPO needs WU with Q and defense reviews")
+        args.league_size = 0
     if args.draw_gate_layer != 1 and not args.decision_tokens:
         ap.error("--draw-gate-layer 2 requires --decision-tokens")
     if args.table_reads == 2 and (not args.face_memory or args.layers < 4):
@@ -3331,6 +3507,11 @@ def training_config(args):
         "face_memory": False,
         "token_roles": False,
         "decision_tokens": False,
+        "ron_distribution": False,
+        "critic_mode": "ppo",
+        "prism_step_share": 0.0,
+        "prism_rollin": False,
+        "no_normal_prism": False,
         "draw_gate_layer": 1,
         "wu_arch": None,
         "wu_tables": 0,
@@ -3605,6 +3786,8 @@ def main(argv=None, *, runtime=None):
         face_memory=args.face_memory,
         token_roles=args.token_roles,
         decision_tokens=args.decision_tokens,
+        ron_distribution=args.ron_distribution,
+        critic_mode=args.critic_mode,
         draw_gate_layer=args.draw_gate_layer,
         wu_arch=args.wu_arch,
         calculated_hand=args.calculated_hand,
@@ -3625,6 +3808,7 @@ def main(argv=None, *, runtime=None):
     reference = deepcopy(policy).eval().requires_grad_(False)
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     begin, elapsed = 0, 0.0
+    budget = cf.rollout_budget(args.prism_step_share)
     grp_state = None
     watch = YakuWatch() if args.review_predictor_errors else None
     if args.resume:
@@ -3637,6 +3821,7 @@ def main(argv=None, *, runtime=None):
             if latest is None:
                 ap.error("resume requires an existing checkpoint in --out")
             saved = torch.load(latest, map_location="cpu", weights_only=True)
+        budget = saved.get("prism_budget", budget)
         if not compatible_resume(saved["config"], config, completed=saved["iteration"]):
             ap.error("resume requires the same configuration")
         policy.load_state_dict(saved["policy"])
@@ -3803,6 +3988,7 @@ def main(argv=None, *, runtime=None):
                 if progress:
                     progress("수집 작업 배포")
                 collect_start = perf_counter()
+                skip_branches = start_mode == "normal" and args.no_normal_prism
                 paths, stats = collect(
                     policy,
                     range(first, first + size),
@@ -3818,6 +4004,12 @@ def main(argv=None, *, runtime=None):
                         else {}
                     ),
                     start=start_mode,
+                    trace_lambdas=(
+                        args.gae_lambda,
+                        args.value_lambda
+                        if args.value_lambda is not None
+                        else args.gae_lambda,
+                    ),
                     round_rewards=args.round_rewards,
                     shuffle_opening=args.shuffle_opening,
                     supervision=supervision,
@@ -3826,10 +4018,12 @@ def main(argv=None, *, runtime=None):
                     suit_swap=args.suit_swap,
                     branches_per_match=min(1, args.branches_per_match)
                     if single_round
-                    else args.branches_per_match,
+                    else (0 if skip_branches else args.branches_per_match),
+                    prism_budget=budget,
+                    prism_rollin=args.prism_rollin,
                     branch_repeats=args.branch_repeats,
                     grp_checkpoint=grp_checkpoint,
-                    grp_branches=args.grp_branches,
+                    grp_branches=args.grp_branches and not skip_branches,
                     rank_only=args.rank_only,
                     record_grp=True,
                     drill_block=first if args.decision_drills else None,
@@ -3848,16 +4042,28 @@ def main(argv=None, *, runtime=None):
                     review_contrasts=args.review_contrasts,
                     yaku_focus=focus,
                     paired_walls=0 < args.paired_wall_from <= i,
-                    rare_prism=0 < args.rare_prism_from <= i and start_mode == "normal",
-                    tactics_prism=0 < args.tactics_prism_from <= i
+                    rare_prism=not skip_branches
+                    and 0 < args.rare_prism_from <= i
                     and start_mode == "normal",
-                    defense_prism=0 < args.defense_prism_from <= i
+                    tactics_prism=not skip_branches
+                    and 0 < args.tactics_prism_from <= i
+                    and start_mode == "normal",
+                    defense_prism=not skip_branches
+                    and 0 < args.defense_prism_from <= i
                     and start_mode == "normal",
                     risk_branches=args.decision_drills
                     and i > schedule_updates // 2
                     and start_mode == "normal",
                 )
                 collected_at = perf_counter()
+                if start_mode == "normal" and not skip_branches and budget is not None:
+                    stats["prism_rollouts_budget"] = budget
+                    budget = cf.rollout_budget(args.prism_step_share, stats, budget)
+                if start_mode == "normal":
+                    steps = stats.get("branch_steps", 0)
+                    stats["prism_step_share"] = steps / max(
+                        1, stats["env_steps"] + steps
+                    )
                 if job:
                     stats.update(
                         start_unix=update_unix,
@@ -4056,6 +4262,7 @@ def main(argv=None, *, runtime=None):
                 "shuffle_rng": torch.get_rng_state(),
                 **({"self_grp": online.state} if online else {}),
                 **({"yaku_history": list(watch.history)} if watch else {}),
+                **({"prism_budget": budget} if budget is not None else {}),
                 **(
                     {"aux_replay": replay.state_dict(args.out if runtime else None)}
                     if replay is not None

@@ -150,7 +150,9 @@ class _Shard:
 class DeviceBatches:
     """Plan padding once per update. Never download the shuffled indices."""
 
-    def __init__(self, steps, device, *, labels, reviews=None, forward=None):
+    def __init__(
+        self, steps, device, *, labels, reviews=None, forward=None, banks=None
+    ):
         self.device = device
         self.n = len(steps)
         self.labels = labels
@@ -163,8 +165,14 @@ class DeviceBatches:
             else ()
         )
         self.reviews = None
-        schema = steps[0].obs.bank.schema
+        schema = banks[0].schema if banks else steps[0].obs.bank.schema
         by_bank = {}
+        if banks:
+            # Roll-in batches have no PPO paths, predictor labels or GAE.
+            for bank in banks:
+                indices = np.arange(len(bank.rows), dtype=np.int64)
+                by_bank[bank] = np.column_stack((indices + self.n, indices))
+                self.n += len(indices)
         sparse = []
         for i, step in enumerate(steps):
             row = step.obs

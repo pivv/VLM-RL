@@ -341,6 +341,23 @@ class Progress:
             raise ValueError(mismatch)
         if capture is not None:
             capture.rewards = rewards[1:]
+            if getattr(capture, "trace_lambdas", None) is not None:
+                from vlm_rl.envs.mahjong import vrpo
+
+                # Fold each boundary into the last table decision, regardless
+                # of mover. Re-use the same GRP and terminal settlement.
+                pay = rewards.new_zeros(n + 1, 4)
+                if self.payments:
+                    pay.index_add_(0, torch.cat(ids).amax(1), torch.cat(values))
+                data = torch.cat(capture.records)
+                result = vrpo.targets(
+                    torch.cat(capture.trajectory),
+                    data[:, 3:7],
+                    data[:, 7:11],
+                    pay[1:],
+                    *capture.trace_lambdas,
+                )
+                capture.records = [torch.cat((data[:, :3], result), 1)]
             if getattr(capture, "trajectory", None):
                 capture.order_paths(self.keys, paths)
             if rewards.is_cuda and not audit:
@@ -366,7 +383,7 @@ class Progress:
 class TrialSchedule:
     """PRISM ends each arm at its first settlement, without any redeal."""
 
-    def __init__(self, engine, active, roots, model_for, *, rotate=False):
+    def __init__(self, engine, active, roots, model_for, *, rotate=False, rollin=None):
         self.engine = engine
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
@@ -388,6 +405,11 @@ class TrialSchedule:
             ):
                 self.utilities = [m.rank_utility for m in self.models]
         self.lanes = active
+        self.rollin = None
+        if rollin is not None:
+            from vlm_rl.envs.mahjong.wu_rollin import Wave
+
+            self.rollin = Wave(rollin, active, d)
         self.arms = [len(getattr(r, "actions", (0, 1))) for r in roots]
         self.limit = len(active)
         self.rng = (
@@ -453,6 +475,28 @@ class TrialSchedule:
                 cursor.masked_fill(group >= len(self.models), -1)
             )
         self.order = (group * len(group) + self.rows).argsort()
+        if self.rollin is not None:
+            from vlm_rl.envs.mahjong.wu_rollin import eligible
+
+            keep = eligible(
+                self.rollin.arms,
+                self.seats,
+                r[:, 17],
+                r[:, 19],
+                group,
+                len(self.models),
+            )
+            self.keep = keep.index_select(0, self.order)
+            # Piggyback counts on the existing scheduling packet. Compact
+            # indices on device, without nonzero() or a second size wait.
+            counts = torch.cat(
+                (
+                    counts,
+                    torch.stack(
+                        [(keep & (group == i)).sum() for i in range(len(self.models))]
+                    ),
+                )
+            )
         plan = torch.cat((counts, self.order))
         if self.planned is not None:
             if getattr(self.engine, "cuda", False):
@@ -477,6 +521,10 @@ class TrialSchedule:
             self.planned.receive(host)
         k = len(self.models) * (2 if self.rolling else 1) + 2
         *counts, forced, self.terminal = host[:k].tolist()
+        self.selections = {}
+        if self.rollin is not None:
+            selected = host[k : k + len(self.models)].tolist()
+            k += len(self.models)
         groups = {}
         self.routes = {}
         self.layouts = {}
@@ -501,6 +549,17 @@ class TrialSchedule:
                     )
                 groups[model] = group
                 ids = self.order[pos : pos + n]
+                if self.rollin is not None and not draft and selected[group_id]:
+                    take = (
+                        (~self.keep[pos : pos + n])
+                        .int()
+                        .argsort(stable=True)[: selected[group_id]]
+                    )
+                    self.selections[model] = (
+                        self.rollin,
+                        take,
+                        ids.index_select(0, take),
+                    )
                 if self.rng is not None:
                     self.draws[model] = self.uniforms.index_select(0, ids)
                 if self.planned is not None:
@@ -561,6 +620,8 @@ class TrialSchedule:
                         r[ids, 30 + seat].double() / 10 + uma[r[ids, 34 + seat].long()]
                     )
                 counts["branch_grp_terminal"] += self.terminal
+        if self.rollin is not None:
+            self.rollin.settle(pay, self.arms, repeats)
         # A common anchor was actually played just once on each trial wall.
         # Reuse its outcome when computing all other deltas at the same root.
         if max(self.arms) == 2:

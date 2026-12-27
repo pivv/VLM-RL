@@ -34,6 +34,18 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == explain ]]; then
+    shift
+    if [[ -z "${PYTHON_BIN:-}" ]]; then
+        for candidate in .venv/bin/python .venv-cuda/bin/python python3; do
+            if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
+                py="$candidate"
+                break
+            fi
+        done
+    fi
+    exec "$py" -u -m experiments.mahjong_wu_explain "$@"
+fi
 if [[ "${1:-}" == precompile ]]; then
     shift
     export CUDA_VISIBLE_DEVICES=""

@@ -19,6 +19,7 @@ from vlm_rl.envs.mahjong import (
     latency,
     opponents,
     preview_reuse,
+    vrpo,
     wu_review,
 )
 from vlm_rl.envs.mahjong.policy import MahjongPolicy
@@ -26,13 +27,25 @@ from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 @latency.timed("inference")
 @torch.no_grad()
-def policy_forward(model, obs, forecast):
+def policy_forward(model, obs, forecast, dispatch=None):
     """Only the frozen forward can run before the last host turn commits."""
     inputs = model._inputs(obs)
+    central = getattr(dispatch, "central", False)
+    practice = getattr(dispatch, "practice", False)
+    if central or practice:
+        inputs = (*inputs, vrpo.hands(dispatch))
     output = model(
         inputs,
+        **({"practice": True} if practice else {}),
         **(
             {
+                "vector_q": True,
+                "action_values": True,
+                "forecast_predictions": bool(forecast),
+                "predictions": forecast in ("risk", "defense"),
+            }
+            if central
+            else {
                 "forecast_predictions": True,
                 "predictions": forecast in ("risk", "defense"),
                 **({"action_values": True} if forecast == "defense" else {}),
@@ -58,12 +71,16 @@ def infer(
         logits = getattr(dispatch, "joint_logits", None)
         if logits is not None:
             dispatch.joint_logits = None
+        elif getattr(dispatch, "rollin", None) is not None:
+            inputs = model._inputs(obs)
+            dispatch.rollin_inputs = inputs
+            logits = model(inputs, actor_only=True)[0]
         else:
             logits = model.action_logits(obs)
     else:
         ready = getattr(dispatch, "prepared_forward", None)
         if ready is None:
-            inputs, output = policy_forward(model, obs, forecast)
+            inputs, output = policy_forward(model, obs, forecast, dispatch)
         else:
             dispatch.prepared_forward = None
             inputs, output = ready
@@ -74,7 +91,11 @@ def infer(
     actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
     if actor_only:
         if dispatch is not None:
-            # PRISM consumes the decision on device. No training archive.
+            if getattr(dispatch, "rollin", None) is not None:
+                wave, take, index = dispatch.rollin
+                wave.record(dispatch.rollin_inputs, actions, lp, take, index)
+                dispatch.rollin_inputs = dispatch.rollin = None
+            # PRISM never appends to the normal PPO trajectory.
             dispatch.preview = None
             dispatch.submit(actions)
             if actions.is_cuda:
@@ -93,6 +114,17 @@ def infer(
                 dispatch.receive(side)
         return [(a,) for a in actions.tolist()]
     log_probs = lp.gather(1, actions[:, None]).flatten()
+    central = getattr(dispatch, "central", False)
+    if central:
+        vectors = output[-1]
+        baselines, chosen = vrpo.snapshot(logits, vectors, actions)
+        if dispatch.prism:
+            dispatch.oracle_review = vrpo.contrasts(
+                logits, vectors, actions, baselines, chosen
+            )
+        output = output[:-1]
+        if forecast == "defense":
+            output = (*output, vectors[..., 0])
     forecast_rows = (
         hand_forecast.selected_tensor(
             output[-2 if forecast == "defense" else -1], obs, actions
@@ -124,7 +156,14 @@ def infer(
     if dispatch is not None:
         if getattr(dispatch, "preview", None) is not None and capture is not None:
             dispatch.preview.capture = capture[0]
-        dispatch.submit(actions, inputs, risk, log_probs, policy_best, q_best)
+        dispatch.submit(
+            actions,
+            inputs[:21] if central or getattr(dispatch, "practice", False) else inputs,
+            risk,
+            log_probs,
+            policy_best,
+            q_best,
+        )
     result = _host_results(
         obs,
         actions,
@@ -146,6 +185,8 @@ def infer(
             records = torch.stack(
                 (actions.double(), log_probs.double(), values.double()), 1
             )
+            if central:
+                records = torch.cat((records, baselines.double(), chosen.double()), 1)
             cache.append(
                 obs, inputs, lanes, (selected, tags, records.index_select(0, selected))
             )

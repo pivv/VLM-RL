@@ -181,9 +181,12 @@ class DrawEncoder(nn.Module):
         prior = mass / mass.sum(-1, keepdim=True).clamp_min(0.25)
         return prior * torch.sigmoid(scores + q[..., -1:])
 
-    def forward(self, tokens, plans, slots, state):
+    def forward(self, tokens, plans, slots, state, *, stock=None):
         facts = draw_recovery.unpack(plans, state.dtype)
-        available = (1 - state[:, None, 54:88]).clamp(0, 1)
+        # Same candidate outcomes in both towers. Only the central critic
+        # can remove draws fully accounted for by the other concealed hands.
+        left = (1 - state[:, 54:88]).clamp(0, 1) if stock is None else stock
+        available = left[:, None]
         valid = (plans[..., 3] & 1) != 0
         useful = (plans[..., 3] & 32) != 0
         mass = available * valid
@@ -259,6 +262,8 @@ class Selection(NamedTuple):
     plans: torch.Tensor
     slots: torch.Tensor
     state: torch.Tensor
+    central: bool = False
+    stock: torch.Tensor | None = None
 
 
 def member_links(indices, pointers, slots):
@@ -295,6 +300,8 @@ class Alternatives(nn.Module):
             plans,
             slots,
             state,
+            central,
+            stock,
         ) = selection
         # Run the adapter *after* local safety, neighbor counts, opponent
         # forecasts and per-discard evidence have joined the physical rows.
@@ -338,18 +345,29 @@ class Alternatives(nn.Module):
         x = first.norm(x)
         for completed, layer in enumerate(decoder.layers, start=1):
             if completed == draws.layer:
-                decisions = draws(x[:, : n + k], plans, slots, state)
+                decisions = draws(x[:, : n + k], plans, slots, state, stock=stock)
                 x = torch.cat((decisions, x[:, n + k :]), 1)
-            keep = boundary if completed == len(decoder.layers) else x.size(1)
+            # The extra queries are already present. Only keep their final
+            # outputs for the shared, seat-conditioned Q readout.
+            keep = (
+                (boundary + 5 * central)
+                if completed == len(decoder.layers)
+                else x.size(1)
+            )
             x = table_context.read_prefix(layer, x, priors, keep)
         x = self.project_out(x)
         # Row zero is the V query on the critic and an unused sentinel on
         # the actor. The fixed slot numbers are independent of option count.
-        summary = x[:, -1:] if value is not None else torch.zeros_like(x[:, :1])
+        summary = (
+            x[:, boundary - 1 : boundary]
+            if value is not None
+            else torch.zeros_like(x[:, :1])
+        )
+        seats = decoder.norm(x[:, boundary + 1 : boundary + 5]) if central else None
         full = torch.zeros_like(special).scatter_add(
             1, gather, x[:, n : n + k].masked_fill(option_pad[..., None], 0)
         )
-        return decoder.norm(torch.cat((summary, x[:, :PAD_HAND], full), 1)), None
+        return decoder.norm(torch.cat((summary, x[:, :PAD_HAND], full), 1)), seats
 
 
 def declare_first(scores, response, choices, branches):

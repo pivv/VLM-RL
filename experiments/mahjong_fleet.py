@@ -183,6 +183,14 @@ class Runtime:
                 torch.cuda.can_device_access_peer(0, i)
                 for i in range(1, len(self.links))
             )
+        if config.get("prism_rollin") and not self.device_rows:
+            raise ValueError(
+                "WU roll-in needs device IPC, peer access and no auxiliary replay"
+            )
+        if config.get("critic_mode") == "vrpo" and not self.device_rows:
+            raise ValueError(
+                "VRPO requires WU device IPC, peer access and no auxiliary replay"
+            )
         if config.get("wu_tables"):
             print(
                 "수집 입력 전송",
@@ -600,6 +608,11 @@ def execute(ticket, device, models, native):
         stats["device_rows"] = len(bank.rows)
         stats["device_mib"] = (
             bank.data.nbytes
+            + (
+                bank.rollin.data.nbytes + bank.rollin.frozen.nbytes
+                if bank.rollin is not None
+                else 0
+            )
             + (bank.truth.nbytes if bank.truth is not None else 0)
             + (bank.frozen.nbytes if bank.frozen is not None else 0)
             + (bank.rewards.nbytes if bank.rewards is not None else 0)

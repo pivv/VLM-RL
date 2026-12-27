@@ -69,6 +69,8 @@ def policy_from_config(cfg):
                 "face_memory",
                 "token_roles",
                 "decision_tokens",
+                "ron_distribution",
+                "critic_mode",
                 "draw_gate_layer",
                 "wu_arch",
                 "calculated_hand",

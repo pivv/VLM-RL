@@ -213,6 +213,7 @@ def ppo_text(stats):
     if stats["measured_steps"]:
         labels = {
             "inputs": "입력",
+            "rollin": "롤인 순전파·역전파",
             "forward": "순전파"
             if stats.get("backend") == "ddp"
             else "복제·순전파·출력 수집",
@@ -302,6 +303,9 @@ def summarize(rows):
                 "phase": phase,
                 "start": start,
                 "updates": len(group),
+                "prism": review.prism_metrics(group)
+                if any("prism_rollin_share" in r for r in group)
+                else None,
                 "latest_ppo": next(
                     (r["ppo_timing"] for r in reversed(group) if r.get("ppo_timing")),
                     None,
@@ -371,6 +375,8 @@ def show(out, last, as_json):
         print(
             f"단계 {section['phase'] or '-'}  {section['start']}  {section['updates']}회"
         )
+        if section["prism"]:
+            print("  " + review.prism_text(section["prism"]))
         times = section["seconds"]
         if latest := section["latest_ppo"]:
             print("  최근 " + ppo_text(latest))

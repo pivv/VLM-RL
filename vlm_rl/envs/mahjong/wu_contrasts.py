@@ -1,6 +1,10 @@
 """Public-only alternatives for already selected WU PRISM roots."""
 
+from random import Random
+
 import torch
+
+from . import yaku_distance as yd
 
 # Two 27-bit words cover even physical chi lists with duplicate copies.
 # The next four columns are discard indices in descending contrast order.
@@ -43,6 +47,23 @@ def hints(choices, shape, safety, outcomes, played):
     ).float().sum(-1) / 3
     distance += ((outs - outs.gather(1, ref)).abs() * 2).clamp_max(1)
     distance += ((points - points.gather(1, ref)).abs() / 8000).clamp_max(1)
+    # A different shanten or structural yaku route can be interesting even
+    # when every immediately available winning score is zero. Match parents
+    # on device, using only pre-action public and hand calculations.
+    distance += (shanten != shanten.gather(1, ref)).float() * 0.25
+    routes = outcomes[..., yd.DIST : yd.SHAPE]
+    keys = parent.clamp(0, width - 1)
+    route = routes.new_zeros(n, width, routes.size(2))
+    route.scatter_reduce_(
+        1,
+        keys[..., None].expand_as(routes),
+        routes.masked_fill(((parent < 0) | (parent >= width))[..., None], 0),
+        reduce="amax",
+    )
+    changed = (
+        route != route.gather(1, ref[..., None].expand(-1, -1, route.size(2)))
+    ).any(-1)
+    distance += 0.5 * changed.float()
     legal = (kind == 1) & (flag != 1) & (idx != ref) & (distance > 0)
     # A dead hand with zero outs should not automatically outrank every
     # reasonable cut. Prefer a comparable shanten and keep recovery options.
@@ -83,6 +104,7 @@ def expand(root, hint):
         )
     elif all(choices[i].kind == "discard" for i in root.actions):
         faces = {choices[i].tiles[0] // 4 for i in root.actions}
+        pool = []
         for value in hint[2:]:
             i = int(value)
             if (
@@ -91,5 +113,13 @@ def expand(root, hint):
                 and choices[i].kind == "discard"
                 and choices[i].tiles[0] // 4 not in faces
             ):
-                root.actions = (*root.actions, i)
-                break
+                pool.append(i)
+                faces.add(choices[i].tiles[0] // 4)
+        if pool:
+            # Stable per root, independent of batching, game RNG and wall RNG.
+            rng = Random(f"wu-contrast:{root.seed}:{root.nonce}")
+            weights = list((8, 4, 2, 1)[: len(pool)])
+            while pool and len(root.actions) < 4:
+                j = rng.choices(range(len(pool)), weights=weights)[0]
+                root.actions = (*root.actions, pool.pop(j))
+                weights.pop(j)

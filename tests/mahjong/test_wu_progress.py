@@ -88,3 +88,17 @@ def test_background_reports_coalesce_while_storage_is_slow(monkeypatch):
         finally:
             release.set()
     assert saved == [(1, True), (20, True)]
+
+
+def test_prism_mix_during_ddp_uses_the_full_collection_once():
+    line = live.describe(
+        {
+            "phase": "PPO DDP",
+            "current": 32,
+            "total": 200,
+            "time": 0,
+            "prism_data": {"original": 100, "roots": 3, "rollin": 10},
+        }
+    )
+    assert "롤인 +10행 (9.09%)" in line
+    assert "비교 포함 11.82%" in line

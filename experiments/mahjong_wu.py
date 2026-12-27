@@ -98,6 +98,24 @@ def preflight(args, mark=print):
         batch_features=features,
     )
     plan = ppo.parse_args(command[4:] + options.flags(config))[1]
+    print(
+        f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
+    )
+    if plan.critic_mode == "vrpo":
+        from vlm_rl.envs.mahjong.vrpo import PRACTICE_LR_FACTOR
+
+        print(
+            f"공통 Q  일반 4명 · 연습 본인 1명  연습 Critic 학습률 ×{PRACTICE_LR_FACTOR:g}"
+        )
+    print(
+        f"일반 PRISM 기본 {plan.branches_per_match}지점 + 특수 지점  행동당 {plan.branch_repeats}회  같은 국 롤인 {plan.prism_rollin}"
+    )
+    if plan.no_normal_prism:
+        print("일반 대국 PRISM 꺼짐")
+    elif plan.prism_step_share:
+        print(f"일반 PRISM 목표 {plan.prism_step_share:.1%} (분기 포함 스텝 기준)")
+    else:
+        print("일반 PRISM  선별 지점 유지 · 분기 스텝 비율 실측")
     schedule = [ppo.scheduled_start(plan, i)[0] for i in range(1, plan.updates + 1)]
     matches, drills = recipe.planned_budget(ppo.training_config(plan), plan.updates, 0)
     goals = {"matches": matches, "practice_rounds": drills}
@@ -170,6 +188,11 @@ def preflight(args, mark=print):
                             dispatch=dispatch,
                         )
                         inputs = model._inputs(encoded)
+                        if model.central is not None:
+                            from vlm_rl.envs.mahjong import vrpo
+
+                            dispatch.central = True
+                            hidden = vrpo.hands(dispatch)
                         samples = ppo.infer(
                             model,
                             encoded,
@@ -188,6 +211,14 @@ def preflight(args, mark=print):
                     paired_turns(features, resident=True)
                     mark(prefix + "Actor·Critic 순전파")
                     outputs = model(inputs, action_values=True)
+                    if model.central is not None:
+                        mark(prefix + "VRPO 네 자리 Q와 Actor 정보 분리 검사")
+                        result = model(
+                            (*inputs, hidden), action_values=True, vector_q=True
+                        )
+                        torch.testing.assert_close(outputs[0], result[0])
+                        if not torch.isfinite(result[-1]).all():
+                            raise ValueError("invalid VRPO Q")
                     if any(torch.isnan(t).any() for t in outputs):
                         raise ValueError("NaN during model check")
                     mark(prefix + "검사 완료" + memory(index))
@@ -255,12 +286,26 @@ def show_stats(rows, info):
     if not rows:
         return
     r = rows[-1]
+    if "prism_step_share" in r and "prism_rollin_share" not in r:
+        print(
+            f"  PRISM 환경 스텝 비율 {r['prism_step_share']:.2%}  {r.get('branch_steps', 0):,} 분기 스텝  "
+            f"{r.get('branch_pairs', 0):,}지점  {r.get('branch_rollouts', 0):,}회 전개  "
+            f"우열 반전 {r.get('prism_sign_reversals', 0)}/{r.get('prism_repeated_contrasts', 0)}"
+        )
+    if "prism_rollin_share" in r:
+        print("  직전 " + review.prism_text(review.prism_metrics([r])))
+    if "vrpo_other_mse" in r:
+        print(
+            f"  VRPO Q 평균제곱오차  본인 {r['vrpo_own_mse']:.5f}  상대 {r['vrpo_other_mse']:.5f}"
+        )
     for label, key in (
         ("일반 전체", "normal"),
         ("일반 최근 10회 이내", "recent_normal"),
         ("연습", "practice"),
     ):
         s = stats[key]
+        if "prism" in s and (key != "recent_normal" or s != stats["normal"]):
+            print(f"  {label} " + review.prism_text(s["prism"]))
         if s["seat_rounds"]:
             print(
                 f"  {label}  {s['rounds']}국  화료 {rate(s['win_rate'])}  방총 {rate(s['deal_in_rate'])}  "
@@ -277,12 +322,17 @@ def show_stats(rows, info):
         print(
             f"  PRISM 비교 지점 {r['branch_pairs']:,}개{per_game}  실행 {r['branch_rollouts']:,}분기"
             f"  분기 전이 {r['branch_steps']:,}스텝"
+            f"  우열 반전 {r.get('prism_sign_reversals', 0)}/{r.get('prism_repeated_contrasts', 0)}"
         )
         if added := r.get("branch_extra_actions"):
             print(
                 f"  후보 확장 {r['branch_wide_roots']:,}지점  추가 {added:,}행동  기본 두 수보다 우세 {r.get('branch_extra_best', 0):,}지점"
             )
-        if r.get("ppo_steps") and "ppo_prism_pairs" in r:
+        if (
+            "prism_rollin_share" not in r
+            and r.get("ppo_steps")
+            and "ppo_prism_pairs" in r
+        ):
             print(
                 f"  PPO {r['ppo_steps']:,}결정 중 PRISM {r['ppo_prism_pairs']:,}개 ({r['ppo_prism_pairs'] / r['ppo_steps']:.3%})"
             )

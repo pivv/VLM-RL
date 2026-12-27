@@ -190,3 +190,48 @@ def test_preview_report_separates_join_and_weights_parallel_calls():
     assert profile.preview_summary([sample(3, 0, 0, 0, 0)])["ms_per_batch"] == 0
     old = {"native": {"device_input_batches": 5}, "towers": {"preview_forward": 0.01}}
     assert profile.preview_summary([old]) == {"legacy_forward_ms_per_batch": 2}
+
+
+def test_prism_weighted_coverage():
+    def row(n, roots, extra, nonzero):
+        return {
+            "start": "normal",
+            "matches": 1,
+            "env_steps": n,
+            "branch_steps": 2 * extra,
+            "branch_pairs": roots,
+            "branch_rollouts": 4 * roots,
+            "ppo_steps": n,
+            "ppo_prism_pairs": roots,
+            "prism_rollin_rows": extra,
+            "prism_rollin_share": extra / (n + extra),
+            "rollin_nonzero_rows": nonzero,
+        }
+
+    rows = [
+        row(20, 2, 10, 4),
+        row(80, 1, 0, 0),
+        {
+            "start": "tenpai",
+            "seconds": 12,
+            "practice_rounds": 1,
+            "ppo_steps": 8,
+            "ppo_prism_pairs": 1,
+            "prism_rollin_share": 0,
+        },
+    ]
+    summary = profile.review.summary(rows, 3)
+    normal, practice = profile.summarize(rows)
+    a = normal["prism"]
+    assert a == summary["normal"]["prism"]
+    assert a["total_training_rows"] == 110
+    assert a["prism_root_row_share"] == 0.03
+    assert a["prism_training_share"] == pytest.approx(13 / 110)
+    assert a["prism_step_share"] == pytest.approx(20 / 120)
+    assert a["prism_rollin_share"] == pytest.approx(10 / 110)
+    assert a["rollin_nonzero_share"] == pytest.approx(4 / 110)
+    assert a["rollin_nonzero_rate"] == 0.4 and a["rollin_zero_rows"] == 6
+    assert a["points_per_match"] == 1.5 and a["actions_per_point"] == 2
+    assert practice["prism"]["prism_training_share"] == 0.125
+    assert practice["prism"]["rollin_nonzero_rate"] == 0
+    assert "13/110" in profile.review.prism_text(a)
