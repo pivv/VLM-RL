@@ -138,3 +138,33 @@ def test_feature_events_are_components_of_wall_time():
     assert "결과 전송 2.0ms" in text
     assert "추론 내역" not in text
     assert "512.0스텝/s" in text
+
+
+def test_pending_preview_measured_once_without_synchronizing():
+    class Event:
+        ready = False
+
+        def __init__(self, ms):
+            self.ms = ms
+
+        def query(self):
+            return self.ready
+
+        def elapsed_time(self, end):
+            assert end.ready
+            return end.ms - self.ms
+
+    with latency.collect() as timer:
+        timer.start("normal")
+        timer.native["device_input_batches"] = 1
+        timer.preview_spans.append(tuple(map(Event, [0, 1, 5, 7])))
+        first = timer.snapshot()["preview"]
+        assert first["pending"] == 1 and not first["measured"]
+        Event.ready = True
+        done = timer.snapshot()["preview"]
+        assert done["pending"] == 0 and done["measured"] == 1
+        assert done["prepare"] == pytest.approx(0.001)
+        assert done["infer"] == pytest.approx(0.004)
+        assert done["main_join"] == pytest.approx(0.002)
+        assert done["p95_ms"] == pytest.approx(5)
+        assert timer.snapshot()["preview"] == done

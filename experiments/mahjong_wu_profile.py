@@ -54,6 +54,85 @@ def distribution(samples):
     }
 
 
+def preview_summary(profiles):
+    """Weight per-call means by completed calls, and time shares by worker time."""
+    totals = Counter()
+    p95 = []
+    for row in profiles:
+        native = row.get("native", {})
+        if not native.get("device_input_batches"):
+            continue
+        if "preview" not in row:
+            # Older builds only recorded a subset of the forward pass.
+            if "preview_forward" in row.get("towers", {}):
+                totals["legacy_seconds"] += row["towers"]["preview_forward"]
+                totals["legacy_batches"] += native["device_input_batches"]
+            continue
+        sample = row["preview"]
+        totals.update(
+            batches=native["device_input_batches"],
+            calls=native["preview_batches"],
+            rows=native["preview_rows"],
+            elapsed=row["seconds"],
+        )
+        for key in ("prepare", "infer", "main_join", "measured", "pending"):
+            totals[key] += sample.get(key, 0)
+        if sample.get("p95_ms") is not None:
+            p95.append(sample["p95_ms"])
+    result = {}
+    if totals["legacy_batches"]:
+        result["legacy_forward_ms_per_batch"] = (
+            1000 * totals["legacy_seconds"] / totals["legacy_batches"]
+        )
+    if totals["batches"]:
+        extra = totals["prepare"] + totals["infer"]
+        result.update(
+            batches=totals["batches"],
+            calls=totals["calls"],
+            rows=totals["rows"],
+            measured=totals["measured"],
+            pending=totals["pending"],
+            ms_per_batch=1000 * extra / totals["batches"],
+            fraction=extra / totals["elapsed"] if totals["elapsed"] else 0,
+        )
+        if totals["measured"]:
+            scale = 1000 / totals["measured"]
+            result.update(
+                ms_per_call=extra * scale,
+                prepare_ms=totals["prepare"] * scale,
+                infer_ms=totals["infer"] * scale,
+                main_join_ms=totals["main_join"] * scale,
+            )
+        if p95:
+            result["max_worker_p95_ms"] = max(p95)
+    return result
+
+
+def preview_text(stats):
+    parts = []
+    if "batches" in stats:
+        parts.append(
+            f"후속 타패 {stats['calls']:,}/{stats['batches']:,}배치  전체 배치당 {stats['ms_per_batch']:.2f}ms  수집 시간 대비 {stats['fraction']:.1%}"
+        )
+        if stats["measured"]:
+            parts.append(
+                f"호출당 {stats['ms_per_call']:.2f}ms (입력 {stats['prepare_ms']:.2f} + 추론·선택 {stats['infer_ms']:.2f})"
+            )
+        if "max_worker_p95_ms" in stats:
+            parts.append(f"수집기별 p95 최대 {stats['max_worker_p95_ms']:.2f}ms")
+        if stats["pending"]:
+            parts.append(f"측정 대기 {stats['pending']:,}건")
+        if stats["measured"]:
+            parts.append(
+                f"별도 본 입력 조립·결과 연결 {stats['main_join_ms']:.2f}ms/호출"
+            )
+    if "legacy_forward_ms_per_batch" in stats:
+        parts.append(
+            f"이전 로그 후속 추론만 {stats['legacy_forward_ms_per_batch']:.2f}ms/배치"
+        )
+    return "  ".join(parts)
+
+
 def summarize(rows):
     # Critical-path wall times are per update. Never add times from concurrent
     # workers, the background practice pool, or overlapping PRISM branches.
@@ -64,6 +143,7 @@ def summarize(rows):
     for (phase, start), group in grouped.items():
         timings = defaultdict(list)
         stages = defaultdict(Counter)
+        previews = defaultdict(list)
         waits = defaultdict(Counter)
         batches = Counter()
         rates = defaultdict(list)
@@ -100,6 +180,7 @@ def summarize(rows):
                         timings[k].append(w[k])
             for worker in r.get("collector_latency", []):
                 for label, profile in worker.items():
+                    previews[label].append(profile)
                     batches[label] += profile["batches"]
                     stages[label].update(profile["wall"])
                     waits[label].update(
@@ -117,6 +198,9 @@ def summarize(rows):
                 "start": start,
                 "updates": len(group),
                 "prep": dict(prep),
+                "preview": {
+                    k: cost for k, v in previews.items() if (cost := preview_summary(v))
+                },
                 "prism_started_during_play_workers": active,
                 "prism_tail_step_fraction": sum(r["prism_tail_steps"] for r in paired)
                 / total
@@ -225,6 +309,8 @@ def show(out, last, as_json):
         if (ratio := section["prism_tail_step_fraction"]) is not None:
             print(f"  본 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
         for name, parts in section["host_ms_per_batch"].items():
+            if preview := section["preview"].get(name):
+                print(f"  {name} {preview_text(preview)}")
             print(
                 f"  {name} 배치당 호스트 시간 상위 4개(ms)  "
                 + "  ".join(f"{k} {v:.2f}" for k, v in list(parts.items())[:4])

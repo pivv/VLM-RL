@@ -125,3 +125,35 @@ def test_practice_chunks_keep_seed_order_and_time(monkeypatch):
     assert seeds == list(range(35))
     assert times["part_sizes"] == [18, 17]
     assert min(times["part_seconds"]) >= 0 and times["join_seconds"] >= 0
+
+
+def test_preview_report_separates_join_and_weights_parallel_calls():
+    def sample(batches, calls, prepare, infer, join):
+        return {
+            "seconds": 1,
+            "native": {
+                "device_input_batches": batches,
+                "preview_rows": 2 * calls,
+                "preview_batches": calls,
+            },
+            "preview": {
+                "measured": calls,
+                "pending": 0,
+                "prepare": prepare,
+                "infer": infer,
+                "main_join": join,
+                "p95_ms": 125,
+            },
+        }
+
+    a, b = sample(6, 1, 0.02, 0.08, 0.1), sample(4, 3, 0.03, 0.27, 0.1)
+    stats = profile.preview_summary([a, b])
+    assert stats["ms_per_batch"] == pytest.approx(40)
+    assert stats["ms_per_call"] == pytest.approx(100)
+    assert stats["fraction"] == pytest.approx(0.2)
+    assert stats["main_join_ms"] == pytest.approx(50)
+    assert stats["rows"] == 8
+    assert "20.0%" in profile.preview_text(stats)
+    assert profile.preview_summary([sample(3, 0, 0, 0, 0)])["ms_per_batch"] == 0
+    old = {"native": {"device_input_batches": 5}, "towers": {"preview_forward": 0.01}}
+    assert profile.preview_summary([old]) == {"legacy_forward_ms_per_batch": 2}

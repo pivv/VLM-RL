@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 
+from experiments.mahjong_wu_profile import preview_summary, preview_text
 from experiments.mahjong_wu_review import read
 from experiments.run_storage import write_json
 
@@ -243,6 +244,8 @@ def timing(row):
                 f"  추가 {rows:,}행 (본 추론 대비 {rows / total:.1%})"
                 f"  치·퐁 {native['preview_meld_rows']:,}행  리치·다마 {native['preview_declarations']:,}행"
             )
+            if "preview" in row:
+                text += "\n    " + preview_text(preview_summary([row]))
     gaps = [
         f"{k[4:]} {v * 1000 / n:.3f}ms"
         for k, v in row["towers"].items()
@@ -345,6 +348,8 @@ def details(out, step, *, samples=None):
                         )
                         if k in stats
                     }
+                    if preview := preview_summary([stats]):
+                        point["timing"]["preview"] = preview
                 samples.append(point)
             lines.append(f"수집 {i + 1}  {describe(row)}")
         except FileNotFoundError:

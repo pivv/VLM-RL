@@ -163,7 +163,13 @@ def test_preview_forward_only_batches_required_rows(monkeypatch):
         assert stats["native"]["device_inputs"] == 24
         assert stats["native"]["preview_meld_rows"] == 9
         assert stats["towers"]["preview_forward"] > 0
+        assert stats["preview"]["measured"] == 2
+        assert stats["preview"]["pending"] == 0
+        assert stats["preview"]["prepare"] > 0
+        assert stats["preview"]["infer"] >= stats["towers"]["preview_forward"]
+        assert stats["preview"]["main_join"] > 0
         assert "후속 Actor 2/3배치  추가 9행" in timing(stats)
+        assert "수집 시간 대비" in timing(stats)
 
 
 def test_front_check_uses_matching_observer_batches():

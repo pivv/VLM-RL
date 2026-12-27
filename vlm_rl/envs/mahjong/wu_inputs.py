@@ -306,16 +306,27 @@ class Builder:
         lookup = self.starts.new_zeros(lanes)
         links = preview_reuse.DeviceLinks(lookup, shared, reach) if shared else None
         predictions = None
+        measure = n and timer and timer.phase
         if n:
+            if measure:
+                start = timer.stamp(lookup)
             inputs = self.assemble(n, sizes[5:10], lookup)
             draft = preview_reuse.Batch([None] * n, links)
             draft.linked_inputs = inputs
+            if measure:
+                prepared = timer.stamp(lookup)
             picks = model.preview_tensor(draft).float().contiguous()
+            if measure:
+                chosen = timer.stamp(lookup)
             predictions = draft.predictions
             del draft, inputs
         else:
             picks = self.starts  # never read without preview lanes
         tensors = self.assemble(lanes, sizes[:5], lookup, picks)
+        if measure:
+            # The same kernel builds the whole main batch and joins the
+            # selected discard. Do not charge that kernel to preview alone.
+            timer.preview_spans.append((start, prepared, chosen, timer.stamp(lookup)))
         if targets is not None:
             targets.device_inputs = True
             labels = (

@@ -78,6 +78,9 @@ class Timer:
         self.batches = []
         self.steps = 0
         self.spans = []
+        self.preview_spans = []
+        self.preview_totals = Counter()
+        self.preview_times = []
         self.towers = Counter()
         self.native = Counter()
 
@@ -93,17 +96,22 @@ class Timer:
         self.last = now
         self.steps += size
 
+    @staticmethod
+    def stamp(tensor):
+        if not tensor.is_cuda:
+            return perf_counter()
+        import torch
+
+        event = torch.cuda.Event(enable_timing=True)
+        event.record(torch.cuda.current_stream(tensor.device))
+        return event
+
     def mark(self, tensor, name=None):
-        # The normal host reads at the end of sampling already wait for
-        # these stream events. Never block the GPU for diagnostics.
         preview = (
             self.phase and self.stage == "preview" and name in ("actor", "observer")
         )
+        end = self.stamp(tensor)
         if tensor.is_cuda:
-            import torch
-
-            end = torch.cuda.Event(enable_timing=True)
-            end.record(torch.cuda.current_stream(tensor.device))
             if name:
                 self.spans.append((name, self.previous, end))
                 if preview:
@@ -111,12 +119,37 @@ class Timer:
                     # reported actor and observer times, not a new GPU span.
                     self.spans.append(("preview_forward", self.previous, end))
         else:
-            end = perf_counter()
             if name:
                 self.towers[name] += end - self.previous
                 if preview:
                     self.towers["preview_forward"] += end - self.previous
         self.previous = end
+
+    def _previews(self):
+        # Nested observer/actor events use self.previous. Measure the full
+        # preview independently, and only count complete calls in averages.
+        pending = []
+        for span in self.preview_spans:
+            start, prepared, chosen, joined = span
+            if isinstance(start, (float, int)):
+                prep, infer, join = prepared - start, chosen - prepared, joined - chosen
+            elif joined.query():
+                prep = start.elapsed_time(prepared) / 1000
+                infer = prepared.elapsed_time(chosen) / 1000
+                join = chosen.elapsed_time(joined) / 1000
+            else:
+                pending.append(span)
+                continue
+            self.preview_totals.update(prepare=prep, infer=infer, main_join=join)
+            self.preview_times.append(prep + infer)
+        self.preview_spans = pending
+        times = sorted(self.preview_times)
+        return dict(
+            self.preview_totals,
+            measured=len(times),
+            pending=len(pending),
+            p95_ms=times[ceil(0.95 * len(times)) - 1] * 1000 if times else None,
+        )
 
     def snapshot(self):
         if not self.phase:
@@ -141,6 +174,11 @@ class Timer:
             "wall": dict(self.seconds),
             "towers": dict(self.towers),
             "native": dict(self.native),
+            **(
+                {"preview": self._previews()}
+                if self.native["device_input_batches"]
+                else {}
+            ),
         }
 
     def finish(self):
