@@ -47,6 +47,9 @@ def test_resident_all_actions_no_archive(monkeypatch):
         assert all(isinstance(o, wu_inputs.Key) for o in rows)
         actual = model._inputs(rows)
         assert len(actual) == 21
+        for i in (0, 14):
+            assert actual[i].is_contiguous()
+            assert actual[i].untyped_storage().nbytes() == actual[i].nbytes
         for i, (x, y) in enumerate(zip(actual, reference, strict=True)):
             if i in (7, 20):
                 assert not x[:, y.size(1) :].count_nonzero()
@@ -196,3 +199,38 @@ def test_front_check_uses_matching_observer_batches():
         _compare_front_outputs(forward, inputs(2e-5), inputs())
     with pytest.raises(ValueError, match="preview reuse"):
         _compare_front_outputs(forward, inputs(), tuple(inputs()))
+
+
+def test_actor_audit_binary_tsumo_drift():
+    from experiments.mahjong_wu_compat import _actor_audit
+
+    reference = torch.full((20, 20), -torch.inf)
+    reference[:, :2] = torch.tensor([0.0, 0.00778])
+    actual = reference.clone()
+    actual[16:19, 1] += 1.60895288e-5
+    with pytest.raises(AssertionError, match="3 / 400"):
+        torch.testing.assert_close(actual, reference, rtol=1e-5, atol=1e-5)
+    assert "greedy_changed=0 sampled_changed=0" in _actor_audit(actual, reference)
+
+    for change in (float("nan"), float("inf"), -float("inf"), 0.01):
+        actual[18, 1] = change
+        with pytest.raises(AssertionError):
+            _actor_audit(actual, reference)
+
+
+def test_actor_audit_rejects_changed_decisions_and_distributions():
+    from experiments.mahjong_wu_compat import _actor_audit
+
+    x = torch.tensor([[0.0, 0.0]])
+    with pytest.raises(AssertionError, match="greedy_changed=1"):
+        _actor_audit(x, x + torch.tensor([[0.0, 1.6e-5]]))
+    boundary = torch.tensor([[0.37, 0.63]]).log()
+    with pytest.raises(AssertionError, match="sampled_changed=1"):
+        _actor_audit(
+            boundary - torch.tensor([[1e-5, 0.0]]),
+            boundary + torch.tensor([[1e-5, 0.0]]),
+        )
+    with pytest.raises(AssertionError, match="tv_max"):
+        _actor_audit(x, x + torch.tensor([[3e-5, -3e-5]]))
+    with pytest.raises(AssertionError, match="logit_max"):
+        _actor_audit(x, x + 1e-3)

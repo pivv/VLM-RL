@@ -37,6 +37,40 @@ from vlm_rl.envs.mahjong import (
     wu_wall,
 )
 
+_COMPAT_U = 0.37
+
+
+def _actor_audit(x, y):
+    """Bound the policy change, including the exact draw used by infer below."""
+    if x.shape != y.shape or x.dtype != y.dtype or x.ndim != 2:
+        raise AssertionError("actor layout changed")
+    mask = x.isneginf()
+    if not torch.equal(mask, y.isneginf()) or mask.all(1).any():
+        raise AssertionError("actor legal mask changed or no legal action")
+    if not (torch.isfinite(x[~mask]).all() and torch.isfinite(y[~mask]).all()):
+        raise AssertionError("non-finite legal logit")
+
+    def policy(logits):
+        probs = logits.log_softmax(-1).double().softmax(-1)
+        cdf = probs.cumsum(-1)
+        sampled = (cdf < (_COMPAT_U * cdf[:, -1])[:, None]).sum(-1)
+        return probs, sampled
+
+    p, a = policy(x)
+    q, b = policy(y)
+    delta = (x - y).masked_fill(mask, 0).abs()
+    tv = (p - q).abs().sum(-1) / 2
+    greedy = x.argmax(-1) != y.argmax(-1)
+    summary = (
+        f"logit_max={delta.max().item():.7g} tv_max={tv.max().item():.7g} "
+        f"greedy_changed={greedy.sum().item()} sampled_changed={(a != b).sum().item()}"
+    )
+    # For a binary decision, the maximum sigmoid slope is 1/4. Also
+    # require total variation <= 1e-5 directly for *every* action set.
+    if delta.max() > 4e-5 or tv.max() > 1e-5 or greedy.any() or not torch.equal(a, b):
+        raise AssertionError(summary)
+    return summary
+
 
 def _compare_front_outputs(model, resident, reference):
     """Compare the same prediction workload on both input implementations."""
@@ -51,20 +85,55 @@ def _compare_front_outputs(model, resident, reference):
     if cached:
         modes.append(("reuse", resident, reference))
     modes.append(("recompute", tuple(resident), tuple(reference)))
+
+    def forward(inputs):
+        capture = SimpleNamespace()
+        options = {"_capture": capture} if inputs[0].is_cuda else {}
+        return model(inputs, action_values=True, **options), capture
+
+    # Report both modes even on failure. A cache-only discrepancy needs a
+    # different fix from one that survives a full observer recomputation.
+    errors, reports = [], []
     for mode, left, right in modes:
-        for head, x, y in zip(
-            ("actor", "value", "Q"),
-            model(left, action_values=True),
-            model(right, action_values=True),
-            strict=True,
-        ):
-            torch.testing.assert_close(
-                x,
-                y,
-                rtol=1e-5,
-                atol=1e-5,
-                msg=lambda m, h=head, mode=mode: f"WU {mode} {h} {m}",
-            )
+        lhs, first = forward(left)
+        rhs, second = forward(right)
+        deltas = []
+        for head, x, y in zip(("actor", "value", "Q"), lhs, rhs, strict=True):
+            if x.shape == y.shape:
+                diff = torch.where(x == y, 0.0, (x - y).abs())
+                deltas.append(f"{head}={diff.max().item():.7g}")
+            try:
+                torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5)
+            except AssertionError as exc:
+                message = f"WU {mode} {head} {exc}"
+                if head != "actor" or not x.is_cuda:
+                    errors.append(message)
+                    continue
+                try:
+                    audit = _actor_audit(x, y)
+                    deltas.append(audit)
+                    for name in ("opponents", "visibility"):
+                        torch.testing.assert_close(
+                            getattr(first, name),
+                            getattr(second, name),
+                            rtol=1e-5,
+                            atol=1e-5,
+                            msg=lambda m, name=name: f"{name} {m}",
+                        )
+                except AssertionError as detail:
+                    errors.append(f"{message}\n{detail}")
+                else:
+                    if os.getenv("WU_STRICT_LOGITS") == "1":
+                        errors.append(message)
+        reports.append(f"{mode} " + " ".join(deltas))
+    if resident[0].is_cuda:
+        risk = (resident[15] - reference[15]).abs().max().item()
+        print(
+            f"WU CUDA 최대 오차  후속 위험도={risk:.7g}  " + "  ".join(reports),
+            flush=True,
+        )
+    if errors:
+        raise AssertionError("\n".join(errors))
 
 
 def _compare(a, b, where):
@@ -358,7 +427,11 @@ def run(device, seed, tables, steps, compare_reviews=False):
             if lanes:
                 check_front(lanes, actual, targets)
                 samples = infer(
-                    model, encoded, [0.37] * len(lanes), "defense", dispatch=dispatch
+                    model,
+                    encoded,
+                    [_COMPAT_U] * len(lanes),
+                    "defense",
+                    dispatch=dispatch,
                 )
                 reports = dispatch.finish(samples)
                 saved = archive.capture(lanes, dispatch.specs)

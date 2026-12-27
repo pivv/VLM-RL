@@ -262,7 +262,10 @@ class Builder:
             choices, outcomes, s, risk, plans, ends.long(), flags[:, 1:].long(), ipp
         )
         return (
-            f[:, :89],
+            # Neither narrow view should keep the whole native scratch bank
+            # alive. In particular, give the state projections the same dense
+            # leading dimension as the ordinary batch and PPO gather.
+            f[:, :89].clone(memory_format=torch.contiguous_format),
             public[:, :h].long(),
             choices,
             flags[:, 0].long(),
@@ -276,7 +279,7 @@ class Builder:
             standing,
             masks,
             current,
-            x[:, 1382:1518].view(n, 4, 34),
+            x[:, 1382:1518].view(n, 4, 34).clone(memory_format=torch.contiguous_format),
             *extras,
         )
 
