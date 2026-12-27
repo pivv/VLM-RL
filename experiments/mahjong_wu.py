@@ -9,6 +9,8 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -746,7 +748,12 @@ def watch(args, info):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
         if child.returncode:
-            reason = progress.last_error(out, session_offset)
+            if child.returncode < 0:
+                reason = (
+                    f"학습 프로세스가 {signal.Signals(-child.returncode).name} 수신"
+                )
+            else:
+                reason = progress.last_error(out, session_offset)
             refresh(out, wait=False)
             print(f"전체 로그  {out / 'train.log'}", flush=True)
             raise SystemExit(
@@ -755,6 +762,31 @@ def watch(args, info):
         mark("최종 분석 파일 갱신")
         refresh(out)
     return status(out, record=True, verbose=args.verbose)
+
+
+def _record_failure(out, exc):
+    # The launcher owns the terminal. The learner alone writes train.log
+    # during training, so a launcher failure can otherwise leave only the
+    # collectors' resource_tracker warnings in the file.
+    when = now()
+    if isinstance(exc, KeyboardInterrupt):
+        reason = "실행기 KeyboardInterrupt (SIGINT)"
+    elif isinstance(exc, SystemExit):
+        reason = str(exc)
+        if exc.code in (128 + signal.SIGTERM, 128 + signal.SIGHUP):
+            reason = f"실행기가 {signal.Signals(exc.code - 128).name} 수신 (종료 코드 {exc.code})"
+    else:
+        reason = f"실행기 {type(exc).__name__} {exc}"
+    reason = " ".join(reason.split())[:360]
+    # Respect the original failure if one of the two destinations is unavailable.
+    with suppress(OSError), (out / "train.log").open("a", encoding="utf-8") as log:
+        print(f"\n[{when}] WU 중단  {reason}", file=log)
+        if isinstance(exc, Exception):
+            traceback.print_exception(exc, file=log)
+    try:
+        write_json(out / "failed.json", {"time": when, "reason": reason})
+    except OSError as error:
+        print(f"중단 기록 저장 실패  {error}", file=sys.stderr, flush=True)
 
 
 def train(args):
@@ -816,10 +848,7 @@ def train(args):
         try:
             step = watch(args, info)
         except BaseException as exc:
-            reason = " ".join(str(exc).split())[:360]
-            if not isinstance(exc, SystemExit):
-                reason = f"{type(exc).__name__} {reason}".strip()
-            write_json(failed, {"time": now(), "reason": reason})
+            _record_failure(out, exc)
             raise
         if step == len(info["schedule"]):
             package(out)

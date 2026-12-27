@@ -1,4 +1,5 @@
 import json
+import signal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -193,6 +194,45 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(evaluation, "refresh", Mock())
     assert wu.watch(args, info) == 2
     assert monitor.call_count == 3 and "상태 표시 실패" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "exc, expected",
+    [
+        (KeyboardInterrupt(), "SIGINT"),
+        (SystemExit(128 + signal.SIGHUP), "SIGHUP"),
+        (SystemExit(128 + signal.SIGTERM), "SIGTERM"),
+        (ValueError("monitor"), "ValueError"),
+    ],
+)
+def test_record_stopping_cause_even_when_learner_log_has_only_warnings(
+    tmp_path, exc, expected
+):
+    log = tmp_path / "train.log"
+    log.write_text("resource_tracker: leaked semaphore objects\n")
+    wu._record_failure(tmp_path, exc)
+    marker = json.loads((tmp_path / "failed.json").read_text())
+    assert expected in marker["reason"]
+    assert marker["reason"] in log.read_text()
+    assert marker["time"] in log.read_text()
+    assert "resource_tracker" in log.read_text()
+
+
+def test_signal_killed_child_is_distinct_from_interrupted_launcher(
+    tmp_path, monkeypatch
+):
+    from experiments import mahjong_wu_evaluation as evaluation
+
+    args = SimpleNamespace(out=tmp_path, interval=10, verbose=False)
+    info = {"revision": "abc", "sessions": [{"prism_actions": "wide"}]}
+    child = Mock(returncode=-signal.SIGKILL)
+    child.poll.return_value = child.returncode
+    monkeypatch.setattr(wu, "fleet_command", lambda *_: ["learner"])
+    monkeypatch.setattr(wu.subprocess, "Popen", Mock(return_value=child))
+    monkeypatch.setattr(wu, "status", Mock())
+    monkeypatch.setattr(evaluation, "refresh", Mock())
+    with pytest.raises(SystemExit, match="학습 프로세스가 SIGKILL 수신"):
+        wu.watch(args, info)
 
 
 def test_background_reports_coalesce_while_storage_is_slow(monkeypatch):
