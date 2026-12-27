@@ -616,12 +616,23 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         failure = None
     except json.JSONDecodeError:
         failure = {}
-    failed = failure is not None
+    # A failed restart under an older launcher can leave failed.json even
+    # while the original fleet is still collecting or publishing checkpoints.
+    busy = None
+    if failure is not None and os.name == "posix" and not complete:
+        from experiments.rollout_pool import lock_state
+
+        with suppress(OSError):
+            state = lock_state(out / "learner.lock")
+            if state.startswith("사용 중"):
+                busy = state
+    failed = failure is not None and not busy
     if complete:
         phase = "중간 저장 후 정지" if step < len(schedule) else "학습 완료"
-    if failed:
+    if failure is not None:
         reason = failure.get("reason") or progress.last_error(out)
-        phase = f"중단됨  {out / 'train.log'} 확인"
+        if failed:
+            phase = f"중단됨  {out / 'train.log'} 확인"
     samples = []
     records = []
     started = progress.session_start(info)
@@ -638,7 +649,10 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
             f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
             f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
         )
-        if failed:
+        if busy:
+            print("  학습기 잠금", busy)
+            print("  실행기 오류", failure.get("time", ""), reason or "원인 미기록")
+        elif failed:
             print("  중단", failure.get("time", ""), reason or "원인 미기록")
         if not detail:
             for line in overview:
@@ -651,7 +665,10 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         state = phase if phase != "수집 외 단계" else ("" if records else "준비 중")
         panel.header(now(), step, schedule, "중단됨" if failed else state)
         panel.lines.extend(overview)
-        if failed:
+        if busy:
+            panel.add("학습기 잠금", busy)
+            panel.add("실행기 오류", failure.get("time", ""), reason or "원인 미기록")
+        elif failed:
             panel.add("중단", failure.get("time", ""), reason or "원인 미기록")
             panel.add("오류", f"{out / 'train.log'} 확인")
         elif not complete:

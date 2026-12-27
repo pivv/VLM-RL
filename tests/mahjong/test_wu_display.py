@@ -287,6 +287,26 @@ def test_failed_status_recovers_only_last_attempt_error(out, capsys, verbose):
     assert "KeyboardInterrupt" in text and "misaligned address" not in text
 
 
+@pytest.mark.parametrize("verbose", [False, True])
+def test_duplicate_launch_failure_does_not_hide_learner(out, capsys, verbose):
+    from experiments.rollout_pool import lock
+
+    marker = {"reason": "BlockingIOError: [Errno 11] Resource temporarily unavailable"}
+    write_json(out / "failed.json", marker)
+    write_json(
+        out / "learner-progress.json",
+        {"time": time.time(), "update": 1, "phase": "PRISM 사후 평가"},
+    )
+    with lock(out / "learner.lock"):
+        wu.status(out, verbose=verbose)
+        text = capsys.readouterr().out
+        assert "학습기 잠금" in text and "BlockingIOError" in text
+        assert "PRISM 사후 평가" in text and "중단됨" not in text
+    assert wu.review.read(out / "failed.json") == marker
+    wu.status(out, verbose=verbose)
+    assert "중단됨" in capsys.readouterr().out
+
+
 def test_collector_memory_in_display_and_profile(out, monkeypatch, capsys):
     from experiments.mahjong_wu_profile import device_samples, summarize
 
