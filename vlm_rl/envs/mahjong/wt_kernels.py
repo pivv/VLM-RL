@@ -30,6 +30,7 @@ NAMES = (
     "wu_quotes",
     "wu_walls",
     "wu_tables",
+    "wu_redeal",
     "wu_public",
     "wu_forms",
     "wu_labels",
@@ -344,7 +345,17 @@ def turn_batch(before, device, walls, *, repeat=None):
 
 
 @latency.timed("kernel")
-def run(rows, n, device, history, discard=None, *, layout=None, targets_out=None):
+def run(
+    rows,
+    n,
+    device,
+    history,
+    discard=None,
+    *,
+    layout=None,
+    targets_out=None,
+    deferred=False,
+):
     """The first n rows are 3k+1 continuations. Others need only Mikiri."""
     total = len(rows)
     resident = (
@@ -401,6 +412,14 @@ def run(rows, n, device, history, discard=None, *, layout=None, targets_out=None
         args = (rows, *targets(), result, draws, extra, tokens, history, safety)
         if _host()(*(x.ctypes.data for x in args), n, total, stride, lanes):
             raise ValueError("invalid WT structural input")
+        if deferred:
+
+            def finish_cpu():
+                discard.cpu(_module(), rows, safety, tokens, extra)
+                if targets_out is not None:
+                    targets_out.prepare(layout, safety, result, draws)
+
+            return finish_cpu
         if discard is not None:
             discard.cpu(_module(), rows, safety, tokens, extra)
             if targets_out is not None:
@@ -445,6 +464,17 @@ def run(rows, n, device, history, discard=None, *, layout=None, targets_out=None
         timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")
     if targets_out is not None:
         targets_out.prepare(layout, safety, result, draws)
+    if deferred:
+        if not resident:
+            raise ValueError("WU input prefetch requires resident lanes")
+        handles = discard.start_archive(deferred=True)
+
+        def finish_cuda():
+            handles()
+            discard.pricing.cuda(launch, discard, hands, safety, tokens, extra)
+            discard.finish_archive()
+
+        return finish_cuda
     sizes = n, total, lanes
     if discard is not None:
         valid = discard.start_archive()

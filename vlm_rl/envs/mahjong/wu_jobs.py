@@ -5,6 +5,7 @@ The acting hand, visible counts, river, melds, legal follow-ups, job offsets
 and quote contexts are projected directly from the stable table bank.
 """
 
+import os
 from time import perf_counter_ns
 from types import SimpleNamespace
 
@@ -28,9 +29,79 @@ def stage(x):
     return buf.numpy()
 
 
+class Scheduled:
+    """Count the next decision at step time, before the host sees any result.
+
+    Sizes are indexed by physical lane. The device computes compact routes
+    and group reductions together. Only six integers per policy travel on
+    the already required schedule report. A redeal replaces just its rows.
+    """
+
+    @classmethod
+    def build(cls, pool, slots, walls, group, groups, deal=None):
+        if (
+            os.getenv("WU_DEVICE_JOBS", "1") == "0"
+            or os.getenv("WU_LAYOUT_AHEAD", "1" if slots.is_cuda else "0") == "0"
+        ):
+            return None
+        return cls(pool, slots, walls, group, groups, deal)
+
+    def __init__(self, pool, slots, walls, group, groups, deal):
+        self.pool = pool
+        self.group = group
+        self.groups = groups
+        self.routes = torch.stack((slots, walls), 1).int()
+        skip = group >= groups
+        if deal is not None:
+            skip = skip | deal
+        self.routes[:, 0].masked_fill_(skip, -1)
+        self.sizes = self.count(self.routes)
+
+    def count(self, routes):
+        sizes = wr.zeros(self.pool, len(routes), 6)
+        wr.run(
+            self.pool,
+            "wu_count_jobs",
+            len(routes),
+            routes if self.pool.cuda else routes.numpy(),
+            sizes,
+        )
+        return torch.as_tensor(sizes)
+
+    def totals(self):
+        by_group = (
+            torch.arange(self.groups, device=self.group.device)[:, None]
+            == self.group[None, :]
+        )
+        x = self.sizes.unsqueeze(0) * by_group[..., None]
+        return torch.cat(
+            (x[:, :, :4].sum(1, dtype=torch.int32), x[:, :, 4:].amax(1)), 1
+        ).flatten()
+
+    def attach(self, plan):
+        return torch.cat((plan, self.totals()))
+
+    def receive(self, host):
+        self.host = host[-6 * self.groups :].view(self.groups, 6)
+
+    def redeal(self, ids, jobs):
+        # jobs[:, 1] is the newly written bank, not the settled bank.
+        replacement = jobs[:, 1:3].contiguous()
+        self.routes.index_copy_(0, ids, replacement)
+        self.sizes.index_copy_(0, ids, self.count(replacement))
+        return self.totals()
+
+    def take(self, group, ids):
+        routes = self.routes.index_select(0, ids)
+        return (routes if self.pool.cuda else routes.numpy()), (
+            self.sizes.index_select(0, ids),
+            self.host[group].tolist(),
+        )
+
+
 class Layout:
     @latency.timed("requests")
-    def __init__(self, tables, device, routes=None):
+    def __init__(self, tables, device, routes=None, planned=None):
         self.tables = tables
         self.pool = pool = tables[0].pool
         if (
@@ -58,18 +129,29 @@ class Layout:
         tracing = bool(pool.cuda and timer and timer.phase)
         if tracing:
             timer.mark(pool.states)
-        sizes = wr.zeros(pool, n, 6)
-        wr.run(pool, "wu_count_jobs", n, routes, sizes)
-        x = torch.as_tensor(sizes)
+        if planned is not None:
+            x, values = planned
+            if x.shape != (n, 6) or x.device != torch.as_tensor(routes).device:
+                raise ValueError("invalid scheduled WU dimensions")
+            if timer and timer.phase:
+                timer.native["scheduled_layouts"] += n
+        else:
+            sizes = wr.zeros(pool, n, 6)
+            wr.run(pool, "wu_count_jobs", n, routes, sizes)
+            x = torch.as_tensor(sizes)
         offsets = torch.zeros((4, n + 1), device=x.device, dtype=torch.int32)
         torch.cumsum(x[:, :4].T, 1, dtype=torch.int32, out=offsets[:, 1:])
-        if tracing:
-            wait_start = perf_counter_ns()
-        self.n, base, posts, replies, stride, self.width = torch.cat(
-            (offsets[:, -1], x[:, 4:].amax(0))
-        ).tolist()
-        if tracing:
-            timer.native["layout_size_wait_ns"] += perf_counter_ns() - wait_start
+        if planned is None:
+            totals = torch.cat((offsets[:, -1], x[:, 4:].amax(0)))
+            if tracing:
+                wait_start = perf_counter_ns()
+                with latency.stream_gap("layout"):
+                    values = totals.tolist()
+                timer.native["layout_size_wait_ns"] += perf_counter_ns() - wait_start
+                timer.native["layout_size_download"] += 24
+            else:
+                values = totals.tolist()
+        self.n, base, posts, replies, stride, self.width = values
         self.stride = max(stride, 1)
         self.size = n + posts
         self.positions = offsets if pool.cuda else offsets.numpy()
@@ -98,7 +180,6 @@ class Layout:
             timer.native["resident_forms"] += len(self.form_specs)
             if pool.cuda:
                 timer.native["layout_upload"] += 8 * n if manual else 0
-                timer.native["layout_size_download"] += 24
                 timer.mark(pool.states, "resident_jobs")
         self.views = wr.zeros(pool, self.size, VIEW)
         self.events = wr.zeros(pool, self.size, self.stride, EVENT)

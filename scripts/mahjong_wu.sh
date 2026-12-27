@@ -3,6 +3,34 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+if [[ "${1:-}" == launch ]]; then
+    shift
+    gpus="${1:-}"
+    if [[ ! "$gpus" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Usage: bash scripts/mahjong_wu.sh launch GPUS [--arena] --out DIR [TRAIN OPTIONS]" >&2
+        exit 2
+    fi
+    shift
+    mode=train
+    if [[ "${1:-}" == --arena ]]; then
+        mode=train-arena
+        shift
+    fi
+    for arg in "$@"; do
+        if [[ "$arg" == --gpus || "$arg" == --gpus=* ]]; then
+            echo "Set the GPU count once, immediately after launch." >&2
+            exit 2
+        fi
+    done
+    echo "[1/4] CUDA 입력 및 대국 전이 검사"
+    bash scripts/mahjong_wu.sh compat --tables 8 --steps 320
+    echo "[2/4] GPU ${gpus}개 수집 및 라벨·정산·커리큘럼 전송 검사"
+    bash scripts/mahjong_wu.sh compat --pipeline "$gpus"
+    echo "[3/4] PRISM 순차 및 병행 수집 대조"
+    bash scripts/mahjong_wu.sh compat --tables 2 --compare-prism
+    echo "[4/4] WU 학습 시작 또는 재개"
+    exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
+fi
 py="${PYTHON_BIN:-python3}"
 if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
     export CUDA_VISIBLE_DEVICES=""

@@ -29,6 +29,11 @@ from vlm_rl.envs.mahjong.policy import MahjongPolicy
 def infer(
     model, obs, uniforms, forecast, *, actor_only=False, dispatch=None, capture=None
 ):
+    # Queue the frozen-policy sampling variates before the forward pass.
+    # new_tensor() here used to block until the whole actor had finished.
+    u = torch.as_tensor(uniforms, dtype=torch.float64)
+    if getattr(getattr(dispatch, "pool", None), "cuda", False):
+        u = u.to(dispatch.pool.states.device, non_blocking=True)
     if actor_only:
         logits = model.action_logits(obs)
     else:
@@ -47,11 +52,13 @@ def infer(
         )
         logits, values = output[:2]
     lp = logits.log_softmax(-1)
-    u = lp.new_tensor(uniforms, dtype=torch.float64)
+    u = u.to(lp.device, non_blocking=True)
     cdf = lp.double().softmax(-1).cumsum(-1)
     actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
     if actor_only:
         if dispatch is not None:
+            # PRISM consumes the decision on device. No training archive.
+            dispatch.preview = None
             dispatch.submit(actions)
             if actions.is_cuda:
                 if getattr(dispatch, "pipeline", False):
@@ -98,6 +105,8 @@ def infer(
             q_best = q.argmax(-1)
         risk = danger.sum(1)
     if dispatch is not None:
+        if getattr(dispatch, "preview", None) is not None and capture is not None:
+            dispatch.preview.capture = capture[0]
         dispatch.submit(actions, inputs, risk, log_probs, policy_best, q_best)
     result = _host_results(
         obs,

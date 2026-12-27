@@ -11,7 +11,7 @@ from dataclasses import replace
 import torch
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import latency, wu_review
+from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review
 
 
 class Progress:
@@ -34,6 +34,8 @@ class Progress:
         self.keys = list(tables)
         self.lanes = list(tables.values())
         self.n = len(tables)
+        self.engine = engine
+        self.auto_deal = False
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
         self.ids = torch.arange(self.n, device=d)
@@ -94,6 +96,19 @@ class Progress:
         self.order = order
         self.edges = edges
         plan = torch.cat((sizes, order, edges))
+        routes = self.slots
+        if self.auto_deal:
+            # Retain the post-action slots until the special PRISM selector
+            # has consumed the settled state. The other bank now holds the deal.
+            self.engine.auto_deal(self.slots, self.walls, deal)
+            routes = self.slots ^ deal.long()
+        self.planned = wu_jobs.Scheduled.build(
+            self.engine, routes, self.walls, bucket, 2, None if self.auto_deal else deal
+        )
+        if self.auto_deal:
+            self.next_slots = routes
+        if self.planned is not None:
+            plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
 
     @torch.no_grad()
@@ -121,6 +136,8 @@ class Progress:
         ready, host = self.packet
         if ready is not None:
             wu_review.wait_report(ready, "schedule_wait_ns")
+        if self.planned is not None:
+            self.planned.receive(host)
         a, b, c, f = host[:4].tolist()
         self.batch_ids = (self.order[:a], self.order[a : a + b])
         order = host[4 : 4 + a + b].tolist()
@@ -142,6 +159,14 @@ class Progress:
         ids = self.batch_ids[owner]
         routes = torch.stack((self.slots[ids], self.walls[ids]), 1).int()
         return routes if routes.is_cuda else routes.numpy()
+
+    def bind(self, dispatch, owner):
+        if self.planned is None:
+            dispatch.routes = self.routes(owner)
+        else:
+            dispatch.routes, dispatch.planned = self.planned.take(
+                owner, self.batch_ids[owner]
+            )
 
     def jobs(self):
         """Launch the native redeals using the slots selected on device."""
@@ -240,11 +265,17 @@ class Progress:
             capture.rewards = rewards[1:]
             if rewards.is_cuda and not audit:
                 return
-        positions = {oid: i for i, oid in enumerate(lookup)}
+        positions = (
+            {oid: i for i, oid in enumerate(lookup)} if capture is None else None
+        )
         values = rewards[1:].tolist()
         for path in paths.values():
             for i, s in enumerate(path):
-                paid = values[positions[id(s.obs)]]
+                paid = values[
+                    positions[id(s.obs)]
+                    if positions is not None
+                    else lookup[id(s.obs)][2]
+                ]
                 if audit:
                     if abs(s.reward - paid) > 1e-7:
                         raise ValueError(f"WU reward mismatch {s.reward} vs {paid}")
@@ -256,6 +287,7 @@ class TrialSchedule:
     """PRISM ends each arm at its first settlement, without any redeal."""
 
     def __init__(self, engine, active, roots, model_for):
+        self.engine = engine
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
         models = {}
@@ -308,6 +340,11 @@ class TrialSchedule:
         )
         self.order = (group * len(group) + self.rows).argsort()
         plan = torch.cat((counts, self.order))
+        self.planned = wu_jobs.Scheduled.build(
+            self.engine, self.slot, self.walls, group, forced
+        )
+        if self.planned is not None:
+            plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
 
     @latency.timed("schedule")
@@ -315,12 +352,15 @@ class TrialSchedule:
         ready, host = self.packet
         if ready is not None:
             wu_review.wait_report(ready, "prism_schedule_wait_ns")
+        if self.planned is not None:
+            self.planned.receive(host)
         k = len(self.models) + 2
         *counts, forced, self.terminal = host[:k].tolist()
         groups = {}
         self.routes = {}
+        self.layouts = {}
         pos = 0
-        for model, n in zip(self.models, counts, strict=True):
+        for group_id, (model, n) in enumerate(zip(self.models, counts, strict=True)):
             if n:
                 group = []
                 for i in host[k : k + n].tolist():
@@ -328,9 +368,14 @@ class TrialSchedule:
                     group.append((t, streams[t.turn].random()))
                 groups[model] = group
                 ids = self.order[pos : pos + n]
-                self.routes[model] = torch.stack(
-                    (self.slot[ids], self.walls[ids]), 1
-                ).int()
+                if self.planned is not None:
+                    self.routes[model], self.layouts[model] = self.planned.take(
+                        group_id, ids
+                    )
+                else:
+                    self.routes[model] = torch.stack(
+                        (self.slot[ids], self.walls[ids]), 1
+                    ).int()
                 pos += n
                 k += n
         self.forced = None

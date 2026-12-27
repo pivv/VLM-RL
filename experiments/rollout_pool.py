@@ -79,7 +79,7 @@ class Pool:
                 return Ticket(self, meta, i, token)
         return None
 
-    def wait(self, meta, timeout, poll=None, *, ready=None):
+    def wait(self, meta, timeout, poll=None, *, ready=None, signals=None):
         job = self.root / meta["job"]
         start = time.monotonic()
         seen = set()
@@ -101,7 +101,14 @@ class Pool:
             if time.monotonic() - start > timeout:
                 missing = [p.stem for p in results if not p.exists()]
                 raise TimeoutError(f"rollout timed out for shards {missing}")
-            time.sleep(0.2)
+            if signals:
+                # Local banks are sent after their shard is published. Wake
+                # on IPC without consuming the bank or losing lease checks.
+                from multiprocessing.connection import wait
+
+                wait([signals[i] for i in range(meta["count"]) if i not in seen], 0.2)
+            else:
+                time.sleep(0.2)
 
 
 class Ticket:

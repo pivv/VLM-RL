@@ -1399,7 +1399,7 @@ class MahjongPolicy(DiscreteActorCritic):
 
     @latency.timed("preview")
     @torch.no_grad()
-    def greedy_previews(self, rows):
+    def preview_tensor(self, rows):
         # Preview rows have no resolved declaration pair yet. Both conditional
         # logits come from this actor; the critic never proposes a discard.
         inputs = self._inputs(rows)
@@ -1414,12 +1414,17 @@ class MahjongPolicy(DiscreteActorCritic):
         declared = inputs[2][..., 1] == 1
         plain = scores.masked_fill(declared, -torch.inf).argmax(1)
         reach = scores.masked_fill(~declared, -torch.inf).argmax(1)
-        # Gather on device before the one host transfer. Neither the score
+        # Gather on the actor device. Neither the score
         # nor the hypothetical choice becomes an additional PPO action.
         chosen = risks[torch.arange(len(rows), device=plain.device), plain]
         result = torch.cat(
             (plain[:, None], reach[:, None], chosen.flatten(1).float()), 1
         )
+        return result
+
+    def greedy_previews(self, rows):
+        # Scalar environments and reference checks only.
+        result = self.preview_tensor(rows)
         return [(int(a), int(b), risk) for a, b, *risk in result.tolist()]
 
     def encode(self, observation, *, followups=None):
@@ -1462,6 +1467,10 @@ class MahjongPolicy(DiscreteActorCritic):
             from . import wu_rollout
             from .wt_batch import encode_batch
 
+            ready = getattr(observations, "linked_inputs", None)
+            if ready is not None:
+                observations.linked_inputs = None
+                return preview_reuse.attach(ready, observations)
             batch = list(observations)
             if batch and isinstance(batch[0], wu_rollout.Row):
                 return wu_rollout.gather(batch, self.state.weight.device)

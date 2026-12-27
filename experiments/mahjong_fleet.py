@@ -23,7 +23,7 @@ from experiments import mahjong_shard as shard
 from experiments import mahjong_wu_practice as practice
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
-from experiments.mahjong_wu_progress import Progress
+from experiments.mahjong_wu_progress import Progress, background_reports
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
 from vlm_rl.envs.mahjong import latency, wu_rollout
@@ -156,12 +156,12 @@ def unpack(data, job, seeds, supervision, *, bank=None):
 
 
 class Runtime:
-    def __init__(self, options, poll=None):
+    def __init__(self, options, poll=None, *, publish=None):
         self.opts = options
         self.pool = Pool(options.out / "rollouts")
         self.poll = poll
         self.links = getattr(poll, "links", {})
-        self.progress = Progress(options.out / "learner-progress.json")
+        self.progress = Progress(options.out / "learner-progress.json", publish=publish)
 
     def configure(self, policy, config, begin):
         self.config = config
@@ -328,7 +328,13 @@ class Runtime:
             load += unpacked - before
 
         try:
-            files = self.pool.wait(meta, self.opts.timeout, self.poll, ready=receive)
+            files = self.pool.wait(
+                meta,
+                self.opts.timeout,
+                self.poll,
+                ready=receive,
+                signals=self.links if plan["device_rows"] else None,
+            )
             size = sum(path.stat().st_size for path in files)
         finally:
             self.pool.close(meta)
@@ -365,6 +371,10 @@ class Runtime:
             result["prism_tail_max_seconds"] = max(tails)
         if result.get("prefetch_hits"):
             result["prefetch_late_max_seconds"] = max(late)
+            for key in ("gpu_wait_ms", "gpu_copy_ms"):
+                values = [w["prep"][key] for w in workers if key in w.get("prep", {})]
+                if values:
+                    result["prefetch_" + key] = max(values)
             result["prefetch_on_time_workers"] = sum(n == 0 for n in late)
         result["shard_wait_seconds"] = time.perf_counter() - started - load
         result["shard_load_seconds"] = load
@@ -412,7 +422,7 @@ def prepare(models, request):
             profile=profile,
         )
     else:
-        with feature_backend(backend, False):
+        with feature_backend("cpu" if backend == "cuda" else backend, False):
             prepared = ppo.play(
                 models["policy"],
                 group,
@@ -425,6 +435,15 @@ def prepare(models, request):
         profile.update(
             part_sizes=[len(group)], part_seconds=[elapsed], join_seconds=0.0
         )
+    if (
+        backend == "cuda"
+        and getattr(models["policy"], "decision_tokens", False)
+        and group
+        and not prepared[1]
+    ):
+        if "practice_stream" not in models:
+            models["practice_stream"] = torch.cuda.Stream()
+        prepared = practice.StagedOpening(prepared, models["practice_stream"])
     models["prep_timing"] = profile
     models["prepared"] = (
         request,
@@ -452,7 +471,11 @@ def execute(ticket, device, models, native):
         return fields
 
     assigned = time.monotonic_ns()
-    report = Progress(ticket.folder / f"{ticket.token}.progress", diagnostics)
+    report = Progress(
+        ticket.folder / f"{ticket.token}.progress",
+        diagnostics,
+        publish=models.get("progress_writer"),
+    )
     report("정책과 대국 설정 로드")
     if models.get("job") != ticket.meta["job"]:
         path = ticket.folder / "plan"
@@ -517,6 +540,9 @@ def execute(ticket, device, models, native):
     played = time.monotonic_ns()
     if device == "cuda":
         torch.cuda.empty_cache()
+    if isinstance(prepared, practice.StagedOpening):
+        profile.update(prepared.metrics())
+        stats["prefetch_gpu_tables"] = len(group)
     if prepared is not None:
         stats["prefetch_hits"] = len(group)
         stats["prefetch_worker_seconds"] = elapsed
@@ -598,6 +624,7 @@ def work(out, device):
     models = {}
     supervisor = int(os.environ.get("WT_SUPERVISOR_PID", "0"))
     with ExitStack() as stack:
+        models["progress_writer"] = stack.enter_context(background_reports())
         link = None
         if "WU_LINK_FD" in os.environ:
             link = stack.enter_context(Connection(int(os.environ["WU_LINK_FD"])))
@@ -631,7 +658,10 @@ def work(out, device):
             if not meta:
                 if (out / "complete").exists():
                     return
-                time.sleep(0.25)
+                if link:
+                    link.poll(0.2)
+                else:
+                    time.sleep(0.25)
                 continue
             try:
                 own = (
@@ -641,7 +671,10 @@ def work(out, device):
                 )
                 ticket = pool.claim(meta, assigned=own)
                 if ticket is None:
-                    time.sleep(0.2)
+                    if link:
+                        link.poll(0.2)
+                    else:
+                        time.sleep(0.2)
                     continue
                 with ticket.heartbeat():
                     try:
@@ -786,8 +819,8 @@ def train(args):
         if args.wu_arch:
             cmd += ["--wu-arch", args.wu_arch]
         cmd[cmd.index("--out") + 1] = str(out)
-        with local_workers(args) as poll:
-            ppo.main(cmd, runtime=Runtime(args, poll))
+        with local_workers(args) as poll, background_reports() as publish:
+            ppo.main(cmd, runtime=Runtime(args, poll, publish=publish))
             (out / "complete").touch()
 
 

@@ -367,7 +367,7 @@ class Discards:
     def stage_layout(self, flags):
         """Resident packets may stage handles alongside the validity mask."""
 
-    def start_archive(self):
+    def start_archive(self, *, deferred=False):
         """Bound host staging to this batch. Hand it off only after the copy event.
 
         Read only a per-lane validity bit first. The full raw transfer can
@@ -390,7 +390,13 @@ class Discards:
             staging.copy_(src, non_blocking=True)
             src.record_stream(copy_stream)
             self._transfer = (staging, copy_stream.record_event())
-        ready.synchronize()
+        if deferred:
+            return lambda: self._read_handles(ready, mask)
+        return self._read_handles(ready, mask)
+
+    def _read_handles(self, ready, mask):
+        with latency.stream_gap("handles"):
+            ready.synchronize()
         valid = mask.numpy()
         self.pricing = self.price_bank(np.flatnonzero(~valid))
         return self.validated(valid)
@@ -405,10 +411,11 @@ class Discards:
 
     def finish_archive(self):
         staging, done = self._transfer
-        done.synchronize()
+        with latency.stream_gap("archive"):
+            done.synchronize()
+            self.pricing.finish()
         self.raw = staging.numpy()
         self._transfer = None
-        self.pricing.finish()
 
     def archive(self):
         # The collector also needs a CPU archive for replay, checkpointing

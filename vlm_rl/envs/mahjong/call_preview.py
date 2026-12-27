@@ -72,7 +72,7 @@ def requests(obs):
                 yield i, after_meld(obs, action)
 
 
-def resolve(model, views, encode, *, planned=None, pack=None):
+def resolve(model, views, encode, *, planned=None, pack=None, device_plan=None):
     """All hypothetical discards across all tables share one actor-only call.
 
     Keep the selected cut as a fact in the rollout, never as a training action.
@@ -123,7 +123,8 @@ def resolve(model, views, encode, *, planned=None, pack=None):
         previews = Batch((job[3] for job in jobs), links)
         if pack is not None:
             previews = pack(previews)
-        selected = model.greedy_previews(previews)
+
+    def finish(selected, previous=None):
         for (b, i, post, encoded), (plain, reach, risk) in zip(
             jobs, selected, strict=True
         ):
@@ -135,14 +136,26 @@ def resolve(model, views, encode, *, planned=None, pack=None):
             else:
                 cuts[b][i] = post.choices[plain].tiles[0]
                 risk_row(b, i)[1:] = risk
-    results = [
-        declarations[b] if b in declarations else encode(obs, cuts[b])
-        for b, obs in enumerate(views)
-    ]
-    for b, reference in standing.items():
-        results[b] = replace(results[b], draw_faces=reference)
-    for b, features in risks.items():
-        results[b] = replace(results[b], followup_risk=features)
+        results = list(previous) if previous is not None else [None] * len(views)
+        active = (
+            range(len(views))
+            if previous is None
+            else dict.fromkeys(job[0] for job in jobs)
+        )
+        for b in active:
+            row = declarations[b] if b in declarations else encode(views[b], cuts[b])
+            if b in standing:
+                row = replace(row, draw_faces=standing[b])
+            if b in risks:
+                row = replace(row, followup_risk=risks[b])
+            results[b] = row
+        return results
+
+    if jobs and device_plan is not None:
+        from .wu_continuations import link
+
+        return link(model, views, previews, jobs, finish, pack, *device_plan)
+    results = finish(model.greedy_previews(previews) if jobs else ())
     if previews is not None and previews.links:
         return Batch(results, previews.links, previews.predictions)
     return results

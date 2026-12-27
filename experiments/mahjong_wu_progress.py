@@ -3,6 +3,7 @@
 import faulthandler
 import time
 from contextlib import contextmanager
+from queue import Empty, Full, Queue
 from threading import Event, Thread
 
 from experiments.mahjong_wu_review import read
@@ -55,10 +56,54 @@ def preflight(out, interval):
             path.unlink(missing_ok=True)
 
 
+def _publish(path, record):
+    try:
+        write_json(path, record)
+    except FileNotFoundError:
+        # A superseded generation can disappear under a late worker.
+        pass
+
+
+@contextmanager
+def background_reports():
+    """One single-producer mailbox per process. Never retain device tensors.
+
+    A progress file is a latest-value display. Slow storage may coalesce
+    updates. The durable recovery manifest and metrics never use this queue.
+    """
+    mailbox = Queue(maxsize=1)
+
+    def write():
+        while (item := mailbox.get()) is not None:
+            try:
+                _publish(*item)
+            except OSError as error:
+                print(f"WU progress write failed for {item[0]} ({error})", flush=True)
+
+    def send(path, record):
+        try:
+            mailbox.put_nowait((path, record))
+        except Full:
+            try:
+                mailbox.get_nowait()
+            except Empty:
+                pass  # consumed by the writer between operations
+            mailbox.put_nowait((path, record))
+
+    writer = Thread(target=write, name="wu-progress", daemon=True)
+    writer.start()
+    try:
+        yield send
+    finally:
+        mailbox.put(None)
+        writer.join()
+
+
 class Progress:
     """Publish phase transitions immediately, counters at most every five seconds."""
 
-    def __init__(self, path, diagnostics=None):
+    def __init__(self, path, diagnostics=None, *, publish=None):
+        self.publish = publish or _publish
         self.diagnostics = diagnostics
         self.path = path
         self.last = None
@@ -72,11 +117,7 @@ class Progress:
         self.since = now
         if self.diagnostics:
             counts.update(self.diagnostics())
-        try:
-            write_json(self.path, {"phase": phase, "time": time.time(), **counts})
-        except FileNotFoundError:
-            # A superseded generation can disappear under a late worker.
-            pass
+        self.publish(self.path, {"phase": phase, "time": time.time(), **counts})
 
 
 STAGES = {
@@ -119,6 +160,11 @@ def timing(row):
         text += (
             f"\n    탁 배정 보고 대기 {native['schedule_wait_ns'] / n / 1e6:.3f}ms/배치"
         )
+    if native.get("auto_deals"):
+        text += (
+            f"  자동 배패 {native['auto_deals']:,}국"
+            f"  보고 대기 {native.get('deal_report_wait_ns', 0) / n / 1e6:.3f}ms/배치"
+        )
     if native.get("prism_schedule_wait_ns"):
         text += f"  PRISM 배정 보고 대기 합계 {native['prism_schedule_wait_ns'] / 1e6:.2f}ms"
     if native.get("prism_live_steps"):
@@ -150,6 +196,8 @@ def timing(row):
         if native.get("planned_lanes"):
             text += (
                 f"\n    관측 작업 {native['planned_lanes']:,}탁  후속 {native.get('planned_previews', 0):,}건"
+                f"  배정 시 크기 계산 {native.get('scheduled_layouts', 0):,}탁  선행 입력 {native.get('ahead_inputs', 0):,}탁"
+                f"  장치 내 후속 연결 {native.get('linked_previews', 0):,}건(정밀 {native.get('linked_priced', 0):,})"
                 f"  채점 {native.get('planned_prices', 0):,}건"
                 f"  크기 확인 대기 {native.get('layout_size_wait_ns', 0) / 1e6 / n:.2f}ms/배치"
                 f"  연결 정보 ↓{native.get('layout_handle_download', 0) / 1024 / n:.1f} KiB/배치"
@@ -179,6 +227,13 @@ def timing(row):
                 f"  배치당 GPU→CPU 보관 {native['archive_bytes'] / n / 2**20:.2f} MiB"
                 f"  피처 복원 {native.get('reduction_bytes', 0) / n / 2**20:.2f} MiB"
             )
+    gaps = [
+        f"{k[4:]} {v * 1000 / n:.3f}ms"
+        for k, v in row["towers"].items()
+        if k.startswith("gap_")
+    ]
+    if gaps:
+        text += "\n    주 스트림 대기/배치  " + "  ".join(gaps)
     if "feature_upload" in row["towers"]:
         parts = "  ".join(
             f"{label} {elapsed * 1000 / n:.1f}ms"

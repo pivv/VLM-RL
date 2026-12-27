@@ -180,7 +180,10 @@ extern "C" void wu_count_jobs(
     for(int i=0;i<count;++i) {
 #endif
     int slot=routes[2*i];
-    wu_jobs::layout(states[slot],slot,routes[2*i+1],i,sizes[i],nullptr,nullptr,nullptr,nullptr);
+    // Negative slots are pending redeals, settled tables or forced trials.
+    // Their zero-filled rows must never read an ended player's hand.
+    if(slot>=0)
+        wu_jobs::layout(states[slot],slot,routes[2*i+1],i,sizes[i],nullptr,nullptr,nullptr,nullptr);
 #ifndef __CUDACC_RTC__
     }
 #endif

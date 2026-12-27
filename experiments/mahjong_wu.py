@@ -300,6 +300,9 @@ def show_stats(rows, info):
         line = f"  수집 {w['shard'] + 1}  {w['tables']}탁  초기화 {w['init_seconds']:.2f}초"
         if w["prefetch"] != "none":
             line += f"  연습 {w['prefetch']} {w['prep_seconds']:.2f}초  지연 {w['prefetch_late_seconds']:.2f}초"
+        prep = w.get("prep", {})
+        if "gpu_copy_ms" in prep:
+            line += f"  연습 GPU 전송 {prep['gpu_copy_ms']:.3f}ms  첫 사용 대기 {prep['gpu_wait_ms']:.3f}ms"
         if w.get("prism_pairs"):
             first = (
                 f"{w['prism_first_seconds']:.2f}초 ({w['prism_first_finished']}탁 종료)"

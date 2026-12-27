@@ -66,7 +66,12 @@ from vlm_rl.envs.mahjong.policy import (
     PUBLIC_ARCHITECTURES,
     MahjongPolicy,
 )
-from vlm_rl.envs.mahjong.wt_batch import backend_settings, encode_batch, feature_backend
+from vlm_rl.envs.mahjong.wt_batch import (
+    backend_settings,
+    encode_batch,
+    feature_backend,
+    prefetch_inputs,
+)
 from vlm_rl.rollout import PolicyStep, Rollout
 
 POINT_SCALE = 50.0
@@ -496,7 +501,13 @@ def play(
             drill_seats,
             counts,
         )
+    staged = None
     if prepared is not None:
+        from experiments.mahjong_wu_practice import StagedOpening
+
+        if isinstance(prepared, StagedOpening):
+            staged = prepared
+            prepared = staged.prepared
         (
             tables,
             pending_deals,
@@ -521,7 +532,16 @@ def play(
     if not resident_deals:
         wu_wall.deal(pending_deals)
     walls = wu_wall.WallPool()
-    if use_wu:
+    if staged is not None:
+        if (
+            not use_wu
+            or torch.device(grp_device).type != "cuda"
+            or staged.engine.states.device != grp_device
+        ):
+            raise ValueError("prefetched WU opening belongs to a different device")
+        engine = staged.acquire()
+        walls = engine.walls
+    elif use_wu:
         for key, t in tables.items():
             if not isinstance(t, wu_table.Lane):
                 tables[key] = wu_table.Lane.from_table(t)
@@ -984,7 +1004,20 @@ def play(
         else None
     )
 
-    def submit(model, keys):
+    ahead = (
+        flow is not None
+        and flow.planned is not None
+        and defer
+        and (pipeline or not engine.cuda)
+        and (resident_deals or single_round)
+        and not backend_settings()[1]
+        and os.getenv("WU_NEXT_INPUTS", "1") != "0"
+    )
+    if ahead:
+        flow.auto_deal = resident_deals and not single_round
+    prepared_groups = {}
+
+    def setup(model, keys):
         targets = (
             wu_resident.Targets(backend_settings()[1])
             if (
@@ -1014,8 +1047,16 @@ def play(
             if use_wu and predict is infer
             else None
         )
+        if dispatch is not None:
+            dispatch.link_previews = True
         if flow is not None and dispatch is not None:
-            dispatch.routes = flow.routes(int(model is not policy))
+            flow.bind(dispatch, int(model is not policy))
+        return targets, lanes_in, dispatch
+
+    def submit(model, keys):
+        targets, lanes_in, dispatch = prepared_groups.pop(model, None) or setup(
+            model, keys
+        )
         obs = encode_batch(
             model,
             (tables[key].observation for key in keys),
@@ -1059,6 +1100,14 @@ def play(
             **({"capture": capture} if capture is not None else {}),
         )
         return model, keys, targets, dispatch, obs, snapshots, batch
+
+    def read_schedule():
+        groups, deals, finished = flow.read()
+        delta = flow.settle()
+        report = None
+        if special is not None and (deals or finished):
+            report = special.close(flow, delta, deals, finished)
+        return groups, deals, finished, delta, report
 
     def apply_credit(settled, bonuses, credits):
         for (key, t, tracked, _), bonus in zip(settled, bonuses, strict=True):
@@ -1113,8 +1162,13 @@ def play(
             # Independent current and league seats can be submitted before
             # the CPU reads either result. Preserve the original commit order.
             pending = (submit(model, keys) for model, keys in groups.items())
-            if pipeline:
+            commit_deal = None
+            if pipeline or ahead:
                 pending = list(pending)
+                if ahead and not pipeline:
+                    # Exercise the same order in CPU compatibility tests.
+                    for *_, dispatch, obs, snapshots, batch in pending:
+                        dispatch.early = dispatch.finish(batch)
                 if flow is not None:
                     flow.advance()
                 if deferred_credit is not None:
@@ -1142,6 +1196,23 @@ def play(
                             )
                             timer.details["prism_first_finished"] = table_count - lanes
                         timer.native["prism_live_steps"] += issued
+            if ahead:
+                scheduled, pending_deals, finished, delta, report_special = (
+                    read_schedule()
+                )
+                if flow.auto_deal:
+                    flow.slots = flow.next_slots
+                if pending_deals:
+                    commit_deal = engine.mirror_deals(
+                        pending_deals, flow.slots[flow.deals], flow.walls[flow.deals]
+                    )
+                for group, upcoming in scheduled:
+                    next_model = (policy, rival)[group]
+                    future = setup(next_model, upcoming)
+                    prepared_groups[next_model] = future
+                    prefetch_inputs(next_model, future[2])
+                if timer and timer.phase:
+                    timer.native["ahead_ticks"] += 1
             for model, keys, targets, dispatch, obs, snapshots, batch in pending:
                 if callable(batch):
                     batch = batch()
@@ -1150,7 +1221,9 @@ def play(
                 transitions = {}
                 if use_wu:
                     transitions = (
-                        dispatch.finish(batch)
+                        dispatch.early
+                        if ahead and not pipeline
+                        else dispatch.finish(batch)
                         if dispatch is not None
                         else engine.prepare(
                             (tables[key] for key in keys), (row[0] for row in batch)
@@ -1437,13 +1510,12 @@ def play(
                     )
                     del notes, snapshots
             if flow is not None:
-                if not pipeline:
-                    flow.advance()
-                scheduled, pending_deals, finished = flow.read()
-                delta = flow.settle()
-                report_special = None
-                if special is not None and (pending_deals or finished):
-                    report_special = special.close(flow, delta, pending_deals, finished)
+                if not ahead:
+                    if not pipeline:
+                        flow.advance()
+                    scheduled, pending_deals, finished, delta, report_special = (
+                        read_schedule()
+                    )
                 if device_pay and rare_prism and pending_deals and legacy_reviews:
                     # Only a comparison bit per seat is needed by PRISM.
                     flat = delta.abs() <= FLAT * (max(rank_utility) - min(rank_utility))
@@ -1487,12 +1559,16 @@ def play(
             elif rare_credits or completed_matches:
                 queue.submit(finish_reviews, rare_credits, completed_matches)
             if pending_deals:
-                if use_wu:
+                if commit_deal:
+                    commit_deal()
+                elif use_wu:
                     if not resident_deals:
                         wu_wall.deal(pending_deals)
                         walls.refresh(pending_deals)
                     engine.deal(
-                        pending_deals, jobs=flow.jobs() if flow is not None else None
+                        pending_deals,
+                        jobs=flow.jobs() if flow is not None else None,
+                        schedule=flow,
                     )
                 else:
                     for t in pending_deals:
@@ -1775,7 +1851,13 @@ def minibatch_update(
     if not n:
         raise ValueError("no decisions")
     device = next(policy.parameters()).device
-    old = torch.tensor([s.log_prob for s in steps], device=device)
+    old = torch.tensor([s.log_prob for s in steps]).to(device, non_blocking=True)
+    resident = old.is_cuda and isinstance(steps[0].obs, wu_rollout.Row)
+    asynchronous = resident and hasattr(torch, "_assert_async")
+    if resident:
+        chosen_ids = torch.tensor([s.action for s in steps], dtype=torch.long).to(
+            device, non_blocking=True
+        )
     if call_weight and (supervision is None or policy.open_hand is None):
         raise ValueError("missing open hand heads or targets")
     if aux_weight:
@@ -1813,6 +1895,12 @@ def minibatch_update(
         for ix, logical, first, last in batches(n, size, microbatch):
             batch = [steps[i] for i in ix.tolist()]
             obs, actions = [s.obs for s in batch], [s.action for s in batch]
+            if resident:
+                # Keep the original seeded CPU permutation for checkpoint replay.
+                ix = ix.to(device, non_blocking=True)
+                selected = chosen_ids.index_select(0, ix)
+            else:
+                selected = torch.as_tensor(actions, device=device)
             linked = (
                 wu_rollout.targets(obs, device) if aux_weight or call_weight else None
             )
@@ -1847,11 +1935,17 @@ def minibatch_update(
                     scores = pred.pop()
                 if forecast:
                     estimates = pred.pop()
-                dist = torch.distributions.Categorical(logits=logits)
+                dist = torch.distributions.Categorical(
+                    logits=logits, validate_args=False if asynchronous else None
+                )
                 logp, entropy = (
-                    dist.log_prob(torch.tensor(actions, device=device)),
+                    dist.log_prob(selected),
                     dist.entropy(),
                 )
+                if asynchronous:
+                    torch._assert_async(
+                        logp.isfinite().all(), "invalid WU action probability"
+                    )
                 if aux_weight:
                     auxiliary = opponents.losses(
                         pred[0],
@@ -1870,7 +1964,7 @@ def minibatch_update(
                         # continuation policy, particularly across curriculum stages.
                         parts = hand_forecast.losses(
                             estimates,
-                            actions,
+                            selected if linked is not None else actions,
                             [supervision.get(("forecast", id(o))) for o in obs]
                             if linked is None
                             else [supervision.get(("review", id(o)), ()) for o in obs],
@@ -1883,7 +1977,7 @@ def minibatch_update(
                         ):
                             chosen = estimates.rank_logits[
                                 torch.arange(len(batch), device=device),
-                                torch.tensor(actions, device=device),
+                                selected,
                             ]
                             ranks = (
                                 linked[:, 823].long()
@@ -1910,9 +2004,7 @@ def minibatch_update(
                             if linked is None
                             else None,
                             linked=linked,
-                            actions=torch.as_tensor(actions, device=device)
-                            if linked is not None
-                            else None,
+                            actions=selected if linked is not None else None,
                         )
                     )
             else:
@@ -1930,9 +2022,7 @@ def minibatch_update(
             if q_weight:
                 # Regress only the actual action to the same frozen lambda
                 # return as V. This never replaces GAE or the PPO ratio.
-                taken = q.gather(
-                    1, torch.as_tensor(actions, device=device)[:, None]
-                ).squeeze(1)
+                taken = q.gather(1, selected[:, None]).squeeze(1)
                 error = torch.nn.functional.mse_loss(taken, targets[ix].detach())
                 loss = loss + q_weight * error
                 metrics["q_loss"] += len(batch) / n * error.detach()
@@ -1973,8 +2063,10 @@ def minibatch_update(
             (loss * (len(batch) / logical)).backward()
             if last:
                 norm = torch.nn.utils.clip_grad_norm_(
-                    policy.parameters(), 1.0, error_if_nonfinite=True
+                    policy.parameters(), 1.0, error_if_nonfinite=not asynchronous
                 )
+                if asynchronous:
+                    torch._assert_async(norm.isfinite(), "non-finite WU gradient norm")
                 optimizer.step()
                 processed += logical
                 if progress:

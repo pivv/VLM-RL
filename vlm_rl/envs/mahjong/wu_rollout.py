@@ -11,6 +11,8 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from .wu_transfer import _transfer
+
 
 @dataclass(slots=True, eq=False)
 class Row:
@@ -84,13 +86,19 @@ class Capture:
         packet = torch.cat(words, dim=1)
         if len(lanes) != batch:
             packet = packet.index_select(
-                0, torch.as_tensor(lanes, device=packet.device)
+                0, torch.as_tensor(lanes).to(packet.device, non_blocking=True)
             )
         stride = packet.size(1)
         layout = len(self.layouts)
         self.layouts.append([x.size(1) for x in words])
         for j, i in enumerate(lanes):
-            self.lookup[id(obs[i])] = (self.offset + j * stride, layout)
+            # A deferred preview can replace its temporary observation key
+            # after append. Payment order must survive that replacement.
+            self.lookup[id(obs[i])] = (
+                self.offset + j * stride,
+                layout,
+                len(self.lookup),
+            )
         self.offset += packet.numel()
         self.blocks.append(packet.flatten())
 
@@ -104,7 +112,11 @@ class Capture:
         # The row order is the canonical training order, independent of the
         # physical interleaving of tables, seats, and 256-step GAE windows.
         rows = np.asarray(
-            [(*self.lookup[id(s.obs)], *sizes(s.obs)) for p in paths for s in p.steps],
+            [
+                (*self.lookup[id(s.obs)][:2], *sizes(s.obs))
+                for p in paths
+                for s in p.steps
+            ],
             dtype=np.int64,
         )
         if len(rows) != len(self.lookup):
@@ -116,9 +128,9 @@ class Capture:
         if self.rewards is not None:
             # Capture order is table-major within a tick. PPO order is by seat
             # trajectory, possibly split into several bootstrap windows.
-            index = {oid: i for i, oid in enumerate(self.lookup)}
             order = np.fromiter(
-                (index[id(s.obs)] for p in paths for s in p.steps), dtype=np.int64
+                (self.lookup[id(s.obs)][2] for p in paths for s in p.steps),
+                dtype=np.int64,
             )
             rewards = self.rewards.index_select(
                 0, torch.from_numpy(order).to(data.device, non_blocking=True)
@@ -213,15 +225,15 @@ def gather(batch, device):
     width = int(lengths.sum(1).max())
     combined = torch.empty((n, width), dtype=torch.int32, device=device)
     for data, dst, offset in groups:
-        idx = torch.as_tensor(offset, device=data.device)[:, None] + torch.arange(
-            width, device=data.device
-        )
+        idx = torch.as_tensor(offset).to(data.device, non_blocking=True)[
+            :, None
+        ] + torch.arange(width, device=data.device)
         gathered = data.index_select(0, idx.clamp_max_(len(data) - 1).flatten()).view(
             len(dst), width
         )
         combined.index_copy_(
             0,
-            torch.as_tensor(dst, device=device),
+            torch.as_tensor(dst).to(device, non_blocking=True),
             gathered.to(device, non_blocking=True),
         )
 
@@ -229,9 +241,7 @@ def gather(batch, device):
     starts = lengths.cumsum(1) - lengths
     field = np.repeat(np.arange(len(schema)), maximum)
     local = np.arange(len(field)) - (maximum.cumsum() - maximum)[field]
-    layout = torch.as_tensor(np.stack((starts, lengths)), device=device)
-    column = torch.as_tensor(field, device=device)
-    k = torch.as_tensor(local, device=device)
+    layout, column, k = _transfer([np.stack((starts, lengths)), field, local], device)
     src, size = layout.index_select(2, column).unbind()
     invalid = k >= size
     values = combined.gather(1, (src + k).masked_fill_(invalid, 0)).masked_fill_(
@@ -323,8 +333,10 @@ def targets(batch, device):
     for bank, indices in groups.items():
         out, ids = np.asarray(indices, dtype=np.int64).T
         x = bank.truth
-        vals = x.index_select(0, torch.as_tensor(ids, device=x.device))
+        vals = x.index_select(0, torch.as_tensor(ids).to(x.device, non_blocking=True))
         result.index_copy_(
-            0, torch.as_tensor(out, device=device), vals.to(device, non_blocking=True)
+            0,
+            torch.as_tensor(out).to(device, non_blocking=True),
+            vals.to(device, non_blocking=True),
         )
     return result

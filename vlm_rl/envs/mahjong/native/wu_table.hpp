@@ -514,21 +514,12 @@ inline void cuts(Table& t,unsigned mask) {
 }
 } // namespace wu_table
 
-// Read/write different rows in the two banks. A queued PRISM snapshot always
-// sees the unmodified source bank until supervision for this batch is complete.
+// Each lane owns two banks. Preserve the settled bank for GRP and PRISM.
+inline void wu_apply_job(wu_table::Table* states,const int* job,
+                         const int* walls,int* output) {
 #ifdef __CUDACC_RTC__
-extern "C" __global__ void wu_tables(
-#else
-extern "C" void wu_tables(
+    int lane=threadIdx.x;
 #endif
-    wu_table::Table* states,const int* jobs,const int* walls,int* output,int count) {
-#ifdef __CUDACC_RTC__
-    int i=blockIdx.x, lane=threadIdx.x;
-    if(i>=count) return;
-#else
-    for(int i=0;i<count;++i) {
-#endif
-    const int* job=jobs+4*i;
     auto& row=states[job[1]];
     auto* dst=reinterpret_cast<int*>(&row);
     auto* src=reinterpret_cast<const int*>(&states[job[0]]);
@@ -540,14 +531,74 @@ extern "C" void wu_tables(
     unsigned mask=__ballot_sync(0xffffffffu,wu_table::riichi(row,lane));
     if(!lane) wu_table::cuts(row,mask);
     __syncwarp();
-    for(int j=lane;j<306;j+=32) output[i*306+j]=dst[j];
+    if(output) for(int j=lane;j<306;j+=32) output[j]=dst[j];
 #else
     for(int j=0;j<800;++j) dst[j]=src[j];
     wu_table::act(row,job[3],walls+136*job[2]);
     unsigned mask=0;
     for(int j=0;j<14;++j) if(wu_table::riichi(row,j)) mask|=1u<<j;
     wu_table::cuts(row,mask);
-    for(int j=0;j<306;++j) output[i*306+j]=dst[j];
+    if(output) for(int j=0;j<306;++j) output[j]=dst[j];
+#endif
+}
+
+// Read/write different rows in the two banks. A queued PRISM snapshot always
+// sees the unmodified source bank until supervision for this batch is complete.
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_tables(
+#else
+extern "C" void wu_tables(
+#endif
+    wu_table::Table* states,const int* jobs,const int* walls,int* output,int count) {
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x;
+    if(i>=count) return;
+#else
+    for(int i=0;i<count;++i) {
+#endif
+    wu_apply_job(states,jobs+4*i,walls,output+306*i);
+#ifndef __CUDACC_RTC__
+    }
+#endif
+}
+
+// Device-predicated reset. Only an actual redeal advances the MT stream.
+// This runs after all snapshots of the previous decisions have been issued.
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_redeal(
+#else
+extern "C" void wu_redeal(
+#endif
+    wu_table::Table* states,int* walls,wu_wall::Wall* streams,
+    const bool* mirror,const long long* slots,const long long* ids,
+    const bool* deal,int count) {
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x, lane=threadIdx.x;
+    if(i>=count || !deal[i]) return;
+#else
+    int lane=0;
+    for(int i=0;i<count;++i) {
+    if(!deal[i]) continue;
+#endif
+    int slot=int(slots[i]), id=int(ids[i]);
+    auto& rng=streams[id];
+    // The previous permutation, including any suit swap, is the new input.
+    if(!lane) {
+        for(int j=0;j<136;++j) rng.tiles[j]=walls[id*136+j];
+        rng.shuffle();
+        for(int j=0;j<136;++j) {
+            int tile=rng.tiles[j];
+            if(mirror[id] && tile<72) tile=(tile+36)%72;
+            walls[id*136+j]=tile;
+            rng.tiles[j]=tile;
+        }
+    }
+#ifdef __CUDACC_RTC__
+    __syncwarp();
+#endif
+    int job[4]={slot,slot^1,id,-1};
+    wu_apply_job(states,job,walls,nullptr);
+#ifndef __CUDACC_RTC__
     }
 #endif
 }

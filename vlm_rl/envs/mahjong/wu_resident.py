@@ -375,6 +375,7 @@ class Dispatch:
             raise ValueError("WU lane stepped twice in one batch")
         self.targets = targets
         self.prism = prism
+        self.preview = None
         self.specs = self.report = self.review = None
 
     def bind(self, layout):
@@ -523,9 +524,14 @@ class Dispatch:
             self.report,
             self.review,
             self.targets.device if self.targets is not None else None,
+            self.preview.selection if self.preview is not None else None,
         )
 
     def receive(self, fields):
+        if self.preview is not None:
+            self.preview.restore(fields[-1], self)
+            self.preview = None
+        fields = fields[:3]
         self.report, self.review, labels = (
             t.numpy() if t is not None else None for t in fields
         )
@@ -540,5 +546,11 @@ class Dispatch:
             if self.timeline is not None:
                 self.timeline.record(self, *self.pending)
                 self.pending = None
+            if self.preview is not None:
+                # CPU compatibility mode mirrors the deferred CUDA report.
+                if self.preview.selection.is_cuda:
+                    raise RuntimeError("missing WU continuation report")
+                self.preview.restore(self.preview.selection, self)
+                self.preview = None
             return result
         return self.pool.finish(self.tables, actions, self.report)

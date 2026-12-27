@@ -582,9 +582,11 @@ def trial_batches(
                 else None
             )
             if dispatch is not None:
+                dispatch.link_previews = True
                 dispatch.pipeline = pipeline
                 if schedule is not None:
                     dispatch.routes = schedule.routes[model]
+                    dispatch.planned = schedule.layouts.get(model)
             obs = encode_batch(
                 model,
                 (t.observation for t, _ in group),

@@ -31,7 +31,8 @@ def stage_report(result):
 
 def wait_report(ready, key):
     start = perf_counter_ns()
-    ready.synchronize()
+    with latency.stream_gap(key.removesuffix("_wait_ns")):
+        ready.synchronize()
     timer = latency.current()
     if timer and timer.phase:
         timer.native[key] += perf_counter_ns() - start

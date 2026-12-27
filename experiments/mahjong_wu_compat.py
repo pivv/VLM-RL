@@ -472,31 +472,70 @@ def run(device, seed, tables, steps, compare_reviews=False):
 def _signature(paths, labels):
     # IDs change between runs. Recover the path order and include branch
     # wall seeds and trial returns as well as per-seat training targets.
-    digest = hashlib.sha256()
+    result = {}
+    estimates = []
     positions = {}
-
-    def add(value):
-        digest.update(repr(value).encode() + b"\0")
-
-    for path in paths:
-        add((len(path.steps), path.bootstrap))
-        for step in path.steps:
-            positions[id(step.obs)] = len(positions)
-            add((step.action, step.log_prob, step.value, step.reward))
-
-    def index(key):
+    for i, path in enumerate(paths):
+        result["path", i] = repr((len(path.steps), path.bootstrap))
+        for j, step in enumerate(path.steps):
+            positions[id(step.obs)] = (i, j)
+            result["step", i, j] = repr((step.action, step.reward))
+            estimates.append((step.log_prob, step.value))
+    for key, value in labels.items():
         tag, oid = key if isinstance(key, tuple) else ("discard", key)
-        return positions[oid], tag
-
-    for key in sorted(labels, key=index):
-        add(index(key))
-        value = labels[key]
         if hasattr(value, "tobytes"):
-            add((value.dtype.str, value.shape))
-            digest.update(value.tobytes())
+            data = repr(
+                (
+                    value.dtype.str,
+                    value.shape,
+                    hashlib.sha256(value.tobytes()).hexdigest(),
+                )
+            )
         else:
-            add(value)
-    return digest.hexdigest()
+            data = repr(value)
+            if len(data) > 512:
+                data = (
+                    data[:240]
+                    + "... sha256="
+                    + hashlib.sha256(data.encode()).hexdigest()
+                )
+        result[tag, *positions[oid]] = data
+    return result, torch.tensor(estimates, dtype=torch.float64, device="cpu").reshape(
+        -1, 2
+    )
+
+
+def _compare_signature(baseline, current, name):
+    expected, old = baseline
+    actual, new = current
+    if expected == actual:
+        # Compare all discrete gameplay, rewards, targets, paired walls and
+        # trial returns exactly. Report neural roundoff separately so that
+        # even a one-ULP difference can be localized with strict mode.
+        tol = 0.0 if os.environ.get("WU_STRICT_FLOATS") == "1" else 1e-6
+        torch.testing.assert_close(
+            new,
+            old,
+            atol=tol,
+            rtol=tol,
+            msg=lambda m: f"PRISM {name} (log_prob, value) mismatch {m}",
+        )
+        delta = (new - old).abs()
+        lp, v = delta.amax(0).tolist() if len(delta) else (0.0, 0.0)
+        return {
+            "log_prob_max_abs": lp,
+            "value_max_abs": v,
+            "changed_floats": int((delta != 0).sum()),
+        }
+    missing = "<missing>"
+    changed = [k for k, v in expected.items() if actual.get(k) != v]
+    changed.extend(k for k in actual if k not in expected)
+    counts = Counter(k[0] for k in changed)
+    key = changed[0]
+    raise ValueError(
+        f"PRISM {name} mismatch {dict(counts)}. First (field, path, step) {key!r} "
+        f"expected {expected.get(key, missing)} got {actual.get(key, missing)}"
+    )
 
 
 def compare_selection(model, device, seed, tables, *, branches_only=False):
@@ -517,6 +556,11 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
         if device == "cuda":
             torch.cuda.synchronize()
         started = time.perf_counter()
+        # The interleaved collector uses two half-width waves. Compare
+        # scheduling at the same inference width, including the 2-table run.
+        width = min(1024, max(8, tables * 4))
+        if branches_only and name == "native_worker":
+            width = width // 2
         with wt_batch.feature_backend(device), latency.collect() as timer:
             paths, stats = mahjong_ppo.play(
                 model,
@@ -541,15 +585,17 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
                 async_review=background,
                 native_prism=native,
                 prism_pipeline=name == "interleaved",
-                prism_batch=min(1024, max(8, tables * 4)),
+                prism_batch=width,
             )
         if device == "cuda":
             torch.cuda.synchronize()
         total = time.perf_counter() - started
         signature = _signature(paths, labels)
-        if expected is not None and signature != expected:
-            raise ValueError(f"PRISM actions, labels or branches changed in {name}")
-        expected = signature
+        if expected is None:
+            expected = signature
+            differences = {}
+        else:
+            differences = _compare_signature(expected, signature, name)
         phase = timer.completed["normal"]
         counters = phase["native"]
         if native and not counters.get("reservoir_rows"):
@@ -562,6 +608,7 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
             raise ValueError("PRISM special branch finalization not exercised")
         elapsed = phase["seconds"]
         rows[name] = {
+            **differences,
             "special_rows": counters.get("special_rows", 0),
             "special_matches": counters.get("special_matches", 0),
             "collection_seconds": round(total, 3),
@@ -649,6 +696,7 @@ def check_pipeline(device, seed, workers):
                 "grp_checkpoint": mahjong_grp.PROGRESS,
                 "rank_only": True,
                 "record_grp": True,
+                "async_review": True,
             }
             rows, stats = runtime.collect(
                 policy,
@@ -714,14 +762,47 @@ def check_pipeline(device, seed, workers):
                 s.obs.bank.truth is not None for p in practice for s in p.steps
             ):
                 raise ValueError("prefetch missed or practice targets leaked")
+            if device == "cuda" and second.get("prefetch_gpu_tables") != workers:
+                raise ValueError("GPU opening prefetch missed")
             for block in (stats, second):
                 if len(block["workers_timing"]) != workers or any(
                     w["live_ticks"] < 1 for w in block["workers_timing"]
                 ):
                     raise ValueError("incomplete WU worker timings")
+            phases = [p["normal"] for p in stats["collector_latency"]]
+            native = Counter()
+            gaps = Counter()
+            for phase in phases:
+                native.update(phase["native"])
+                gaps.update(
+                    {k: v for k, v in phase["towers"].items() if k.startswith("gap_")}
+                )
+            if (
+                device == "cuda"
+                and os.getenv("WU_DEVICE_JOBS", "1") != "0"
+                and os.getenv("WU_LAYOUT_AHEAD", "1") != "0"
+            ):
+                if (
+                    native["layout_size_download"]
+                    or native["scheduled_layouts"] != native["planned_lanes"]
+                ):
+                    raise RuntimeError("unexpected size readback in the WU schedule")
+                if (
+                    os.getenv("WU_NEXT_INPUTS", "1") != "0"
+                    and os.getenv("WU_PIPELINE", "1") != "0"
+                ) and (not native["ahead_inputs"] or not native["auto_deals"]):
+                    raise RuntimeError(
+                        "the WU input or redeal pipeline was not exercised"
+                    )
             return {
                 "result": "PASS",
                 "device": device,
+                "auto_deals": native["auto_deals"],
+                "scheduled_layouts": native["scheduled_layouts"],
+                "layout_size_download": native["layout_size_download"],
+                "ahead_inputs": native["ahead_inputs"],
+                "linked_previews": native["linked_previews"],
+                "stream_gaps_ms": {k: round(v * 1000, 3) for k, v in gaps.items()},
                 "workers": workers,
                 "prefetch_max_seconds": second["prefetch_max_seconds"],
                 "prefetch_late_max_seconds": second["prefetch_late_max_seconds"],
@@ -731,6 +812,9 @@ def check_pipeline(device, seed, workers):
                 "grp_boards": len(history),
                 "mib": stats["device_mib"],
                 "prefetched": second["prefetch_hits"],
+                "prefetch_gpu_tables": second.get("prefetch_gpu_tables", 0),
+                "prefetch_gpu_copy_ms": second.get("prefetch_gpu_copy_ms"),
+                "prefetch_gpu_wait_ms": second.get("prefetch_gpu_wait_ms"),
             }
 
 

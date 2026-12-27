@@ -41,6 +41,29 @@ def timed(name):
     return decorate
 
 
+@contextmanager
+def stream_gap(reason):
+    """Enclose a host wait without adding another synchronize.
+
+    Busy GPU work already enqueued on the compute stream hides part or all
+    of a host wait. This measures only the interval between the two events
+    on that stream, not device-wide utilization or a sum across streams.
+    """
+    timer = current()
+    if timer is None or timer.phase is None:
+        yield
+        return
+    import torch
+
+    stream = torch.cuda.current_stream()
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    start.record(stream)
+    yield
+    end.record(stream)
+    timer.spans.append(("gap_" + reason, start, end))
+
+
 class Timer:
     def __init__(self):
         self.phase = None

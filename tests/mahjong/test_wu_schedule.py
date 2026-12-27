@@ -215,3 +215,47 @@ def test_trial_routes_keep_wall_indices_when_forced_and_sampled_arms_mix():
     assert schedule.routes[0].tolist() == [[1, 0]]
     assert schedule.routes[1].tolist() == [[7, 1]]
     assert schedule.forced.tolist() == [[3, 2, 0, 0]]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_device_redeal_preserves_inactive_walls_and_delays_host_commit(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA device unavailable")
+
+    def new():
+        lanes = [
+            wu_table.Lane(747 + i, 169, wall_transform=transform_wall(None, i % 2))
+            for i in range(4)
+        ]
+        walls = wu_wall.WallPool()
+        walls.reset(lanes)
+        walls.persist([0, 1, 0, 1])
+        return lanes, wu_table.Engine(lanes, walls)
+
+    with wt_batch.feature_backend(device, True):
+        expected, original = new()
+        original.deal(expected)
+        lanes, engine = new()
+        ids = torch.arange(4, device=device)
+        slots = 2 * ids
+        for selected in ([1, 3], [], [2], [0]):
+            indexes = torch.tensor(selected, dtype=torch.long, device=device)
+            mask = torch.zeros(4, dtype=torch.bool, device=device)
+            mask[indexes] = True
+            prior = engine.walls.streams.clone()
+            engine.auto_deal(slots, ids, mask)
+            assert torch.equal(prior[~mask], engine.walls.streams[~mask])
+            if not selected:
+                continue
+            group = [lanes[i] for i in selected]
+            mirror = engine.mirror_deals(group, slots[indexes] ^ 1, indexes)
+            assert all(t.slot % 2 == 0 for t in group)
+            mirror()
+        assert torch.equal(engine.walls.streams, original.walls.streams)
+        assert torch.equal(
+            torch.as_tensor(engine.walls.data), torch.as_tensor(original.walls.data)
+        )
+        for actual, ref in zip(lanes, expected, strict=True):
+            assert actual.slot == ref.slot
+            assert actual._row == ref._row
+            assert actual.choices == ref.choices

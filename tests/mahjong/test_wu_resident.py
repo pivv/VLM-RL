@@ -121,3 +121,114 @@ def test_ragged_device_plan_needs_no_python_public_observation(monkeypatch):
         )
         for i, (reference, row) in enumerate(zip(expected, actual, strict=True)):
             wt_batch.compare(reference, row, i)
+
+
+@torch.inference_mode()
+def test_deferred_preview_routes_every_cut_and_preserves_payments(monkeypatch):
+    from types import SimpleNamespace
+
+    from vlm_rl.envs.mahjong import wu_rollout
+
+    model = policy("WU").eval()
+    monkeypatch.setenv("WU_DEVICE_PREVIEWS", "1")
+    checked = set()
+
+    def preview(rows):
+        selections = []
+        for i, row in enumerate(rows):
+            c = row.choices
+            plain = np.flatnonzero((c[:, 0] == 1) & (c[:, 1] != 1))
+            reach = np.flatnonzero((c[:, 0] == 1) & (c[:, 1] == 1))
+            cut = plain[turn % len(plain)]
+            selected = reach[turn % len(reach)] if len(reach) else 0
+            checked.add((i, int(cut)))
+            selections.append([cut, selected, *[i + j / 16 for j in range(12)]])
+        return torch.tensor(selections, dtype=torch.float32)
+
+    monkeypatch.setattr(model, "preview_tensor", preview)
+
+    def forbid(*args, **kwargs):
+        pytest.fail("the preview must stay on the device until the transition report")
+
+    monkeypatch.setattr(model, "greedy_previews", forbid)
+    with wt_batch.feature_backend("cpu"):
+        tables = imported(list(fixtures()))[::-1]
+        for turn in range(14):
+            dispatch = wu_resident.Dispatch(tables)
+            dispatch.link_previews = True
+            batch = wt_batch.encode_batch(model, (), tables=tables, dispatch=dispatch)
+            saved = dispatch.preview
+            assert saved is not None
+            actual = model._inputs(batch)
+            cache = wu_rollout.Capture()
+            saved.capture = cache
+            ids = {id(o): i for i, o in enumerate(batch)}
+            dispatch.timeline = SimpleNamespace(index=ids)
+            cache.append(batch, actual, list(range(len(batch))))
+            cache.rewards = torch.arange(len(batch))
+            dispatch.receive([None, None, None, saved.selection])
+            assert [ids[id(o)] for o in batch] == list(range(len(batch)))
+            path = SimpleNamespace(
+                steps=[SimpleNamespace(obs=o) for o in reversed(batch)]
+            )
+            assert cache.finish([path]).rewards.tolist() == list(
+                reversed(range(len(batch)))
+            )
+            reference = model._inputs(list(batch), fused_upload=False)
+            for j, (got, want) in enumerate(zip(actual, reference, strict=True)):
+                if j in (7, 20):
+                    assert not got[:, want.size(1) :].count_nonzero()
+                    got = got[:, : want.size(1)]
+                torch.testing.assert_close(
+                    got,
+                    want,
+                    atol=0,
+                    rtol=0,
+                    msg=lambda m, turn=turn, j=j: f"cut {turn} field {j} {m}",
+                )
+    assert len(checked) > 14
+
+
+def test_prism_compares_real_decisions_and_reports_numeric_drift(monkeypatch):
+    from experiments.mahjong_wu_compat import _compare_signature
+
+    monkeypatch.delenv("WU_STRICT_FLOATS", raising=False)
+    old = {("step", 0, 1): "sample", ("branch", 0, 1): "trial"}
+    scores = torch.tensor([[0.0, 1.0]])
+    updated = scores + 1e-7
+    summary = _compare_signature((old, scores), (old, updated), "paired")
+    assert summary["changed_floats"] == 2
+    for k in old:
+        with pytest.raises(ValueError, match=k[0]):
+            _compare_signature((old, scores), ({**old, k: "changed"}, scores), "paired")
+    with pytest.raises(AssertionError, match="log_prob"):
+        _compare_signature((old, scores), (old, scores + 0.01), "paired")
+    monkeypatch.setenv("WU_STRICT_FLOATS", "1")
+    with pytest.raises(AssertionError, match="log_prob"):
+        _compare_signature((old, scores), (old, updated), "paired")
+
+
+@wt_batch.feature_backend("cpu")
+def test_scheduled_layouts_skip_inactive_and_refresh_only_dealt_lanes():
+    from vlm_rl.envs.mahjong.wu_jobs import Layout, Scheduled
+
+    tables = imported(list(fixtures()))
+    pool = tables[0].pool
+    slots = torch.tensor([t.slot for t in tables])
+    walls = torch.tensor([pool.walls.slot[t._state.game] for t in tables])
+    group = torch.arange(len(tables)) % 2
+    group[-1] = 2
+    deal = torch.arange(len(tables)) == 1
+    plan = Scheduled(pool, slots, walls, group, 2, deal)
+    assert not plan.sizes[[1, -1]].any()
+    original = plan.sizes.clone()
+    jobs = torch.tensor([[slots[1] ^ 1, slots[1], walls[1], -1]], dtype=torch.int32)
+    plan.receive(plan.redeal(torch.tensor([1]), jobs))
+    assert torch.equal(plan.sizes[~deal], original[~deal])
+    for k in range(2):
+        ids = torch.where(group == k)[0].flip(0)
+        subset = [tables[i] for i in ids]
+        got = Layout(subset, "cpu", *plan.take(k, ids))
+        expected = Layout(subset, "cpu")
+        for field in ("rows", "view_specs", "form_specs", "meta", "positions"):
+            np.testing.assert_array_equal(getattr(got, field), getattr(expected, field))

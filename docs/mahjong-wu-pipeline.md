@@ -46,7 +46,7 @@ bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profi
 
 ## 커리큘럼을 준비하는 동안 GPU가 기다리는가
 
-다음 갱신이 연습이면 기존 로컬 수집기가 다음 한 묶음의 시작 상태만 미리 만든다. 다음 정책의 가중치가 확정되기 전에는 행동을 수집하지 않는다. 필요한 국 정보는 GRP가 이미 CPU에 가진 최근 64반장의 공개 경계에서 시드로 추출한다. 이 작업을 위해 GPU에서 패산이나 라벨을 다시 가져올 필요가 없다. 요청의 시드, 설정, 상대 사용 여부가 바뀌거나 재시작하면 해당 묶음을 새로 만든다. 연습의 첫 결정에서 장치 탁을 초기화한다.
+다음 갱신이 연습이면 기존 로컬 수집기가 다음 한 묶음의 시작 상태만 미리 만든다. 다음 정책의 가중치가 확정되기 전에는 행동을 수집하지 않는다. 필요한 국 정보는 GRP가 이미 CPU에 가진 최근 64반장의 공개 경계에서 시드로 추출한다. 이 작업을 위해 GPU에서 패산이나 라벨을 다시 가져올 필요가 없다. 요청의 시드, 설정, 상대 사용 여부가 바뀌거나 재시작하면 해당 묶음을 새로 만든다. 같은 노드의 CUDA 수집기는 연습 시작 상태와 패산을 고정 호스트 메모리에 모아 별도 CUDA 스트림에서 미리 전송한다. 실제 연습 시작 시 계산 스트림만 준비 이벤트에 의존한다. `prefetch_gpu_tables`는 전송한 탁 수, `prefetch_gpu_copy_ms`와 `prefetch_gpu_wait_ms`는 각각 가장 오래 걸린 준비와 계산 스트림 대기 시간이다.
 
 수집기당 연습 준비에 쓸 CPU 수는 프로세스의 CPU 할당, Slurm 제한, cgroup v2 할당량과 수집기 수로 정한다. 기본 상한은 수집기당 4개로, 기존 수집기가 한 부분을 맡고 나머지를 재사용하는 보조 프로세스에 나눈다. 예를 들어 8장에 `WU_PREP_CPUS=4`면 총 32개 CPU와 학습기용 여유가 필요하다. 각 보조 프로세스에는 모델 가중치를 보내지 않는다. `WU_PREP_CPUS=1`이면 보조 프로세스를 만들지 않는다. 32국 미만인 묶음은 수집기에서 직접 준비한다.
 
@@ -71,7 +71,11 @@ bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profi
 
 ### CUDA 수집에서 확인할 지표
 
-- `planned_lanes`, `planned_previews`, `planned_replies`, `planned_prices`는 탁에서 직접 만든 관측과 후속 타패·응답·채점 작업 수다. 후보 수가 탁마다 달라 GPU에서 누적합을 구하고 버퍼 크기 6개만 먼저 읽는다. `layout_size_download`는 이 24바이트씩의 합이다. 크기를 확인하기 위해 대기한 호스트 시간은 `layout_size_wait_ns`, 이후 기존 롤아웃에 연결할 메타데이터 전송량은 `layout_handle_download`에 기록한다. `layout_upload`는 장치 스케줄러를 통하지 않고 탁 번호를 직접 넘긴 경우를 포함한다.
+- `planned_lanes`, `planned_previews`, `planned_replies`, `planned_prices`는 탁에서 직접 만든 관측과 후속 타패·응답·채점 작업 수다. GPU에서 탁별 작업 수와 누적합을 구한다. 기본 장치 스케줄러는 정책별 크기 6개를 기존 탁 배정 보고에 함께 보낸다. `scheduled_layouts`는 이 방식으로 처리한 탁 수다. `layout_size_download`는 별도 크기 조회만 세므로 0이어도 배정 보고 전송은 남는다. 크기를 확인하기 위해 대기한 호스트 시간은 `layout_size_wait_ns`, 이후 기존 롤아웃에 연결할 메타데이터 전송량은 `layout_handle_download`에 기록한다. `layout_upload`는 장치 스케줄러를 통하지 않고 탁 번호를 직접 넘긴 경우를 포함한다.
+- `auto_deals`는 국 종료 조건을 장치에서 확인하고 즉시 다시 배패한 횟수다. 종료한 국의 상태는 한쪽 버퍼에 남겨 GRP와 PRISM이 읽고, 다음 국은 반대쪽에 쓴다. 연습·반장 종료나 아직 진행 중인 탁의 난수는 소비하지 않는다. `deal_report_wait_ns`는 기록용 배패 사본이 도착하기까지 남은 대기 시간이다.
+- `ahead_inputs`는 이전 전이 기록을 끝내기 전에 다음 입력 계산을 시작한 탁 수다. `linked_previews`는 GPU에서 선택된 후속 타패를 본 추론에 연결한 횟수다. 비교 실행에서 `WU_NEXT_INPUTS=0`은 선행 계산과 자동 배패를, `WU_LAYOUT_AHEAD=0`은 크기 사전 계산을, `WU_DEVICE_PREVIEWS=0`은 후속 타패의 장치 연결을 끈다.
+- `compat --pipeline 2`의 `stream_gaps_ms`는 호스트 대기 전후에 기록한 주 계산 스트림 이벤트 사이의 시간이다. 다른 스트림의 작업이 겹칠 수 있다. GPU 전체 유휴 시간은 별도 프로파일링으로 확인한다. 진행 파일은 백그라운드에서 최신 값만 쓰고, 복구용 저장과 최종 지표는 완료를 확인한다.
+- `compat --tables 2 --compare-prism`은 행동, 정산, 라벨과 분기 결과를 정확히 대조한다. 로그 확률과 가치에는 절대·상대 허용오차 각 1e-6을 쓰고 최대 차이를 따로 보고한다. `WU_STRICT_FLOATS=1`은 이 두 값에도 허용오차 0을 적용한다.
 - `special_rows`, `special_settlements`, `special_matches`는 특수 PRISM의 입력 행, 국 정산, 반장별 최종 선별 횟수다. 일반 대국에서는 선별기의 난수 상태와 국별 후보를 GPU에 둔다. 연습에서 반드시 실행할 대안은 기존 연습 목표를 따른다.
 - CPU는 커리큘럼 시작 국면 준비, 커널 제출, 기록과 스냅샷 연결, 미니배치 관리, 저장을 담당한다. 결과 대기와 호스트 복사까지 없어진 것은 아니다. `WU_DEVICE_JOBS=0`은 이전 관측 작업 구성 경로, `WU_SPECIAL_PRISM=0`은 이전 추가 후보 선별 경로를 사용한다.
 

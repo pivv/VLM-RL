@@ -125,3 +125,64 @@ def parallel(pool, cpus, request, policy, *, profile=None):
             join_seconds=time.perf_counter() - join,
         )
     return result
+
+
+class StagedOpening:
+    """One worker-local drill, uploaded while the learner trains on the previous shard."""
+
+    def __init__(self, prepared, stream):
+        import torch
+
+        from vlm_rl.envs.mahjong import wu_table, wu_wall
+
+        self.prepared = prepared
+        tables, pending = prepared[:2]
+        if pending or not tables:
+            raise ValueError("only dealt WU drills can be staged")
+        for key, t in tables.items():
+            if not isinstance(t, wu_table.Lane):
+                tables[key] = wu_table.Lane.from_table(t)
+        walls = wu_wall.WallPool()
+        walls.reset(tables.values(), device="cpu")
+        engine = self.engine = wu_table.Engine(tables.values(), walls)
+        # Pack only the occupied bank. Do not send a second uninitialized
+        # bank or collect any decisions with the preceding policy.
+        n = len(tables)
+        width = engine.states.shape[1]
+        pinned = torch.empty((n, width + 136), dtype=torch.int32, pin_memory=True)
+        pinned[:, :width].numpy()[:] = engine.states[::2]
+        pinned[:, width:].numpy()[:] = walls.data
+        self.nbytes = pinned.numel() * pinned.element_size()
+        with torch.cuda.stream(stream):
+            self.start = torch.cuda.Event(enable_timing=True)
+            self.ready = torch.cuda.Event(enable_timing=True)
+            self.start.record(stream)
+            rows = pinned.to(stream.device, non_blocking=True)
+            engine.states = rows.new_empty((2 * n, width))
+            engine.states[::2].copy_(rows[:, :width])
+            walls.data = rows[:, width:].contiguous()
+            engine.cuda = True
+            self.ready.record(stream)
+
+    def acquire(self):
+        import torch
+
+        engine = self.engine
+        current = torch.cuda.current_stream(engine.states.device)
+        self.wait_start = torch.cuda.Event(enable_timing=True)
+        self.wait_end = torch.cuda.Event(enable_timing=True)
+        self.wait_start.record(current)
+        current.wait_event(self.ready)
+        self.wait_end.record(current)
+        engine.states.record_stream(current)
+        engine.walls.data.record_stream(current)
+        return engine
+
+    def metrics(self):
+        # The first table report already depends on this copy. Do not add
+        # a host barrier to measure the prefetch.
+        result = {"gpu_bytes": self.nbytes}
+        if self.wait_end.query():
+            result["gpu_copy_ms"] = self.start.elapsed_time(self.ready)
+            result["gpu_wait_ms"] = self.wait_start.elapsed_time(self.wait_end)
+        return result

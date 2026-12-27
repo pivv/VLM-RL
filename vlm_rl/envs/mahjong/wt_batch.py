@@ -178,6 +178,43 @@ def _requests(observations, cache):
     return list(after), list(before), public_rows
 
 
+def prefetch_inputs(model, dispatch):
+    """Queue the next native observations before reading the last turn.
+
+    Only stable GPU bank indices are used now. Python choices and events
+    are resolved after the corresponding transition reports are consumed.
+    """
+    from . import wt_kernels, wu_jobs
+
+    device, check = backend_settings()
+    if check or not (
+        model.whole_waits
+        and model.public_players
+        and model.match_format
+        and not model.opponent_history
+    ):
+        return
+    if dispatch.planned is None:
+        return
+    layout = wu_jobs.Layout(dispatch.tables, device, dispatch.routes, dispatch.planned)
+    dispatch.bind(layout)
+    packet = wu_jobs.Packet(layout, dispatch.tables, model.rank_utility, False)
+    finish = wt_kernels.run(
+        layout.rows,
+        layout.n,
+        device,
+        layout.history,
+        packet,
+        layout=layout,
+        targets_out=dispatch.targets,
+        deferred=True,
+    )
+    dispatch.prepared_inputs = packet, finish
+    timer = latency.current()
+    if timer and timer.phase:
+        timer.native["ahead_inputs"] += len(dispatch.tables)
+
+
 @latency.timed("restore")
 def _prepare(
     observations,
@@ -194,31 +231,44 @@ def _prepare(
     from .wu_discard import Discards
 
     if wu and tables is not None:
-        if os.getenv("WU_DEVICE_JOBS", "1") != "0":
-            from . import wu_jobs
-
-            layout = wu_jobs.Layout(tables, device, getattr(dispatch, "routes", None))
-            discard = wu_jobs.Packet(
-                layout, observations, utility, backend_settings()[1]
-            )
+        pending = getattr(dispatch, "prepared_inputs", None)
+        if pending is not None:
+            dispatch.prepared_inputs = None
+            discard, finish = pending
+            if tables != discard.layout.tables or observations != tables:
+                raise RuntimeError("WU prefetch used on another table group")
+            finish()
         else:
-            from .wu_resident import Layout
+            if os.getenv("WU_DEVICE_JOBS", "1") != "0":
+                from . import wu_jobs
 
-            layout = Layout(tables, observations, cache, device)
-            discard = Discards(
-                observations, cache, layout.jobs, layout.n, utility, resident=layout
+                layout = wu_jobs.Layout(
+                    tables,
+                    device,
+                    getattr(dispatch, "routes", None),
+                    getattr(dispatch, "planned", None),
+                )
+                discard = wu_jobs.Packet(
+                    layout, observations, utility, backend_settings()[1]
+                )
+            else:
+                from .wu_resident import Layout
+
+                layout = Layout(tables, observations, cache, device)
+                discard = Discards(
+                    observations, cache, layout.jobs, layout.n, utility, resident=layout
+                )
+            if dispatch is not None:
+                dispatch.bind(layout)
+            wt_kernels.run(
+                layout.rows,
+                layout.n,
+                device,
+                layout.history,
+                discard,
+                layout=layout,
+                targets_out=targets,
             )
-        if dispatch is not None:
-            dispatch.bind(layout)
-        wt_kernels.run(
-            layout.rows,
-            layout.n,
-            device,
-            layout.history,
-            discard,
-            layout=layout,
-            targets_out=targets,
-        )
         cache.assembled = discard.restore(observations)
         cache.packed = discard
         if discard.valid.all():
@@ -459,12 +509,27 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
                 elif row.offer != 3:
                     row = cache.packed.resolve(obs, row, cuts)
                 if check:
-                    checks.append((obs, cuts, row))
+                    checks.append((obs, cuts.copy(), row))
                 return row
 
             data = cache.packed if cache is not None else None
 
+            native_link = (
+                dispatch is not None
+                and (check or getattr(dispatch, "link_previews", False))
+                and hasattr(data, "layout")
+                and hasattr(model, "preview_tensor")
+                and (
+                    check or device == "cuda" or os.getenv("WU_DEVICE_PREVIEWS") == "1"
+                )
+                and os.getenv("WU_DEVICE_PREVIEWS", "1") != "0"
+                and data.valid.all()
+                and model.state.weight.device.type == device
+            )
+
             def pack(rows):
+                if getattr(rows, "linked_inputs", None) is not None:
+                    return rows
                 if (
                     data is not None
                     and cache.assembled
@@ -479,6 +544,7 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
                     observations,
                     encode,
                     planned=data.planned if data else None,
+                    device_plan=(data, dispatch, check) if native_link else None,
                     pack=pack,
                 )
             )

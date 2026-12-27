@@ -737,11 +737,58 @@ class Engine:
             )
         return {id(t): row for t, row in zip(tables, rows.tolist(), strict=True)}
 
-    def deal(self, tables, *, jobs=None):
+    def auto_deal(self, slots, wall_ids, deal):
+        """Deal closed lanes before publishing their next observation sizes."""
+        arrays = (
+            self.states,
+            self.walls.data,
+            self.walls.streams,
+            self.walls.mirrored,
+            slots,
+            wall_ids,
+            deal,
+        )
+        if self.cuda:
+            _, launch = wt_kernels._launcher()
+            launch("wu_redeal", len(slots), *arrays, len(slots))
+        else:
+            fn = wt_kernels._module().wu_redeal
+            fn.argtypes = [ctypes.c_void_p] * len(arrays) + [ctypes.c_int]
+            fn.restype = None
+            fn(
+                *(
+                    a.ctypes.data if isinstance(a, np.ndarray) else a.data_ptr()
+                    for a in arrays
+                ),
+                len(slots),
+            )
+
+    def mirror_deals(self, tables, slots, wall_ids):
+        """Stage the Python review mirror without blocking input submission."""
+        import torch
+
+        rows = torch.as_tensor(self.states)[:, :_REPORT].index_select(0, slots)
+        walls = torch.as_tensor(self.walls.data).index_select(0, wall_ids)
+        packet = torch.cat((rows, walls), 1)
+        ready, host = wu_review.stage_report(packet) if self.cuda else (None, packet)
+
+        def commit():
+            if ready is not None:
+                wu_review.wait_report(ready, "deal_report_wait_ns")
+            results = self.finish(tables, [-1] * len(tables), host[:, :_REPORT].numpy())
+            timer = latency.current()
+            if timer and timer.phase:
+                timer.native["auto_deals"] += len(tables)
+            self._commit_deal(tables, results, host[:, _REPORT:])
+
+        return commit
+
+    def deal(self, tables, *, jobs=None, schedule=None):
+        import torch
+
+        planned = schedule.planned if schedule is not None else None
         state = None
         if self.walls.streams is not None and tables:
-            import torch
-
             if jobs is None:
                 # Initial normal deals cover the full pool, before any step.
                 ids = torch.arange(
@@ -753,13 +800,28 @@ class Engine:
             state = self.walls.advance(jobs[:, 2].long())
         if jobs is None or not self.cuda:
             results = self.prepare(tables, [-1] * len(tables))
+            if planned is not None:
+                planned.receive(planned.redeal(schedule.deals, jobs))
         else:
             report = self.launch(jobs)
             # The public-view / PRISM mirror is downstream of the actual deal.
+            columns = [report.flatten()]
             if state is not None:
-                host = torch.cat((report, state[:, :136]), 1).cpu()
-                report, state = host[:, :_REPORT], host[:, _REPORT:]
-            results = self.finish(tables, [-1] * len(tables), report.cpu().numpy())
+                columns.append(state[:, :136].flatten())
+            if planned is not None:
+                columns.append(planned.redeal(schedule.deals, jobs))
+            host = torch.cat(columns).cpu()
+            if planned is not None:
+                planned.receive(host)
+            report = host[: report.numel()].view_as(report)
+            if state is not None:
+                state = host[report.numel() : report.numel() + 136 * len(tables)].view(
+                    -1, 136
+                )
+            results = self.finish(tables, [-1] * len(tables), report.numpy())
+        self._commit_deal(tables, results, state)
+
+    def _commit_deal(self, tables, results, state):
         if state is not None:
             from .wt_batch import backend_settings
 

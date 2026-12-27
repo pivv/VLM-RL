@@ -99,7 +99,7 @@ def complete(fn, args, links, source, *, quote_width=None):
     missing = [i for i in range(len(state)) if i not in shared]
     fresh = None
     if missing:
-        idx = torch.tensor(missing, device=state.device)
+        idx = torch.tensor(missing).to(state.device, non_blocking=True)
         fresh = fn(*(x.index_select(0, idx) if torch.is_tensor(x) else x for x in args))
         shared.update((i, source.size + j) for j, i in enumerate(missing))
     if quote_width is not None and quote_width != saved.size(1):
@@ -108,4 +108,6 @@ def complete(fn, args, links, source, *, quote_width=None):
     order = [shared[i] for i in range(len(state))]
     if not missing and order == list(range(source.size)):
         return saved
-    return combine(saved, fresh, torch.tensor(order, device=state.device))
+    return combine(
+        saved, fresh, torch.tensor(order).to(state.device, non_blocking=True)
+    )

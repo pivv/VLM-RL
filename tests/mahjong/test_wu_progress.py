@@ -66,3 +66,25 @@ def test_counter_updates_are_throttled_and_transitions_are_immediate(
     assert json.loads(path.read_bytes())["current"] == 4
     report("저장")
     assert json.loads(path.read_bytes())["phase"] == "저장"
+
+
+def test_background_reports_coalesce_while_storage_is_slow(monkeypatch):
+    from threading import Event
+
+    start, release = Event(), Event()
+    saved = []
+
+    def slow(path, value):
+        start.set()
+        saved.append((value, release.wait(5)))
+
+    monkeypatch.setattr(live, "_publish", slow)
+    with live.background_reports() as send:
+        send("progress", 1)
+        try:
+            assert start.wait(2)
+            for step in range(2, 21):
+                send("progress", step)
+        finally:
+            release.set()
+    assert saved == [(1, True), (20, True)]
