@@ -121,19 +121,29 @@ def _rank(rank, root, mailboxes, devices, config, options, training, seed):
         dist.destroy_process_group()
 
 
+def validate_devices(devices, replicas):
+    """Gloo can use several banks on CPU. CUDA needs one per configured learner."""
+    if len(devices) < 2 or (
+        any(d.type == "cuda" for d in devices)
+        and (
+            len(set(devices)) != len(devices)
+            or len(devices) != len(replicas)
+            or set(devices) != set(replicas)
+        )
+    ):
+        raise ValueError(
+            "WU DDP needs one rollout bank per learner GPU and WU_LOCAL_INPUTS=1. "
+            f"Rollout banks={list(map(str, devices))}, learners={list(map(str, replicas))}"
+        )
+
+
 def update(policy, optimizer, config, plan, tensors, options, progress):
     """Commit the learner and Adam state together, only after all ranks finish."""
     start = perf_counter()
     shards = plan.shards
     devices = [s.bank.data.device for s in shards]
     world = len(shards)
-    if world < 2 or (
-        devices[0].type == "cuda"
-        and (len(set(devices)) != world or set(devices) != set(plan.replica_devices))
-    ):
-        raise ValueError(
-            "WU DDP needs one rollout bank per learner GPU and WU_LOCAL_INPUTS=1"
-        )
+    validate_devices(devices, plan.replica_devices)
     counts = [len(s.rows) for s in shards]
     if sum(counts) != options["n"]:
         raise RuntimeError("WU DDP row count mismatch")

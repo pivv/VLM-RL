@@ -1,14 +1,46 @@
 """Exercise the production DDP route on Gloo, including uneven seat counts."""
 
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
 from experiments import mahjong_ppo as ppo
+from experiments import mahjong_wu_compat as compat
 from experiments import mahjong_wu_ddp as ddp
 from experiments import mahjong_wu_speed as speed
 from experiments.mahjong_counterfactual import Comparison
+from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalParallel
+from vlm_rl.envs.mahjong.wu_rollout import Bank, Row
+
+
+def test_pipeline_probe_passes_learner_devices_to_ddp(monkeypatch):
+    # Simulate just the CUDA topology. Gloo alone cannot detect a missing
+    # LocalParallel wrapper because all of its workers are on the CPU.
+    monkeypatch.delenv("WU_LOCAL_INPUTS", raising=False)
+    runtime = SimpleNamespace(forward=Mock(spec=LocalParallel, device_ids=[0, 1]))
+    update = Mock()
+    monkeypatch.setattr(ppo, "minibatch_update", update)
+    args = SimpleNamespace(gae_lambda=0.8, opponent_aux=0.1, call_aux=0.1, q_weight=0.1)
+    compat._probe_ddp_update(runtime, torch.nn.Linear(1, 1), [], args, {}, 2)
+    forward = update.call_args.kwargs.get("forward")
+    bank = Bank(
+        torch.zeros(1, dtype=torch.int32),
+        np.zeros((1, 7), dtype=np.int64),
+        np.ones((1, 1), dtype=np.int64),
+        [(torch.float32, torch.float32, (1,))],
+    )
+    steps = [SimpleNamespace(obs=Row(bank, 0))]
+    plan = DeviceBatches(steps, torch.device("cpu"), labels=False, forward=forward)
+    devices = [torch.device("cuda", i) for i in range(2)]
+    ddp.validate_devices(devices, plan.replica_devices)
+    with pytest.raises(ValueError, match=r"learners=\[\]"):
+        ddp.validate_devices(devices, ())
+    with pytest.raises(ValueError, match="Rollout banks="):
+        ddp.validate_devices([devices[0]] * 2, plan.replica_devices)
 
 
 def test_shares_are_balanced_without_loss():

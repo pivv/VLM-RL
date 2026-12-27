@@ -1010,6 +1010,28 @@ def check_replicas(device, seed, workers, *, trace=False):
     }
 
 
+def _probe_ddp_update(runtime, probe, rows, args, cfg, workers):
+    from experiments import mahjong_ppo as ppo
+
+    return ppo.minibatch_update(
+        probe,
+        torch.optim.Adam(probe.parameters(), lr=0.0),
+        rows,
+        1,
+        512 * workers,
+        args.gae_lambda,
+        supervision={},
+        aux_weight=args.opponent_aux,
+        call_weight=args.call_aux,
+        q_weight=args.q_weight,
+        microbatch=128 * workers,
+        # DeviceBatches gets the learner device IDs from LocalParallel.
+        # DDP itself runs the probe weights on each rank, never the wrapper.
+        forward=runtime.forward,
+        ddp_config=cfg,
+    )
+
+
 def check_pipeline(device, seed, workers):
     """Audit real collection. WU_DDP additionally checks a disposable zero-LR learner."""
     from pathlib import Path
@@ -1244,20 +1266,7 @@ def check_pipeline(device, seed, workers):
                 )
                 probe = policy_from_config(cfg).to(device).eval()
                 probe.load_state_dict(policy.state_dict())
-                result = ppo.minibatch_update(
-                    probe,
-                    torch.optim.Adam(probe.parameters(), lr=0.0),
-                    rows,
-                    1,
-                    512 * workers,
-                    args.gae_lambda,
-                    supervision={},
-                    aux_weight=args.opponent_aux,
-                    call_weight=args.call_aux,
-                    q_weight=args.q_weight,
-                    microbatch=128 * workers,
-                    ddp_config=cfg,
-                )
+                result = _probe_ddp_update(runtime, probe, rows, args, cfg, workers)
                 ddp_rows = result["ppo_timing"]["rank_rows"]
                 if sum(ddp_rows) != sum(len(p.steps) for p in rows):
                     raise RuntimeError("missing WU DDP decisions")
