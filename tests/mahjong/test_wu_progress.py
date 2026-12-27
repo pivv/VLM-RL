@@ -1,7 +1,11 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from experiments import mahjong_wu as wu
+from experiments import mahjong_wu_e2e as probe
 from experiments import mahjong_wu_progress as live
 from experiments.rollout_pool import Pool
 from experiments.run_storage import write_json
@@ -22,6 +26,36 @@ def test_preflight_status_before_run_metadata(tmp_path, capsys, monkeypatch):
     assert watchdog.dump_traceback_later.call_count == 2
     watchdog.cancel_dump_traceback_later.assert_called_once()
     assert wu.status(tmp_path) is None
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_e2e_status_before_train_log(tmp_path, capsys, monkeypatch, fail):
+    def child(*args, **kwargs):
+        assert wu.status(tmp_path) is None
+        assert "WU E2E" in capsys.readouterr().out
+        scratch = tmp_path / ".wu-e2e-test"
+        scratch.mkdir()
+        write_json(scratch / "learner-progress.json", {"update": 1, "phase": "PPO"})
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        probe._progress(scratch, stop, Mock())
+        assert wu.status(tmp_path) is None
+        assert "1/2  PPO" in capsys.readouterr().out
+        if fail:
+            raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(wu, "fleet_command", Mock(return_value=["probe"]))
+    monkeypatch.setattr(wu.subprocess, "run", child)
+    args = SimpleNamespace(out=tmp_path, device="cuda")
+    if fail:
+        with pytest.raises(RuntimeError, match="probe failed"):
+            wu.e2e(args, {"profile": "large"})
+    else:
+        wu.e2e(args, {"profile": "large"})
+    log = (tmp_path / "preflight.log").read_text()
+    assert ("E2E 중단" if fail else "E2E 통과") in log
+    assert "1/2  PPO" in log
+    assert not (tmp_path / "preflight.json").exists()
 
 
 def test_only_current_worker_and_update_are_visible(tmp_path, capsys):

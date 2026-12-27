@@ -17,6 +17,33 @@ from vlm_rl.envs.mahjong.policy import FACE
 from .test_wu_scale import build, cli
 
 
+def test_preflight_varies_only_hidden_hands_and_still_rejects_leaks():
+    from experiments.mahjong_wu import _check_vrpo_isolation
+    from vlm_rl.envs.mahjong.preview_reuse import Inputs
+
+    logits = torch.zeros(3, 20)
+    batch = Inputs((logits,), [(2, 1, True)], object())
+    hidden = torch.zeros(3, 4)
+    calls = []
+
+    def forward(inputs, *, action_values, vector_q=False):
+        assert action_values
+        cached = isinstance(inputs, Inputs) and inputs.predictions is not None
+        calls.append((cached, vector_q))
+        scores = inputs[0].clone()
+        if cached:
+            scores[0, :12] += 1.38275e-4
+        if vector_q:
+            scores[:, 5] += inputs[-1][:, 1]
+        return scores, torch.zeros(3), torch.zeros(3, 20, 4)
+
+    _check_vrpo_isolation(forward, batch, hidden)
+    assert calls == [(False, False), (False, True)]
+    hidden[0, 1] = 1.38275e-4
+    with pytest.raises(AssertionError, match="VRPO actor isolation"):
+        _check_vrpo_isolation(forward, batch, hidden)
+
+
 @pytest.mark.parametrize("a,b", [(0.0, 0.0), (0.8, 0.95), (1.0, 1.0)])
 def test_rotation_and_match_boundary(a, b):
     tags = torch.tensor([0, 4, 1, 7, 3, 2, 7, 2, 1, 9])

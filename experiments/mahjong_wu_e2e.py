@@ -14,6 +14,7 @@ import torch
 from experiments import mahjong_recovery as recovery
 from experiments import mahjong_wu_evaluation as evaluation
 from experiments.mahjong_mixed import policy_from_config
+from experiments.mahjong_wu_progress import probe_status
 from experiments.run_storage import write_json
 
 
@@ -24,11 +25,10 @@ def _progress(out, stop, stream):
             stage = json.loads((out / "learner-progress.json").read_text())
         except (OSError, ValueError):
             stage = {}
-        print(
-            f"WU E2E +{perf_counter() - start:.0f}s  {stage.get('update', 0)}/2  {stage.get('phase', '수집기 준비')}",
-            file=stream,
-            flush=True,
-        )
+        message = f"WU E2E +{perf_counter() - start:.0f}s  {stage.get('update', 0)}/2  {stage.get('phase', '수집기 준비')}"
+        print(message, file=stream, flush=True)
+        if (out.parent / "preflight.json").exists():
+            probe_status(out.parent, message)
 
 
 def check(args, train):
@@ -54,6 +54,8 @@ def check(args, train):
             stop.set()
             reporter.join()
         print("WU E2E  체크포인트·Adam 복원과 분석 파일 대조", flush=True)
+        if (out.parent / "preflight.json").exists():
+            probe_status(out.parent, "WU E2E  체크포인트·Adam 복원과 분석 파일 대조")
         state = recovery.recover(out)
         if state["iteration"] != 2 or not state["optimizer"]["state"]:
             raise RuntimeError("missing saved WU optimizer or update")

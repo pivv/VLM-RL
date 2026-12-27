@@ -25,6 +25,29 @@ def now():
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _check_vrpo_isolation(model, inputs, hidden):
+    """Vary only the critic's access to private hands, never the observer batch."""
+    import torch
+
+    # Unpacking (*inputs, hidden) drops the one-shot preview predictions.
+    # Recompute the same full observer batch on both sides. The separate
+    # compatibility check exercises prediction reuse with matching batches.
+    public = tuple(inputs)
+    outputs = model(public, action_values=True)
+    result = model((*public, hidden), action_values=True, vector_q=True)
+    torch.testing.assert_close(
+        outputs[0],
+        result[0],
+        msg=lambda detail: f"VRPO actor isolation (full observer batch) {detail}",
+    )
+    if (
+        result[-1].shape != (*outputs[0].shape, 4)
+        or not torch.isfinite(result[-1]).all()
+    ):
+        raise ValueError("invalid VRPO Q")
+    return outputs
+
+
 def preflight(args, mark=print):
     import numpy as np
     import torch
@@ -252,15 +275,14 @@ def preflight(args, mark=print):
                     mark(prefix + "PRISM 공통 패산·독립 분기 대조")
                     paired_turns(features, resident=True)
                     mark(prefix + "Actor·Critic 순전파")
-                    outputs = model(inputs, action_values=True)
                     if model.central is not None:
-                        mark(prefix + "VRPO 네 자리 Q와 Actor 정보 분리 검사")
-                        result = model(
-                            (*inputs, hidden), action_values=True, vector_q=True
+                        mark(
+                            prefix
+                            + "VRPO 네 자리 Q와 Actor 정보 분리 검사  양쪽 모두 전체 예측 재계산"
                         )
-                        torch.testing.assert_close(outputs[0], result[0])
-                        if not torch.isfinite(result[-1]).all():
-                            raise ValueError("invalid VRPO Q")
+                        outputs = _check_vrpo_isolation(model, inputs, hidden)
+                    else:
+                        outputs = model(inputs, action_values=True)
                     if any(torch.isnan(t).any() for t in outputs):
                         raise ValueError("NaN during model check")
                     mark(prefix + "검사 완료" + memory(index))
@@ -582,7 +604,16 @@ def e2e(args, info):
         "WU E2E  임시 폴더에서 수집기별 1반장 + 역 연습, 학습·저장·복구 검사",
         flush=True,
     )
-    subprocess.run(fleet_command(args, info, "probe"), check=True, env=env)
+    progress.probe_status(args.out, "WU E2E  수집기 시작 준비")
+    try:
+        subprocess.run(fleet_command(args, info, "probe"), check=True, env=env)
+    except BaseException as exc:
+        progress.probe_status(args.out, f"WU E2E 중단  {type(exc).__name__}")
+        raise
+    else:
+        progress.probe_status(args.out, "WU E2E 통과")
+    finally:
+        (args.out / "preflight.json").unlink(missing_ok=True)
 
 
 def watch(args, info):
