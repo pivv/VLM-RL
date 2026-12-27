@@ -235,3 +235,36 @@ def test_optimizer_detail_is_sampled_and_never_added_twice(monkeypatch):
     )
     assert set(row["ms_per_step"]) == {"forward", "loss", "backward", "step"}
     assert "예측 손실·진단 1000.0ms" in ppo_text(row)
+
+
+def test_dense_refill_uses_freed_lanes_before_old_threshold(monkeypatch):
+    def run(roots):
+        yield len(roots) * 2
+        for _ in range(4):
+            yield joint.Pending(len(roots), [], len(roots))
+            yield len(roots)
+        finished.extend(roots)
+
+    monkeypatch.setenv("WU_COLLECT_FAST", "1")
+    finished = []
+    p = PairedPipeline(32, run, sources=80)
+    for i in range(80):
+        p.publish(([i],))
+    assert p.tick() == 64
+    p.tick()
+    p.flush()
+    p._admit(False)
+    assert list(p.resident.values()) == [32, 32, 16, 16]
+    while p.tick(drain=True) is not None:
+        p.flush()
+        assert p.running <= p.budget
+        assert sum(p.resident.values()) <= 2 * p.budget
+    assert sorted(finished) == list(range(80))
+
+
+def test_larger_prism_batches_without_growing_live_critic():
+    jobs = [
+        SimpleNamespace(live=i == 0, n=n) for i, n in enumerate((1024, 450, 1024, 900))
+    ]
+    groups = list(joint.bounded(jobs, lambda j: j.n, 2048, 1536))
+    assert groups == [jobs[:2], jobs[2:]]

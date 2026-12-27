@@ -12,6 +12,7 @@ import torch
 from torch.nn.functional import pad
 from torch.utils._pytree import tree_map
 
+from experiments import mahjong_wu_graph as accel
 from vlm_rl.envs.mahjong import latency
 from vlm_rl.envs.mahjong.wu_rollout import WIDTH
 
@@ -74,7 +75,8 @@ def main_group(requests):
         chunks[0] = (*chunks[0], other)
         # Other rows are actor-only PRISM and previews. No hidden data.
         batch = (*batch, pad(other, (0, 0, 0, 0, 0, len(batch[0]) - len(other))))
-    output = model(
+    output = accel.forward(
+        model,
         batch,
         actor_only=not active.live,
         return_discard_risks=drafts,
@@ -127,7 +129,7 @@ def preview_group(requests, timer):
     return prepared, picks.split([len(c[0]) for c in chunks])
 
 
-def bounded(jobs, field, cap=1024):
+def bounded(jobs, field, cap=1024, live_cap=None):
     """Fill gaps beside live tables with smaller ready waves, without splitting jobs."""
     bins = []
     pack = os.getenv("WU_PRISM_OVERLAP", "1") != "0"
@@ -135,7 +137,8 @@ def bounded(jobs, field, cap=1024):
         size = field(job)
         for pos in range(0 if pack else max(0, len(bins) - 1), len(bins)):
             rows, group = bins[pos]
-            if rows + size <= cap:
+            ceiling = live_cap if live_cap and (job.live or group[0].live) else cap
+            if rows + size <= ceiling:
                 group.append(job)
                 bins[pos] = rows + size, group
                 break
@@ -185,10 +188,17 @@ def resolve(requests):
         # Pair a ready live batch with its own previews first. Fold branch
         # calls into the remaining space without waiting for a larger batch.
         jobs.sort(key=lambda j: not j.live and not j.draft)
+        cap = 1536 if any(j.rolling for j in jobs) else 1024
+        # Branch-only batches can grow without paying the four-seat critic.
+        # A live batch always comes first, even ahead of branch previews.
+        if accel.enabled("REFILL"):
+            jobs.sort(key=lambda j: not j.live)
+            cap = max(cap, int(os.getenv("WU_JOINT_ROWS", "2048")))
         for group in bounded(
             jobs,
             lambda j: j.builder.preview_rows if j.draft else len(j.obs),
-            cap=1536 if any(j.rolling for j in jobs) else 1024,
+            cap=cap,
+            live_cap=min(1536, cap),
         ):
             main_group(group)
             if measure:

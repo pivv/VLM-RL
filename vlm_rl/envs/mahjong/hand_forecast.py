@@ -7,7 +7,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import action_payments, extra_routes, placement, rank_risk, score_forecast
+from . import (
+    action_payments,
+    extra_routes,
+    placement,
+    rank_risk,
+    score_forecast,
+    wu_fast,
+)
 from . import turn_forecast as tf
 from . import wait_profiles as wp
 from . import yaku_distance as yd
@@ -321,7 +328,7 @@ def time_distribution(now, future):
 
 def mask_time(logits, remaining):
     # After calling, the next discard can happen before another wall draw.
-    lower = remaining.new_tensor([0, 5, 9, 17, 0])
+    lower = wu_fast.constant(remaining, (0, 5, 9, 17, 0))
     return logits.masked_fill(remaining[:, None, None] < lower, -torch.inf)
 
 

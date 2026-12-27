@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import wu_fast
 from .response_decoder import CARDINALITY
 
 FU = (20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170)
@@ -139,7 +140,7 @@ class Scores(NamedTuple):
 
     def weighted_han(self):
         return (
-            (self.contribution.sigmoid() * self.han.new_tensor(LIMITS))
+            (self.contribution.sigmoid() * wu_fast.constant(self.han, LIMITS))
             .sum(-1)
             .clamp(1, 13)
         )
@@ -167,7 +168,7 @@ class ScoreHead(nn.Module):
         )
         h, f, p, c = self.read(x).split((13, len(FU), len(POINTS), len(LIMITS)), -1)
         lower = torch.maximum(20 + fixed, 30 * opened.long())
-        f = f.masked_fill(f.new_tensor(FU) < lower[..., None], -1e4)
+        f = f.masked_fill(wu_fast.constant(f, FU) < lower[..., None], -1e4)
         return Scores(h, f, p, c, fixed)
 
 

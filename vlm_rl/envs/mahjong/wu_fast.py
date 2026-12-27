@@ -22,6 +22,22 @@ TOTALS = (
 _dispatch = Lock()
 
 
+@lru_cache(maxsize=128)
+def _constant(device, dtype, values):
+    # Capture must never embed a transfer from a short-lived Python list.
+    # Keep the same constants usable by autograd after inference warm-up.
+    with torch.inference_mode(False):
+        return torch.tensor(values, dtype=dtype, device=device)
+
+
+def constant(like, values):
+    return _constant(like.device, like.dtype, tuple(values))
+
+
+def columns(x, *indices):
+    return x.index_select(-1, _constant(x.device, torch.long, indices))
+
+
 def enabled(name):
     return os.getenv("WU_" + name, os.getenv("WU_FAST", "0")) == "1"
 

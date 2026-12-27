@@ -57,8 +57,10 @@ def pao(obs, seen):
 def walls(window):
     import torch
 
-    left = window[..., [0, 1, 3]]
-    right = window[..., [1, 3, 4]]
+    from . import wu_fast
+
+    left = wu_fast.columns(window, 0, 1, 3)
+    right = wu_fast.columns(window, 1, 3, 4)
     support = torch.minimum(left, right)
     return torch.cat((support == 0, support == 0.25), -1).to(window.dtype)
 

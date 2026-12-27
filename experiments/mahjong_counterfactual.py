@@ -12,6 +12,7 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
+from experiments import mahjong_wu_graph as accel
 from experiments import mahjong_wu_joint as joint
 from experiments import mahjong_wu_rolling as rolling
 from experiments.mahjong_parallel import infer
@@ -911,6 +912,9 @@ class PairedPipeline:
         self.max_waves = (
             (8 if self.overlap else 2 + int(refill)) if self.capacity == 2 else 1
         )
+        self.dense = self.overlap and self.width >= 16 and accel.enabled("REFILL")
+        if self.dense:
+            self.max_waves = 12
         self.remaining = sources
         self.published = 0
         self.next_cut = min(self.width // 4, sources // 4)
@@ -978,6 +982,11 @@ class PairedPipeline:
             target = 2 * self.width
             if self.overlap and self.width >= 4 and self.waves >= 2:
                 target = 4 * self.width // 3
+                if self.dense:
+                    # Refill at a quarter budget, then an eighth once the
+                    # initial waves have turned over. Fixed FIFO cut points
+                    # keep wave membership independent of host polling time.
+                    target = self.width if self.waves < 6 else self.width // 2
             if (
                 topping_up
                 and until is None

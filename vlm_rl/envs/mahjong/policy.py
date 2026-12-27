@@ -2034,6 +2034,7 @@ class MahjongPolicy(DiscreteActorCritic):
         observer_only=False,
         seat_memory=None,
         _capture=None,
+        _wu_visibility=None,
     ):
         if seat_memory is not None and not (self.table_context and self.public_players):
             raise ValueError("player histories require public table seats")
@@ -2246,7 +2247,9 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
             if self.actions is not None:
                 visibility = None
-                if self.plans:
+                if _wu_visibility is not None:
+                    visibility = _wu_visibility
+                elif self.plans:
                     args = state, t, c, previous, riichi_info, extra[1], seat_memory
                     visibility = (
                         self._visibility(*args)
@@ -2646,7 +2649,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         # Ippatsu is a quote-specific rule calculation. The 34
                         # future draw rows are read inside the joint tower.
                         kwargs["ippatsu_embedding"] = projection.draw_encoder.ippatsu(
-                            ippatsu_quotes / state.new_tensor([13, 80])
+                            ippatsu_quotes / wu_fast.constant(state, (13, 80))
                         )
                     return projection(
                         features,

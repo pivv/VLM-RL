@@ -93,6 +93,68 @@ def plan_for_run(run, out=None):
     )
 
 
+def arena_status(out, manifest, step):
+
+    journal = out / "arena.jsonl"
+    matches = {}
+    if journal.is_file():
+        with journal.open("rb") as stream:
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                row = json.loads(line)
+                if not 0 < row.get("step", 0) <= step or row.get("type") not in (
+                    "arena",
+                    "arena_error",
+                ):
+                    continue
+                key = row["step"], row["opponent"]
+                result = row.get("result", {})
+                matches[key] = {
+                    "step": row["step"],
+                    "opponent": row["opponent"],
+                    "pairs": result.get("pairs"),
+                    "gap": result.get("rank_gap"),
+                    "ci": result.get("rank_gap_95"),
+                    "error": row.get("error"),
+                }
+    stages = plan_for_run(manifest, out)
+    pending = next(
+        (
+            (s.step, s.matches, name, 2 * pairs)
+            for s in stages
+            for name, pairs in s.pairs
+            if (s.step, name) not in matches
+        ),
+        None,
+    )
+    state = None
+    if pending:
+        stage, _, name, _ = pending
+        folder = out / "arena-progress" / f"{stage:04}" / name
+        if stage > step:
+            state = "저장 전"
+        elif (folder / "comparison.json").exists():
+            state = "결과 기록 중"
+        elif (folder / "match.log").exists():
+            state = "대결 로그 있음 · 결과 대기"
+        else:
+            state = "시작 기록 없음"
+    return {"results": list(matches.values()), "next": pending, "state": state}
+
+
+def arena_lines(status, limit=1):
+    for game in status["results"][-limit:]:
+        prefix = f"{game['step']}회 {game['opponent']}"
+        if game["error"]:
+            yield f"{prefix} 실패  arena.jsonl 확인"
+        elif game["pairs"] is not None and game["gap"] is not None:
+            yield f"{prefix} {2 * game['pairs']}반장  평균순위차 WU−상대 {game['gap']:+.3f}"
+    if status["next"]:
+        stage, normal, name, n = status["next"]
+        yield f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
+
+
 def journal(out, row):
     # A crash during append cannot invalidate preceding matches. Repair only a
     # torn final line, and identify a rerun by both model hashes and seed block.

@@ -1,0 +1,397 @@
+"""Compare committed WU full matches with a local run of upstream MahJax PPO."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from experiments import mahjong_wu_bench_jax as reference
+from experiments import mahjong_wu_profile as profile
+
+
+def jax_python():
+    return Path(os.environ.get("MAHJONG_JAX_VENV", "runs/mahjax-cuda")) / "bin/python"
+
+
+def prepare():
+    reference.source(reference.SOURCE, fetch=True)
+    py = jax_python()
+    if not py.exists():
+        subprocess.run(
+            ["bash", "scripts/mahjong_jax.sh", "setup"],
+            check=True,
+            env={**os.environ, "PYTHON_BIN": sys.executable},
+        )
+    else:
+        subprocess.run(
+            [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                "scripts/mahjong_jax_requirements.txt",
+            ],
+            check=True,
+        )
+    subprocess.run(
+        [
+            str(py),
+            "-c",
+            (
+                "from importlib.metadata import version; "
+                "print('  '.join(p+' '+version(p) for p in 'mahjax flax jax optax pydantic omegaconf'.split()))"
+            ),
+        ],
+        check=True,
+        env={**os.environ, "JAX_PLATFORMS": "cpu"},
+    )
+    print("MahJax PPO 소스와 실행 환경 준비 완료", flush=True)
+
+
+def runtime_env(gpus):
+    env = dict(os.environ)
+    visible = env.get("CUDA_VISIBLE_DEVICES", ",".join(map(str, range(gpus)))).split(
+        ","
+    )
+    if len(visible) < gpus or any(not v.strip() for v in visible[:gpus]):
+        raise ValueError("CUDA_VISIBLE_DEVICES has too few devices")
+    env["CUDA_VISIBLE_DEVICES"] = ",".join(visible[:gpus])
+    return env
+
+
+def upstream(args, folder):
+    reference.source(reference.SOURCE)
+    if not jax_python().is_file():
+        raise ValueError("Run compare-speed --prepare on the connected node first")
+    path = folder / "reference.json"
+    env = runtime_env(args.gpus)
+    env.update(JAX_PLATFORMS="cuda", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    subprocess.run(
+        [
+            str(jax_python()),
+            "-u",
+            "-m",
+            "experiments.mahjong_wu_bench_jax",
+            "--devices",
+            str(args.gpus),
+            "--tables",
+            str(args.tables),
+            "--steps",
+            str(args.steps),
+            "--minibatch",
+            str(args.minibatch),
+            "--repeats",
+            str(args.repeats),
+            "--seed",
+            str(args.seed),
+            "--result",
+            str(path),
+        ],
+        env=env,
+        check=True,
+    )
+    return json.loads(path.read_text())
+
+
+def probe(args, folder, manifest):
+    env = runtime_env(args.gpus)
+    env.update(WU_FAST="1", WU_COMPILE="0")
+    py = Path(".venv-cuda/bin/python")
+    subprocess.run(
+        [
+            str(py) if py.exists() else sys.executable,
+            "-u",
+            "-m",
+            "experiments.mahjong_wu_graph_probe",
+            "--result",
+            str(folder),
+            "--rows",
+            str(args.probe_rows),
+            "--gpus",
+            str(args.gpus),
+            "--arch",
+            json.dumps(manifest.get("arch") or {}),
+        ],
+        env=env,
+        check=True,
+    )
+    return [json.loads((folder / f"{i}.json").read_text()) for i in range(args.gpus)]
+
+
+def wu_summary(rows, last, manifest):
+    rows = [
+        r
+        for r in rows
+        if r["start"] == "normal"
+        and r.get("update_seconds", 0) > 0
+        and r.get("matches", 0) > 0
+        and not r.get("metrics_incomplete")
+    ][-last:]
+    if not rows:
+        raise ValueError("No complete WU normal update")
+
+    def total(k):
+        return sum(r.get(k, 0) for r in rows)
+
+    steps = total("env_steps")
+    branches = total("branch_steps")
+    duration = total("update_seconds")
+    collection = sum(
+        r.get("collect_seconds", r.get("rollout_seconds", 0)) for r in rows
+    )
+    ppo = sum(r.get("ppo_update_seconds", r.get("ppo_seconds", 0)) for r in rows)
+    trained = sum(
+        (r.get("ppo_steps", 0) + r.get("prism_rollin_rows", 0)) * r.get("ppo_epochs", 1)
+        for r in rows
+    )
+    if min(steps, collection, ppo, trained) <= 0:
+        raise ValueError("Missing WU step counts or timing fields")
+    tail = (
+        total("prism_after_play_seconds")
+        if all("prism_after_play_seconds" in r for r in rows)
+        else None
+    )
+
+    def session(row):
+        return next(
+            (
+                s
+                for s in reversed(manifest.get("sessions", []))
+                if s.get("start_unix", 0) <= row.get("start_unix", 0)
+            ),
+            {},
+        )
+
+    updates = []
+    for r in rows:
+        info = session(r)
+        updates.append(
+            {
+                "iteration": r["iteration"],
+                "seconds": r["update_seconds"],
+                "matches": r["matches"],
+                "revision": info.get("revision"),
+                "collection": info.get("collection"),
+                "devices": info.get("gpus", manifest.get("gpus", [])),
+                "microbatch": info.get("ppo_microbatch"),
+                "branch_steps": r.get("branch_steps", 0),
+                "main_steps": r["env_steps"],
+                "prism_after_play_seconds": r.get("prism_after_play_seconds"),
+            }
+        )
+    return {
+        "updates": updates,
+        "matches": total("matches"),
+        "main_steps": steps,
+        "branch_steps": branches,
+        "trained_rows": trained,
+        "matches_per_second": total("matches") / duration,
+        "wall_seconds": {
+            "total": duration,
+            "collection": collection,
+            "ppo": ppo,
+            "other": duration - collection - ppo,
+            "prism_tail_within_collection": tail,
+        },
+        "seconds_per_million": {
+            "end_to_end": 1e6 * duration / steps,
+            "collection_per_main_step": 1e6 * collection / steps,
+            "collection_per_all_steps": 1e6 * collection / (steps + branches),
+            "learning_per_main_step": 1e6 * ppo / steps,
+            "learning_per_training_row": 1e6 * ppo / trained,
+        },
+        "profile": profile.summarize(rows),
+    }
+
+
+def compare(wu, ref):
+    if ref.get("revision") != reference.REV or not ref.get("devices"):
+        raise ValueError("Expected output of the pinned MahJax PPO example")
+    for u in wu["updates"]:
+        if u["devices"] and len(u["devices"]) != len(ref["devices"]):
+            raise ValueError("Different device counts in the two measurements")
+    times = ref["median_seconds"]
+    scale = 1e6 / ref["rows"]
+    pairs = {
+        "end_to_end": "train_step",
+        "collection_per_main_step": "rollout",
+        "collection_per_all_steps": "rollout",
+        "learning_per_main_step": "update",
+        "learning_per_training_row": "update",
+    }
+    result = {}
+    for k, name in pairs.items():
+        ours = wu["seconds_per_million"][k]
+        theirs = times[name] * scale
+        result[k] = {
+            "wu_seconds": ours,
+            "mahjax_seconds": theirs,
+            "ratio": ours / theirs,
+            "extra_seconds": ours - theirs,
+        }
+    return result
+
+
+def display(wu, ref, diff):
+    print(
+        "WU 일반 갱신",
+        [u["iteration"] for u in wu["updates"]],
+        f"{wu['matches']:,}반장  {wu['matches_per_second']:.2f}반장/s",
+    )
+    times = wu["wall_seconds"]
+    print(
+        f"전체 {times['total']:.1f}초  수집 {times['collection']:.1f}초  PPO {times['ppo']:.1f}초  기타 {times['other']:.1f}초"
+    )
+    if (tail := times["prism_tail_within_collection"]) is not None:
+        print(
+            f"수집 중 대국 종료 후 PRISM {tail:.1f}초  전체의 {tail / times['total']:.1%}"
+        )
+    print(
+        f"본 대국 {wu['main_steps']:,}스텝  분기 {wu['branch_steps']:,}스텝  훈련 {wu['trained_rows']:,}행"
+    )
+    for section in wu["profile"]:
+        if (q := section["prism_overlap"]) and q["queued_utilization"] is not None:
+            print(
+                f"대기 중 가동 {q['queued_utilization']:.1%}  미투입 {q['unstarted_pairs']:,}지점"
+            )
+        for name, costs in section["host_ms_per_batch"].items():
+            print(
+                f"{name} 배치 상위  "
+                + "  ".join(f"{k} {v:.1f}ms" for k, v in list(costs.items())[:4])
+            )
+            if stats := section["collector_acceleration"].get(name):
+                print(profile.acceleration_text(stats))
+        if (ppo := section["latest_ppo"]) and ppo.get("ms_per_step"):
+            print(
+                "PPO 갱신당  "
+                + "  ".join(f"{k} {v:.1f}ms" for k, v in ppo["ms_per_step"].items())
+            )
+    if not ref:
+        return
+    print(
+        "MahJax",
+        ref["devices"],
+        f"장치당 {ref['per_device']}탁 × {ref['horizon']}스텝  배치 {ref['minibatch']}행",
+    )
+    print(
+        "예열 제외 중앙값  "
+        + "  ".join(f"{k} {v:.3f}초" for k, v in ref["median_seconds"].items())
+    )
+    if ref.get("probe_action_agreement"):
+        print(
+            f"분리 추론 시 원래 행동과 일치율 최소 {min(ref['probe_action_agreement']):.3%}  환경 재실행 보상·종료 일치"
+        )
+    print("100만 건당 시간                       WU       MahJax     WU/MahJax")
+    labels = [
+        "전체 / 본 대국 스텝",
+        "수집 / 본 대국 스텝",
+        "수집 / 분기 포함 스텝",
+        "PPO  / 본 대국 스텝",
+        "PPO  / 학습 행",
+    ]
+    for label, r in zip(labels, diff.values(), strict=True):
+        print(
+            f"{label}"
+            + " " * (30 - len(label) - sum(ord(c) > 127 for c in label))
+            + f"{r['wu_seconds']:10.2f}초  {r['mahjax_seconds']:9.2f}초  {r['ratio']:7.2f}배"
+        )
+    print(
+        "WU는 반장 완주와 분기 포함, MahJax는 고정 길이 수집. 학습 행은 마스킹 전 처리량 기준."
+    )
+    print("분리 측정은 전이 저장 비용이 달라 전체 시간과 합계가 다를 수 있음.")
+    gap = max(
+        ("collection_per_main_step", "learning_per_main_step"),
+        key=lambda k: diff[k]["extra_seconds"],
+    )
+    if diff[gap]["extra_seconds"] > 0:
+        print(
+            "본 대국 스텝당 시간 차이가 가장 큰 단계",
+            "수집" if gap.startswith("collection") else "학습",
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="Also validate and time WU CUDA graphs on repeated fixture inputs",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--prepare", action="store_true")
+    group.add_argument(
+        "--jax-result", type=Path, help="Reuse a previous report without running JAX"
+    )
+    group.add_argument(
+        "--wu-only", action="store_true", help="Read committed WU metrics only"
+    )
+    for name, default in {
+        "last": 2,
+        "gpus": 2,
+        "tables": 1024,
+        "steps": 256,
+        "minibatch": 2048,
+        "repeats": 4,
+        "seed": 1222,
+        "probe_rows": 512,
+    }.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=int, default=default)
+    args = parser.parse_args()
+    if args.prepare:
+        return prepare()
+    if (
+        not args.out
+        or min(
+            args.last, args.gpus, args.tables, args.steps, args.minibatch, args.repeats
+        )
+        < 1
+    ):
+        parser.error("--out and positive sizes are required")
+    manifest = args.out / "run.json"
+    info = json.loads(manifest.read_text()) if manifest.exists() else {}
+    rows = profile.read(args.out)
+    wu = wu_summary(rows, args.last, info)
+    from experiments.mahjong_wu_evaluation import arena_lines, arena_status
+
+    wu["arena"] = arena_status(args.out, info, rows[-1]["iteration"])
+    for line in arena_lines(wu["arena"], 4):
+        print("아레나", line)
+    if not wu["arena"]["results"]:
+        print("아레나 결과 기록 없음")
+    path = args.report or Path("runs") / (
+        "wu-speed-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f") + ".json"
+    )
+    if path.exists():
+        parser.error(f"{path} already exists")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = {"wu": wu}
+    ref = None
+    with TemporaryDirectory() as tmp:
+        if args.jax_result:
+            prior = json.loads(args.jax_result.read_text())
+            ref = prior.get("mahjax", prior)
+        elif not args.wu_only:
+            ref = upstream(args, Path(tmp))
+        if ref:
+            result.update(mahjax=ref, comparison=compare(wu, ref))
+        display(wu, ref, result.get("comparison"))
+        path.write_text(
+            json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2)
+        )
+        print("저장", path, flush=True)
+        if args.probe:
+            result["graph_probe"] = probe(args, Path(tmp), info)
+            path.write_text(
+                json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2)
+            )
+
+
+if __name__ == "__main__":
+    main()

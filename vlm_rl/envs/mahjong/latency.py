@@ -18,6 +18,16 @@ def forward_timer():
 
 
 @contextmanager
+def unmeasured():
+    """Do not capture reusable CUDA graphs with single-use timing events."""
+    token = _active.set(None)
+    try:
+        yield
+    finally:
+        _active.reset(token)
+
+
+@contextmanager
 def collect():
     timer = Timer()
     token = _active.set(timer)

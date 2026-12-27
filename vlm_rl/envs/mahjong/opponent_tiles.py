@@ -401,7 +401,7 @@ class TileReader(nn.Module):
         # This is an upper bound. A blocked sequence does not exclude
         # single/pair waits, seven pairs or thirteen orphans.
         window = self.window(seen)
-        need = window[..., [0, 1, 3, 4]].clamp_min(0)
+        need = wu_fast.columns(window, 0, 1, 3, 4).clamp_min(0)
         sequences = torch.stack(
             (
                 need[..., 0] * need[..., 1],

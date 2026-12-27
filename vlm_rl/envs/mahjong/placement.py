@@ -3,7 +3,6 @@
 import numpy as np
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from .board import MahjongBoard
 
@@ -83,7 +82,7 @@ class RankForecast(nn.Module):
         rank = (q[..., AFTER].long() - 1).clamp_min(0)
         prob = torch.where(
             known[..., None],
-            F.one_hot(rank, 4).to(tokens.dtype),
+            (rank[..., None] == torch.arange(4, device=rank.device)).to(tokens.dtype),
             logits.detach().softmax(-1),
         )
         mean = (prob * self.utility).sum(-1, keepdim=True)

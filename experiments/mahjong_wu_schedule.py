@@ -14,6 +14,7 @@ from random import Random
 import torch
 
 from experiments import mahjong_grp, mahjong_wu_rolling
+from experiments import mahjong_wu_graph as accel
 from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review, wu_wall
 
 
@@ -57,6 +58,41 @@ def check_history(device_games, reference_games):
                     )
                 continue
             raise ValueError(f"{prefix} {key} device={left!r} reference={right!r}")
+
+
+def live_tick(states, slots, active, held, collect, ids, count, last, single, admitted):
+    """Advance live lanes, assign learner rows and refill a bounded table pool."""
+    before = states[:, :20].index_select(0, slots)
+    turn = before[:, 17].long().clamp(0, 3)
+    move = active & ~held if held is not None else active
+    keep = move & (before[:, 19] > 1) & collect[ids, turn]
+    index = count + keep.cumsum(0)
+    values = torch.where(keep, index, last[ids, turn])
+    last = last.scatter(1, turn[:, None], values[:, None])
+    slots = slots ^ move.long()
+    rows = states[:, :38].index_select(0, slots)
+    closed = move & (rows[:, 23] != 0)
+    done = closed if single else closed & (rows[:, 24] != 0)
+    active = active & ~done
+    if admitted is not None:
+        old = admitted
+        admitted = (old + done.sum()).clamp_max(len(ids))
+        active = active | ((ids >= old) & (ids < admitted))
+    return index[-1], last, slots, rows, done, closed & ~done, active, admitted
+
+
+def branch_tick(states, slot, ended, held, owner, ids, models, tick):
+    """Freeze completed arms and pending previews. Forced turns skip the model."""
+    live = ended == 0
+    if held is not None:
+        live = live & ~held
+    slot = slot ^ live.long()
+    rows = states[:, :25].index_select(0, slot)
+    closed = rows[:, 23] != 0
+    ended = torch.where(live & closed, tick, ended)
+    group = owner[ids, rows[:, 17].long().clamp(0, 3)]
+    group = torch.where(rows[:, 19] == 1, models, group)
+    return slot, ended, rows, torch.where(closed, models + 1, group)
 
 
 class Progress:
@@ -221,23 +257,28 @@ class Progress:
     def advance(self):
         # Called after all live policy groups issued their writes. Capture
         # positions are one-based, in learner group order (stable table ID).
-        before = self.states[:, :20].index_select(0, self.slots)
-        turn = before[:, 17].long().clamp(0, 3)
-        move = self.active & ~self.rolling.held if self.rolling else self.active
-        keep = move & (before[:, 19] > 1) & self.collect[self.ids, turn]
-        index = self.count + keep.cumsum(0)
-        self.count = index[-1]
-        self.last[self.ids, turn] = torch.where(keep, index, self.last[self.ids, turn])
-        self.slots = self.slots ^ move.long()
-        rows = self.states[:, :38].index_select(0, self.slots)
-        closed = move & (rows[:, 23] != 0)
-        done = closed if self.single else closed & (rows[:, 24] != 0)
-        deal = closed & ~done
-        self.active = self.active & ~done
-        if self.admitted is not None:
-            old = self.admitted
-            self.admitted = (old + done.sum()).clamp_max(self.n)
-            self.active |= (self.ids >= old) & (self.ids < self.admitted)
+        (
+            self.count,
+            self.last,
+            self.slots,
+            rows,
+            done,
+            deal,
+            self.active,
+            self.admitted,
+        ) = accel.dispatch(
+            live_tick,
+            self.states,
+            self.slots,
+            self.active,
+            self.rolling.held if self.rolling else None,
+            self.collect,
+            self.ids,
+            self.count,
+            self.last,
+            self.single,
+            self.admitted,
+        )
         self._schedule(rows, deal, done)
         self.post = rows
 
@@ -554,7 +595,7 @@ class TrialSchedule:
         self.slot = self.rows * 2
         self.ended = torch.zeros_like(self.rows)
         self.rolling = mahjong_wu_rolling.Rolling(self.rows) if rotate else None
-        self.tick = 0
+        self.tick = self.ended.new_zeros(())
 
     def arm_jobs(self, roots):
         actions = self.slot.new_tensor(
@@ -565,19 +606,18 @@ class TrialSchedule:
     @latency.timed("schedule")
     def advance(self):
         self.tick += 1
-        live = self.ended == 0
-        if self.rolling:
-            live = live & ~self.rolling.held
-        self.slot ^= live.long()
-        r = self.states[:, :25].index_select(0, self.slot)
-        closed = r[:, 23] != 0
-        self.ended.masked_fill_(live & closed, self.tick)
-        # Forced continuations skip inference. Keep deterministic order within
-        # each model and use the original per-arm random streams.
-        group = self.owner[self.rows, r[:, 17].long().clamp(0, 3)]
         forced = len(self.models)
-        group = torch.where(r[:, 19] == 1, forced, group)
-        group = torch.where(closed, forced + 1, group)
+        self.slot, self.ended, r, group = accel.dispatch(
+            branch_tick,
+            self.states,
+            self.slot,
+            self.ended,
+            self.rolling.held if self.rolling else None,
+            self.owner,
+            self.rows,
+            forced,
+            self.tick,
+        )
         if self.rolling:
             self.planned = self.rolling.schedule(
                 self.engine, self.slot, self.walls, group, forced

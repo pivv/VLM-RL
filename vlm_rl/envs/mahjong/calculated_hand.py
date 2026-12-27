@@ -3,8 +3,8 @@
 import torch
 from torch import nn
 
-from . import overtake, placement
 from . import hand_forecast as hf
+from . import overtake, placement, wu_fast
 from . import wait_profiles as wp
 from . import yaku_distance as yd
 from .hand_observer import route_options
@@ -56,7 +56,9 @@ def calculate(
     fixed = (rows[..., yd.FOLLOWUP] == 0) & (rows[..., yd.KNOWN] != 0)
     shape = torch.cat(
         (
-            rows[..., [yd.SHANTEN, yd.CLOSED, yd.REACHED, yd.YAKUHAI, yd.FURITEN]],
+            wu_fast.columns(
+                rows, yd.SHANTEN, yd.CLOSED, yd.REACHED, yd.YAKUHAI, yd.FURITEN
+            ),
             rows[..., yd.IMPROVING : yd.IMMEDIATE],
         ),
         -1,
@@ -73,7 +75,7 @@ def calculate(
                 shape * fixed[..., None],
                 fixed[..., None],
                 weight[..., None],
-                rows[..., [yd.HAN, yd.POINTS]] * weight[..., None],
+                wu_fast.columns(rows, yd.HAN, yd.POINTS) * weight[..., None],
             ),
             -1,
         )
@@ -88,7 +90,7 @@ def calculate(
         ),
         -1,
     )
-    x = (x / x.new_tensor(SCALES)).masked_fill(~cut[..., None], 0)
+    x = (x / wu_fast.constant(x, SCALES)).masked_fill(~cut[..., None], 0)
     han, points = (sums / mass.clamp_min(1)).unbind(-1)
     points = points * 100
     quote = torch.stack((cut, mass.squeeze(-1) > 0, han / 13, points / 8000), -1)

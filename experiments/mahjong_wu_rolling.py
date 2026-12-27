@@ -9,11 +9,21 @@ import os
 
 import torch
 
+from experiments import mahjong_wu_graph as accel
 from vlm_rl.envs.mahjong import wu_jobs
 
 
 def enabled():
     return os.getenv("WU_ROLLING_PREVIEW", "0") == "1"
+
+
+def preview_routes(state, slots, columns, sizes, owners, models, held):
+    codes = state[:, 152:258:2].index_select(0, slots)
+    count = state[:, 19].index_select(0, slots)
+    reach = (((codes & 15) == 2) & (columns < count[:, None])).any(1)
+    need = (sizes[:, 2] > 0) | reach
+    held = (owners < models) & ~held & need
+    return held, torch.where(held | (owners >= models), owners + models, owners)
 
 
 class Rolling:
@@ -35,13 +45,15 @@ class Rolling:
         # a pass that returns play to the table or a forced riichi discard.
         # A declaration can also occur among ordinary discards, with no post.
         state = torch.as_tensor(engine.states)
-        codes = state[:, 152:258:2].index_select(0, slots)
-        count = state[:, 19].index_select(0, slots)
-        reach = (((codes & 15) == 2) & (self.columns < count[:, None])).any(1)
-        need = (plan.sizes[:, 2] > 0) | reach
-        self.held = (owners < models) & ~self.held & need
-        plan.group = torch.where(
-            self.held | (owners >= models), owners + models, owners
+        self.held, plan.group = accel.dispatch(
+            preview_routes,
+            state,
+            slots,
+            self.columns,
+            plan.sizes,
+            owners,
+            models,
+            self.held,
         )
         plan.groups = 2 * models
         return plan

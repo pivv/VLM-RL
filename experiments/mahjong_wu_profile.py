@@ -16,7 +16,7 @@ def tower_ms(samples):
         return {}
     return {
         k: seconds * 1000 / batches
-        for k in ("observer", "actor", "critic")
+        for k in ("observer", "actor", "critic", "visibility", "graph", "graph_setup")
         if (seconds := sum(s.get("towers", {}).get(k, 0) for s in samples))
     }
 
@@ -28,8 +28,38 @@ def tower_text(costs):
             ("observer", "예측기"),
             ("actor", "Actor"),
             ("critic", "Critic"),
+            ("visibility", "공개 재평가"),
+            ("graph", "그래프 추론"),
+            ("graph_setup", "그래프 준비"),
         )
         if k in costs
+    )
+
+
+def acceleration(samples):
+    totals = Counter()
+    for sample in samples:
+        totals.update(
+            {
+                k: v
+                for k, v in sample.get("native", {}).items()
+                if k.startswith(
+                    ("graph_", "eager_", "compiled_ticks_", "compile_fallback")
+                )
+            }
+        )
+    return dict(totals)
+
+
+def acceleration_text(stats):
+    calls = stats.get("graph_calls", 0)
+    total = calls + stats.get("eager_calls", 0)
+    rows, slots = stats.get("graph_rows", 0), stats.get("graph_slots", 0)
+    compiled = sum(v for k, v in stats.items() if k.startswith("compiled_ticks_"))
+    return (
+        f"그래프 {calls:,}/{total:,}회  실제 {rows:,}/{slots:,}행  "
+        f"캡처 {stats.get('graph_captures', 0)}회  컴파일 경로 {compiled:,}회  "
+        f"기본 경로 전환 {stats.get('graph_fallback', 0) + stats.get('compile_fallback', 0)}회"
     )
 
 
@@ -430,6 +460,9 @@ def summarize(rows):
                 "preview": {
                     k: cost for k, v in previews.items() if (cost := preview_summary(v))
                 },
+                "collector_acceleration": {
+                    k: stats for k, v in previews.items() if (stats := acceleration(v))
+                },
                 "prism_started_during_play_workers": active,
                 "inference_ms_per_batch": {
                     k: costs for k, v in previews.items() if (costs := tower_ms(v))
@@ -623,6 +656,8 @@ def show(out, last, as_json):
                 print(
                     f"  분기 종료 시 GPU 학습 자료 준비 완료 {info['prep_ready']}/{info['prep_workers']}건"
                 )
+        for name, stats in section["collector_acceleration"].items():
+            print(f"  {name}  {acceleration_text(stats)}")
         for name, costs in section["inference_ms_per_batch"].items():
             print(f"  {name} 수집 추론/배치  {tower_text(costs)}")
         for name, parts in section["host_ms_per_batch"].items():

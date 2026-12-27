@@ -1,0 +1,163 @@
+"""Compare inference on the same repeating WU action fixtures, outside training."""
+
+import argparse
+import json
+import os
+from functools import partial
+from pathlib import Path
+from time import perf_counter
+
+import torch
+
+from experiments import mahjong_wu_graph as graph
+
+
+def fixture(arch=None):
+    from experiments import mahjong_ppo as ppo
+    from experiments import mahjong_recipe as recipe
+    from experiments.mahjong_mixed import policy_from_config
+    from experiments.mahjong_wu_args import architecture
+    from experiments.mahjong_wu_compat import fixtures
+    from vlm_rl.envs.mahjong import vrpo, wt_batch, wu_resident, wu_table, wu_wall
+
+    cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
+    _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", "vrpo"])
+    args.oracle_forecast = args.reader_ffn = args.oracle_risk = True
+    args.reader_layers = 2
+    args.wu_arch = architecture(arch or {})
+    torch.manual_seed(args.seed)
+    model = policy_from_config(ppo.training_config(args)).eval()
+    tables = [wu_table.Lane.from_table(t) for t in fixtures()]
+    with wt_batch.feature_backend("cpu"):
+        walls = wu_wall.WallPool()
+        walls.reset(tables)
+        wu_table.Engine(tables, walls)
+        dispatch = wu_resident.Dispatch(tables)
+        dispatch.device_inputs = True
+        obs = wt_batch.encode_batch(model, tables, tables=tables, dispatch=dispatch)
+        return model, (*model._inputs(obs), vrpo.hands(dispatch, True))
+
+
+def flags(kind):
+    return {
+        "actor_only": kind == "branch",
+        "return_discard_risks": True,
+        "predictions": kind == "normal",
+        "forecast_predictions": kind == "normal",
+        "action_values": kind == "normal",
+        "vector_q": kind == "normal",
+        "practice": kind == "practice",
+    }
+
+
+@torch.no_grad()
+def worker(index, args):
+    torch.cuda.set_device(index)
+    model, batch = fixture(args.arch)
+    model.cuda().requires_grad_(False)
+    batch = tuple(
+        x.index_select(0, torch.arange(args.rows) % len(x)).cuda() for x in batch
+    )
+    stats = {}
+
+    def measure(fn):
+        torch.cuda.synchronize()
+        start = perf_counter()
+        for _ in range(args.repeats):
+            fn()
+        torch.cuda.synchronize()
+        return (perf_counter() - start) * 1000 / args.repeats
+
+    for kind in ("normal", "practice", "branch"):
+        actual = batch[:-1] if kind == "branch" else batch
+        kwargs = flags(kind)
+
+        cache = graph.Graphs()
+        cache.hits = 1
+        model(actual, **kwargs)
+        eager = measure(partial(model, actual, **kwargs))
+        start = perf_counter()
+        result = cache.infer(model, actual, kwargs)
+        torch.cuda.synchronize()
+        if result is None or not cache.slots:
+            raise RuntimeError("No graph captured")
+        cold = perf_counter() - start
+        # Reuse the same graph on different lane contents and a shifted batch.
+        changed = tuple(x.roll(1, 0) for x in actual)
+        expected = model(changed, **kwargs)
+        replay = cache.infer(model, changed, kwargs)
+        torch.testing.assert_close(replay, expected, atol=3e-3, rtol=1e-2)
+        fast = measure(partial(cache.infer, model, actual, kwargs))
+        stats[kind] = {
+            "eager_ms": eager,
+            "graph_ms": fast,
+            "first_seconds": cold,
+            "speedup": eager / fast,
+        }
+        print(
+            f"GPU{index} {kind}  {eager:.2f} → {fast:.2f} ms  {eager / fast:.2f}배  캡처·대조 {cold:.2f}초",
+            flush=True,
+        )
+        del cache
+    from experiments.mahjong_wu_rolling import preview_routes
+    from experiments.mahjong_wu_schedule import branch_tick, live_tick
+
+    # Synthetic scheduling data is independent of the action fixtures.
+    n = args.rows
+    ids = torch.arange(n, device="cuda")
+    state = torch.randint(3, (n * 2, 270), dtype=torch.int32, device="cuda")
+    held = ids % 5 == 0
+    owner = torch.randint(2, (n, 4), device="cuda")
+    clock = ids.new_ones(())
+    os.environ["WU_COLLECT_COMPILE"] = "1"
+    for op, inputs in (
+        (
+            live_tick,
+            (state, ids * 2, ids < n, held, owner == 0, ids, clock, owner, False, None),
+        ),
+        (branch_tick, (state, ids * 2, ids * 0, held, owner, ids, 2, clock)),
+        (
+            preview_routes,
+            (
+                state,
+                ids * 2,
+                torch.arange(53, device="cuda"),
+                state[:n, :6].contiguous(),
+                ids % 2,
+                2,
+                held,
+            ),
+        ),
+    ):
+        eager = measure(partial(op, *inputs))
+        start = perf_counter()
+        result = graph.dispatch(op, *inputs)
+        torch.cuda.synchronize()
+        cold = perf_counter() - start
+        torch.testing.assert_close(result, op(*inputs), atol=0, rtol=0)
+        fast = measure(partial(graph.dispatch, op, *inputs))
+        stats[op.__name__] = {
+            "eager_ms": eager,
+            "compiled_ms": fast,
+            "first_seconds": cold,
+            "speedup": eager / fast,
+        }
+        print(
+            f"GPU{index} {op.__name__}  {eager:.3f} → {fast:.3f} ms  {eager / fast:.2f}배  첫 실행 {cold:.2f}초",
+            flush=True,
+        )
+    (args.result / f"{index}.json").write_text(json.dumps(stats, allow_nan=False))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--gpus", type=int, default=2)
+    p.add_argument("--arch", type=json.loads, default={})
+    p.add_argument("--rows", type=int, default=512)
+    p.add_argument("--repeats", type=int, default=20)
+    p.add_argument("--result", type=Path, required=True)
+    args = p.parse_args()
+    if args.rows < 2 or args.repeats < 1:
+        p.error("Need at least two rows and one repeat")
+    os.environ["WU_COLLECT_STRICT"] = "1"
+    torch.multiprocessing.spawn(worker, args=(args,), nprocs=args.gpus)

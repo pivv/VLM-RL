@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import wu_fast
 from . import yaku_distance as yd
 from .constants import PAD_HAND
 from .hands import waits
@@ -257,7 +258,7 @@ def current_and_change(reference, state, rows):
         & (rows[..., yd.KNOWN] > 0)
         & (rows[..., yd.SHANTEN] == shanten[:, :1])
     )
-    change = (after - before[:, None]) / state.new_tensor([10, 32])
+    change = (after - before[:, None]) / wu_fast.constant(state, (10, 32))
     return fields, torch.cat((same[..., None], change * same[..., None]), -1)
 
 

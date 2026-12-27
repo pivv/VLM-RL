@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import wu_fast
 from .constants import PAD_HAND
 from .response_decoder import GROUP
 from .safety import RIVER_CONTEXT
@@ -31,7 +32,7 @@ def round_fields(state):
 def seat_fields(state, flags):
     """Public score, riichi, dealer, starting seat and declaration timing."""
     status = state[:, :16].reshape(-1, 4, 4).transpose(1, 2)
-    timing = flags.to(state.dtype) / state.new_tensor([1, 1, 20])
+    timing = flags.to(state.dtype) / wu_fast.constant(state, (1, 1, 20))
     return torch.cat((status, timing), -1)
 
 

@@ -49,6 +49,10 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == compare-speed ]]; then
+    shift
+    exec "$py" -u -m experiments.mahjong_wu_benchmark "$@"
+fi
 if [[ "${1:-}" == explain ]]; then
     shift
     if [[ -z "${PYTHON_BIN:-}" ]]; then

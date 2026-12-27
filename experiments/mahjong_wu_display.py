@@ -8,7 +8,13 @@ from statistics import median
 from unicodedata import east_asian_width
 
 from experiments import mahjong_wu_review as review
-from experiments.mahjong_wu_profile import learner_detail, tower_ms, tower_text
+from experiments.mahjong_wu_profile import (
+    acceleration,
+    acceleration_text,
+    learner_detail,
+    tower_ms,
+    tower_text,
+)
 from experiments.mahjong_wu_progress import STAGES, STALE_SECONDS
 
 TASKS = {
@@ -263,6 +269,9 @@ class Panel:
             )
         if (costs := tower_ms(group)) and len(costs) > 1:
             self.add("추론/배치", tower_text(costs))
+        stats = acceleration(group)
+        if any(not key.startswith("eager_") for key in stats):
+            self.add("수집 최적화", acceleration_text(stats))
         waits = sum(
             s.get("native", {}).get(k, 0)
             for s in group

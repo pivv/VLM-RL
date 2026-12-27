@@ -37,6 +37,56 @@ WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena --out /workspace
 
 기본 경로는 저장소의 `.cache/wu-cubin-$UID`다. 체크아웃이 분리되어 있다면 양쪽에서 `WU_CUBIN_CACHE`를 같은 개인 전용 공유 디렉터리로 설정한다. 두 노드에서 출력된 UID와 캐시 경로, `sm90-*.cubin` 파일명을 비교한다. 같은 경로라도 노드별 로컬 디스크라면 파일이 공유되지 않는다. 셸과 Python 직접 실행이 같은 기본 디렉터리를 사용한다. CPU 설치 스크립트가 고정한 CCCL 13.0.85와 NVRTC 13.0.88 빌드는 GPU 노드의 NVRTC 설치 여부에 관계없이 먼저 검사한다. 다른 컴파일러를 쓴 경우에도 CPU 노드에서 `precompile --arch 90`을 다시 실행하면 기존 파일을 검증한 뒤 `*.build.json`에 빌드 버전과 체크섬을 기록한다. 기존 빌드만 허용하려면 CPU 명령 앞에 `WU_CUBIN_REQUIRED=1`을 붙인다. GPU에서는 이 기록으로 키를 재구성해 현재 소스와 옵션, 대상 아키텍처, 파일 체크섬을 모두 검사한다. 디렉터리를 옮길 때는 `.cubin`과 `.build.json`을 함께 복사한다. 같은 아키텍처의 임의 바이너리를 읽지 않는다. 패키지 설치를 별도로 관리한다면 양쪽에 `PYTHON_BIN`을 설정한다. 첫 컴파일 도중에는 10초마다 경과 시간과 PID를 표시한다. 대기 제한은 `WU_NVRTC_TIMEOUT`으로 설정하며 기본값은 900초다. 환경 변수를 지정하지 않으면 캐시가 없을 때 첫 프로세스가 한 번 컴파일한다. 캐시 검증은 실제 장치에서 실행하는 호환성 검사를 대체하지 않는다.
 
+## 수집 최적화와 H100 두 장 속도 비교
+
+학습 중에는 아래 명령으로 최근 저장이 끝난 일반 갱신 두 번과 아레나를 확인한다. 연습 갱신과 저장 중인 행은 집계에서 빠진다. GPU를 사용하지 않으며 출력 파일은 기본으로 `runs/wu-speed-시각.json`이다.
+
+```bash
+out=runs/wu-vrpo-6x128
+bash scripts/mahjong_wu.sh compare-speed --out "$out" --wu-only --last 2
+```
+
+인터넷이 되는 CPU 노드에서 다음 명령을 한 번 실행한다. 학습 환경과 분리된 `runs/mahjax-cuda`에 의존성을 준비하고, [MahJax PPO 예제](https://github.com/nissymori/mahjax/blob/f4f1b8003878abdcd7ba842c568b557aa7ecb7e1/examples/ppo/ppo.py)의 소스 3개를 `runs/refs` 아래에 받아 체크섬을 확인한다. 별도 경로를 쓸 때는 두 노드 모두 `MAHJONG_JAX_VENV`를 동일하게 설정한다.
+
+```bash
+bash scripts/mahjong_wu.sh compare-speed --prepare
+```
+
+학습이 멈춘 시점이나 빈 GPU 두 장에서 다음 명령을 실행한다. WU 학습 프로세스가 이미 두 장을 점유한 상태에서는 메모리 부족과 측정 간섭이 생길 수 있다. GPU 노드는 준비된 파일만 읽는다.
+
+```bash
+out=runs/wu-vrpo-6x128
+bash scripts/mahjong_wu.sh compare-speed --out "$out" --gpus 2 --last 2 \
+    --probe --report runs/wu-speed-before.json
+```
+
+- WU 측은 실제 저장된 일반 갱신을 사용한다. 각 갱신의 코드 버전, 장치, 최적화 설정, 본 대국·분기 스텝, PPO·롤인 행 수와 시간, 대기열 가동률, 후속 타패, 메모리 등은 JSON에 들어간다. 분기 잔여 시간은 수집 시간에 포함된다. 갱신 두 번이 설정 변경 전후에 걸치면 `--last 1`로 좁혀 본다.
+- MahJax는 두 장에서 장치당 1,024탁, 256스텝, 전체 미니배치 2,048행으로 시작한다. `--tables`, `--steps`, `--minibatch`, `--repeats`로 바꿀 수 있다. 전체 갱신과 분리 실행은 동일한 초기 상태, 가중치와 난수에서 시작한다. 각 항목은 첫 실행을 따로 기록하고 이후 네 번의 중앙값을 표시한다. 환경은 원래 행동과 난수를 재사용해 보상과 종료를 대조한다. 추론은 저장된 관측을 사용해 행동 일치율을 기록한다. 분리 실행 시간은 각각 독립적으로 해석한다.
+- 전체는 본 대국 100만 스텝당 시간으로 맞춘다. 수집은 분기 포함 100만 스텝당 시간도, 학습은 롤인을 포함한 100만 처리 행당 시간도 제공한다. MahJax의 단일 스텝과 WU의 의사결정·강제 행동 처리, 보조 목표, 완주 조건은 서로 다르다. 이 차이를 순수 구현 속도 차이로 해석하면 안 된다.
+- `--probe`는 MahJax 프로세스가 종료된 뒤 두 GPU에서 각각 별도 WU 모델을 만든다. 같은 특수 행동 입력을 반복해 일반·연습·분기별 기존 추론과 CUDA Graph를 대조하고, 입력 순서를 바꿔 재사용 결과도 확인한다. 합성 탁 데이터로 배정 연산의 컴파일 전후 결과와 시간도 비교한다. 이 검사는 저장된 가중치나 실제 학습 진행도에 영향을 주지 않는다. `--wu-only --probe`로 따로 실행할 수 있다. `--probe-rows` 기본값은 512다.
+
+기존 학습 명령 앞에 `WU_COLLECT_FAST=1`을 붙이면 수집 최적화를 적용한다. 예시는 VRPO를 재개하는 경우다. 저장된 학습 배치와 커리큘럼을 유지한다. 기존 CUDA 커널 소스가 같아도 PyTorch가 첫 사용 때 별도로 컴파일하는 시간이 든다.
+
+```bash
+WU_FAST=1 WU_COMPILE=0 WU_COLLECT_FAST=1 WU_CUBIN_REQUIRED=1 \
+    bash scripts/mahjong_wu.sh train-arena --gpus 2 --critic-mode vrpo \
+    --practice-prism-batch 4096 --interval 10 --out runs/wu-vrpo-6x128
+```
+
+| 개별 설정 | 동작 |
+|---|---|
+| `WU_COLLECT_REFILL` | PRISM이 처음 두 묶음을 시작한 뒤 1/4, 이후 1/8 예산 단위로 빈자리를 채운다. 지점별 후보와 반복 수를 보존한다. 분기 전용 추론은 기본 최대 2,048행까지 합친다. |
+| `WU_COLLECT_GRAPH` | 반복된 입력 크기만 고정 슬롯에 복사해 추론을 재사용한다. 공개 재평가와 샘플링은 별도로 실행한다. 기본 4회 관찰 후 최대 4개를 보관하고 수집이 끝나면 해제한다. 크기 초과 시 기존 추론을 사용한다. |
+| `WU_COLLECT_COMPILE` | 일반 탁 갱신, 분기 종료 판정, 후속 타패 배정의 텐서 연산을 각각 컴파일한다. 가변 배치 조립, 호스트 보고와 루프 제어는 그대로 유지한다. |
+| `WU_COLLECT_GC` | 전용 수집기에서 시작 전 오래된 순환 참조를 정리하고 수집 중 GC 빈도를 낮춘다. 수집이 끝나면 원래 임계값으로 복구한다. |
+
+개별 설정에 0 또는 1을 지정하면 묶음 설정보다 먼저 적용된다. 기본은 모두 끔이다. `WU_COLLECT_STRICT=1`은 캡처 실패나 대조 불일치, 컴파일 실패를 오류로 보고한다. 일반 모드에서는 지원하지 않는 경로를 원래 연산으로 전환하고 횟수를 남긴다. `--probe`는 엄격한 검사를 사용한다. 최적화 후에는 새 일반 갱신 두 번이 저장된 뒤 다음 명령으로 이전 MahJax 실측값을 재사용한다. GPU 점유가 없다.
+
+```bash
+bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 \
+    --jax-result runs/wu-speed-before.json --last 2 --report runs/wu-speed-after.json
+```
+
 ## 1. 서버에서 시작 또는 재개
 
 새 CUDA 실행은 무작위 초기화로 시작한다. `--out`은 실험별로 다른 영속 경로를 쓴다. API 키와 기존 모델은 필요 없다. 첫 실행은 `.venv-cuda`를 만들고 PyTorch CUDA 13 및 `.[wt-cuda]`를 설치한다. Linux에서 `git`, Python 3.11 이상, `venv`, C++17 컴파일러, 호환 드라이버와 패키지 다운로드 경로를 준비한다. `PYTHON_BIN`을 지정하면 설치는 직접 관리한다. `plan`은 Python 표준 라이브러리만 필요하다.

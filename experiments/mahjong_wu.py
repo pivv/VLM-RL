@@ -253,12 +253,21 @@ def preflight(args, mark=print):
         print(
             f"실행     {device} × {count}  BF16 {fast['bf16']}  Flash {fast['flash']}  FFN 컴파일 {fast['compile']}"
         )
+    from experiments.mahjong_wu_graph import enabled
+
+    collection = {
+        name: enabled(name.upper())
+        for name in ("graph", "compile", "refill", "gc", "strict")
+    }
+    if any(collection.values()):
+        print("수집 최적화 ", collection, flush=True)
     if device == "cuda" and fast["bf16"]:
         for gpu in range(count):
             with torch.cuda.device(gpu):
                 if not torch.cuda.is_bf16_supported(including_emulation=False):
                     raise RuntimeError(f"GPU {gpu} lacks BF16 support. Set WU_BF16=0")
     info = dict(
+        collection=collection,
         optimizations=fast,
         revision=review.git("rev-parse", "HEAD"),
         started=now(),
@@ -677,6 +686,20 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
                     ),
                     file=f,
                 )
+    if (out / "arena-options.json").exists() or (out / "arena.jsonl").exists():
+        from experiments.mahjong_wu_evaluation import arena_lines, arena_status
+
+        # The arena can finish between two saves. Keep its readout separate
+        # from the checkpoint cache and tolerate a concurrent append.
+        try:
+            lines = list(arena_lines(arena_status(out, info, step)))
+        except (OSError, ValueError, KeyError, TypeError):
+            lines = ["결과 확인 필요  arena.jsonl"]
+        for line in lines:
+            if verbose:
+                print("아레나", line)
+            else:
+                panel.add("아레나", line)
     if detail and verbose:
         show_stats(review.committed(out / "metrics.jsonl", step), info)
     if not verbose:
@@ -924,6 +947,7 @@ def train(args):
                 "normal_ppo": info.get("normal_ppo"),
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "optimizations": info.get("optimizations"),
+                "collection": info.get("collection"),
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,

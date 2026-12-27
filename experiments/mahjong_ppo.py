@@ -17,7 +17,12 @@ import numpy as np
 import torch
 
 from experiments import mahjong_counterfactual as cf
-from experiments import mahjong_grp, mahjong_tactics, mahjong_yaku_drills
+from experiments import (
+    mahjong_grp,
+    mahjong_tactics,
+    mahjong_wu_graph,
+    mahjong_yaku_drills,
+)
 from experiments import mahjong_wu_rolling as rolling
 from experiments import mahjong_wu_scale as wu
 from experiments.mahjong_aux_replay import AuxiliaryReplay, narrow, stage_replay
@@ -130,6 +135,7 @@ def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
 
 
 @torch.no_grad()
+@mahjong_wu_graph.collection()
 def play(
     policy,
     seeds,
