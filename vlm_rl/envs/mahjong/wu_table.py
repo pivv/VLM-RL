@@ -238,6 +238,11 @@ class Lane:
     def board(self):
         return LabelView(self._row)
 
+    @property
+    def remaining(self):
+        """Public live-wall count from the latest report, without building a view."""
+        return self._row[9]
+
     def scores(self):
         return [100 * x for x in self._row[4:8]]
 
@@ -451,7 +456,7 @@ class Lane:
             r[2],
             r[3],
             tuple(r[4:8]),
-            r[9],
+            self.remaining,
             tuple(r[12 : 12 + r[11]]),
             self.seats,
             self.hand,

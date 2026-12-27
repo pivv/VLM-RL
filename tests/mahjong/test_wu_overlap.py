@@ -268,3 +268,46 @@ def test_larger_prism_batches_without_growing_live_critic():
     ]
     groups = list(joint.bounded(jobs, lambda j: j.n, 2048, 1536))
     assert groups == [jobs[:2], jobs[2:]]
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_prism_drain_groups_only_unstarted_roots_by_public_remaining(monkeypatch, fast):
+    from experiments.mahjong_counterfactual import Root
+    from vlm_rl.envs.mahjong import latency, wu_table
+
+    monkeypatch.setenv("WU_COLLECT_REFILL", str(int(fast)))
+    issued = []
+    roots = []
+    for i in range(140):
+        table = wu_table.Lane(i, 169)
+        table._row = [0] * 9 + [i * 23 % 60]
+        roots.append(Root(i, i, "test", tuple(range(2 + i % 3)), table, 100 + i))
+
+    def run(group):
+        issued.extend(group)
+        n = sum(len(r.actions) for r in group) * 2
+        yield n
+        yield joint.Pending(1, [], 1)
+        yield 1
+
+    p = PairedPipeline(32, run, repeats=2, sources=2, arm_budget=128)
+    p.publish((roots[:50],))
+    p.tick()
+    p.flush()
+    first = len(issued)
+    assert 0 < first < 50 and issued == roots[:first]
+    p.publish((roots[50:],))
+    with latency.collect() as timer:
+        timer.start("prism")
+        while p.tick(drain=True) is not None:
+            p.flush()
+            assert p.running <= p.budget
+            assert sum(p.resident.values()) <= 2 * p.budget
+        assert timer.native["prism_sorted_roots"] == (len(roots) - first if fast else 0)
+        assert timer.native["prism_wave_steps"] >= timer.native["prism_ticks"] > 0
+    tail = roots[first:]
+    if fast:
+        tail.sort(key=lambda r: r.table.remaining, reverse=True)
+    assert issued == roots[:first] + tail
+    assert p.completed == p.launched == len(roots)
+    assert not p.pending_steps and not p.cuts

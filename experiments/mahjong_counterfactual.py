@@ -913,8 +913,7 @@ class PairedPipeline:
             (8 if self.overlap else 2 + int(refill)) if self.capacity == 2 else 1
         )
         self.dense = self.overlap and self.width >= 16 and accel.enabled("REFILL")
-        if self.dense:
-            self.max_waves = 12
+        self.draining = False
         self.remaining = sources
         self.published = 0
         self.next_cut = min(self.width // 4, sources // 4)
@@ -973,6 +972,27 @@ class PairedPipeline:
                 end = self.launched + len(self.waiting)
                 if not self.cuts or end > self.cuts[-1]:
                     self.cuts.append(end)
+        if drain and not self.draining and not self.remaining:
+            self.draining = True
+            accel.finish_live()
+            # After all producers have joined, only the not-yet-started roots
+            # can be reordered. Keep each root's actions, RNGs and walls intact.
+            # Group similar public wall lengths so a single long trial doesn't
+            # hold the finished lanes of many short trials in resident storage.
+            if (
+                self.dense
+                and self.waiting
+                and all(
+                    isinstance(getattr(r, "table", None), wu_table.Lane)
+                    for r in self.waiting
+                )
+            ):
+                self.waiting = deque(
+                    sorted(self.waiting, key=lambda r: r.table.remaining, reverse=True)
+                )
+                # Producer cuts only release short waves before the join.
+                self.cuts.clear()
+                accel.count("prism_sorted_roots", len(self.waiting))
         while len(self.active) < self.max_waves and self.waiting:
             topping_up = len(self.active) >= self.capacity
             until = self.cuts[0] - self.launched if self.cuts else None
@@ -982,11 +1002,11 @@ class PairedPipeline:
             target = 2 * self.width
             if self.overlap and self.width >= 4 and self.waves >= 2:
                 target = 4 * self.width // 3
-                if self.dense:
-                    # Refill at a quarter budget, then an eighth once the
-                    # initial waves have turned over. Fixed FIFO cut points
-                    # keep wave membership independent of host polling time.
-                    target = self.width if self.waves < 6 else self.width // 2
+                if self.dense and not drain and self.waves < 6:
+                    # Small initial refills share inference with live games.
+                    # Later, keep one-third waves. Every wave needs a separate
+                    # scheduler and report even with shared policy inference.
+                    target = self.width
             if (
                 topping_up
                 and until is None
@@ -1047,6 +1067,10 @@ class PairedPipeline:
             self.blocked += int(self.running * 2 < self.budget)
         if not self.active:
             return None
+        timer = latency.current()
+        if timer and timer.phase:
+            timer.native["prism_ticks"] += 1
+            timer.native["prism_wave_steps"] += len(self.active)
         return sum(self._step(drain) for _ in range(len(self.active)))
 
     def advance(self, *, drain=False):

@@ -263,3 +263,31 @@ def test_prism_time_counts_only_after_last_worker_and_weights_by_duration():
         "update_seconds": 50,
         "share": 0.2,
     }
+
+
+def test_acceleration_counts_rejections_and_prism_waves_separately():
+    assert not profile.acceleration([{"native": {"prism_schedule_wait_ns": 45}}])
+    stats = profile.acceleration(
+        [
+            {
+                "native": {
+                    "graph_calls": 2,
+                    "graph_reuses": 1,
+                    "graph_padding_rejections": 1,
+                    "eager_calls": 1,
+                    "prism_ticks": 3,
+                    "prism_wave_steps": 8,
+                }
+            },
+            {
+                "native": {
+                    "prism_ticks": 1,
+                    "prism_wave_steps": 2,
+                    "prism_sorted_roots": 36,
+                }
+            },
+        ]
+    )
+    text = profile.acceleration_text(stats)
+    assert "그래프 2/3회" in text and "패딩 제외 1회" in text and "재사용 1회" in text
+    assert "분기 묶음 처리 10회 (배정당 2.5개)" in text and "정렬 36지점" in text

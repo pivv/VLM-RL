@@ -99,7 +99,7 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     def model(batch, **kwargs):
         x = batch[2]
         q = x[..., None].expand(-1, -1, 4).clone()
-        if x.size(1) > 2:
+        if len(x) > 3:
             q[:, 0, 1] += 0.004523
         return x, x[:, 0], x, q
 
@@ -126,7 +126,13 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     # A bad padded Q must never be returned, timed, or used by the learner.
     cache = graph.Graphs()
     cache.hits = 1
-    torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
+    assert graph.bucket(batch) == (32, *graph.layout(batch)[1:])
+    with graph.latency.collect() as timer:
+        timer.start("normal")
+        torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
+        assert timer.native["graph_padding_rejections"] == 1
+        assert timer.native["eager_calls"] == 1 and timer.native["eager_rows"] == 3
+        assert not timer.native["graph_calls"]
     assert not cache.slots and len(cache.padding_errors) == 1
     cache = capture(model, batch, kw, "normal")
     assert len(cache.padding_errors) == 1
@@ -140,6 +146,27 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     shorter = tuple(x[:-1] for x in batch)
     torch.testing.assert_close(cache.infer(model, shorter, kw), model(shorter))
     assert len(cache.slots) == 2
+
+    # A full live cache must not starve the actor-only drain. Once a
+    # padding mismatch is rejected, the next hot shape runs at exact size.
+    monkeypatch.setenv("WU_COLLECT_GRAPH", "1")
+    monkeypatch.setenv("WU_GRAPH_LIMIT", "1")
+    monkeypatch.setenv("WU_GRAPH_HOT", "1")
+    with graph.collection(), graph.latency.collect() as timer:
+        cache = graph._current.get()
+        timer.start("normal")
+        for _ in range(3):
+            torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
+        assert timer.native["graph_calls"] == 2
+        assert timer.native["graph_reuses"] == 1
+        branch = dict(kw, actor_only=True)
+        assert cache.infer(model, shorter, branch) is None
+        graph.finish_live()
+        assert not cache.slots and timer.native["graph_released"] == 1
+        torch.testing.assert_close(cache.infer(model, shorter, branch), model(shorter))
+        assert next(iter(cache.slots.values())).shape == graph.layout(shorter)
+        graph.finish_live()
+        assert len(cache.slots) == 1 and len(cache.padding_errors) == 1
 
 
 @torch.no_grad()

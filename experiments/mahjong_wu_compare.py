@@ -279,6 +279,51 @@ def prepare(check_only, mortal=False, suite="all"):
     )
 
 
+def arena_rates(seats, behavior):
+    """All verified seats in both lineups, never the focal-only summary."""
+    ranks = seats.get("rank_rates")
+    if ranks is None:
+        counts = seats.get("ranks", ())
+        ranks = [n / sum(counts) for n in counts] if sum(counts) else [None] * 4
+    hands = seats.get("hands")
+    observed = behavior.get("hands")
+
+    def rate(name):
+        value = seats.get(name + "_rate")
+        if value is None and hands and name in seats:
+            value = seats[name] / hands
+        return value
+
+    def decision(name):
+        if observed and (not hands or hands == observed) and name in behavior:
+            return behavior[name] / observed
+        return None
+
+    return (
+        hands or observed,
+        *ranks,
+        rate("agari"),
+        rate("deal_in"),
+        decision("riichi_hands"),
+        decision("open_hands"),
+    )
+
+
+def print_rates(sides):
+    """Rank rates use seats. Other rates use seat-rounds, including draws."""
+    if not any(value is not None for rates in sides.values() for value in rates[1:]):
+        return
+    from experiments.mahjong_wu_display import cells
+
+    print(
+        "  모델  좌석·국     1위     2위     3위     4위    화료    방총    리치    부로"
+    )
+    for name, (hands, *rates) in sides.items():
+        n = f"{hands:,}" if hands else "-"
+        cols = "".join(f"{x:8.2%}" if x is not None else "       -" for x in rates)
+        print(f"  {name}{' ' * (4 - cells(name))}{n:>9}{cols}")
+
+
 def match(args, a, reference, out):
     from experiments import mahjong_arena as arena
     from experiments.rollout_pool import lock
@@ -353,19 +398,21 @@ def match(args, a, reference, out):
             arena.main(cmd)
         seats = review.read(out / "all_seats.json")
         pairs = review.read(out / "paired.json")
-        print("모델   평균순위      1위      2위      3위      4위    화료율    방총률")
+        path = out / "behavior.json"
+        behavior = review.read(path) if path.exists() else {}
         report = {}
+        sides = {}
         for key, name, path, checksum in (
             ("A", candidate, a, a_hash),
             ("B", opponent, b or opponent, b_hash),
         ):
             row = seats[name]
             report[key] = dict(row, path=str(path), sha256=checksum)
-            rates = [*row["rank_rates"], row["agari_rate"], row["deal_in_rate"]]
-            print(
-                f"{key}      {row['avg_rank']:.3f}   "
-                + " ".join(f"{r:7.2%}" for r in rates)
-            )
+            sides[key] = arena_rates(row, behavior.get(name, {}))
+        print(
+            f"평균 순위  A {report['A']['avg_rank']:.3f}  B {report['B']['avg_rank']:.3f}"
+        )
+        print_rates(sides)
         if pairs["pairs"] < args.pairs:
             print(
                 f"유효 {pairs['pairs']}/{args.pairs}쌍  제외 {args.pairs - pairs['pairs']}쌍  {out / 'excluded.json'} 확인"

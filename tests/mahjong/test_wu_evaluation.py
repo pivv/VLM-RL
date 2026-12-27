@@ -248,3 +248,53 @@ def test_follow_existing_learner_after_duplicate_launch(tmp_path, monkeypatch):
     event.wait.reset_mock()
     ev.watch(tmp_path, follow=True)
     event.wait.assert_not_called()
+
+
+def test_arena_results_use_verified_seats_and_behavior_from_journal(tmp_path, capsys):
+    write_json(
+        tmp_path / "run.json",
+        {"tables_per_gpu": 1024, "shards": 2, "wu_packing": "68x4"},
+    )
+    write_json(tmp_path / "commit-0250.json", {"step": 250})
+    ev.journal(
+        tmp_path,
+        {
+            "type": "arena",
+            "id": [119, "wh"],
+            "step": 119,
+            "opponent": "wh",
+            "config": {"opponent": "past"},
+            "result": {
+                "A": {"ranks": [1, 2, 3, 2], "hands": 100, "agari": 26, "deal_in": 9},
+                "B": {
+                    "rank_rates": [0.375, 0.25, 0.125, 0.25],
+                    "hands": 80,
+                    "agari_rate": 0.2,
+                    "deal_in_rate": 0.125,
+                },
+                "pairs": 2,
+                "rank_gap": 0.5,
+            },
+            "summary": {"ppo": {"hands": 5, "agari": 5}},
+            "behavior": {
+                "ppo": {"hands": 100, "riichi_hands": 15, "open_hands": 31},
+                "past": {"hands": 80, "riichi_hands": 20, "open_hands": 0},
+            },
+        },
+    )
+    ev.show_results(tmp_path)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "화료 방총 리치 부로" in output
+    assert "WU 100 12.50% 25.00% 37.50% 25.00% 26.00% 9.00% 15.00% 31.00%" in output
+    assert "상대 80 37.50% 25.00% 12.50% 25.00% 20.00% 12.50% 25.00% 0.00%" in output
+    ev.show_results(tmp_path, brief=True)
+    brief = capsys.readouterr().out
+    assert "화료" not in brief and "차이 +0.500" in brief
+
+
+def test_arena_rates_missing_behavior_never_assumes_zero():
+    from experiments.mahjong_wu_compare import arena_rates
+
+    seats = {"hands": 40, "ranks": [4, 0, 0, 0], "agari": 0}
+    assert arena_rates(seats, {}) == (40, 1, 0, 0, 0, 0, None, None, None)
+    assert arena_rates(seats, {"hands": 10, "open_hands": 2})[-1] is None

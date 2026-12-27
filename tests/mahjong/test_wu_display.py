@@ -456,3 +456,64 @@ def test_saved_panel_identifies_normal_window_and_last_committed_drill():
     view = " ".join(str(panel).split())
     assert "최근 일반 10회 1,000국" in view and "연습 누적 20국" in view
     assert "직전 12회 1샨텐" in view
+
+
+def test_predictor_status_uses_last_measured_normal_before_commit(
+    out, monkeypatch, capsys
+):
+    def normal(i, auc):
+        binary = {"auc": auc, "n": 12345, "positive": 321, "brier": 0.07}
+        metrics = {
+            "tenpai": binary,
+            "wait_ready": binary,
+            "ron_ready": binary,
+            "called": dict(binary, auc=None, positive=0),
+            "win_points": {"mae": 2408.52, "n": 7782},
+        }
+        return {
+            "iteration": i,
+            "start": "normal",
+            "matches": 2048,
+            "predictor_metrics": metrics,
+            "seconds": i * 10,
+        }
+
+    rows = [
+        normal(1, 0.81),
+        normal(2, 0.92),
+        {"iteration": 3, "start": "yaku", "practice_rounds": 10, "seconds": 30},
+        normal(4, 0.99),
+    ]
+    write_json(out / "commit-0003.json", {"step": 3})
+    write_json(
+        out / "run.json",
+        {"device": "cpu", "schedule": ["normal", "normal", "yaku", "normal"]},
+    )
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    wu.status(out)
+    screen = capsys.readouterr().out
+    assert (
+        "2회 AUC" in screen
+        and "텐파이 0.920" in screen
+        and "타점 MAE 2,409점" in screen
+    )
+    assert max(map(display.cells, screen.splitlines())) < 80
+    monkeypatch.setattr(sys, "argv", ["wu", "status", "--predictor", "--out", str(out)])
+    monkeypatch.setattr(
+        wu, "gpu_line", Mock(side_effect=AssertionError("unneeded GPU query"))
+    )
+    wu.main()
+    text = " ".join(capsys.readouterr().out.split())
+    assert "일반 2회 / 저장 3회" in text and "직전 측정 1회" in text
+    assert "텐파이 0.920 0.810 0.070 321/12,345" in text
+    assert "울기 - - 0.070 0/12,345" in text
+    assert "0.990" not in text
+    assert "MAE 2,409점" in text and "표본 7,782건" in text
+    assert not (out / "devices.jsonl").exists()
+
+
+def test_predictor_empty_and_old_metrics(out, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["wu", "status", "--predictor", "--out", str(out)])
+    wu.main()
+    assert "측정값 없음" in capsys.readouterr().out
+    assert not display.predictor_summary([{"iteration": 1, "start": "normal"}])

@@ -32,6 +32,16 @@ def count(name, value=1):
         timer.native[name] += value
 
 
+def finish_live():
+    """After the last live decision, PRISM can use slots held by full policies."""
+    cache = _current.get()
+    if cache is not None:
+        for key, slot in list(cache.slots.items()):
+            if not slot.actor_only:
+                del cache.slots[key]
+                count("graph_released")
+
+
 @contextmanager
 def collection():
     cache = Graphs() if enabled("GRAPH") else None
@@ -108,6 +118,10 @@ def bucket(batch):
         if width is None:
             return None
         result.append(width)
+    # BF16 attention can round differently when extra tokens change the
+    # sequence length. Group independent rows only, never change token axes.
+    if wu_fast.mixed(batch[0]):
+        return (result[0], *sizes[1:])
     return tuple(result)
 
 
@@ -216,7 +230,10 @@ class Graphs:
 
     def infer(self, model, batch, flags):
         shape = bucket(batch)
-        if self.disabled or shape is None:
+        if self.disabled:
+            return None
+        if shape is None:
+            count("graph_oversize")
             return None
         # Real row counts may vary. All tensor shapes, precision and head
         # choices in a captured graph are otherwise invariant.
@@ -229,7 +246,13 @@ class Graphs:
             ),
             tuple((k, v) for k, v in flags.items() if k != "return_discard_risks"),
         )
-        if key in self.padding_errors:
+        # Refuse further speculative padding after repeated mismatches. The
+        # cache and this budget are per collector and frozen policy.
+        if key in self.padding_errors or (
+            len(self.padding_errors) >= self.limit
+            and key not in self.slots
+            and shape != layout(batch)
+        ):
             # This bucket changed a prediction. Never reuse it, even for
             # nearby widths. Only hot, identical layouts may recapture.
             shape = layout(batch)
@@ -237,8 +260,12 @@ class Graphs:
         slot = self.slots.get(key)
         new = slot is None
         if new:
+            if len(self.slots) >= self.limit:
+                count("graph_full")
+                return None
             self.freq[key] += 1
-            if len(self.slots) >= self.limit or self.freq[key] < self.hits:
+            if self.freq[key] < self.hits:
+                count("graph_cold")
                 return None
             free, total = torch.cuda.mem_get_info(batch[0].device)
             if free < max(2 << 30, total // 5):
@@ -280,38 +307,45 @@ class Graphs:
             # capture or silently send its actions to PPO.
             with latency.unmeasured():
                 expected = model(batch, **flags)
-                try:
-                    torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
-                except AssertionError as exc:
-                    if wu_fast.mixed(batch[0]) and shape != layout(batch):
-                        # Never use a rejected output. In strict probes, a
-                        # replay defect on identical inputs must still fail.
-                        if enabled("STRICT"):
-                            torch.testing.assert_close(
-                                result,
-                                slot.reference(model, batch, flags),
-                                atol=1e-5,
-                                rtol=1e-5,
-                                msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
-                            )
-                        self.padding_errors[key] = str(exc)
-                        count("graph_padding_rejections")
-                        count("eager_calls")
-                        count("eager_rows", len(vis))
-                        print(
-                            f"WU BF16 패딩 결과 제외  {layout(batch)} → {shape}  "
-                            "해당 묶음은 원본 크기로만 캡처",
-                            flush=True,
-                        )
-                        return expected
+            try:
+                torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
+            except AssertionError as exc:
+                if wu_fast.mixed(batch[0]) and shape != layout(batch):
+                    # Never use a rejected output. In strict probes, a
+                    # replay defect on identical inputs must still fail.
                     if enabled("STRICT"):
-                        raise
-                    self.disabled = True
-                    self.slots.clear()
-                    count("graph_fallback")
-                    print("WU CUDA Graph 출력 차이, 기본 추론 사용", flush=True)
+                        with latency.unmeasured():
+                            same_shape = slot.reference(model, batch, flags)
+                        torch.testing.assert_close(
+                            result,
+                            same_shape,
+                            atol=1e-5,
+                            rtol=1e-5,
+                            msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
+                        )
+                    self.padding_errors[key] = str(exc)
+                    count("graph_padding_rejections")
+                    count("eager_calls")
+                    count("eager_rows", len(vis))
+                    print(
+                        f"WU BF16 패딩 결과 제외  {layout(batch)} → {shape}  "
+                        "해당 묶음은 원본 크기로만 캡처",
+                        flush=True,
+                    )
                     return expected
+                if enabled("STRICT"):
+                    raise
+                self.disabled = True
+                self.slots.clear()
+                count("graph_fallback")
+                count("eager_calls")
+                count("eager_rows", len(vis))
+                print("WU CUDA Graph 출력 차이, 기본 추론 사용", flush=True)
+                return expected
+            slot.actor_only = flags["actor_only"]
             self.slots[key] = slot
+        else:
+            count("graph_reuses")
         count("graph_calls")
         count("graph_rows", len(vis))
         count("graph_slots", shape[0])

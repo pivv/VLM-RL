@@ -70,6 +70,77 @@ def peak_memory(row):
     return peaks
 
 
+def predictor_rows(rows):
+    """Practice keeps the predictor fixed. Only include measured normal updates."""
+    for row in reversed(rows):
+        if row.get("start") == "normal" and row.get("predictor_metrics"):
+            yield row["iteration"], row["predictor_metrics"]
+
+
+def predictor_summary(rows):
+    sample = next(predictor_rows(rows), None)
+    if sample is None:
+        return ()
+    step, metrics = sample
+    fields = []
+    for key, name in (
+        ("tenpai", "텐파이"),
+        ("wait_ready", "대기"),
+        ("ron_ready", "론"),
+    ):
+        value = metrics.get(key, {}).get("auc")
+        if value is not None:
+            fields.append(f"{name} {value:.3f}")
+    if fields:
+        fields.insert(0, f"{step}회 AUC")
+    mae = metrics.get("win_points", {}).get("mae")
+    if mae is not None:
+        if not fields:
+            fields.append(f"{step}회")
+        fields.append(f"타점 MAE {mae:,.0f}점")
+    return fields
+
+
+def show_predictor(rows):
+    samples = predictor_rows(rows)
+    latest = next(samples, None)
+    if latest is None:
+        print("저장된 일반 대국 예측기 측정값 없음")
+        return
+    step, metrics = latest
+    old_step, previous = next(samples, (None, {}))
+    prior = f"직전 측정 {old_step}회" if old_step else "직전 측정 없음"
+    print(f"예측기  일반 {step}회 / 저장 {len(rows)}회  {prior}  학습 중 표본")
+    print("항목              AUC    이전   Brier       양성/표본")
+    for key, name in (
+        ("tenpai", "텐파이"),
+        ("wait_ready", "텐파이 대기"),
+        ("ron_ready", "텐파이 론"),
+        ("ready_in_3", "3타 후 텐파이"),
+        ("held", "보유패"),
+        ("called", "울기"),
+        ("rival_win", "상대 화료"),
+        ("public_self_ready", "내 텐파이"),
+        ("public_self_wait", "내 대기"),
+    ):
+        if key not in metrics:
+            continue
+        now = metrics[key]
+        numbers = (now.get("auc"), previous.get(key, {}).get("auc"), now.get("brier"))
+        values = "".join(f"{v:8.3f}" if v is not None else "       -" for v in numbers)
+        print(
+            f"{name}{' ' * (13 - cells(name))}{values}  {now['positive']:>9,}/{now['n']:,}"
+        )
+    points = metrics.get("win_points", {})
+    if points.get("mae") is not None:
+        prev = previous.get("win_points", {}).get("mae")
+        old = f"  이전 {prev:,.0f}점" if prev is not None else ""
+        print(
+            f"상대 화료 타점  MAE {points['mae']:,.0f}점{old}  표본 {points['n']:,}건"
+        )
+    print("내 패는 공개 정보 기준  ·  AUC는 높을수록, Brier와 MAE는 낮을수록 좋음")
+
+
 class Panel:
     """Wrap at metric boundaries, including on terminals with double-width Hangul."""
 
@@ -371,6 +442,8 @@ class Panel:
                     if s["draw_tenpai_rate"] is not None
                     else "",
                 )
+        if predictor := predictor_summary(rows):
+            self.add("예측기", *predictor)
         r = rows[-1]
         fields = [
             f"{name} {r[k]:.3g}"

@@ -13,7 +13,7 @@ from threading import Event, Thread
 
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scale as scale
-from experiments.mahjong_wu_compare import CORE
+from experiments.mahjong_wu_compare import CORE, arena_rates, print_rates
 from experiments.rollout_pool import lock, lock_state
 from experiments.run_storage import atomic, write_json
 
@@ -93,7 +93,7 @@ def plan_for_run(run, out=None):
     )
 
 
-def arena_status(out, manifest, step):
+def arena_status(out, manifest, step, *, details=False):
 
     journal = out / "arena.jsonl"
     matches = {}
@@ -124,6 +124,22 @@ def arena_status(out, manifest, step):
                     "ci": result.get("rank_gap_95"),
                     "error": row.get("error"),
                 }
+                if details and result.get("pairs"):
+                    config = row.get("config", {})
+                    behavior = row.get("behavior", {})
+                    # WH, WT and previous are loaded through the "past" adapter.
+                    a = config.get("candidate", "ppo")
+                    b = config.get("opponent", row["opponent"])
+                    if (
+                        "opponent" not in config
+                        and b not in behavior
+                        and "past" in behavior
+                    ):
+                        b = "past"
+                    matches[key]["rates"] = {
+                        "WU": arena_rates(result.get("A", {}), behavior.get(a, {})),
+                        "상대": arena_rates(result.get("B", {}), behavior.get(b, {})),
+                    }
     stages = plan_for_run(manifest, out)
     pending = next(
         (
@@ -166,13 +182,13 @@ def next_match(status):
     return f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
 
 
-def show_results(out):
+def show_results(out, *, brief=False):
     """Read the committed interim and final journal without starting a game."""
     pointer = review.latest(out)
     if not pointer or not (out / "run.json").is_file():
         raise SystemExit(f"저장된 WU 실행을 찾을 수 없습니다. {out}")
     step = review.read(pointer)["step"]
-    status = arena_status(out, review.read(out / "run.json"), step)
+    status = arena_status(out, review.read(out / "run.json"), step, details=not brief)
     print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
     played = False
     for game in sorted(status["results"], key=lambda row: row["step"]):
@@ -193,6 +209,8 @@ def show_results(out):
             f"{prefix} {2 * game['pairs']:3}반장  {ranks}"
             f"차이 {game['gap']:+.3f}{interval}{excluded}"
         )
+        if not brief:
+            print_rates(game["rates"])
     if not played:
         print("집계된 대결 결과 없음")
     if status["next"]:

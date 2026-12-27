@@ -448,6 +448,8 @@ def show_stats(rows, info):
         f"  직전 {r['start']}  PRISM 기본 {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
         f"동률 {r.get('branch_ties', 0)}  누적 {a['branch_pairs']}쌍  예측기 갱신 {a['predictor_update']}회"
     )
+    if predictor := display.predictor_summary(rows):
+        print("  예측기", "  ".join(predictor))
     if r.get("branch_rollouts"):
         unit = "반장" if r["start"] == "normal" else "국"
         games = sum(worker["tables"] for worker in r.get("workers_timing", []))
@@ -1119,9 +1121,13 @@ def _main():
     )
     test.add_argument("--arena-gpus", type=int, default=0)
     test.add_argument("--with-mortal", action="store_true")
-    commands.add_parser(
-        "arena-results", help="Show saved arena ranks without running games"
-    ).add_argument("--out", type=Path, required=True)
+    results = commands.add_parser(
+        "arena-results", help="Show saved arena ranks and play statistics"
+    )
+    results.add_argument("--out", type=Path, required=True)
+    results.add_argument(
+        "--brief", action="store_true", help="Only show rank comparisons"
+    )
     monitor = commands.add_parser(
         "arena-watch", help="evaluate missed interim checkpoints"
     )
@@ -1193,6 +1199,11 @@ def _main():
                 help="refresh the read-only display, Ctrl+C exits only this monitor",
             )
             mode.add_argument(
+                "--predictor",
+                action="store_true",
+                help="show only the latest saved normal predictor metrics and previous AUC",
+            )
+            mode.add_argument(
                 "--sample",
                 type=int,
                 metavar="SECONDS",
@@ -1259,7 +1270,7 @@ def _main():
     elif args.action == "arena-results":
         from experiments.mahjong_wu_evaluation import show_results
 
-        show_results(args.out)
+        show_results(args.out, brief=args.brief)
     elif args.action == "arena-watch":
         from experiments.mahjong_wu_evaluation import watch
 
@@ -1326,6 +1337,12 @@ def _main():
         signal.signal(signal.SIGHUP, stop)
         train(args)
     elif args.action == "status":
+        if args.predictor:
+            pointer = review.latest(args.out)
+            step = review.read(pointer)["step"] if pointer else 0
+            return display.show_predictor(
+                review.committed(args.out / "metrics.jsonl", step)
+            )
         if args.sample is not None:
             if args.sample < 1:
                 p.error("positive sampling interval required")

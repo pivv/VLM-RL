@@ -46,6 +46,7 @@ def acceleration(samples):
                 if k.startswith(
                     ("graph_", "eager_", "compiled_ticks_", "compile_fallback")
                 )
+                or k in ("prism_ticks", "prism_wave_steps", "prism_sorted_roots")
             }
         )
     return dict(totals)
@@ -56,12 +57,28 @@ def acceleration_text(stats):
     total = calls + stats.get("eager_calls", 0)
     rows, slots = stats.get("graph_rows", 0), stats.get("graph_slots", 0)
     compiled = sum(v for k, v in stats.items() if k.startswith("compiled_ticks_"))
-    return (
+    text = (
         f"그래프 {calls:,}/{total:,}회  실제 {rows:,}/{slots:,}행  "
         f"캡처 {stats.get('graph_captures', 0)}회  컴파일 경로 {compiled:,}회  "
         f"기본 경로 전환 {stats.get('graph_fallback', 0) + stats.get('compile_fallback', 0)}회"
-        + (f"  패딩 제외 {n}회" if (n := stats.get("graph_padding_rejections")) else "")
     )
+    for key, label in (
+        ("graph_reuses", "재사용"),
+        ("graph_padding_rejections", "패딩 제외"),
+        ("graph_cold", "반복 부족"),
+        ("graph_full", "슬롯 부족"),
+        ("graph_oversize", "크기 초과"),
+        ("graph_released", "본 대국 슬롯 해제"),
+        ("graph_admission_skips", "여유 메모리 부족"),
+    ):
+        if stats.get(key):
+            text += f"  {label} {stats[key]:,}회"
+    if ticks := stats.get("prism_ticks"):
+        waves = stats.get("prism_wave_steps", 0)
+        text += f"  분기 묶음 처리 {waves:,}회 (배정당 {waves / ticks:.1f}개)"
+    if roots := stats.get("prism_sorted_roots"):
+        text += f"  잔여 패산별 정렬 {roots:,}지점"
+    return text
 
 
 def learner_detail(stats):
