@@ -342,6 +342,42 @@ bash scripts/mahjong_wu.sh verify runs/reviews/wu-01-1018
 
 **학습을 계속할 계획이면 서버의 실험 폴더 전체를 보존한다.** 검토 폴더에는 옵티마이저, 과거 리그, 리플레이, 복구 파일을 넣지 않는다. 서버를 반납하기 전에 필요한 경우 실험 폴더 전체를 영속 스토리지에 백업한다. SHA-256은 전송 중 파일 손상을 검사한다. 모델은 신뢰하는 출처에서 받은 것만 로드한다.
 
+### H100 두 장에서 WU 가속 설정 비교
+
+기존 모델 구조와 가중치 형식은 유지한다. 다음 명령은 학습 결과를 저장하지 않는다. 같은 폭, 같은 시드로 첫 줄의 `WU_FAST=1`을 `WU_FAST=0`으로 바꾸면 기존 연산 경로를 측정한다.
+
+```bash
+WU_FAST=1 bash scripts/mahjong_wu.sh ppo-speed --gpus 2 --ddp-only \
+  --critic-mode vrpo --matches 1 --resident-mib 30720 \
+  --microbatches 2048 4096 --steps 3
+```
+
+- 한 반장의 원본 결정과 PRISM 비교 라벨을 반복하고 GPU별 30 GiB를 잡아 둔다. 실제 수집기의 메모리 변동, PRISM 롤인, 수집, 저장과 아레나는 이 측정에 포함되지 않는다. DDP는 각 시험에서 새로 시작하고 준비 실행 후 시간을 잰다.
+- 폭과 깊이를 비교할 때 학습과 같은 `--actor-width`, `--critic-width`, `--predictor-width`, `--reader-width`, `--actor-layers`, `--critic-layers`, `--predictor-layers` 등을 지정한다. 모델이 달라지면 같은 시드에서도 결정 수와 최대 입력 길이가 달라질 수 있다.
+- `4096`은 두 장의 합계다. 수집기마다 결정 수가 달라 GPU별 행 수는 정확히 같지 않을 수 있다. 실제 최대 메모리는 긴 이력과 선택지 수, 외부 프로세스에 따라 달라진다. 여유가 부족하면 `--ppo-microbatch 2048`로 재개한다. 일반 대국의 논리 배치 8192와 연습 일정은 그대로다.
+
+이미 호환성 검사를 마친 같은 모델과 장치에서 학습과 아레나를 이어가는 예시다. 새 장치나 새 구조에서는 `--skip-checks`를 생략한다.
+
+```bash
+WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
+  --skip-checks --critic-mode vrpo --ppo-microbatch 4096 --out runs/wu-vrpo-01
+bash scripts/mahjong_wu.sh profile --out runs/wu-vrpo-01 --last 20
+```
+
+`WU_FAST=1`은 학습 스크립트에서 `WU_DDP=1`과 `WU_ROLLING_PREVIEW=1`을 기본으로 적용한다. 재시작할 때도 지정한다. 각 최적화는 해당 변수를 0으로 설정해 분리할 수 있다.
+
+| 변수 | 적용 범위 |
+|---|---|
+| `WU_BF16` | 수집과 학습에서 Actor·Critic Transformer와 공개 인코더의 행렬 연산에 BF16을 적용한다. 가중치 원본, 잔차, 정책·가치 출력, PPO 손실과 Adam은 FP32를 유지한다. |
+| `WU_FLASH` | BF16에서 위 세 인코더와 패종 예측의 어텐션을 PyTorch SDPA Flash 백엔드로 실행한다. 좌석 정보 차단과 후보 연결, 토큰 그룹별 가중치를 Q와 K의 추가 좌표에 넣는다. 행동별 결과를 읽는 작은 별도 어텐션은 기존 경로다. |
+| `WU_COMPILE` | Flash 경로로 학습할 때 잔차, 정규화와 FFN을 가변 길이 그래프로 컴파일한다. 처음에는 그래프 준비 시간이 든다. 마작 CUDA 커널의 사전 컴파일과 별개다. |
+| `WU_BUCKETS` | 이력 포함 토큰 길이를 16개 단위로 묶는다. 묶음 내부와 미니배치 순서를 섞고 마지막 행까지 보존한다. PPO와 롤인에 적용한다. 데이터 순서와 반올림 차이로 학습 궤적이 달라질 수 있다. |
+| `WU_PERSIST_DDP` | 일반 갱신 사이에 DDP 프로세스, 모델 객체와 컴파일 캐시를 유지한다. 직전 연습의 변경 사항을 반영하기 위해 매번 모델과 Adam 상태를 다시 받는다. 수집 뱅크와 연산 그래프는 갱신 종료 시 해제한다. |
+
+기본값 `WU_FLASH_IMPL=native`는 PyTorch에 포함된 Flash 커널을 사용한다. 별도 구현을 설치하고 호환성을 확인한 환경에서는 `WU_FLASH_IMPL=FA3` 또는 `FA4`를 지정할 수 있다. 요청한 구현을 사용할 수 없으면 오류를 표시한다.
+
+`ppo_timing`에서 `flash_calls`, `compiled_ffn_calls`, `token_slots`, `token_capacity`, `observer_rows`, `public_extra_rows`와 `reused_ranks`를 확인한다. DDP 진행 표시는 첫 프로세스의 수치이고 저장한 갱신의 행 수와 호출 수는 장치 합계다. 공개 정보 재평가는 리치 선언과 텐파이 타패 이후의 관측을 포함한다. 연습의 `prefetch_max_seconds`는 전체 준비 시간, `prefetch_late_max_seconds`는 배정 시각을 넘긴 시간이다. GPU 전송 시간과 주 스트림이 전송 완료를 기다린 시간은 각각 `prefetch_gpu_copy_ms`와 `prefetch_gpu_wait_ms`에서 확인한다. 이 구간은 서로 겹칠 수 있다.
+
 ### WU 일반 대국 DDP 실행
 
 `WU_DDP=1`은 단일 노드에서 수집기와 학습 GPU가 일대일이고 장치 IPC가 활성일 때 일반 대국의 PPO를 장치별 프로세스에서 실행한다. 연습은 기존 경로다. 재시작할 때도 같은 환경 변수를 지정한다. `WU_ROLLING_PREVIEW=1`은 별개로 조절할 수 있다. 처음에는 새 출력 폴더에서 일반 갱신 한 번을 측정한다.
@@ -355,7 +391,7 @@ bash scripts/mahjong_wu.sh profile --out runs/wu-ddp-test --last 1
 두 번째 검사에서 각 GPU의 실제 수집 데이터를 임시 모델에 전달해 DDP 역전파와 학습률 0에서의 가중치 보존을 확인한다. 전체 학습과 아레나를 이어가려면 같은 환경 설정과 출력 폴더에서 `--until 1`을 제거하고 `launch 2` 다음에 `--arena`를 넣는다.
 
 - 수집기별 실제 결정 수에 비례해 각 미니배치에 행을 배분한다. 뒤쪽 행을 버리거나 반복하지 않는다. 한 미니배치의 마지막 역전파에서만 기울기를 동기화한다. GAE와 정책 이점은 분배 전에 계산하며 PRISM 분모도 전체 기준이다. 예측기 등의 마스킹된 보조 손실은 장치별 유효 라벨 평균을 행 수로 가중하므로 단일 학습기와 차이가 날 수 있다.
-- 매 일반 갱신에서 프로세스를 시작하고 임시 디렉터리로 모델과 Adam 상태를 인계한다. 모든 프로세스가 성공한 뒤 갱신 결과를 반영한다. `ppo_ddp_seconds`에는 이 비용이 포함된다. 큰 수집 뱅크는 GPU에 남는다. 진행 중 최대 할당은 첫 장치 수치이며 최종 기록은 전 장치를 포함한다.
+- 기본 설정에서는 매 일반 갱신에서 프로세스를 시작한다. 프로세스 재사용 여부와 관계없이 임시 디렉터리로 모델과 Adam 상태를 인계한다. 모든 프로세스가 성공한 뒤 갱신 결과를 반영한다. `ppo_ddp_seconds`에는 이 비용이 포함된다. 큰 수집 뱅크는 GPU에 남는다. 진행 중 최대 할당은 첫 장치 수치이며 최종 기록은 전 장치를 포함한다.
 - H100 두 장에서 한 반장 반복과 GPU당 24 GiB 모사 점유분으로 측정한 4,096행 DDP는 11,631행/초, 최대 예약 60,900 MiB였다. 실제 전체 수집에서는 입력 폭과 사용 중인 메모리가 달라진다. 메모리가 부족하면 `--ppo-microbatch 2048`로 시작할 수 있다.
 
 속도 비교 시 수집 단계와 PPO 단계를 구분한다. 같은 시드와 새 폴더로 `WU_ROLLING_PREVIEW=0`과 1을 비교하고, 같은 수집 설정에서 `WU_DDP=0`과 1을 비교한다. PRISM의 여러 행동을 평가하는 비용까지 분리하려면 `WU_PRISM_ACTIONS=pair`와 `wide`를 비교한다. [후보 선택 방식과 측정 지표](mahjong-wu-pipeline.md#prism에서-같은-국면의-여러-행동-비교)를 참고한다. 각 실행의 요청 설정은 `run.json`의 `sessions`에 남는다.

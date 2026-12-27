@@ -2369,6 +2369,13 @@ def _optimize(
     world=1,
 ):
     """Use identical PPO math for local and rank-local frozen inputs."""
+    from vlm_rl.envs.mahjong import wu_fast
+
+    before = wu_fast.stats()
+
+    def timings():
+        return {**timing.report(processed), **wu_fast.measurements(before, plan)}
+
     device = old.device
     practice = getattr(policy, "central", None) is not None and vector_targets is None
     step_optimizer = (
@@ -2652,7 +2659,7 @@ def _optimize(
                             "roots": n_pairs,
                             "rollin": rollin_rows,
                         },
-                        **({"ppo": timing.report(processed)} if timing else {}),
+                        **({"ppo": timings()} if timing else {}),
                     )
             with torch.no_grad():
                 diff = logp - old[ix]
@@ -2676,7 +2683,7 @@ def _optimize(
     if practice:
         result["vrpo_practice_critic_lr_factor"] = vrpo.PRACTICE_LR_FACTOR
     if timing:
-        result["ppo_timing"] = timing.report(processed)
+        result["ppo_timing"] = timings()
         result["ppo_replica_groups"] = broadcasts
     if plan and old.is_cuda:
         result["ppo_device_rows"] = n * epochs

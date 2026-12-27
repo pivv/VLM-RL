@@ -53,6 +53,8 @@ def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
             "end_unix": 32,
             "workers_timing": [{"prefetch": "hit", "prism_first_seconds": 3}],
             "prefetch_max_seconds": 7,
+            "prefetch_gpu_copy_ms": 12.5,
+            "prefetch_gpu_wait_ms": 0.13,
             "prefetch_late_max_seconds": 0,
             "collector_latency": [
                 {
@@ -79,6 +81,8 @@ def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
     a, b = profile.summarize(profile.read(tmp_path))
     assert a["prism_tail_step_fraction"] == 0.1
     assert a["per_second"]["branch_steps"]["median"] == 1.25
+    assert b["prefetch_ms"]["prefetch_gpu_wait_ms"]["median"] == 0.13
+    assert b["prefetch_ms"]["prefetch_gpu_copy_ms"]["p95"] == 12.5
     assert b["wait_ms_per_batch"]["practice"] == {"schedule_wait": 2}
     assert b["gpu_util_percent"]["0"] == {
         "n": 2,

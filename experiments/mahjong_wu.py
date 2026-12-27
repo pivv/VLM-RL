@@ -31,6 +31,7 @@ def preflight(args, mark=print):
 
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
+    from vlm_rl.envs.mahjong import wu_fast
 
     if not shutil.which(os.environ.get("CXX", "c++")):
         raise SystemExit("C++17 compiler required. Install g++ or set CXX.")
@@ -150,7 +151,15 @@ def preflight(args, mark=print):
     print(
         f"WU 자체 엔진  상주 탁·패산·화료 정산·관측·피처·즉시 정답·PRISM 후보 및 분기 {features}  샘플 관리·기록 CPU"
     )
+    fast = wu_fast.settings()
+    print("WU 학습 최적화", fast)
+    if device == "cuda" and fast["bf16"]:
+        for gpu in range(count):
+            with torch.cuda.device(gpu):
+                if not torch.cuda.is_bf16_supported(including_emulation=False):
+                    raise RuntimeError(f"GPU {gpu} lacks BF16 support. Set WU_BF16=0")
     info = dict(
+        optimizations=fast,
         revision=review.git("rev-parse", "HEAD"),
         started=now(),
         gpus=gpus,
@@ -623,6 +632,7 @@ def train(args):
                 "ppo_microbatch": info.get("ppo_microbatch"),
                 "normal_ppo": info.get("normal_ppo"),
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
+                "optimizations": info.get("optimizations"),
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_actions": os.environ["WU_PRISM_ACTIONS"],
             }

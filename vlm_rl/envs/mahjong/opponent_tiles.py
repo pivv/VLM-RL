@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from . import table_context as tc
 from . import turn_forecast as tf
+from . import wu_fast
 from .constants import PAD_HAND
 from .prospects import GOALS
 from .response_decoder import CARDINALITY
@@ -178,27 +179,35 @@ class TileReader(nn.Module):
         tokens = torch.cat((query.flatten(1, 2), public), 1)
         if hasattr(self, "token_input"):
             tokens = self.token_input(tokens)
-        seat = torch.arange(4, device=tokens.device).repeat_interleave(group)
-        different = seat[:, None] != seat[None, :]
-        blocked = seat_history_mask(events, 1)
-        # The four seat rows of the existing mask also specify exactly
-        # which public keys each block of face tokens is allowed to use.
-        faces = torch.cat(
-            (
-                different.expand(len(tokens), -1, -1),
-                blocked[:, 1:5].repeat_interleave(group, 1),
-            ),
-            2,
-        )
-        mask = torch.cat((faces, F.pad(blocked, (n, 0), value=True)), 1)
-        mask |= F.pad(padding, (n, 0))[:, None, :]
-        delta = self.read(
-            tokens,
-            tokens,
-            tokens,
-            attn_mask=mask.repeat_interleave(heads, 0),
-            need_weights=False,
-        )[0]
+        flash = hasattr(self, "token_input") and wu_fast.fused(tokens)
+        if flash:
+            factors = wu_fast.seat_factors(wu_fast.owners(events), faces=group)
+            with wu_fast.precision(tokens):
+                delta = wu_fast.attention(
+                    self.read, tokens, F.pad(padding, (n, 0)), tokens.size(1), factors
+                )
+        else:
+            seat = torch.arange(4, device=tokens.device).repeat_interleave(group)
+            different = seat[:, None] != seat[None, :]
+            blocked = seat_history_mask(events, 1)
+            # The four seat rows of the existing mask also specify exactly
+            # which public keys each block of face tokens is allowed to use.
+            faces = torch.cat(
+                (
+                    different.expand(len(tokens), -1, -1),
+                    blocked[:, 1:5].repeat_interleave(group, 1),
+                ),
+                2,
+            )
+            mask = torch.cat((faces, F.pad(blocked, (n, 0), value=True)), 1)
+            mask |= F.pad(padding, (n, 0))[:, None, :]
+            delta = self.read(
+                tokens,
+                tokens,
+                tokens,
+                attn_mask=mask.repeat_interleave(heads, 0),
+                need_weights=False,
+            )[0]
         encoded = self.norm(tokens + delta)
         own = encoded[:, :group, :].unsqueeze(1)
         local = encoded[:, group:n].unflatten(1, (3, group))
@@ -209,14 +218,24 @@ class TileReader(nn.Module):
             private = self.token_input(private)
         seq = torch.cat((encoded[:, group:], private), 1)
         allowed = torch.cat((padding, hand_padding), 1)
-        cross_seat = F.pad(different[group:, group:], (0, allowed.size(1)))
-        updated = tc.attend_prefix(
-            self.private_read,
-            seq,
-            F.pad(allowed, (3 * group, 0)),
-            3 * group,
-            mask=cross_seat,
-        )
+        if flash:
+            with wu_fast.precision(seq):
+                updated = seq[:, : 3 * group] + wu_fast.attention(
+                    self.private_read,
+                    seq,
+                    F.pad(allowed, (3 * group, 0)),
+                    3 * group,
+                    wu_fast.private_factors(seq, group),
+                )
+        else:
+            cross_seat = F.pad(different[group:, group:], (0, allowed.size(1)))
+            updated = tc.attend_prefix(
+                self.private_read,
+                seq,
+                F.pad(allowed, (3 * group, 0)),
+                3 * group,
+                mask=cross_seat,
+            )
         other = self.private_norm(updated).reshape_as(local)
         return own, local, other
 

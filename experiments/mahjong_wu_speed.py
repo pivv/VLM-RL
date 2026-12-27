@@ -12,22 +12,33 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import torch
+from torch.multiprocessing.spawn import ProcessRaisedException
 
 from experiments import mahjong_ppo as ppo
 from experiments import mahjong_recipe as recipe
+from experiments import mahjong_wu_args as wa
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_wu_profile import ppo_text
-from vlm_rl.envs.mahjong import wt_batch, wu_rollout
+from vlm_rl.envs.mahjong import wt_batch, wu_fast, wu_rollout
 from vlm_rl.envs.mahjong.wu_minibatch import LocalParallel
 
 
 def example(
-    seed, matches=0, critic_mode="ppo", *, device="cpu", rollin=False, stats_out=None
+    seed,
+    matches=0,
+    critic_mode="ppo",
+    *,
+    device="cpu",
+    rollin=False,
+    stats_out=None,
+    architecture=None,
 ):
     # A real East-only game, not a constructed drill. Keep the linked targets,
     # rewards and old log probabilities in the same order as the collector.
     cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
     _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", critic_mode])
+    if architecture is not None:
+        args.wu_arch = wa.architecture(architecture)
     torch.manual_seed(seed)
     model = policy_from_config(ppo.training_config(args)).to(device).eval()
     capture = wu_rollout.Capture()
@@ -253,6 +264,9 @@ def _aggregate_ddp(records):
     ppo_stats["rows_per_second"] = result["rows_s"]
     for key in ("peak_mib", "reserved_mib"):
         ppo_stats[key] = [m for row in records for m in row["ppo"][key]]
+    for key in wu_fast.TOTALS:
+        if key in ppo_stats:
+            ppo_stats[key] = sum(row["ppo"].get(key, 0) for row in records)
     result["ppo"] = ppo_stats
     return result
 
@@ -310,6 +324,8 @@ def measure_ddp(sample, world, micro, size, steps, resident_mib=0, device="cuda"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    for key in (*wa.DEFAULTS, "critic_draw_gate_layer"):
+        parser.add_argument("--" + key.replace("_", "-"), type=int)
     parser.add_argument("--gpus", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1222)
     parser.add_argument("--microbatches", nargs="+", type=int, default=[256, 512, 1024])
@@ -334,7 +350,11 @@ def main():
         action="store_true",
         help="also benchmark one learner process per GPU on equal-size repeated shards",
     )
+    parser.add_argument("--ddp-only", action="store_true", help="run only DDP trials")
     args = parser.parse_args()
+    if args.ddp_only:
+        args.ddp = True
+    print("WU 학습 최적화", wu_fast.settings(), flush=True)
     if (
         not 1 <= args.gpus <= torch.cuda.device_count()
         or args.steps < 1
@@ -359,7 +379,18 @@ def main():
         + " 라벨 생성 중  저장 없음",
         flush=True,
     )
-    sample = example(args.seed, args.matches, args.critic_mode)
+    arch = {
+        k: vars(args)[k]
+        for k in (*wa.DEFAULTS, "critic_draw_gate_layer")
+        if vars(args)[k] is not None
+    }
+    sample = example(
+        args.seed, args.matches, args.critic_mode, architecture=arch or None
+    )
+    print(
+        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}",
+        flush=True,
+    )
     bank, targets = sample[-2:]
     pairs = sum("branch" in labels for labels in targets.values())
     print(
@@ -376,6 +407,8 @@ def main():
             ]
         )
     trials.extend((devices, True, m) for m in args.microbatches)
+    if args.ddp_only:
+        trials.clear()
     if args.ddp:
         trials.extend((devices, None, m) for m in args.microbatches)
     reference = None
@@ -402,6 +435,13 @@ def main():
                     partitions=args.gpus,
                     resident_mib=args.resident_mib,
                 )
+        except ProcessRaisedException as exc:
+            if "OutOfMemoryError" not in str(exc) and "CUDA out of memory" not in str(
+                exc
+            ):
+                raise
+            print(f"DDP OOM  {m}행  이 설정 제외", flush=True)
+            continue
         except torch.cuda.OutOfMemoryError:
             print(f"OOM  {m}행  이 설정 제외", flush=True)
             continue

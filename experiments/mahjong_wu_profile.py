@@ -210,6 +210,20 @@ def ppo_text(stats):
             "학습기 최대 할당 "
             + "  ".join(f"GPU{i} {m:,} MiB" for i, m in enumerate(peaks)),
         ]
+    if stats.get("token_capacity"):
+        parts.append(
+            f"토큰 슬롯 절감 {1 - stats['token_slots'] / stats['token_capacity']:.1%}"
+        )
+    if stats.get("observer_rows"):
+        parts.append(
+            f"상대 예측 {stats['observer_rows']:,}행  공개 정보 재평가 +{stats.get('public_extra_rows', 0):,}행"
+        )
+    if stats.get("flash_calls"):
+        parts.append(
+            f"BF16 Flash {stats['flash_calls']:,}회  컴파일 FFN {stats.get('compiled_ffn_calls', 0):,}회"
+        )
+    if "reused_ranks" in stats:
+        parts.append("DDP 재사용" if stats["reused_ranks"] else "DDP 시작")
     if stats["measured_steps"]:
         labels = {
             "inputs": "입력",
@@ -251,9 +265,13 @@ def summarize(rows):
         rates = defaultdict(list)
         matches = normal_seconds = 0
         prep = Counter()
+        transfers = defaultdict(list)
         active = 0
         usage = defaultdict(list)
         for r in group:
+            for key in ("prefetch_gpu_wait_ms", "prefetch_gpu_copy_ms"):
+                if key in r:
+                    transfers[key].append(r[key])
             for sample in r.get("gpu_samples", []):
                 for device, v in sample.items():
                     usage[device].append(v)
@@ -322,6 +340,7 @@ def summarize(rows):
                 if matches
                 else None,
                 "prep": dict(prep),
+                "prefetch_ms": {k: distribution(v) for k, v in transfers.items()},
                 "slowest_5pct": {
                     k: tail for k, v in previews.items() if (tail := host_tail(v))
                 },
@@ -418,6 +437,7 @@ def show(out, last, as_json):
             [
                 ("사전 준비 최대", "prefetch_max_seconds"),
                 ("준비 지연 최대", "prefetch_late_max_seconds"),
+                ("준비 여유", "prefetch_slack_seconds"),
                 ("탁 초기화 최대", "setup_max_seconds"),
                 ("수집기 완료 시차", "collector_finish_spread_seconds"),
             ],
@@ -442,6 +462,14 @@ def show(out, last, as_json):
             or section["prep"].get("inline")
         ):
             print("  수집기 준비 횟수", section["prep"])
+        for key, label in (
+            ("prefetch_gpu_copy_ms", "사전 GPU 전송"),
+            ("prefetch_gpu_wait_ms", "주 스트림 대기"),
+        ):
+            if v := section["prefetch_ms"].get(key):
+                print(
+                    f"  {label} 최대  중앙값 {v['median']:.3f}ms  p95 {v['p95']:.3f}ms"
+                )
         if (ratio := section["prism_tail_step_fraction"]) is not None:
             print(f"  본 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
         for name, parts in section["host_ms_per_batch"].items():

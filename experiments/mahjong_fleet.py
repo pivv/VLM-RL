@@ -871,7 +871,9 @@ def train(args):
             cmd += ["--wu-arch", args.wu_arch]
         cmd += policy_flags(vars(args))
         cmd[cmd.index("--out") + 1] = str(out)
-        with local_workers(args) as poll, background_reports() as publish:
+        from experiments.mahjong_wu_ddp import session
+
+        with local_workers(args) as poll, background_reports() as publish, session():
             ppo.main(cmd, runtime=Runtime(args, poll, publish=publish))
             (out / "complete").touch()
 

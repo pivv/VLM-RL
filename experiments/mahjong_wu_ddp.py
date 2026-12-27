@@ -5,7 +5,11 @@ the small targets are redistributed. The learner process owns the underlying
 CUDA storage for the entire lifetime of the rank-local views.
 """
 
+import gc
 import json
+import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,11 +20,13 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
+from experiments.run_storage import atomic
+from vlm_rl.envs.mahjong import wu_fast
 from vlm_rl.envs.mahjong.wu_minibatch import _splits
 
 
 def partitions(counts, size, microbatch):
-    """Same proportional sampling as DeviceBatches._read, without dummy rows."""
+    """Same proportional sampling as DeviceBatches.batches, without dummy rows."""
     remaining = list(counts)
     schedules = [[] for _ in counts]
     for logical, _, _ in _splits(sum(counts), size):
@@ -68,10 +74,48 @@ def local_plan(plan, shard, schedule, tensors):
     return local, {key: select(value) for key, value in tensors.items()}
 
 
-def _rank(rank, root, mailboxes, devices, config, options, training, seed):
+def _learn(
+    rank,
+    world,
+    device,
+    parallel,
+    optimizer,
+    root,
+    training,
+    seed,
+    options,
+    plan,
+    tensors,
+):
     from experiments import mahjong_ppo as ppo
-    from experiments.mahjong_mixed import policy_from_config
     from experiments.mahjong_wu_progress import Progress
+
+    # Practice updates can run on the coordinator in between two normal ones.
+    # Always import both Adam and the model. Never persist a rollout/graph.
+    model = parallel.module.train(training)
+    weights, state = torch.load(
+        root / "initial.pt", map_location="cpu", weights_only=True
+    )
+    model.load_state_dict(weights)
+    optimizer.load_state_dict(state)
+    torch.manual_seed(seed + rank)
+    report = Progress(root / "progress.json") if not rank else lambda *_a, **_kw: None
+    result = ppo._optimize(
+        model, optimizer, plan, parallel, report, world=world, **options, **tensors
+    )
+    result["ppo_timing"]["pid"] = os.getpid()
+    if device.type == "cuda":
+        result["ppo_timing"]["reserved_mib"] = [
+            round(torch.cuda.max_memory_reserved(device) / 2**20)
+        ]
+    if not rank:
+        torch.save((model.state_dict(), optimizer.state_dict()), root / "completed.pt")
+    optimizer.zero_grad(set_to_none=True)
+    return result
+
+
+def _rank(rank, rendezvous, mailboxes, devices, config):
+    from experiments.mahjong_mixed import policy_from_config
 
     torch.set_num_threads(1)
     device = devices[rank]
@@ -79,46 +123,136 @@ def _rank(rank, root, mailboxes, devices, config, options, training, seed):
     if cuda:
         torch.cuda.set_device(device)
     world = len(devices)
-    plan, tensors = mailboxes[rank].get()
     dist.init_process_group(
         "nccl" if cuda else "gloo",
-        init_method=(root / "init").as_uri(),
+        init_method=rendezvous.as_uri(),
         rank=rank,
         world_size=world,
     )
     try:
-        model = policy_from_config(config).to(device).train(training)
+        model = policy_from_config(config).to(device)
         optimizer = torch.optim.Adam(model.parameters())
-        weights, state = torch.load(
-            root / "initial.pt", map_location="cpu", weights_only=True
-        )
-        model.load_state_dict(weights)
-        optimizer.load_state_dict(state)
         parallel = torch.nn.parallel.DistributedDataParallel(
             model,
             device_ids=[device.index] if cuda else None,
             gradient_as_bucket_view=True,
-            # The one-hand reward marker is unused in normal matches.
             find_unused_parameters=config.get("critic_mode") == "vrpo",
         )
-        torch.manual_seed(seed + rank)
-        report = (
-            Progress(root / "progress.json") if not rank else lambda *_a, **_kw: None
-        )
-        result = ppo._optimize(
-            model, optimizer, plan, parallel, report, world=world, **options, **tensors
-        )
-        if cuda:
-            result["ppo_timing"]["reserved_mib"] = [
-                round(torch.cuda.max_memory_reserved(device) / 2**20)
-            ]
-        (root / f"{rank}.json").write_text(json.dumps(result, allow_nan=False))
-        if not rank:
-            torch.save(
-                (model.state_dict(), optimizer.state_dict()), root / "completed.pt"
-            )
+        (rendezvous.parent / f"{rank}.ready").touch()
+        while (job := mailboxes[rank].get()) is not None:
+            root = job[0]
+            result = _learn(rank, world, device, parallel, optimizer, *job)
+            del job
+            # This acknowledgement also releases the producer's IPC lease.
+            # Return unused cached blocks to collectors before their next deal.
+            gc.collect()
+            if cuda:
+                torch.cuda.synchronize(device)
+                torch.cuda.empty_cache()
+            with atomic(root / f"{rank}.json") as f:
+                f.write(json.dumps(result, allow_nan=False).encode())
     finally:
         dist.destroy_process_group()
+
+
+class _Workers:
+    def __init__(self, devices, config):
+        self.devices, self.config = devices, config
+        self.directory = TemporaryDirectory(prefix="wu-ranks-")
+        ctx = mp.get_context("spawn")
+        self.mailboxes = [ctx.SimpleQueue() for _ in devices]
+        self.processes = mp.spawn(
+            _rank,
+            args=(Path(self.directory.name) / "init", self.mailboxes, devices, config),
+            nprocs=len(devices),
+            join=False,
+        )
+
+    def close(self, healthy):
+        try:
+            if healthy:
+                for mailbox in self.mailboxes:
+                    mailbox.put(None)
+                deadline = perf_counter() + 30
+                while not self.processes.join(timeout=1):
+                    if perf_counter() > deadline:
+                        raise TimeoutError("WU DDP workers failed to exit")
+        finally:
+            for p in self.processes.processes:
+                if p.is_alive():
+                    p.terminate()
+                p.join()
+            for mailbox in self.mailboxes:
+                mailbox.close()
+            self.directory.cleanup()
+
+    def run(self, root, training, seed, options, payloads, progress, counts):
+        # A large IPC message can fill the pipe before the first read. Check
+        # worker startup before blocking on put if NCCL/model allocation fails.
+        while not all(
+            (Path(self.directory.name) / f"{i}.ready").exists()
+            for i in range(len(counts))
+        ):
+            if self.processes.join(timeout=0.1):
+                raise RuntimeError("WU DDP workers exited before startup")
+        for mailbox, payload in zip(self.mailboxes, payloads, strict=True):
+            mailbox.put((root, training, seed, options, *payload))
+        record = root / "progress.json"
+        previous = None
+        files = [root / f"{i}.json" for i in range(len(counts))]
+        while not all(f.exists() for f in files):
+            # Re-raise a failing rank immediately instead of waiting for a file.
+            if self.processes.join(timeout=0.1):
+                raise RuntimeError("WU DDP workers exited before publication")
+            if progress and record.exists():
+                status = json.loads(record.read_text())
+                now = status.pop("time")
+                if now != previous:
+                    previous = now
+                    report = status.get("ppo", {})
+                    report.update(backend="ddp", rank_rows=counts)
+                    progress(status.pop("phase") + " DDP", **status)
+        return [json.loads(f.read_text()) for f in files]
+
+
+_pool = ContextVar("wu_ddp_session", default=None)
+
+
+@contextmanager
+def session():
+    """Keep ranks and their compile caches only for a single fleet training run."""
+    workers = []
+    token = _pool.set(workers)
+    healthy = False
+    try:
+        yield
+        healthy = True
+    finally:
+        _pool.reset(token)
+        for worker in workers:
+            worker.close(healthy)
+
+
+@contextmanager
+def _workers(devices, config):
+    workers = _pool.get() if wu_fast.enabled("PERSIST_DDP") else None
+    if workers is None:
+        worker = _Workers(devices, config)
+        healthy = False
+        try:
+            yield worker, False
+            healthy = True
+        finally:
+            worker.close(healthy)
+    elif workers:
+        worker = workers[0]
+        if worker.devices != devices or worker.config != config:
+            raise ValueError("WU DDP configuration changed within a training session")
+        yield worker, True
+    else:
+        worker = _Workers(devices, config)
+        workers.append(worker)
+        yield worker, False
 
 
 def validate_devices(devices, replicas):
@@ -162,38 +296,11 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
                 with torch.cuda.device(device):
                     torch.cuda.current_stream().synchronize()
                     torch.cuda.empty_cache()
-        ctx = mp.get_context("spawn")
-        mailboxes = [ctx.SimpleQueue() for _ in devices]
         seed = int(torch.randint(2**31, ()).item())
-        processes = mp.spawn(
-            _rank,
-            args=(root, mailboxes, devices, config, options, policy.training, seed),
-            nprocs=world,
-            join=False,
-        )
-        try:
-            for mailbox, payload in zip(mailboxes, payloads, strict=True):
-                mailbox.put(payload)
-            record = root / "progress.json"
-            previous = None
-            while not processes.join(timeout=1):
-                if progress and record.exists():
-                    status = json.loads(record.read_text())
-                    now = status.pop("time")
-                    if now != previous:
-                        previous = now
-                        # The coordinator sees only rank zero's live report.
-                        report = status.get("ppo", {})
-                        report.update(backend="ddp", rank_rows=counts)
-                        progress(status.pop("phase") + " DDP", **status)
-        finally:
-            for p in processes.processes:
-                if p.is_alive():
-                    p.terminate()
-                p.join()
-            for mailbox in mailboxes:
-                mailbox.close()
-        results = [json.loads((root / f"{i}.json").read_text()) for i in range(world)]
+        with _workers(devices, config) as (workers, reused):
+            results = workers.run(
+                root, policy.training, seed, options, payloads, progress, counts
+            )
         weights, state = torch.load(
             root / "completed.pt", map_location="cpu", weights_only=True
         )
@@ -201,9 +308,14 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
         optimizer.load_state_dict(state)
     result = min(results, key=lambda r: r["ppo_timing"]["rows_per_second"])
     timing = result["ppo_timing"]
+    for key in wu_fast.TOTALS:
+        if key in timing:
+            timing[key] = sum(r["ppo_timing"].get(key, 0) for r in results)
     timing.update(
         backend="ddp",
         rank_rows=counts,
+        reused_ranks=reused,
+        rank_pids=[r["ppo_timing"]["pid"] for r in results],
         reserved_mib=[
             v for r in results for v in r["ppo_timing"].get("reserved_mib", [])
         ],

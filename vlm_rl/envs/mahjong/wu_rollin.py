@@ -161,17 +161,21 @@ def updates(source, n, size, microbatch):
     # necessary. Normal optimizer boundaries, trace order and LR stay intact.
     plan, *_ = source
     limit = (n + size - 1) // size
-    orders = [
-        torch.randperm(len(s.rows), device=s.bank.data.device) for s in plan.shards
-    ]
-    cursors = [0] * len(orders)
+    counts = []
+    sizes = []
     used = 0
     for i in range(limit):
+        start = len(sizes)
         stop = (i + 1) * plan.n // limit
         while used < stop:
             rows = min(stop - used, microbatch or size)
-            ids, batch, _ = plan._read(rows, plan.n - used, orders, cursors)
+            sizes.append(rows)
             used += rows
+        counts.append(len(sizes) - start)
+    stream = plan.batches(sizes)
+    for count in counts:
+        for _ in range(count):
+            ids, batch, _ = next(stream)
             yield ids, batch
         yield None
 

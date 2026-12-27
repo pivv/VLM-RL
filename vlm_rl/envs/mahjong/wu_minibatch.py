@@ -10,7 +10,7 @@ from math import prod
 import numpy as np
 import torch
 
-from . import hand_forecast
+from . import hand_forecast, wu_fast
 from .wu_rollout import WIDTH, decode_field
 
 
@@ -131,6 +131,29 @@ class _Shard:
         sizes = upload(bank.layouts)
         self.offset = sizes.cumsum(1) - sizes
         self.sizes = sizes
+        self.groups = None
+        if wu_fast.enabled("BUCKETS") and len(bank.schema) > 1:
+            # Metadata already lives on the host. Upload just the per-row key.
+            groups = (bank.rows[slots[:, 1], 2].astype(np.int64) + 15) // 16
+            self.ends = np.bincount(groups).cumsum()
+            if np.count_nonzero(np.diff(self.ends, prepend=0)) > 1:
+                self.groups = upload(groups)
+
+    def order(self, counts, maximum):
+        device = self.rows.device
+        order = torch.randperm(len(self.rows), device=device)
+        starts = np.cumsum(counts) - counts
+        widths = np.full(len(counts), maximum)
+        if self.groups is not None:
+            # Random within buckets AND randomize the order of pieces. Never
+            # feed the optimizer a whole epoch sorted by progress in the hand.
+            keys = self.groups.index_select(0, order)
+            order = order.index_select(0, keys.argsort(stable=True))
+            perm = torch.randperm(len(counts), device="cpu").numpy()
+            ends = counts[perm].cumsum()
+            starts[perm] = ends - counts[perm]
+            widths[perm] = np.minimum(maximum, 16 * self.ends.searchsorted(ends))
+        return order, starts, widths
 
     def take(self, selection, labels):
         ids, rows, base, layout = self.rows.index_select(0, selection).unbind(1)
@@ -209,34 +232,59 @@ class DeviceBatches:
         local = np.arange(len(columns)) - (np.cumsum(words) - words)[columns]
         self.shards = [_Shard(b, rows, columns, local) for b, rows in by_bank.items()]
 
-    def _read(self, k, remaining, orders, cursors):
-        # Proportional sampling without replacement keeps the amount of peer
-        # traffic known before launch. Every row is used exactly once per epoch.
-        left = k
-        parts = []
-        for i, shard in enumerate(self.shards):
-            start = cursors[i]
-            available = len(orders[i]) - start
-            count = (left * available + remaining // 2) // remaining
-            if count:
-                piece = shard.take(orders[i][start : start + count], self.labels)
-                parts.append(piece)
-                cursors[i] += count
-                left -= count
+        self.max_tokens = int(need[0])
+        self.token_slots = 0
+        self.token_capacity = 0
+
+    def batches(self, sizes):
+        # Determine the same proportional counts before the epoch, including
+        # uneven final microbatches. Never download a permutation or a width.
+        remaining = np.array([len(s.rows) for s in self.shards])
+        counts = np.zeros((len(self.shards), len(sizes)), dtype=np.int64)
+        total = self.n
+        for j, k in enumerate(sizes):
+            left, available = k, total
+            for i, n in enumerate(remaining):
                 if not left:
                     break
-            remaining -= available
+                take = (left * n + available // 2) // available
+                counts[i, j] = take
+                remaining[i] -= take
+                left -= take
+                available -= n
+            total -= k
+        if total or remaining.any():
+            raise RuntimeError("incomplete WU epoch")
+        orders = [
+            s.order(c, self.max_tokens)
+            for s, c in zip(self.shards, counts, strict=True)
+        ]
+        for j, k in enumerate(sizes):
+            parts = []
+            width = 0
+            for i, (order, starts, widths) in enumerate(orders):
+                if count := int(counts[i, j]):
+                    start = int(starts[j])
+                    parts.append(
+                        self.shards[i].take(order[start : start + count], self.labels)
+                    )
+                    width = max(width, int(widths[j]))
+            self.token_slots += k * width
+            self.token_capacity += k * self.max_tokens
+            yield self._assemble(parts, k, width)
+
+    def _assemble(self, parts, k, width):
         # A replica on every collection device is the common case. Only
         # send small row IDs and supervision to the loss reduction device.
         # An empty worker, partial update or different number of learners
         # can use ordinary DataParallel scatter without dummy observations.
         local = tuple(t[1].device for t in parts) == self.replica_devices
         if local:
-            inputs = LocalInputs(self._decode(part[1]) for part in parts)
+            inputs = LocalInputs(self._decode(part[1], width) for part in parts)
             self.local_rows += k
             self.local_bytes += sum(p[1].nbytes for p in parts[1:])
         else:
-            inputs = self._decode(self._join(parts, 1))
+            inputs = self._decode(self._join(parts, 1), width)
         return (
             self._join(parts, 0),
             inputs,
@@ -247,30 +295,31 @@ class DeviceBatches:
         tensors = [p[index].to(self.device, non_blocking=True) for p in parts]
         return torch.cat(tensors) if len(tensors) > 1 else tensors[0]
 
-    def _decode(self, packed):
-        return tuple(
-            decode_field(field, *spec)
-            for field, spec in zip(
-                packed.split(self.words, dim=1), self.fields, strict=True
-            )
-        )
+    def _decode(self, packed, width):
+        result = []
+        for i, (field, spec) in enumerate(
+            zip(packed.split(self.words, dim=1), self.fields, strict=True)
+        ):
+            # Only the token stream is shortened. Action/branch IDs, truth
+            # columns, oracle hands and relative positions remain unchanged.
+            if i == 1 and width < self.max_tokens:
+                logical, stored, shape, _ = spec
+                shape = (width, *shape[1:])
+                spec = logical, stored, shape, prod(shape)
+            result.append(decode_field(field, *spec))
+        return tuple(result)
 
     def epoch(self, size, microbatch):
-        orders = [
-            torch.randperm(len(s.rows), device=s.bank.data.device) for s in self.shards
-        ]
-        cursors = [0] * len(orders)
-        remaining = self.n
         if hasattr(self, "partition"):
-            for k, logical, first, last in self.partition:
-                ids, inputs, truth = self._read(k, remaining, orders, cursors)
-                remaining -= k
-                yield ids, logical, first, last, inputs, truth
-            if remaining:
-                raise RuntimeError("unconsumed WU DDP rows")
-            return
-        for logical, _, _ in _splits(self.n, size):
-            for k, first, last in _splits(logical, microbatch):
-                ids, inputs, truth = self._read(k, remaining, orders, cursors)
-                remaining -= k
-                yield ids, logical, first, last, inputs, truth
+            schedule = self.partition
+        else:
+            schedule = [
+                (k, logical, first, last)
+                for logical, _, _ in _splits(self.n, size)
+                for k, first, last in _splits(logical, microbatch)
+            ]
+        stream = self.batches([row[0] for row in schedule])
+        for (_, logical, first, last), (ids, inputs, truth) in zip(
+            schedule, stream, strict=True
+        ):
+            yield ids, logical, first, last, inputs, truth

@@ -90,22 +90,44 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     )
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     params = [t.detach().clone() for t in policy.parameters()]
-    result = ppo.minibatch_update(
-        policy,
-        opt,
-        sample,
-        1,
-        16,
-        args.gae_lambda,
-        supervision=sup,
-        aux_weight=args.opponent_aux,
-        call_weight=args.call_aux,
-        branch_weight=args.branch_weight,
-        q_weight=args.q_weight,
-        microbatch=8,
-        ddp_config=config,
-        progress=lambda *_a, **_kw: None,
-    )
+
+    def train():
+        return ppo.minibatch_update(
+            policy,
+            opt,
+            sample,
+            1,
+            16,
+            args.gae_lambda,
+            supervision=sup,
+            aux_weight=args.opponent_aux,
+            call_weight=args.call_aux,
+            branch_weight=args.branch_weight,
+            q_weight=args.q_weight,
+            microbatch=8,
+            ddp_config=config,
+            progress=lambda *_a, **_kw: None,
+        )
+
+    monkeypatch.setenv("WU_PERSIST_DDP", "1" if mode == "vrpo" else "0")
+    monkeypatch.setenv("WU_BUCKETS", "1" if mode == "vrpo" else "0")
+    with ddp.session():
+        result = train()
+        assert not result["ppo_timing"]["reused_ranks"]
+        assert {float(v["step"]) for v in opt.state.values()} == {2}
+        if mode == "vrpo":
+            # Simulate an intervening practice update on the coordinator.
+            with torch.no_grad():
+                policy.central.action.weight.add_(0.1)
+            opt.param_groups[0]["lr"] = 0
+            expected = policy.central.action.weight.detach().clone()
+            second = train()
+            assert second["ppo_timing"]["reused_ranks"]
+            assert (
+                second["ppo_timing"]["rank_pids"] == result["ppo_timing"]["rank_pids"]
+            )
+            assert {float(v["step"]) for v in opt.state.values()} == {4}
+            assert torch.equal(expected, policy.central.action.weight)
     assert result["ppo_steps"] == 30 and result["ppo_prism_pairs"] == 1
     if mode == "vrpo":
         assert result["vrpo_other_mse"] > 0
@@ -117,7 +139,6 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     assert result["ppo_timing"]["rank_rows"] == [13, 17]
     assert result["ppo_timing"]["backend"] == "ddp"
     assert result["branch_loss"] > 0 and result["q_gap_loss"] >= 0
-    assert {float(v["step"]) for v in opt.state.values()} == {2}
     assert any(
         not torch.equal(a, b) for a, b in zip(params, policy.parameters(), strict=True)
     )

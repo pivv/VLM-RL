@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import call_preview, draw_recovery, table_context, yaku_distance
+from . import call_preview, draw_recovery, table_context, wu_fast, yaku_distance
 from .constants import PAD_HAND
 
 
@@ -333,15 +333,29 @@ class Alternatives(nn.Module):
         priors = torch.cat((priors, table.bias), 1)
         x = self.project_in(torch.cat((x, self.board(table.memory)), 1))
         relation = None
+        flash = wu_fast.fused(x)
         if k:
             linked = member_links(indices, choices[..., 2:6], n)
-            edges = nn.functional.pad(linked, (0, x.size(1) - n, n, x.size(1) - n - k))
-            edges = edges | edges.transpose(1, 2)
-            relation = (
-                edges[:, None] * self.member_bias.to(priors.dtype)[None, :, None, None]
-            ).flatten(0, 1)
+            if flash:
+                relation = wu_fast.member_factors(linked, self.member_bias, x.size(1))
+            else:
+                edges = nn.functional.pad(
+                    linked, (0, x.size(1) - n, n, x.size(1) - n - k)
+                )
+                edges = edges | edges.transpose(1, 2)
+                relation = (
+                    edges[:, None]
+                    * self.member_bias.to(priors.dtype)[None, :, None, None]
+                ).flatten(0, 1)
+
+        def block(layer, tokens, keep, mask=None):
+            if flash:
+                return wu_fast.block(layer, tokens, priors, keep, mask)
+            with wu_fast.precision(tokens):
+                return table_context.read_prefix(layer, tokens, priors, keep, mask=mask)
+
         for layer in first.layers:
-            x = table_context.read_prefix(layer, x, priors, x.size(1), mask=relation)
+            x = block(layer, x, x.size(1), relation)
         x = first.norm(x)
         for completed, layer in enumerate(decoder.layers, start=1):
             if completed == draws.layer:
@@ -354,7 +368,7 @@ class Alternatives(nn.Module):
                 if completed == len(decoder.layers)
                 else x.size(1)
             )
-            x = table_context.read_prefix(layer, x, priors, keep)
+            x = block(layer, x, keep)
         x = self.project_out(x)
         # Row zero is the V query on the critic and an unused sentinel on
         # the actor. The fixed slot numbers are independent of option count.

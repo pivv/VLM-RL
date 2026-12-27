@@ -4,6 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export WU_CUBIN_CACHE="${WU_CUBIN_CACHE:-$PWD/.cache/wu-cubin-$UID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+# Apply the preset only to actual training and the PPO benchmark. Keep
+# reference comparisons and arena inference in their original precision.
+if [[ "${1:-}" == train && "${WU_FAST:-0}" == 1 ]]; then
+    export WU_DDP="${WU_DDP:-1}" WU_ROLLING_PREVIEW="${WU_ROLLING_PREVIEW:-1}"
+elif [[ "${1:-}" == compat || "${1:-}" == compare ]]; then
+    export WU_FAST=0 WU_BF16=0 WU_BUCKETS=0
+fi
 if [[ "${1:-}" == launch ]]; then
     shift
     gpus="${1:-}"

@@ -1,0 +1,225 @@
+"""Opt-in WU Transformer kernels. Parameters, heads and RL arithmetic stay FP32."""
+
+import os
+from collections import Counter
+from contextlib import nullcontext
+from functools import lru_cache
+from math import sqrt
+from threading import Lock
+
+import torch
+from torch.nn import functional as F
+
+_calls = Counter()
+TOTALS = (
+    "token_slots",
+    "token_capacity",
+    "flash_calls",
+    "compiled_ffn_calls",
+    "observer_rows",
+    "public_extra_rows",
+)
+_dispatch = Lock()
+
+
+def enabled(name):
+    return os.getenv("WU_" + name, os.getenv("WU_FAST", "0")) == "1"
+
+
+def settings():
+    bf16 = enabled("BF16")
+    flash = bf16 and enabled("FLASH")
+    return {
+        "bf16": bf16,
+        "flash": flash,
+        "flash_impl": os.getenv("WU_FLASH_IMPL", "native") if flash else None,
+        "compile": flash and enabled("COMPILE"),
+        "buckets": enabled("BUCKETS"),
+        "persist_ddp": enabled("PERSIST_DDP"),
+    }
+
+
+def observe(rows, *, extra=False):
+    # Tensor shape only. No device reads, including on the visibility branch.
+    _calls["public_extra_rows" if extra else "observer_rows"] += rows
+
+
+def stats():
+    return dict(_calls)
+
+
+def measurements(before, plan):
+    result = {key: value - before.get(key, 0) for key, value in _calls.items()}
+    if getattr(plan, "token_capacity", 0):
+        result.update(token_slots=plan.token_slots, token_capacity=plan.token_capacity)
+    return result
+
+
+@lru_cache(maxsize=1)
+def _select_flash():
+    import torch.nn.attention as attn
+
+    name = os.getenv("WU_FLASH_IMPL", "native")
+    if name != "native":
+        if name not in ("FA3", "FA4") or not hasattr(
+            attn, "activate_flash_attention_impl"
+        ):
+            raise ValueError(
+                "WU_FLASH_IMPL requires native or a PyTorch build with FA3/FA4 registration"
+            )
+        attn.activate_flash_attention_impl(name)
+        if attn.current_flash_attention_impl() != name:
+            raise RuntimeError(f"Could not activate WU_FLASH_IMPL={name}")
+    print(f"WU SDPA FlashAttention ({name}) BF16", flush=True)
+
+
+def mixed(x):
+    return x.is_cuda and enabled("BF16")
+
+
+def fused(x):
+    return mixed(x) and enabled("FLASH")
+
+
+def precision(x):
+    return (
+        torch.autocast(x.device.type, dtype=torch.bfloat16)
+        if mixed(x)
+        else nullcontext()
+    )
+
+
+def owners(events):
+    ids = events[..., 5].masked_fill(events[..., 6] == 0, -1)
+    fixed = torch.arange(-1, 4, device=events.device).expand(len(events), -1)
+    return torch.cat((fixed, ids), 1)
+
+
+def seat_factors(owner, *, faces=0):
+    """Low-rank form of seat_history_mask, including the shared public keys.
+
+    A reader blocks every owned key with a different owner. Public readers
+    additionally block ALL face keys, including their own seat's queries.
+    """
+    seats = torch.arange(4, device=owner.device)
+    if faces:
+        prefix = seats.repeat_interleave(faces).expand(len(owner), -1)
+        owner = torch.cat((prefix, owner), 1)
+    match = owner[..., None] == seats
+    q, k = ~match, match
+    if faces:
+        public = torch.arange(owner.size(1), device=owner.device) >= 4 * faces
+        public = public[None, :, None].expand(len(owner), -1, -1)
+        q = torch.cat((q, public), -1)
+        k = torch.cat((k, ~public), -1)
+    return q[:, None], k[:, None]
+
+
+def private_factors(tokens, group):
+    positions = torch.arange(3 * group, device=tokens.device) // group
+    face = positions[:, None] == torch.arange(3, device=tokens.device)
+    return (~face)[None, None], F.pad(face, (0, 0, 0, tokens.size(1) - len(face)))[
+        None, None
+    ]
+
+
+def member_factors(links, heads, length):
+    """Factor the symmetric option/hand relation as [U,V] @ [V,U].T."""
+    b, k, hand = links.shape
+    options = torch.eye(k, device=links.device, dtype=heads.dtype).expand(b, -1, -1)
+    u = F.pad(options, (0, 0, hand, length - hand - k))
+    v = F.pad(links.transpose(1, 2).to(heads.dtype), (0, 0, 0, length - hand))
+    return (
+        torch.cat((u, v), -1)[:, None] * heads[None, :, None, None],
+        torch.cat((v, u), -1)[:, None],
+    )
+
+
+def _augment(q, k, v, prior, factors):
+    """Encode the additive logit terms in extra dot-product coordinates.
+
+    Retain the original scale. Use a finite sentinel that underflows masked
+    softmax weights to zero in FP32, avoiding 0 * inf in Flash backward.
+    WU always has a visible round key. No dense [B,H,T,T] mask is materialized.
+    """
+    b, h, n, d = q.shape
+    m = k.size(2)
+    if prior.dtype == torch.bool:
+        bias = prior.float() * -1e6
+    else:
+        bias = (prior.float() * sqrt(d)).masked_fill(prior.isneginf(), -1e6)
+    qs = [q, q.new_ones(b, h, n, 1)]
+    ks = [k, bias[:, None, :, None].to(q.dtype).expand(b, h, m, 1)]
+    extra = 1
+    if factors is not None:
+        query, key = factors
+        extra += query.size(-1)
+        factor = -1e6 if query.dtype == torch.bool else sqrt(d)
+        qs.append((query * factor).to(q.dtype).expand(b, h, n, -1))
+        ks.append(key.to(q.dtype).expand(b, h, m, -1))
+    pad = -(d + extra) % 8
+    if pad:
+        qs.append(q.new_zeros(b, h, n, pad))
+        ks.append(k.new_zeros(b, h, m, pad))
+    return torch.cat(qs, -1), torch.cat(ks, -1), F.pad(v, (0, extra + pad))
+
+
+def attention(module, tokens, prior, count, factors=None):
+    # All three projections share their input. Project just once even on
+    # prefix readout, keeping the full key/value gradients.
+    b, length, width = tokens.shape
+    heads = module.num_heads
+    d = width // heads
+    projected = F.linear(tokens, module.in_proj_weight, module.in_proj_bias)
+    q, k, v = projected.view(b, length, 3, heads, d).permute(2, 0, 3, 1, 4).unbind()
+    q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
+    if tokens.is_cuda:
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        # Some torch builds use process-wide SDPA flags (DataParallel threads).
+        # Never silently time an unfused math fallback as FlashAttention.
+        with _dispatch:
+            _select_flash()
+            with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+                result = F.scaled_dot_product_attention(q, k, v, scale=1 / sqrt(d))
+            _calls["flash_calls"] += 1
+    else:
+        result = F.scaled_dot_product_attention(q, k, v, scale=1 / sqrt(d))
+    result = result[..., :d].transpose(1, 2).reshape(b, count, width)
+    return module.out_proj(result)
+
+
+def _tail(x, update, norm_w, norm_b, eps, w1, b1, w2, b2):
+    selected = x + update
+    z = F.layer_norm(selected, (norm_w.size(0),), norm_w, norm_b, eps)
+    return selected + F.linear(F.gelu(F.linear(z, w1, b1)), w2, b2)
+
+
+@lru_cache(maxsize=1)
+def _compiled_tail():
+    # One tensor-only graph shared by all pre-norm blocks. Keep sampling,
+    # variable option counts, NCCL and the optimizer outside the graph.
+    print("WU torch.compile  FFN·잔차·정규화 첫 그래프 준비", flush=True)
+    return torch.compile(_tail, dynamic=True, fullgraph=True)
+
+
+def block(layer, x, prior, count, factors=None):
+    """WU pre-norm, zero dropout, GELU. Residuals stay in FP32."""
+    with precision(x):
+        update = attention(layer.self_attn, layer.norm1(x), prior, count, factors)
+        use_compile = x.is_cuda and enabled("COMPILE") and torch.is_grad_enabled()
+        tail = _compiled_tail() if use_compile else _tail
+        result = tail(
+            x[:, :count],
+            update,
+            layer.norm2.weight,
+            layer.norm2.bias,
+            layer.norm2.eps,
+            layer.linear1.weight,
+            layer.linear1.bias,
+            layer.linear2.weight,
+            layer.linear2.bias,
+        )
+        if use_compile:
+            _calls["compiled_ffn_calls"] += 1
+        return result

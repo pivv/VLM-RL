@@ -26,6 +26,7 @@ from . import (
     ron_prices,
     score_forecast,
     vrpo,
+    wu_fast,
     yaku_distance,
 )
 from . import decision_tokens as decisions
@@ -1763,16 +1764,43 @@ class MahjongPolicy(DiscreteActorCritic):
             x = inputs.token_input(torch.cat((x, announcements), 1))
             padding = torch.cat((padding, absent), 1)
             mask_events = torch.cat((visible, owners), 1)
-        attention_mask = None
-        if self.seat_focus:
-            from .opponent_tiles import seat_history_mask
-
-            attention_mask = seat_history_mask(
-                mask_events, self.public_encoder.layers[0].self_attn.num_heads
+        encoded = self.public_in(x)
+        if self.decision_tokens and wu_fast.fused(encoded):
+            factors = (
+                wu_fast.seat_factors(wu_fast.owners(mask_events))
+                if self.seat_focus
+                else None
             )
-        encoded = self.public_encoder(
-            self.public_in(x), mask=attention_mask, src_key_padding_mask=padding
-        )[:, :history_size]
+            for layer in self.public_encoder.layers:
+                encoded = wu_fast.block(
+                    layer, encoded, padding, encoded.size(1), factors
+                )
+            encoded = self.public_encoder.norm(encoded)[:, :history_size]
+        else:
+            attention_mask = None
+            if self.seat_focus:
+                from .opponent_tiles import seat_history_mask
+
+                attention_mask = seat_history_mask(
+                    mask_events, self.public_encoder.layers[0].self_attn.num_heads
+                )
+            if self.decision_tokens and wu_fast.mixed(encoded):
+                # Avoid the inference-only Transformer fast path under autocast.
+                for layer in self.public_encoder.layers:
+                    with wu_fast.precision(encoded):
+                        encoded = tc.read_prefix(
+                            layer,
+                            encoded,
+                            padding,
+                            encoded.size(1),
+                            mask=attention_mask,
+                        )
+                encoded = self.public_encoder.norm(encoded)
+            else:
+                encoded = self.public_encoder(
+                    encoded, mask=attention_mask, src_key_padding_mask=padding
+                )
+            encoded = encoded[:, :history_size]
         encoded = self.public_out(encoded)
         if seat_memory is not None:
             # Read each player's earlier hands from their contextualized public
@@ -1850,6 +1878,8 @@ class MahjongPolicy(DiscreteActorCritic):
             s = torch.cat((s, baseline))
             flags = torch.cat((flags, riichi_info[pre]))
         past = previous[b] if previous is not None else None
+        if self.decision_tokens:
+            wu_fast.observe(len(s), extra=True)
         memory = self._public_memory(
             s,
             public,
@@ -1892,6 +1922,8 @@ class MahjongPolicy(DiscreteActorCritic):
             if self.rank_changes:
                 rank_context = rank_risk.context(state, targets)
         if self.public_players:
+            if self.decision_tokens:
+                wu_fast.observe(len(state))
             public_h, facts = self._public_memory(
                 state,
                 t,
