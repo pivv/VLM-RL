@@ -196,19 +196,31 @@ def prefetch_inputs(model, dispatch):
         return
     if dispatch.planned is None:
         return
-    layout = wu_jobs.Layout(dispatch.tables, device, dispatch.routes, dispatch.planned)
+    front = getattr(dispatch, "front", None)
+    dispatch.front = None
+    layout = (
+        front.bind(dispatch.tables, dispatch.planned[1]) if front is not None else None
+    )
+    fixed = layout is not None
+    if not fixed:
+        layout = wu_jobs.Layout(
+            dispatch.tables, device, dispatch.routes, dispatch.planned
+        )
     dispatch.bind(layout)
     packet = wu_jobs.Packet(layout, dispatch.tables, model.rank_utility, False)
-    finish = wt_kernels.run(
-        layout.rows,
-        layout.n,
-        device,
-        layout.history,
-        packet,
-        layout=layout,
-        targets_out=dispatch.targets,
-        deferred=True,
-    )
+    if fixed and layout.pool.cuda:
+        finish = front.archive(packet, dispatch.targets)
+    else:
+        finish = wt_kernels.run(
+            layout.rows,
+            layout.n,
+            device,
+            layout.history,
+            packet,
+            layout=layout,
+            targets_out=dispatch.targets,
+            deferred=True,
+        )
     dispatch.prepared_inputs = packet, finish
     timer = latency.current()
     if timer and timer.phase:

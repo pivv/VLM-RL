@@ -190,3 +190,42 @@ class WallPool:
                 torch.from_numpy(slots).to(d, non_blocking=True),
                 torch.from_numpy(data).to(d, non_blocking=True),
             )
+
+
+class Uniforms:
+    """Action RNG separate from walls and PRISM selection. Seed once on the host."""
+
+    def __init__(self, streams, device):
+        import torch
+
+        seeds = np.zeros((len(streams), 766), np.uint32)
+        for i, source in enumerate(streams):
+            seeds[i, 136:761] = source.getstate()[1]
+        self.state = torch.from_numpy(seeds.view(np.int32)).to(
+            device, non_blocking=True
+        )
+
+    def draw(self, positions):
+        """One entry per table. Positive indices must be unique in a tick."""
+        import torch
+
+        if (
+            positions.ndim != 1
+            or positions.dtype != torch.long
+            or positions.device != self.state.device
+        ):
+            raise ValueError("invalid WU random stream indices")
+        positions = positions.contiguous()
+        out = torch.empty_like(positions, dtype=torch.float64)
+        n = len(out)
+        if positions.is_cuda:
+            _, launch = wt_kernels._launcher()
+            launch("wu_uniforms", (n + 31) // 32, self.state, positions, out, n)
+        else:
+            fn = wt_kernels._module().wu_uniforms
+            fn.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int]
+            fn.restype = None
+            if torch.any(positions >= len(self.state)):
+                raise IndexError("WU stream outside bank")
+            fn(self.state.data_ptr(), positions.data_ptr(), out.data_ptr(), n)
+        return out

@@ -600,7 +600,9 @@ def play(
                 strict=True,
             )
         )
-    rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
+    device_rng = flow is not None and flow.rng is not None
+    if not device_rng:
+        rngs = {key: Random(key[0] * 4 + (key[1] or 0)) for key in tables}
     cuts = defaultdict(list)
     tick = 0
     table_count = len(tables)
@@ -1014,6 +1016,7 @@ def play(
         and os.getenv("WU_NEXT_INPUTS", "1") != "0"
     )
     if ahead:
+        flow.ahead = True
         flow.auto_deal = resident_deals and not single_round
     prepared_groups = {}
 
@@ -1092,7 +1095,9 @@ def play(
         batch = predict(
             model,
             obs,
-            [rngs[k].random() for k in keys],
+            flow.uniforms.index_select(0, flow.batch_ids[int(model is not policy)])
+            if device_rng
+            else [rngs[k].random() for k in keys],
             ("defense" if defense_prism else "risk" if risk_branches else True)
             if track_forecast and model is policy
             else False,

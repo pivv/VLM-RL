@@ -57,3 +57,29 @@ extern "C" void wu_walls(wu_wall::Wall* wall,int n) {
     for(int i=0;i<n;++i) wall[i].shuffle();
 }
 #endif
+
+// Same 53-bit construction as random.Random.random(). No draws for retired
+// lanes or forced PRISM replies. Each trial arm has four private cursors.
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_uniforms(
+#else
+extern "C" void wu_uniforms(
+#endif
+    wu_wall::Wall* streams,const long long* positions,double* values,int n) {
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n) return;
+#else
+    for(int i=0;i<n;++i) {
+#endif
+    if(positions[i]<0) values[i]=0;
+    else {
+        auto& rng=streams[positions[i]];
+        unsigned a=rng.sample()>>5;
+        unsigned b=rng.sample()>>6;
+        values[i]=(a*67108864.0+b)*(1.0/9007199254740992.0);
+    }
+#ifndef __CUDACC_RTC__
+    }
+#endif
+}

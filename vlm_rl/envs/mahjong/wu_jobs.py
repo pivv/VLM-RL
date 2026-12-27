@@ -50,6 +50,7 @@ class Scheduled:
         self.pool = pool
         self.group = group
         self.groups = groups
+        self.fronts = {}
         self.routes = torch.stack((slots, walls), 1).int()
         skip = group >= groups
         if deal is not None:
@@ -90,6 +91,14 @@ class Scheduled:
         self.routes.index_copy_(0, ids, replacement)
         self.sizes.index_copy_(0, ids, self.count(replacement))
         return self.totals()
+
+    def enqueue(self, groups, limit, *, labels=False):
+        from .wu_front import Front, enabled
+
+        if not enabled(self.pool):
+            return
+        for group in groups:
+            self.fronts[group] = Front(self, group, limit, labels and group == 0)
 
     def take(self, group, ids):
         routes = self.routes.index_select(0, ids)

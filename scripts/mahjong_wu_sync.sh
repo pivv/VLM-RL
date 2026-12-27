@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Recover a prepopulated checkout whose Git metadata is still at the initial commit.
+# Recover a prepopulated checkout whose Git metadata lags the files.
 # Never replace local files to resolve a collision.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ old=$(git rev-parse HEAD)
 git fetch origin master
 new=$(git rev-parse FETCH_HEAD)
 git merge-base --is-ancestor "$old" "$new"
-if [[ "$old" != a2710ab6609d235d4e1d3c15fdf78d7ae90097cf ]]; then
+if [[ "$old" != a2710ab6609d235d4e1d3c15fdf78d7ae90097cf && "$old" != 54fcf84cc3d484ba0712c56ee1ca74a7aa048d2e ]] || [[ -z "$(git status --porcelain)" ]]; then
     exec git merge --ff-only "$new"
 fi
 git diff --cached --quiet || { echo "Staged changes present. No update." >&2; exit 1; }

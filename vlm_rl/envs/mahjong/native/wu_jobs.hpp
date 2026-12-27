@@ -331,3 +331,54 @@ extern "C" void wu_price_jobs(
     }
 #endif
 }
+
+// Compact prefix of a fixed allocation. extents = [tables, after, total,
+// views, replies, stride, token width]. A masked-out bucket has zero tables.
+// Offsets have pitch capacity+1, not live+1. No host query between selection
+// of a table and projection of its next public observation.
+#ifdef __CUDACC_RTC__
+extern "C" __global__ void wu_front(
+#else
+extern "C" void wu_front(
+#endif
+    const wu_table::Table* states, const int* routes, const int* offsets,
+    const int* extents, wu_resident::Spec* specs, wu_resident::Form* forms,
+    wu::ReplyJob* jobs, wu_jobs::Meta* meta, wu::View* views, wu::Event* events,
+    wt::Bits* history, wt::Safety* safe, wt::Hand* hands, int capacity) {
+    int n=extents[0], after=extents[1], stride=extents[5], pitch=capacity+1;
+#ifdef __CUDACC_RTC__
+    int i=blockIdx.x, lane=threadIdx.x, width=blockDim.x;
+    if(i>=n) return;
+    __shared__ int visible[34];
+    for(int j=lane;j<34;j+=width) visible[j]=0;
+    __syncwarp();
+#else
+    int lane=0, width=1;
+    for(int i=0;i<n;++i) {
+    int visible[34]={};
+#endif
+    int slot=routes[2*i];
+    const auto& t=states[slot];
+    int before=after+offsets[pitch+i], posts=n+offsets[2*pitch+i];
+    if(!lane) {
+        wu_jobs::Size sz={offsets[i],before,posts,offsets[3*pitch+i]};
+        wu_jobs::layout(t,slot,routes[2*i+1],i,sz,specs,forms,jobs,meta);
+        auto* river=history+i*(stride+5);
+        wu_resident::project(t,specs[i],views[i],events+i*stride,river,visible);
+        wt::safety(river,stride+5,safe[i]);
+    }
+#ifdef __CUDACC_RTC__
+    __syncwarp();
+#endif
+    for(int j=posts+lane;j<n+offsets[2*pitch+i+1];j+=width) {
+        int unused[34]={};
+        wu_resident::project(t,specs[j],views[j],events+j*stride,nullptr,unused);
+    }
+    for(int j=offsets[i]+lane;j<offsets[i+1];j+=width)
+        wu_resident::structural(t,forms[j],visible,hands[j]);
+    for(int j=before+lane;j<after+offsets[pitch+i+1];j+=width)
+        wu_resident::structural(t,forms[j],visible,hands[j]);
+#ifndef __CUDACC_RTC__
+    }
+#endif
+}

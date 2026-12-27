@@ -587,13 +587,24 @@ def trial_batches(
                 if schedule is not None:
                     dispatch.routes = schedule.routes[model]
                     dispatch.planned = schedule.layouts.get(model)
+                    if schedule.planned is not None and schedule.planned.fronts:
+                        from vlm_rl.envs.mahjong.wt_batch import prefetch_inputs
+
+                        dispatch.front = schedule.planned.fronts.pop(
+                            schedule.models.index(model)
+                        )
+                        prefetch_inputs(model, dispatch)
             obs = encode_batch(
                 model,
                 (t.observation for t, _ in group),
                 tables=lanes,
                 dispatch=dispatch,
             )
-            draws = [u for _, u in group]
+            draws = (
+                schedule.draws[model]
+                if schedule is not None and schedule.rng is not None
+                else [u for _, u in group]
+            )
             batch = predict(
                 model,
                 obs,

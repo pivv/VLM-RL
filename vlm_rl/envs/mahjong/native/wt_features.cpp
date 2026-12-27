@@ -455,16 +455,19 @@ inline void tokens(const Hand& h, const Safety& info, const Bits* result, const 
 
 using namespace wt;
 #ifdef __CUDACC_RTC__
-extern "C" __global__ void wt_local(const Hand* h, const int* offsets, const Bits* goals, Blocks* b) {
+extern "C" __global__ void wt_local(const Hand* h, const int* offsets, const Bits* goals, Blocks* b, const int* live) {
     int i = blockIdx.x / 40, g = blockIdx.x / 10 % 4, j = blockIdx.x % 10;
+    if (live && i >= live[1]) return;
     local(h[i], g, j, offsets, goals, b[i][g][j], threadIdx.x, blockDim.x);
 }
-extern "C" __global__ void wt_finish(const Hand* h, const Blocks* b, Bits* out, int n) {
+extern "C" __global__ void wt_finish(const Hand* h, const Blocks* b, Bits* out, int n, const int* live) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (live && i >= live[1]) return;
     if (i < n) finish(h[i], b[i], out + i * cols);
 }
-extern "C" __global__ void wt_extra(const Hand* h, int8_t* out, int n) {
+extern "C" __global__ void wt_extra(const Hand* h, int8_t* out, int n, const int* live) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (live && i >= live[2]) return;
     if (i < n) extra(h[i], out + i * edits);
 }
 extern "C" __global__ void wt_safety(const Bits* history, Safety* out, int stride, int lanes) {
@@ -472,13 +475,15 @@ extern "C" __global__ void wt_safety(const Bits* history, Safety* out, int strid
     if (i < lanes) safety(history + i*stride, stride, out[i]);
 }
 extern "C" __global__ void wt_tokens(const Hand* h, const Safety* info, const Bits* result, const int8_t* edit,
-                                    const Bits* future, Tokens* out, int n) {
+                                    const Bits* future, Tokens* out, int n, const int* live) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (live && i >= live[1]) return;
     if (i < n) tokens(h[i], info[h[i].lane], result + i*cols, edit + i*edits,
                       future + i*34*future_cols, out[i]);
 }
-extern "C" __global__ void wt_future(const Hand* h, const Bits* results, Bits* out) {
+extern "C" __global__ void wt_future(const Hand* h, const Bits* results, Bits* out, const int* live) {
     int i = blockIdx.x;
+    if (live && i >= live[1]) return;
     for (int j = threadIdx.x; j < 34; j += blockDim.x)
         future(h[i], results[i * cols + 1], j, out + (i * 34 + j) * future_cols);
 }

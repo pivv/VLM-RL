@@ -277,8 +277,13 @@ extern "C" void wu_labels(
     const wu_table::Table* states,const wu_resident::Spec* specs,
     const wu_resident::Form* forms,const int* offsets,const wt::Hand* hands,
     const wt::Bits* results,const wt::Bits* draws,const wt::Safety* safety,
-    wu_resident::Labels* labels,int n) {
+    wu_resident::Labels* labels,int n
 #ifdef __CUDACC_RTC__
+    ,const int* live
+#endif
+    ) {
+#ifdef __CUDACC_RTC__
+    if(live) n=live[0];
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n) return;
 #else

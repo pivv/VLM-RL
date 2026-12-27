@@ -6,12 +6,18 @@ new trajectory. The host needs the ordered batches for observation objects
 and review callbacks, but does not choose seats or calculate training pay.
 """
 
+import os
 from dataclasses import replace
+from random import Random
 
 import torch
 
 from experiments import mahjong_grp
-from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review
+from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review, wu_wall
+
+
+def _use_streams(states):
+    return os.getenv("WU_DEVICE_RNG", "1" if states.is_cuda else "0") != "0"
 
 
 class Progress:
@@ -36,9 +42,19 @@ class Progress:
         self.n = len(tables)
         self.engine = engine
         self.auto_deal = False
+        self.ahead = False
+        self.group_ids = sorted({seat for row in owners for seat in row})
+        self.limit = self.n
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
         self.ids = torch.arange(self.n, device=d)
+        self.rng = (
+            wu_wall.Uniforms(
+                [Random(seed * 4 + (seat or 0)) for seed, seat in self.keys], d
+            )
+            if _use_streams(self.states)
+            else None
+        )
         self.slots = torch.tensor([t.slot for t in self.lanes], device=d)
         self.walls = torch.tensor(
             [engine.walls.slot[t._state.game] for t in self.lanes], device=d
@@ -93,6 +109,8 @@ class Progress:
         sizes = torch.stack(
             ((bucket == 0).sum(), (bucket == 1).sum(), deal.sum(), done.sum())
         )
+        if self.rng is not None:
+            self.uniforms = self.rng.draw(self.ids.masked_fill(~self.active, -1))
         self.order = order
         self.edges = edges
         plan = torch.cat((sizes, order, edges))
@@ -110,6 +128,8 @@ class Progress:
         if self.planned is not None:
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
+        if self.ahead and self.planned is not None:
+            self.planned.enqueue(self.group_ids, self.limit, labels=True)
 
     @torch.no_grad()
     @latency.timed("schedule")
@@ -139,6 +159,7 @@ class Progress:
         if self.planned is not None:
             self.planned.receive(host)
         a, b, c, f = host[:4].tolist()
+        self.limit = a + b
         self.batch_ids = (self.order[:a], self.order[a : a + b])
         order = host[4 : 4 + a + b].tolist()
         groups = [
@@ -164,6 +185,7 @@ class Progress:
         if self.planned is None:
             dispatch.routes = self.routes(owner)
         else:
+            dispatch.front = self.planned.fronts.pop(owner, None)
             dispatch.routes, dispatch.planned = self.planned.take(
                 owner, self.batch_ids[owner]
             )
@@ -297,6 +319,14 @@ class TrialSchedule:
         ]
         self.models = list(models)
         self.lanes = active
+        self.limit = len(active)
+        self.rng = (
+            wu_wall.Uniforms(
+                [stream for *_, streams in active for stream in streams], d
+            )
+            if _use_streams(self.states) and all(row[-1] is not None for row in active)
+            else None
+        )
         self.walls = torch.tensor(
             [engine.walls.slot[t._state.game] for _, _, _, t, _ in active], device=d
         )
@@ -338,6 +368,9 @@ class TrialSchedule:
         counts = torch.stack(
             [(group == i).sum() for i in range(forced + 1)] + [r[:, 24].sum()]
         )
+        if self.rng is not None:
+            cursor = self.rows * 4 + r[:, 17].long().clamp(0, 3)
+            self.uniforms = self.rng.draw(cursor.masked_fill(group >= forced, -1))
         self.order = (group * len(group) + self.rows).argsort()
         plan = torch.cat((counts, self.order))
         self.planned = wu_jobs.Scheduled.build(
@@ -346,6 +379,8 @@ class TrialSchedule:
         if self.planned is not None:
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
+        if getattr(self.engine, "cuda", False) and self.planned is not None:
+            self.planned.enqueue(range(forced), self.limit)
 
     @latency.timed("schedule")
     def batches(self):
@@ -359,15 +394,20 @@ class TrialSchedule:
         groups = {}
         self.routes = {}
         self.layouts = {}
+        self.draws = {}
         pos = 0
         for group_id, (model, n) in enumerate(zip(self.models, counts, strict=True)):
             if n:
                 group = []
                 for i in host[k : k + n].tolist():
                     _, _, _, t, streams = self.lanes[i]
-                    group.append((t, streams[t.turn].random()))
+                    group.append(
+                        (t, None if self.rng is not None else streams[t.turn].random())
+                    )
                 groups[model] = group
                 ids = self.order[pos : pos + n]
+                if self.rng is not None:
+                    self.draws[model] = self.uniforms.index_select(0, ids)
                 if self.planned is not None:
                     self.routes[model], self.layouts[model] = self.planned.take(
                         group_id, ids
@@ -378,6 +418,7 @@ class TrialSchedule:
                     ).int()
                 pos += n
                 k += n
+        self.limit = sum(counts) + forced
         self.forced = None
         if forced:
             ids = self.order[pos : pos + forced]

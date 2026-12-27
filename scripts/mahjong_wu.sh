@@ -2,6 +2,7 @@
 # Server training and cross-PC result handoff. Run from anywhere in this checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export WU_CUBIN_CACHE="${WU_CUBIN_CACHE:-$PWD/.cache/wu-cubin-$UID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
 if [[ "${1:-}" == launch ]]; then
     shift
@@ -51,7 +52,7 @@ if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-
         "$py" -m pip install -e .
     fi
 fi
-if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == compat ]]; then
+if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == precompile || "${1:-}" == compat ]]; then
     if [[ -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
         py=.venv-cuda/bin/python
         if [[ ! -x "$py" ]]; then
@@ -65,6 +66,11 @@ if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == compat ]]; then
             "$py" -m pip install -e '.[wt-cuda]'
         fi
     fi
+fi
+if [[ "${1:-}" == precompile ]]; then
+    shift
+    export CUDA_VISIBLE_DEVICES=""
+    exec "$py" -u -m experiments.mahjong_wu_compile "$@"
 fi
 if [[ "${1:-}" == compat ]]; then
     shift

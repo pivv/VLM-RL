@@ -17,6 +17,24 @@ git clone --single-branch -b master https://github.com/pivv/VLM-RL.git
 cd VLM-RL
 ```
 
+## 선택 사항 · CPU 노드에서 H100용 커널 미리 컴파일
+
+CPU와 GPU 노드가 같은 사용자로 같은 저장소와 Python 환경을 쓴다면 CPU 노드에서 먼저 실행한다. GPU나 드라이버 없이 NVRTC로 H100용 바이너리를 만든다.
+
+```bash
+git pull --ff-only origin master
+bash scripts/mahjong_wu.sh precompile --arch 90
+```
+
+GPU 노드에서 캐시만 검증한 뒤 실행한다. 컴파일 이후 CUDA 소스나 컴파일러가 변경되면 다시 빌드한다. 아래 두 명령에 쓰는 캐시는 같은 위치여야 한다. 캐시가 없으면 학습을 시작하지 않는다.
+
+```bash
+bash scripts/mahjong_wu.sh precompile --arch 90 --check-only &&
+WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena --out /workspace/runs/wu-01
+```
+
+기본 경로는 저장소의 `.cache/wu-cubin-$UID`다. 체크아웃이 분리되어 있다면 양쪽에서 `WU_CUBIN_CACHE`를 같은 개인 전용 공유 디렉터리로 설정한다. NVRTC와 CCCL 버전, 커널 소스, 옵션과 대상 아키텍처가 일치해야 한다. 패키지 설치를 별도로 관리한다면 양쪽에 `PYTHON_BIN`을 설정한다. 첫 컴파일 도중에는 10초마다 경과 시간과 PID를 표시한다. 대기 제한은 `WU_NVRTC_TIMEOUT`으로 설정하며 기본값은 900초다. 환경 변수를 지정하지 않으면 캐시가 없을 때 첫 프로세스가 한 번 컴파일한다. 캐시 검증은 실제 장치에서 실행하는 호환성 검사를 대체하지 않는다.
+
 ## 1. 서버에서 시작 또는 재개
 
 새 CUDA 실행은 무작위 초기화로 시작한다. `--out`은 실험별로 다른 영속 경로를 쓴다. API 키와 기존 모델은 필요 없다. 첫 실행은 `.venv-cuda`를 만들고 PyTorch CUDA 13 및 `.[wt-cuda]`를 설치한다. Linux에서 `git`, Python 3.11 이상, `venv`, C++17 컴파일러, 호환 드라이버와 패키지 다운로드 경로를 준비한다. `PYTHON_BIN`을 지정하면 설치는 직접 관리한다. `plan`은 Python 표준 라이브러리만 필요하다.

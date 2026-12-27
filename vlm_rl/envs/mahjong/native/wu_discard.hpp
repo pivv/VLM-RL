@@ -263,8 +263,17 @@ extern "C" void wu_discard(
 #endif
     const wu::View* views, const wu::Event* events, const wt::Hand* hands,
     const wt::Safety* safety, const wt::Tokens* tokens, const int8_t* extra,
-    wu::Row* out, int16_t* public_rows, const wu::ReplyJob* jobs, wu::Reply* replies, int stride, int width, int n) {
+    wu::Row* out, int16_t* public_rows, const wu::ReplyJob* jobs, wu::Reply* replies, int stride, int width, int n
 #ifdef __CUDACC_RTC__
+    ,const int* live
+#endif
+    ) {
+#ifdef __CUDACC_RTC__
+    if (live) {
+        n=live[3];stride=live[5];width=live[6];
+        public_rows=reinterpret_cast<int16_t*>(out+n);
+        replies=reinterpret_cast<wu::Reply*>(public_rows+n*width*12);
+    }
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
 #else

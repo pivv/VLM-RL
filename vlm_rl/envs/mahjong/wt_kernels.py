@@ -29,6 +29,7 @@ NAMES = (
     "wu_turns",
     "wu_quotes",
     "wu_walls",
+    "wu_uniforms",
     "wu_tables",
     "wu_redeal",
     "wu_public",
@@ -41,6 +42,7 @@ NAMES = (
     "wu_special_step",
     "wu_special_close",
     "wu_count_jobs",
+    "wu_front",
     "wu_expand_jobs",
     "wu_price_jobs",
 )
@@ -164,9 +166,10 @@ def compile_cubin(arch):
 
     from cuda.bindings import nvrtc
 
-    report(f"CUDA 커널 컴파일  NVRTC sm_{arch}")
-    include = Path(distribution("nvidia-cuda-cccl").locate_file("nvidia/cu13/include"))
-    prog = _ok(nvrtc.nvrtcCreateProgram(_source().encode(), b"wt.cu", 0, [], []))
+    from .wu_cubin import cached
+
+    cccl = distribution("nvidia-cuda-cccl")
+    include = Path(cccl.locate_file("nvidia/cu13/include"))
     options = [
         b"--std=c++17",
         b"--device-as-default-execution-space",
@@ -174,6 +177,25 @@ def compile_cubin(arch):
         f"-I{include}/cccl".encode(),
         f"-I{include}".encode(),
     ]
+    source = _source().encode()
+    version = (
+        cccl.version,
+        distribution("nvidia-cuda-nvrtc").version,
+        tuple(map(int, nvrtc.nvrtcVersion()[1:])),
+    )
+    return cached(
+        arch,
+        source,
+        options,
+        version,
+        _trace.get() or (lambda msg: print(msg, flush=True)),
+    )
+
+
+def _compile(arch, source, options):
+    from cuda.bindings import nvrtc
+
+    prog = _ok(nvrtc.nvrtcCreateProgram(source, b"wt.cu", 0, [], []))
     try:
         (result,) = nvrtc.nvrtcCompileProgram(prog, len(options), options)
         if int(result):
@@ -244,6 +266,20 @@ def _output_bytes(n, total, lanes):
     return n * (8 * (22 + 34 * 2) + 2 * 634) + total * 35 * 9 + lanes * 5 * 34
 
 
+# These CUDA functions take one additional nullable pointer. The ordinary
+# exact-sized ABI passes nullptr. The fixed-capacity scheduler passes device
+# extents instead. Keep this a pointer even on 64-bit platforms.
+_MASKED = {
+    "wt_local",
+    "wt_finish",
+    "wt_future",
+    "wt_extra",
+    "wt_tokens",
+    "wu_discard",
+    "wu_labels",
+}
+
+
 def _launcher():
     import torch
     from cuda.bindings import driver
@@ -252,13 +288,18 @@ def _launcher():
     tables, funcs = _gpu(index)
     stream = torch.cuda.current_stream().cuda_stream
 
-    def launch(name, grid, *args):
+    def launch(name, grid, *args, live=None):
         if callback := _trace.get():
             callback(f"CUDA 실행  {name}  {grid}블록")
         values = tuple(v if isinstance(v, int) else v.data_ptr() for v in args)
         types = tuple(
             ctypes.c_int if isinstance(v, int) else ctypes.c_void_p for v in args
         )
+        if name in _MASKED:
+            values += (0 if live is None else live.data_ptr(),)
+            types += (ctypes.c_void_p,)
+        elif live is not None:
+            raise ValueError(f"{name} has no device extents argument")
         _ok(
             driver.cuLaunchKernel(
                 funcs[name], grid, 1, 1, 32, 1, 1, 0, stream, (values, types), 0
