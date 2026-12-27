@@ -124,9 +124,19 @@ def run(args, train_flags):
         folder = finished(out)
         if not folder and not (waiting or args.wait_only):
             print(f"1/2  WU 학습 시작 또는 재개  {out}", flush=True)
-            subprocess.run(
-                [*SCRIPT, "train", "--out", str(out), *train_flags], check=True
-            )
+            try:
+                subprocess.run(
+                    [*SCRIPT, "train", "--out", str(out), *train_flags], check=True
+                )
+            except subprocess.CalledProcessError as exc:
+                # The train process already reported the original error.
+                print(
+                    f"학습 종료 코드 {exc.returncode}  대결 생략  {out / 'train.log'} 확인",
+                    flush=True,
+                )
+                raise SystemExit(
+                    exc.returncode if exc.returncode > 0 else 128 - exc.returncode
+                ) from None
             folder = finished(out)
         if not folder:
             raise SystemExit(

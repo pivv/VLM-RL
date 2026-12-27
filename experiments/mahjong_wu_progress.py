@@ -3,6 +3,7 @@
 import faulthandler
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 
@@ -15,6 +16,63 @@ from experiments.mahjong_wu_profile import (
 )
 from experiments.mahjong_wu_review import read
 from experiments.run_storage import write_json
+
+STALE_SECONDS = 60
+
+
+def session_start(info):
+    """A resumed attempt can have exactly the same update number as a failed one."""
+    if not (sessions := info.get("sessions")):
+        return None
+    latest = sessions[-1]
+    if "start_unix" in latest:
+        return latest["start_unix"]
+    try:
+        start = datetime.strptime(latest["start"], "%Y-%m-%d %H:%M:%S UTC")
+        return start.replace(tzinfo=UTC).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def current_report(path, since):
+    row = read(path)
+    if since is not None and row.get("time", 0) < since:
+        return None
+    return row
+
+
+@contextmanager
+def monitor_watchdog(log, interval):
+    """Diagnose a stuck status loop independently of the learner's reports."""
+    stop = Event()
+    phase = ("시작", time.monotonic())
+    limit = max(STALE_SECONDS, interval * 2)
+
+    def mark(label):
+        nonlocal phase
+        phase = (label, time.monotonic())
+
+    def check():
+        last_warning = None
+        while not stop.wait(10):
+            label, started = phase
+            elapsed = time.monotonic() - started
+            if elapsed >= limit and last_warning != started:
+                last_warning = started
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+                line = f"[{stamp}] 화면 갱신 지연  {label}  {elapsed:.0f}초"
+                log.write((line + "\n").encode())
+                log.flush()
+                faulthandler.dump_traceback(file=log)
+                print(line, flush=True)
+
+    thread = Thread(target=check, name="wu-monitor-watchdog", daemon=True)
+    thread.start()
+    try:
+        yield mark
+    finally:
+        stop.set()
+        thread.join(timeout=1)
 
 
 @contextmanager
@@ -105,7 +163,7 @@ def background_reports():
         while (item := mailbox.get()) is not None:
             try:
                 _publish(*item)
-            except OSError as error:
+            except (OSError, TypeError, ValueError) as error:
                 print(f"WU progress write failed for {item[0]} ({error})", flush=True)
 
     def send(path, record):
@@ -359,8 +417,10 @@ def describe(row):
     if "cuda_mib" in row:
         used, reserved = row["cuda_mib"]
         detail += f"  PyTorch 할당 {used:,} / 예약 {reserved:,} MiB"
+    if elapsed >= STALE_SECONDS:
+        detail += "  보고 지연"
     if stats := row.get("ppo"):
-        if (speed := stats["rows_per_second"]) > 0:
+        if elapsed < STALE_SECONDS and (speed := stats["rows_per_second"]) > 0:
             detail += (
                 f"  PPO 잔여 약 {(row['total'] - row['current']) / speed / 60:.1f}분"
             )
@@ -370,16 +430,16 @@ def describe(row):
     return detail
 
 
-def records(out, step, *, samples=None):
+def records(out, step, *, samples=None, since=None):
     root = out / "rollouts"
     try:
         active = read(root / "active.json")
     except FileNotFoundError:
         try:
-            row = read(out / "learner-progress.json")
+            row = current_report(out / "learner-progress.json", since)
         except FileNotFoundError:
             return []
-        if row["update"] != step + 1:
+        if not row or row["update"] != step + 1:
             return []
         if samples is not None:
             samples.append(row)
@@ -391,7 +451,9 @@ def records(out, step, *, samples=None):
             if (job / f"{i}.ok").exists():
                 continue
             token = read(job / f"{i}.lease")["token"]
-            row = read(job / f"{token}.progress")
+            row = current_report(job / f"{token}.progress", since)
+            if not row:
+                continue
             if samples is not None:
                 # Keep progress for interrupted jobs. Full latency counters for
                 # finished jobs are retained in metrics.jsonl.

@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
+from experiments.mahjong_wu_progress import current_report, session_start
 from experiments.mahjong_wu_review import read
 
 
@@ -31,9 +32,16 @@ def probe_folder(out):
     return None
 
 
+def _started(out):
+    try:
+        return session_start(read(out / "run.json"))
+    except FileNotFoundError:
+        return None  # E2E scratch folder
+
+
 def learner(out):
     try:
-        return read(out / "learner-progress.json")
+        return current_report(out / "learner-progress.json", _started(out)) or {}
     except FileNotFoundError:
         return {}
 
@@ -70,11 +78,14 @@ def collectors(out):
     except FileNotFoundError:
         return rows
     job = root / meta["job"]
+    since = _started(out)
     for i in range(meta["count"]):
         try:
             token = read(job / f"{i}.lease")["token"]
-            if not (job / f"{i}.ok").exists():
-                rows[i] = token, read(job / f"{token}.progress")
+            if not (job / f"{i}.ok").exists() and (
+                row := current_report(job / f"{token}.progress", since)
+            ):
+                rows[i] = token, row
         except FileNotFoundError:
             continue
     return rows

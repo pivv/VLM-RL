@@ -94,7 +94,7 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01 --features
 
 ```bash
 WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh train-arena --gpus 2 \
-  --skip-e2e --critic-mode vrpo --ppo-microbatch 2048 --interval 10 --out runs/wu-vrpo-6x128
+  --skip-e2e --critic-mode vrpo --ppo-microbatch 4096 --interval 10 --out runs/wu-vrpo-6x128
 ```
 
 프로세스 목록에 `experiments.mahjong_fleet train`이 보이면 이미 본 학습에 들어간 상태다. 이때는 `status --out runs/wu-vrpo-6x128 --sample 15`와 `train.log`에서 PPO 진행을 확인한다. 새 실행에서 첫 그래프 컴파일을 제외하고 싶으면 `WU_COMPILE=0`을 함께 지정한다. BF16, FlashAttention, DDP 설정은 유지된다.
@@ -268,7 +268,7 @@ GPU 노드에서 시작하는 예시는 다음과 같다.
 
 ```bash
 WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
-  --arena-suite core --critic-mode vrpo --ppo-microbatch 2048 --out runs/wu-vrpo-6x128
+  --arena-suite core --critic-mode vrpo --ppo-microbatch 4096 --out runs/wu-vrpo-6x128
 ```
 
 재개하거나 `arena-watch`를 따로 실행할 때는 실행 폴더의 `arena-options.json`에서 상대 목록 설정을 읽는다. 새 실행의 기본값은 `all`이다. 학습이 끝난 모델은 `bash scripts/mahjong_wu.sh compare runs/wu-vrpo-6x128 core --arena-gpus 2`로 따로 평가할 수 있다.
@@ -353,6 +353,10 @@ bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02 -
 기본 화면은 30초마다 구분선 아래에 한 번씩 출력한다. 수집 중에는 수집기별 한 줄과 같은 단계의 합산 속도, 배치 평균, 수집기별 p95 중 최대값, 시간이 가장 많이 든 항목 3개를 표시한다. GC 시간은 각 항목에 이미 포함된다. PPO 중에는 현재 진행률, 처리 속도, 해당 PPO의 남은 시간, 최적화 1회당 주요 시간과 PRISM 학습행 비중을 표시한다. 누적 반장과 연습 국수는 저장이 끝난 시점 기준이다. 최근 일반 대국 통계는 최대 10회 갱신 기준이다.
 
 재개해도 기본 화면에 현재 UTC 시각과 경과 시간이 표시된다. ‘이번 실행’은 이번에 학습을 시작한 시점부터, ‘마지막 저장 후’는 가장 최근 체크포인트가 확정된 시점부터 잰다. 중단된 시간은 ‘마지막 저장 후’에만 포함된다.
+
+이전 실행의 PPO 진행률은 무시한다. 이번 실행에서 받은 마지막 보고가 60초 이상 지연되면 화면에 ‘보고 지연’을 표시하고 해당 속도로 잔여 시간을 계산하지 않는다. UTC 시각까지 멈추면 별도 터미널에서 `tail -n 30 runs/wu-vrpo-6x128/train.log`로 확인한다. 화면 갱신 단계가 60초와 출력 간격의 두 배 중 더 긴 시간 이상 걸리면 ‘화면 갱신 지연’과 해당 위치를 로그에 기록한다.
+
+‘순전파’는 두 GPU를 합한 PPO 배치의 행 수 범위다. `--ppo-microbatch 4096`은 한 번에 처리할 상한이며 입력을 균등하게 나누므로 실제 크기는 더 작을 수 있다. 일반 자기대국에서는 상대 예측기를 같은 배치로 함께 학습한다. 연습은 최적화 한 번에 최대 2,048행을 쓰고 상대 예측기를 고정한다. 예를 들어 6,807행이면 에포크마다 1,701~1,702행씩 네 번 처리한다.
 
 진행 중인 학습은 새 터미널에서 같은 출력 폴더를 지정해 확인한다. `--watch 10`은 10초마다 화면을 갱신한다. 이 터미널에서 Ctrl+C를 누르면 조회만 끝난다. `--watch`를 생략하면 한 번만 표시한다.
 

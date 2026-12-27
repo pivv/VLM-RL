@@ -116,6 +116,13 @@ def _splits(n, limit):
         yield base + (i < top), i == 0, i + 1 == pieces
 
 
+def batch_range(n, size, microbatch):
+    """Global rows in the PPO forwards, before DDP partitions them."""
+    logical = {k for k, _, _ in _splits(n, size)}
+    rows = {k for length in logical for k, _, _ in _splits(length, microbatch)}
+    return min(rows), max(rows)
+
+
 class _Shard:
     def __init__(self, bank, indices, columns, local):
         self.bank = bank

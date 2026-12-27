@@ -10,6 +10,7 @@ import pytest
 
 from experiments import mahjong_wu as wu
 from experiments import mahjong_wu_display as display
+from experiments import mahjong_wu_sample as sample
 from experiments.rollout_pool import Pool
 from experiments.run_storage import write_json
 
@@ -134,6 +135,66 @@ def test_resume_separates_session_elapsed_and_checkpoint_age(out, monkeypatch, c
     wu.status(out)
     text = capsys.readouterr().out
     assert "이번 실행 2분 0초" in text and "마지막 저장 후 3분" in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_resume_ignores_old_reports_for_same_update(out, monkeypatch, capsys, verbose):
+    info = json.loads((out / "run.json").read_bytes())
+    info["sessions"] = [{"start_unix": 3000.25}]
+    write_json(out / "run.json", info)
+    monkeypatch.setattr(time, "time", lambda: 3001)
+    old = {
+        "update": 1,
+        "time": 3000.1,
+        "phase": "PPO 1/2",
+        "current": 1702,
+        "total": 13614,
+    }
+    write_json(out / "learner-progress.json", old)
+    wu.status(out, record=True, verbose=verbose)
+    text = capsys.readouterr().out
+    assert "이번 실행 보고 대기" in text and "1,702" not in text
+    assert json.loads((out / "devices.jsonl").read_text())["progress"] == []
+    assert not sample.learner(out)
+    pool = Pool(out / "rollouts")
+    job = pool.publish(lambda f: f.write(b"x"), 1, ttl=10)
+    lease = pool.claim(job)
+    path = lease.folder / f"{lease.token}.progress"
+    write_json(path, old)
+    wu.status(out, verbose=verbose)
+    assert "1,702" not in capsys.readouterr().out
+    assert not sample.collectors(out)
+    write_json(path, dict(old, time=3000.5))
+    wu.status(out, verbose=verbose)
+    assert "1,702" in capsys.readouterr().out
+    assert sample.collectors(out)
+
+
+def test_stale_in_session_does_not_predict_completion(out, monkeypatch, capsys):
+    monkeypatch.setattr(time, "time", lambda: 200)
+    row = {
+        "update": 1,
+        "time": 130,
+        "phase": "PPO 1/2",
+        "current": 1702,
+        "total": 13614,
+        "ppo": {
+            "microbatch": 4096,
+            "rows_per_second": 1612,
+            "batch_range": [1701, 1702],
+            "predictor_training": False,
+        },
+    }
+    write_json(out / "learner-progress.json", row)
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "보고 지연" in text and "PPO 잔여" not in text
+    write_json(out / "learner-progress.json", dict(row, time=199))
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert (
+        "PPO 잔여" in text and "순전파 1,701~1,702행" in text and "예측기 고정" in text
+    )
 
 
 def test_prism_counts_and_failed_run(out, capsys):

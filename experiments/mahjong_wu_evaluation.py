@@ -152,10 +152,10 @@ def failure(out, stage, name, reason):
     )
 
 
-def archive(out):
+def archive(out, *, wait=True):
     """Atomically replace an analysis-only snapshot. Never include network weights."""
     target = out / "analysis.jsonl.gz"
-    with lock(out / "analysis.lock"):
+    with lock(out / "analysis.lock", wait=wait):
         run = review.read(out / "run.json")
         pointer = review.latest(out)
         mark = review.read(pointer) if pointer else {"step": 0}
@@ -204,7 +204,7 @@ def archive(out):
                         "metrics": row,
                     }
                 )
-            with lock(out / "arena-log.lock"):
+            with lock(out / "arena-log.lock", wait=wait):
                 path = out / "arena.jsonl"
                 if path.exists():
                     with path.open("rb") as events:
@@ -214,9 +214,9 @@ def archive(out):
     return target
 
 
-def refresh(out):
+def refresh(out, *, wait=True):
     try:
-        return archive(out)
+        return archive(out, wait=wait)
     except (
         OSError,
         RuntimeError,

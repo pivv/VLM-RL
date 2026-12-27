@@ -13,7 +13,7 @@ from experiments import mahjong_wu_compat as compat
 from experiments import mahjong_wu_ddp as ddp
 from experiments import mahjong_wu_speed as speed
 from experiments.mahjong_counterfactual import Comparison
-from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalParallel
+from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalParallel, batch_range
 from vlm_rl.envs.mahjong.wu_rollout import Bank, Row
 
 
@@ -46,6 +46,9 @@ def test_pipeline_probe_passes_learner_devices_to_ddp(monkeypatch):
 def test_shares_are_balanced_without_loss():
     counts = [1083000, 1089888]
     schedules = ddp.partitions(counts, 8192, 4096)
+    widths = [sum(x[0] for x in turn) for turn in zip(*schedules, strict=True)]
+    assert batch_range(sum(counts), 8192, 4096) == (min(widths), max(widths))
+    assert batch_range(6807, 2048, 4096) == (1701, 1702)
     assert [sum(k for k, *_ in s) for s in schedules] == counts
     for left, right in zip(*schedules, strict=True):
         assert left[1:] == right[1:]

@@ -2375,7 +2375,12 @@ def _optimize(
     before = wu_fast.stats()
 
     def timings():
-        return {**timing.report(processed), **wu_fast.measurements(before, plan)}
+        return {
+            **timing.report(processed),
+            **wu_fast.measurements(before, plan),
+            "batch_range": batch_rows,
+            "predictor_training": bool(aux_weight or call_weight),
+        }
 
     device = old.device
     practice = getattr(policy, "central", None) is not None and vector_targets is None
@@ -2389,6 +2394,10 @@ def _optimize(
     timing = (
         latency.LearnerTimer(old, microbatch, devices) if plan and progress else None
     )
+    if timing:
+        from vlm_rl.envs.mahjong.wu_minibatch import batch_range
+
+        batch_rows = batch_range(n, size, microbatch)
     accumulate = (
         plan
         and hasattr(forward, "accumulation")

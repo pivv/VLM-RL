@@ -162,6 +162,11 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
     assert info["sessions"][-1]["skip_checks"] and info["prism_rollin"]
     assert info["sessions"][-1]["skip_e2e"]
     assert info["critic_mode"] == "vrpo" and info["goals"]["matches"] == 204800
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--ppo-microbatch", "4096"])
+    wu.main()
+    resumed = review.read(out / "run.json")
+    assert resumed["sessions"][-1]["ppo_microbatch"] == 4096
+    assert resumed["schedule"] == info["schedule"]
     with pytest.raises(ValueError, match="new run"):
         monkeypatch.setattr(sys, "argv", [*sys.argv, "--critic-mode", "ppo"])
         wu.main()
@@ -199,6 +204,25 @@ def test_skip_only_e2e_preserves_preflight_and_arena_settings(
     assert info["sessions"][-1]["skip_e2e"] is skip
     assert not info["sessions"][-1]["skip_checks"]
     assert "Actor·Critic 순전파" in (out / "preflight.log").read_text()
+
+
+def test_train_arena_preserves_failure_code_without_second_traceback(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+
+    def fail(cmd, check):
+        assert check and cmd[2] == "train"
+        raise subprocess.CalledProcessError(2, cmd)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    monkeypatch.setattr(
+        sys, "argv", ["wu", "train-arena", "--out", str(tmp_path / "wu-test")]
+    )
+    with pytest.raises(SystemExit) as exc:
+        wu.main()
+    assert exc.value.code == 2
+    assert "대결 생략" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("suite", ["all", "core"])

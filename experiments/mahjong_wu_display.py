@@ -4,12 +4,11 @@ import re
 import shutil
 import time
 from collections import Counter
-from datetime import UTC, datetime
 from statistics import median
 from unicodedata import east_asian_width
 
 from experiments import mahjong_wu_review as review
-from experiments.mahjong_wu_progress import STAGES
+from experiments.mahjong_wu_progress import STAGES, STALE_SECONDS
 
 TASKS = {
     "normal": "일반 대국",
@@ -72,21 +71,13 @@ class Panel:
         self.lines.append("-" * self.width)
         self.add("WU", stamp, f"저장 {step:,}/{len(schedule):,}", name, state)
 
-    def elapsed(self, info, modified):
+    def elapsed(self, started, modified):
         # A resumed session may start much later than its last checkpoint.
         # Keep downtime out of the session timer.
         now = time.time()
         fields = []
-        if sessions := info.get("sessions"):
-            try:
-                start = datetime.strptime(
-                    sessions[-1]["start"], "%Y-%m-%d %H:%M:%S UTC"
-                )
-                fields.append(
-                    f"이번 실행 {duration(now - start.replace(tzinfo=UTC).timestamp())}"
-                )
-            except (KeyError, TypeError, ValueError):
-                pass  # Some older manifests do not have UTC session timestamps.
+        if started is not None:
+            fields.append(f"이번 실행 {duration(now - started)}")
         if modified is not None:
             fields.append(f"마지막 저장 후 {duration(now - modified)}")
         if fields:
@@ -96,7 +87,8 @@ class Panel:
         groups = {}
         for i, row in records:
             age = max(0, round(time.time() - row["time"]))
-            last = f"{age}초 전" if age < 60 else f"보고 {duration(age)} 전"
+            stale = age >= STALE_SECONDS
+            last = f"보고 지연 {duration(age)}" if stale else f"{age}초 전"
             phase = row["phase"]
             stats = row.get("latency", {})
             parts = []
@@ -117,20 +109,28 @@ class Panel:
                 )
             if row.get("prism_rollouts"):
                 parts.append(f"{row['prism_rollouts']:,}분기")
-            if stats.get("batches") and stats["seconds"] > 0:
+            if not stale and stats.get("batches") and stats["seconds"] > 0:
                 groups.setdefault(phase, []).append(stats)
                 parts.append(f"{stats['steps'] / stats['seconds']:,.0f}/s")
             label = "학습" if i is None else f"수집 {i + 1}"
             self.add(label, phase.replace(" epoch", ""), *parts, last)
-            if ppo := row.get("ppo"):
+            if not stale and (ppo := row.get("ppo")):
                 speed = ppo.get("rows_per_second", 0)
                 if speed:
                     left = (row["total"] - row["current"]) / speed
+                    batch = f"배치 상한 {ppo['microbatch']:,}행"
+                    if bounds := ppo.get("batch_range"):
+                        lo, hi = bounds
+                        rows = f"{hi:,}" if lo == hi else f"{lo:,}~{hi:,}"
+                        batch = f"순전파 {rows}행"
                     self.add(
                         "속도",
                         f"{speed:,.0f}행/s",
                         f"PPO 잔여 약 {duration(left)}",
-                        f"배치 {ppo['microbatch']:,}행",
+                        batch,
+                        ("예측기 학습" if ppo["predictor_training"] else "예측기 고정")
+                        if "predictor_training" in ppo
+                        else "",
                     )
                 timings = ppo.get("ms_per_step", {})
                 costs = [

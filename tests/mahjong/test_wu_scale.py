@@ -48,6 +48,7 @@ def build(config):
     "switches",
     [
         ["--critic-mode", "vrpo", "--ppo-microbatch", "2048"],
+        ["--critic-mode", "vrpo", "--ppo-microbatch", "4096"],
         ["--self-play-only", "--prism-step-share", "0.12", "--no-ron-distribution"],
         ["--no-normal-prism"],
     ],

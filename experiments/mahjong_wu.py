@@ -174,6 +174,10 @@ def preflight(args, mark=print):
         print(
             f"일반 PPO {epochs}회 × {batch:,}행  연습 PPO {plan.epochs}회 × {plan.minibatch:,}행"
         )
+        if plan.normal_only_predictors:
+            print(
+                f"상대 예측기  일반 PPO와 함께 학습  순전파당 전체 최대 {min(batch, config['ppo_microbatch']):,}행  연습은 추론만"
+            )
     print(
         "일반 PPO",
         "DDP" if os.getenv("WU_DDP") == "1" and count > 1 else "기본 학습기",
@@ -532,8 +536,13 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         phase = f"중단됨  {out / 'train.log'} 확인"
     samples = []
     records = []
+    started = progress.session_start(info)
     if not failed and not complete:
-        records = progress.records(out, step, samples=samples if record else None)
+        records = progress.records(
+            out, step, samples=samples if record else None, since=started
+        )
+        if not records and started is not None and phase == "수집 외 단계":
+            phase = "이번 실행 보고 대기"
     if verbose:
         print(
             f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
@@ -549,7 +558,7 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         if failed:
             panel.add("오류", f"{out / 'train.log'} 확인")
         elif not complete:
-            panel.elapsed(info, modified)
+            panel.elapsed(started, modified)
         panel.live(records)
     if info["device"] == "cuda":
         gpu = gpu_line()
@@ -666,9 +675,13 @@ def watch(args, info):
     out = args.out
     cmd = fleet_command(args, info)
     print(f"전체 로그  {out / 'train.log'}")
-    with (out / "train.log").open("ab") as log:
+    with (
+        (out / "train.log").open("ab") as log,
+        progress.monitor_watchdog(log, args.interval) as mark,
+    ):
         log.write(f"\n[{now()}] {info['revision']}\n".encode())
         log.flush()
+        session_offset = log.tell()
         child = subprocess.Popen(
             cmd,
             stdout=log,
@@ -683,19 +696,33 @@ def watch(args, info):
             last = None
             archived = -10
             while True:
-                for_status = review.latest(out)
-                if for_status != last and for_status:
-                    if args.verbose:
-                        print(f"저장 완료  {for_status.name}")
-                    step = int(for_status.stem[7:])
-                    if step >= archived + 10:
-                        refresh(out)
-                        archived = step
-                status(
-                    out, detail=for_status != last, record=True, verbose=args.verbose
-                )
-                last = for_status
+                # A transient monitoring error on the shared volume must not
+                # tear down the running learner. Final commit checks stay strict.
                 try:
+                    mark("진행 파일 조회 및 화면 출력")
+                    for_status = review.latest(out)
+                    status(
+                        out,
+                        detail=for_status != last,
+                        record=True,
+                        verbose=args.verbose,
+                    )
+                    if for_status != last and for_status:
+                        if args.verbose:
+                            print(f"저장 완료  {for_status.name}")
+                        step = int(for_status.stem[7:])
+                        if step >= archived + 10:
+                            mark("분석 파일 갱신")
+                            refresh(out, wait=False)
+                            archived = step
+                    last = for_status
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    print(
+                        f"[{now()}] 상태 표시 실패  {exc}  {args.interval}초 뒤 다시 확인",
+                        flush=True,
+                    )
+                try:
+                    mark("학습 프로세스 대기")
                     child.wait(timeout=args.interval)
                     break
                 except subprocess.TimeoutExpired:
@@ -708,12 +735,18 @@ def watch(args, info):
                 except subprocess.TimeoutExpired:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
-        refresh(out)
         if child.returncode:
-            subprocess.run(["tail", "-c", "3000", out / "train.log"], check=False)
+            # Restrict diagnostics to this attempt, even when a startup failure
+            # left no trace in an existing run's append-only log.
+            with (out / "train.log").open("rb") as src:
+                src.seek(max(session_offset, src.seek(0, os.SEEK_END) - 8192))
+                print(src.read().decode(errors="replace"), flush=True)
+            refresh(out, wait=False)
             raise SystemExit(
                 f"학습 중단 ({child.returncode}). 같은 명령으로 재개할 수 있습니다."
             )
+        mark("최종 분석 파일 갱신")
+        refresh(out)
     return status(out, record=True, verbose=args.verbose)
 
 
@@ -757,6 +790,7 @@ def train(args):
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
+                "start_unix": time.time(),
                 "skip_checks": args.skip_checks,
                 "skip_e2e": skip_e2e,
                 "revision": info["revision"],

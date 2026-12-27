@@ -156,6 +156,45 @@ def test_counter_updates_are_throttled_and_transitions_are_immediate(
     assert json.loads(path.read_bytes())["phase"] == "저장"
 
 
+def test_monitor_watchdog_reports_once_per_blocked_stage(tmp_path, monkeypatch, capsys):
+    stop = Mock()
+    stop.wait.side_effect = [False, False, False, True]
+    monkeypatch.setattr(live, "Event", lambda: stop)
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 5, 61, 72, 91]
+    monkeypatch.setattr(live, "time", clock)
+    worker = Mock()
+    monkeypatch.setattr(live, "Thread", worker)
+    capture = Mock()
+    monkeypatch.setattr(live, "faulthandler", capture)
+    with (
+        (tmp_path / "train.log").open("ab") as log,
+        live.monitor_watchdog(log, 10) as mark,
+    ):
+        mark("분석 파일 갱신")
+        worker.call_args.kwargs["target"]()
+    assert capsys.readouterr().out.count("화면 갱신 지연") == 1
+    assert "분석 파일 갱신" in (tmp_path / "train.log").read_text()
+    capture.dump_traceback.assert_called_once()
+
+
+def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
+    from experiments import mahjong_wu_evaluation as evaluation
+
+    args = SimpleNamespace(out=tmp_path, interval=10, verbose=False)
+    info = {"revision": "abc", "sessions": [{"prism_actions": "wide"}]}
+    monkeypatch.setattr(wu, "fleet_command", lambda *_: ["learner"])
+    child = Mock(returncode=0)
+    child.wait.side_effect = [wu.subprocess.TimeoutExpired("learner", 10), 0]
+    child.poll.return_value = 0
+    monkeypatch.setattr(wu.subprocess, "Popen", Mock(return_value=child))
+    monitor = Mock(side_effect=[OSError("busy"), 1, 2])
+    monkeypatch.setattr(wu, "status", monitor)
+    monkeypatch.setattr(evaluation, "refresh", Mock())
+    assert wu.watch(args, info) == 2
+    assert monitor.call_count == 3 and "상태 표시 실패" in capsys.readouterr().out
+
+
 def test_background_reports_coalesce_while_storage_is_slow(monkeypatch):
     from threading import Event
 
