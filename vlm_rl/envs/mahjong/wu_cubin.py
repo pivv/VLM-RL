@@ -2,6 +2,7 @@
 
 import fcntl
 import hashlib
+import json
 import os
 import re
 import stat
@@ -94,6 +95,35 @@ def _image_path(folder, arch, source, options, version):
         b"\0".join([source, str(arch).encode(), str(version).encode(), *flags])
     ).hexdigest()
     return folder / f"sm{arch}-{key}.cubin"
+
+
+def _receipt(folder, arch, source, options):
+    # A cache can contain many revisions. Look up this source and these
+    # compiler flags only. Never use a filename supplied by another node.
+    return _image_path(folder, arch, source, options, "wu-precompile-v1").with_suffix(
+        ".build.json"
+    )
+
+
+def _publish(receipt, version, image):
+    record = {"compiler": version, "sha256": hashlib.sha256(image).hexdigest()}
+    with tempfile.NamedTemporaryFile("w", dir=receipt.parent, delete=False) as out:
+        json.dump(record, out)
+    os.replace(out.name, receipt)
+
+
+def _published(receipt, arch, source, options):
+    try:
+        record = json.loads(receipt.read_text())
+        cccl, nvrtc, runtime = record["compiler"]
+        version = (cccl, nvrtc, tuple(runtime))
+        path = _image_path(receipt.parent, arch, source, options, version)
+        image = _read(path)
+        if image is not None and hashlib.sha256(image).hexdigest() == record["sha256"]:
+            return path, image
+    except (FileNotFoundError, ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 def _missing(path, arch, version):
@@ -207,7 +237,7 @@ def _ok(result, operation="NVRTC"):
     return out[0] if out else None
 
 
-def compile_cubin(arch, report=None):
+def compile_cubin(arch, report=None, *, publish=False):
     """Build native code for this GPU. Avoid a driver-side PTX JIT/version dependency."""
     from importlib.metadata import PackageNotFoundError, distribution
 
@@ -218,10 +248,19 @@ def compile_cubin(arch, report=None):
         f"--gpu-architecture=sm_{arch}".encode(),
     ]
     source = _source().encode()
-    pinned = _image_path(cache_dir(), arch, source, options, CPU_BUILD)
+    folder = cache_dir()
+    receipt = _receipt(folder, arch, source, options)
+    pinned = _image_path(folder, arch, source, options, CPU_BUILD)
     data = _read(pinned)
     if data is not None:
+        if publish:
+            _publish(receipt, CPU_BUILD, data)
         report(f"CUDA 커널 컴파일  NVRTC sm_{arch}  CPU 빌드 캐시 재사용  {pinned}")
+        return data
+    built = _published(receipt, arch, source, options)
+    if built is not None:
+        path, data = built
+        report(f"CUDA 커널 컴파일  NVRTC sm_{arch}  빌드 기록 대조 후 재사용  {path}")
         return data
     try:
         from cuda.bindings import nvrtc
@@ -242,7 +281,11 @@ def compile_cubin(arch, report=None):
     report(
         f"CUDA 커널 컴파일  NVRTC sm_{arch}  {version}  {_image_path(cache_dir(), arch, source, options, version)}"
     )
-    return cached(arch, source, options, version, report)
+    data = cached(arch, source, options, version, report)
+    if publish:
+        _publish(receipt, version, data)
+        report(f"공유용 빌드 기록  {receipt}")
+    return data
 
 
 def _compile(arch, source, options):
@@ -290,7 +333,7 @@ def main():
         flush=True,
     )
     start = time.monotonic()
-    image = compile_cubin(args.arch)
+    image = compile_cubin(args.arch, publish=not args.check_only)
     print(
         f"READY sm_{args.arch}  {len(image):,} bytes  {time.monotonic() - start:.2f}s",
         flush=True,

@@ -69,6 +69,34 @@ def test_cpu_image_is_usable_without_local_nvrtc(tmp_path, monkeypatch):
         wu_cubin.compile_cubin(90)
 
 
+def test_other_cpu_toolchain_receipt_requires_exact_source_flags_and_digest(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("WU_CUBIN_CACHE", str(tmp_path))
+    monkeypatch.setenv("WU_CUBIN_REQUIRED", "1")
+    monkeypatch.setitem(sys.modules, "cuda.bindings", None)
+    version = ("13.0.85", "13.1.115", (13, 1))
+    source = wu_cubin._source().encode()
+    flags = [
+        b"--std=c++17",
+        b"--device-as-default-execution-space",
+        b"--gpu-architecture=sm_90",
+    ]
+    path = wu_cubin._image_path(tmp_path, 90, source, flags, version)
+    image = b"\x7fELFcustom"
+    path.write_bytes(hashlib.sha256(image).digest() + image)
+    with pytest.raises(RuntimeError, match="compiler key"):
+        wu_cubin.compile_cubin(90)
+    receipt = wu_cubin._receipt(tmp_path, 90, source, flags)
+    wu_cubin._publish(receipt, version, image)
+    assert wu_cubin.compile_cubin(90) == image
+    assert wu_cubin._published(receipt, 90, source, flags + [b"--opt"]) is None
+    assert wu_cubin._published(receipt, 90, source + b"changed", flags) is None
+    wu_cubin._publish(receipt, version, image + b"wrong")
+    with pytest.raises(RuntimeError, match="No verified"):
+        wu_cubin.compile_cubin(90)
+
+
 def test_streams_match_python_across_rollover_and_inactive_turns():
     refs = [Random(1222 + i) for i in range(6)]
     bank = wu_wall.Uniforms(refs, "cpu")
