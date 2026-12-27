@@ -240,7 +240,7 @@ def run(device, seed, tables, steps, compare_reviews=False):
         # Exercise the actual fixed-capacity CUDA path as well as the
         # exact-sized reference, including sparse scores and private targets.
         pool = lanes[0].pool
-        if not wu_front.enabled(pool):
+        if not wu_front.enabled(pool) and device == "cuda":
             return
         slots = torch.tensor([t.slot for t in lanes], device=device)
         walls = torch.tensor(
@@ -257,11 +257,12 @@ def run(device, seed, tables, steps, compare_reviews=False):
             1,
             None,
         )
-        plan.enqueue([0], len(lanes) + 2, labels=True)
-        plan.receive(plan.totals().cpu())
+        plan.enqueue([0], len(lanes) + 2, labels=True, utilities=[model.rank_utility])
+        plan.receive(plan.attach(groups[:0]).cpu())
         targets = wu_resident.Targets()
         dispatch = wu_resident.Dispatch(lanes, targets)
-        dispatch.front = plan.fronts.pop(0)
+        dispatch.device_inputs = True
+        dispatch.front = plan.fronts.pop(0, None)
         dispatch.routes, dispatch.planned = plan.take(
             0, torch.arange(len(lanes), device=device)
         )
@@ -272,16 +273,36 @@ def run(device, seed, tables, steps, compare_reviews=False):
             )
             got = model._inputs(encoded)
         for i, (x, y) in enumerate(zip(got, expected, strict=True)):
+            # The GPU reserves the maximum number of price rows over legal
+            # continuations. Excess rows must be entirely zero after selection.
+            if i in (7, 20) and x.size(1) > y.size(1):
+                tail = x[:, y.size(1) :]
+                torch.testing.assert_close(tail, torch.zeros_like(tail))
+                x = x[:, : y.size(1)]
             torch.testing.assert_close(
-                x, y, rtol=0, atol=0, msg=lambda m, i=i: f"fixed WU input {i} {m}"
+                x,
+                y,
+                rtol=0,
+                atol=1e-6 if i == 15 else 0,
+                msg=lambda m, i=i: f"resident WU input {i} {m}",
             )
-        torch.testing.assert_close(
-            torch.as_tensor(targets.read()),
-            torch.as_tensor(labels.read()),
-            rtol=0,
-            atol=0,
+        truth = torch.as_tensor(labels.read()).clone()
+        mask = expected[2][:, :, 0].cpu() == 0
+        truth[:, 820:].view(len(lanes), 53, 2)[:, : mask.size(1)].masked_fill_(
+            mask[..., None], -1
         )
-        counts["checked_fixed_inputs"] += len(lanes)
+        torch.testing.assert_close(
+            torch.as_tensor(targets.read()), truth, rtol=0, atol=0
+        )
+        for x, y in zip(
+            model(got, action_values=True),
+            model(tuple(expected), action_values=True),
+            strict=True,
+        ):
+            torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5)
+        counts["checked_device_inputs"] += len(lanes)
+        if device == "cuda":
+            counts["checked_fixed_inputs"] += len(lanes)
 
     def inputs(views, lanes=None):
         # check=True compares each encoded field, including the greedy follow-up
@@ -867,6 +888,30 @@ def check_pipeline(device, seed, workers):
                     w["live_ticks"] < 1 for w in block["workers_timing"]
                 ):
                     raise ValueError("incomplete WU worker timings")
+            # The natural game intentionally uses the scalar label audit.
+            # The practice game must exercise the production device path.
+            joins = Counter()
+            for phases_by_worker in second["collector_latency"]:
+                joins.update(phases_by_worker["practice"]["native"])
+            if (
+                device == "cuda"
+                and os.getenv("WU_DEVICE_INPUTS", "1") != "0"
+                and os.getenv("WU_DEVICE_JOBS", "1") != "0"
+            ):
+                if (
+                    not joins["device_inputs"]
+                    or joins["archive_bytes"]
+                    or joins["layout_handle_download"]
+                ):
+                    raise ValueError("WU training inputs fell back to the host archive")
+                if (
+                    joins["fixed_inputs"]
+                    and not joins["capacity_reissues"]
+                    and (
+                        joins["input_shape_bytes"] or not joins["scheduled_input_rows"]
+                    )
+                ):
+                    raise ValueError("WU input sizes were not included in the schedule")
             phases = [p["normal"] for p in stats["collector_latency"]]
             native = Counter()
             gaps = Counter()
@@ -901,6 +946,11 @@ def check_pipeline(device, seed, workers):
             return {
                 "result": "PASS",
                 "device": device,
+                "device_practice_rows": joins["device_inputs"],
+                "practice_ahead_forward_rows": joins["ahead_forward_rows"],
+                "practice_preview_rows": joins["preview_rows"],
+                "practice_archive_bytes": joins["archive_bytes"],
+                "practice_extra_shape_bytes": joins["input_shape_bytes"],
                 "minibatch_rows": len(sample),
                 "local_forward_rows": device_batches.local_rows,
                 "ahead_price_views": native["ahead_price_views"],

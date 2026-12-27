@@ -1,0 +1,337 @@
+"""Device-only WU feature joining, including scored moves and forced replies.
+
+Only the dimensions for two dense PyTorch batches cross the device boundary.
+The host never enumerates a hand, a preview, or a win quote. The reference
+backend calls the same two kernels as ordinary C++ for differential tests.
+"""
+
+import ctypes
+import os
+from functools import lru_cache
+from time import perf_counter_ns
+
+import torch
+
+from . import decision_tokens, latency, preview_reuse, wt_kernels
+from .wu_discard import ROW
+from .wu_quotes import DETAIL
+
+
+@lru_cache(maxsize=16)
+def _utility(device, values):
+    return torch.tensor(values, dtype=torch.int32).to(device, non_blocking=True)
+
+
+def enabled(pool):
+    return os.getenv("WU_DEVICE_INPUTS", "1" if pool.cuda else "0") != "0"
+
+
+class Key:
+    """Opaque per-decision identity for timeline, PRISM and the PPO bank."""
+
+    __slots__ = ("decision", "sizes")
+
+    def __init__(self, sizes, decision):
+        self.decision = decision
+        self.sizes = sizes
+
+    @property
+    def state(self):
+        return self
+
+
+def _launch(name, n, arrays, sizes):
+    if arrays[0].is_cuda:
+        _, launch = wt_kernels._launcher()
+        launch(name, n, *arrays, *sizes)
+    else:
+        fn = getattr(wt_kernels._module(), name)
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p] * len(arrays) + [ctypes.c_int] * len(sizes)
+        fn(*(v.data_ptr() for v in arrays), *sizes)
+
+
+class Builder:
+    def __init__(self, packet, safety, tokens, extra):
+        layout = packet.layout
+        raw = packet.device if layout.pool.cuda else torch.from_numpy(packet.raw)
+        self.prepare(
+            layout,
+            packet.lanes,
+            packet.size,
+            packet.stride,
+            raw,
+            safety,
+            tokens,
+            extra,
+            packet.utility,
+        )
+        self.bind(packet, None)
+
+    @classmethod
+    def ahead(cls, front, utility):
+        """Start scoring and gather extents as part of the schedule report."""
+        from .wu_front import LANES, STRIDE, VIEWS
+
+        obj = cls.__new__(cls)
+        obj.prepare(
+            front,
+            front.cap[LANES],
+            front.cap[VIEWS],
+            front.cap[STRIDE],
+            front.raw,
+            front.safety,
+            front.tokens,
+            front.extra,
+            utility,
+            live=front.live,
+        )
+        return obj
+
+    def prepare(
+        self,
+        layout,
+        capacity,
+        size,
+        stride,
+        raw,
+        safety,
+        tokens,
+        extra,
+        utility,
+        live=None,
+    ):
+        self.device = raw.device
+        self.raw = raw
+        fixed = live is not None
+        self.utility = tuple(utility)
+
+        def tensor(x):
+            return torch.as_tensor(x, device=self.device)
+
+        meta = tensor(layout.meta)
+        self.positions = tensor(layout.offsets if fixed else layout.positions)
+        starts = self.starts = meta.new_zeros(size + 1)
+        torch.cumsum(meta[:, 24], 0, out=starts[1:], dtype=torch.int32)
+        slots = 53 * capacity + 28 * (size - capacity)
+        jobs = meta.new_empty((slots, 13))
+        self.rows = raw[: size * ROW].view(size, ROW)
+        details = raw.new_empty((slots, DETAIL))
+        counts = meta.new_zeros((size, 8))
+        specs, forms = (
+            (layout.specs, layout.forms)
+            if fixed
+            else (layout.view_specs, layout.form_specs)
+        )
+        if not fixed:
+            live = starts  # Unused pointer for the exact-size launch.
+        args = (
+            layout.pool.states,
+            specs,
+            meta,
+            forms,
+            self.positions,
+            starts,
+            _utility(self.device, self.utility),
+            layout.views,
+            layout.events,
+            layout.rows,
+            safety,
+            tokens,
+            extra,
+            raw,
+            jobs,
+            details,
+            counts,
+            live,
+        )
+        _launch(
+            "wu_input_prices",
+            size,
+            tuple(map(tensor, args)),
+            (capacity, stride, size, int(fixed)),
+        )
+        self.preview = counts[:, 4].cumsum(0, dtype=torch.int32)
+        self.tables = (
+            meta,
+            tensor(layout.views),
+            self.rows,
+            jobs,
+            details,
+            starts,
+            self.positions[2],
+            counts,
+            self.preview,
+        )
+        # All widths are computed without knowing the greedy actor result.
+        # The maximum quote count for each candidate bounds every legal pick.
+        dims = torch.cat((counts[:, :4], self.rows[:, 375:376].int()), 1)
+        main = dims[:capacity].clone()
+        main[:, 2:4] += counts[:capacity, 6:7]
+        if fixed:
+            main.masked_fill_(
+                (torch.arange(capacity, device=self.device) >= live[0])[:, None], 0
+            )
+        prior = dims.masked_fill(counts[:, 4:5] == 0, 0)
+        self.summary = torch.cat(
+            (
+                main.amax(0),
+                prior.amax(0),
+                counts[:, 4:7].sum(0, dtype=torch.int32),
+                counts[:, 7].amax(0, keepdim=True),
+            )
+        )
+
+    def bind(self, packet, host):
+        if tuple(packet.utility) != self.utility:
+            raise ValueError("WU policy utility changed between schedule and inference")
+        self.lane_tables = packet.layout.tables
+        self.lanes, self.width, self.size, self.offset = (
+            packet.lanes,
+            packet.width,
+            packet.size,
+            packet.offset,
+        )
+        self.ready = None
+        if host is not None:
+            self.sizes = host
+        elif self.device.type == "cuda":
+            from .wu_review import stage_report
+
+            self.ready, self.sizes = stage_report(self.summary)
+        else:
+            self.sizes = self.summary
+
+    def assemble(self, n, dims, links, picks=None):
+        a, k, s, p, h = dims
+        main = picks is not None
+        count = self.lanes if main else self.size
+
+        def buf(*shape, dtype=torch.int16):
+            return torch.zeros((n, *shape), dtype=dtype, device=self.device)
+
+        choices = buf(a, 11)
+        candidates = buf(a, 57)
+        outcomes = buf(k, 232)
+        plans = buf(p, 34, 4)
+        ends = buf(p)
+        ipp = buf(k, 2)
+        masks = buf(a)
+        current = buf(3, 34)
+        standing = buf(34, 4)
+        risk = buf(a, 13, dtype=torch.float32)
+        rank = buf(a, 33, dtype=torch.float32)
+        shape = buf(14, 6, dtype=torch.float32)
+        flags = buf(3)
+        ids = buf(dtype=torch.int32)
+        _launch(
+            "wu_input_fill",
+            count,
+            (
+                *self.tables,
+                picks if main else ids,
+                choices,
+                candidates,
+                outcomes,
+                plans,
+                ends,
+                ipp,
+                masks,
+                current,
+                standing,
+                risk,
+                rank,
+                shape,
+                flags,
+                ids,
+                links,
+            ),
+            (a, k, p, self.lanes, count, int(main)),
+        )
+        public = self.raw[self.size * ROW : self.offset].view(self.size, self.width, 12)
+        if main:
+            x = self.rows[:n]
+            public = public[:n]
+        else:
+            x = self.rows.index_select(0, ids)
+            public = public.index_select(0, ids)
+        f = x[:, :374].view(torch.float32)
+        choices = choices.long()
+        outcomes = outcomes.long()
+        extras = decision_tokens.route(
+            choices, outcomes, s, risk, plans, ends.long(), flags[:, 1:].long(), ipp
+        )
+        return (
+            f[:, :89],
+            public[:, :h].long(),
+            choices,
+            flags[:, 0].long(),
+            shape,
+            x[:, 1328:1340].view(n, 4, 3).byte(),
+            candidates.long(),
+            outcomes,
+            x[:, 1340:1382].view(n, 14, 3).byte(),
+            rank,
+            torch.cat((f[:, 173:], x[:, 6820:].view(torch.float32)), 1),
+            standing,
+            masks,
+            current,
+            x[:, 1382:1518].view(n, 4, 34),
+            *extras,
+        )
+
+    @torch.no_grad()
+    def encode(self, model, targets=None):
+        timer = latency.current()
+        if self.ready is not None:
+            start = perf_counter_ns()
+            with latency.stream_gap("input_shape"):
+                self.ready.synchronize()
+            if timer and timer.phase:
+                timer.native["input_shape_wait_ns"] += perf_counter_ns() - start
+                timer.native["input_shape_bytes"] += self.sizes.nbytes
+        sizes = self.sizes.tolist()
+        n, shared, reach, error = sizes[10:]
+        if error:
+            raise ValueError("WU resident input extent or action mismatch")
+        lanes = self.lanes
+        if timer and timer.phase:
+            timer.native["device_inputs"] += lanes
+            timer.native["linked_previews"] += n
+            timer.native["device_input_batches"] += 1
+            timer.native["preview_batches"] += int(n > 0)
+            timer.native["preview_rows"] += n
+            timer.native["preview_meld_rows"] += n - shared
+            timer.native["preview_declarations"] += reach
+        lookup = self.starts.new_zeros(lanes)
+        links = preview_reuse.DeviceLinks(lookup, shared, reach) if shared else None
+        predictions = None
+        if n:
+            inputs = self.assemble(n, sizes[5:10], lookup)
+            draft = preview_reuse.Batch([None] * n, links)
+            draft.linked_inputs = inputs
+            picks = model.preview_tensor(draft).float().contiguous()
+            predictions = draft.predictions
+            del draft, inputs
+        else:
+            picks = self.starts  # never read without preview lanes
+        tensors = self.assemble(lanes, sizes[:5], lookup, picks)
+        if targets is not None:
+            targets.device_inputs = True
+            labels = (
+                targets.device
+                if targets.device is not None
+                else torch.as_tensor(targets.host)
+            )
+            choices = tensors[2]
+            labels[:, 820:].view(lanes, 53, 2)[:, : choices.size(1)].masked_fill_(
+                choices[:, :, 0:1] == 0, -1
+            )
+        dims = (sizes[4], *sizes[:4])
+        batch = preview_reuse.Batch(
+            (Key(dims, len(t.choices) > 1) for t in self.lane_tables),
+            links,
+            predictions,
+        )
+        batch.linked_inputs = tensors
+        return batch

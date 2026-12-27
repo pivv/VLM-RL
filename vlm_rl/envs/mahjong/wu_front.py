@@ -29,6 +29,7 @@ def capacity(n):
 
 class Front:
     def __init__(self, schedule, group, limit, labels):
+        self.builder = self.input_sizes = None
         self.pool = pool = schedule.pool
         sizes = schedule.sizes
         device = sizes.device
@@ -225,13 +226,26 @@ class Front:
                     targets.device.numel() * targets.device.element_size()
                 )
         packet.device = self.raw[: packet.total]
-        handles = packet.start_archive(deferred=True)
         safety, tokens, extra = (
             self.safety[: packet.lanes],
             self.tokens[: layout.n],
             self.extra[: len(layout.rows)],
         )
 
+        if packet.device_inputs:
+            from .wu_inputs import Builder
+
+            if self.builder is None:
+                packet.builder = Builder(packet, safety, tokens, extra)
+            else:
+                packet.builder = self.builder
+                self.builder.bind(packet, self.input_sizes)
+                self.builder = None
+                if (timer := latency.current()) and timer.phase:
+                    timer.native["scheduled_input_rows"] += packet.lanes
+                    timer.native["ahead_price_views"] += packet.size
+            return lambda: None
+        handles = packet.start_archive(deferred=True)
         _, launch = wt_kernels._launcher()
         ahead = os.getenv("WU_AHEAD_PRICES", "1") != "0"
         if ahead:

@@ -194,7 +194,7 @@ def prefetch_inputs(model, dispatch):
         and not model.opponent_history
     ):
         return
-    if dispatch.planned is None:
+    if dispatch.planned is None and not getattr(dispatch, "device_inputs", False):
         return
     front = getattr(dispatch, "front", None)
     dispatch.front = None
@@ -208,6 +208,7 @@ def prefetch_inputs(model, dispatch):
         )
     dispatch.bind(layout)
     packet = wu_jobs.Packet(layout, dispatch.tables, model.rank_utility, False)
+    packet.device_inputs = getattr(dispatch, "device_inputs", False)
     if fixed and layout.pool.cuda:
         finish = front.archive(packet, dispatch.targets)
     else:
@@ -492,6 +493,17 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
         and os.getenv("WU_DEVICE_JOBS", "1") != "0"
         and dispatch is not None
     )
+    if resident and getattr(dispatch, "device_inputs", False):
+        if getattr(dispatch, "prepared_inputs", None) is None:
+            dispatch.planned = getattr(dispatch, "planned", None)
+            dispatch.routes = getattr(dispatch, "routes", None)
+            prefetch_inputs(model, dispatch)
+        packet, finish = dispatch.prepared_inputs
+        dispatch.prepared_inputs = None
+        if packet.layout.tables != list(tables) or not packet.device_inputs:
+            raise RuntimeError("WU resident packet belongs to another batch")
+        finish()
+        return packet.builder.encode(model, targets)
     observations = list(tables if resident else observations)
     cache = (
         _prepare(

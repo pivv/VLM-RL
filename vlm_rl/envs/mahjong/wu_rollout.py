@@ -26,6 +26,8 @@ WIDTH = {1: 0, 2: 1, 6: 1, 7: 2, 9: 1, 12: 1, 15: 1, 16: 3, 17: 4, 18: 4, 20: 2}
 
 
 def sizes(obs):
+    if hasattr(obs, "sizes"):
+        return obs.sizes
     c = obs.choices
     kinds = c[:, 0]
     decline = int(obs.declaration_cuts is not None)

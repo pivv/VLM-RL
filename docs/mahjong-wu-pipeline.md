@@ -71,9 +71,12 @@ bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profi
 
 ### CUDA 수집에서 확인할 지표
 
-- `planned_lanes`, `planned_previews`, `planned_replies`, `planned_prices`는 탁에서 직접 만든 관측과 후속 타패·응답·채점 작업 수다. GPU에서 탁별 작업 수와 누적합을 구한다. 기본 장치 스케줄러는 정책별 크기 6개를 기존 탁 배정 보고에 함께 보낸다. `scheduled_layouts`는 이 방식으로 처리한 탁 수다. `layout_size_download`는 별도 크기 조회만 세므로 0이어도 배정 보고 전송은 남는다. 크기를 확인하기 위해 대기한 호스트 시간은 `layout_size_wait_ns`, 이후 기존 롤아웃에 연결할 메타데이터 전송량은 `layout_handle_download`에 기록한다. `layout_upload`는 장치 스케줄러를 통하지 않고 탁 번호를 직접 넘긴 경우를 포함한다.
-- `fixed_inputs`는 탁 배정 보고를 CPU가 읽기 전에 장치상의 유효 길이로 시작한 관측 수다. 첫 배패부터 적용한다. `capacity_reissues`는 미리 할당한 용량을 초과해 정확한 크기로 다시 계산한 탁 수다. 초과 시 어떤 후보도 자르지 않는다. `WU_FIXED_INPUTS=0`으로 비교한다. `ahead_price_views`는 CPU에서 특수 국면의 개수를 확인하기 전에 채점 커널을 예약한 관측 수다. 일반 관측은 구간 길이를 0으로 설정해 채점을 생략한다. `WU_AHEAD_PRICES=0`으로 이전 경로를 비교한다.
+- `planned_lanes`, `planned_previews`, `planned_replies`, `planned_prices`는 탁에서 직접 만든 관측과 후속 타패·응답·채점 작업 수다. GPU에서 탁별 작업 수와 누적합을 구한다. 기본 장치 스케줄러는 정책별 크기 6개를 기존 탁 배정 보고에 함께 보낸다. 장치에서 입력을 미리 준비할 때는 본 추론과 후속 추론의 크기 등 정수 14개도 같은 보고에 넣는다. `scheduled_layouts`는 이 방식으로 처리한 탁 수다. `layout_size_download`는 별도 크기 조회만 세므로 0이어도 배정 보고 전송은 남는다. 크기를 확인하기 위해 대기한 호스트 시간은 `layout_size_wait_ns`, 이후 기존 롤아웃에 연결할 메타데이터 전송량은 `layout_handle_download`에 기록한다. `layout_upload`는 장치 스케줄러를 통하지 않고 탁 번호를 직접 넘긴 경우를 포함한다.
+- `fixed_inputs`는 탁 배정 보고를 CPU가 읽기 전에 장치상의 유효 길이로 시작한 관측 수다. 첫 배패부터 적용한다. `capacity_reissues`는 미리 할당한 용량을 초과해 정확한 크기로 다시 계산한 탁 수다. 초과 시 어떤 후보도 자르지 않는다. `WU_FIXED_INPUTS=0`으로 비교한다. `ahead_price_views`는 CPU에서 특수 국면의 개수를 확인하기 전에 채점 커널을 예약한 관측 수다. 일반 관측은 구간 길이를 0으로 설정해 채점을 생략한다. `WU_AHEAD_PRICES`는 기존 복원 경로의 채점 시점만 조절한다.
 - 자기대국과 PRISM의 행동 샘플링에 탁별 난수 상태를 사용한다. PRISM은 분기별로 네 좌석을 분리하고 강제 행동에서는 난수를 소비하지 않는다. `WU_DEVICE_RNG=0`으로 Python 난수와 비교한다. 장치에서 현재 정책의 행동과 수집 시점의 로그 확률, 가치를 보관하고 좌석별 순서에 맞춰 보상 및 예측 라벨과 함께 정렬한다. PPO는 이 값을 고정해서 사용한다. PRISM의 득점 차이는 별도 텐서로 모아 같은 미니배치 순열로 조회한다. 일반 표본에 분기 보상을 더하지 않는다.
+- 기본 CUDA 장치 IPC 경로에서 `device_inputs`는 장치에서 21개 입력을 조립한 본 추론 행 수다. `scheduled_input_rows`는 크기를 탁 배정 보고에서 받은 행 수다. 미리 잡은 용량을 넘기면 같은 커널을 정확한 크기로 실행하고 별도 크기 보고를 읽는다. `input_shape_bytes`와 `input_shape_wait_ns`로 확인한다. `WU_DEVICE_INPUTS=0`은 이전 CPU 복원과의 비교용이다.
+- 후속 타패가 필요한 치·퐁, 자기 차례의 패스, 리치·다마 비교만 모아 정책 묶음당 최대 한 번 Actor를 실행한다. `preview_rows`는 추가 행 수, `preview_batches`는 추가 호출 수다. 같은 탁에 여러 후보가 있을 수 있다. `preview_forward`는 예측기와 Actor 실행 시간에 이미 포함된 후속 추론 시간이다. `ahead_forward_rows`는 CPU가 이전 턴을 기록하기 전에 먼저 제출한 본 추론 행 수다. `WU_AHEAD_FORWARD=0`으로 제출 시점만 바꿔 비교한다.
+- GPU별 `input_mib`는 수집한 입력, `rollout_mib`는 정답·행동·보상 등을 포함한 보관량이다. 수신 중 사본과 임시 버퍼가 필요하므로 수집기의 PyTorch 최대 할당량과 예약량도 함께 확인한다.
 - `auto_deals`는 국 종료 조건을 장치에서 확인하고 즉시 다시 배패한 횟수다. 종료한 국의 상태는 한쪽 버퍼에 남겨 GRP와 PRISM이 읽고, 다음 국은 반대쪽에 쓴다. 연습·반장 종료나 아직 진행 중인 탁의 난수는 소비하지 않는다. `deal_report_wait_ns`는 기록용 배패 사본이 도착하기까지 남은 대기 시간이다.
 - `ahead_inputs`는 이전 전이 기록을 끝내기 전에 다음 입력 계산을 시작한 탁 수다. `linked_previews`는 GPU에서 선택된 후속 타패를 본 추론에 연결한 횟수다. 비교 실행에서 `WU_NEXT_INPUTS=0`은 선행 계산과 자동 배패를, `WU_LAYOUT_AHEAD=0`은 크기 사전 계산을, `WU_DEVICE_PREVIEWS=0`은 후속 타패의 장치 연결을 끈다.
 - `compat --pipeline 2`의 `stream_gaps_ms`는 호스트 대기 전후에 기록한 주 계산 스트림 이벤트 사이의 시간이다. 다른 스트림의 작업이 겹칠 수 있다. GPU 전체 유휴 시간은 별도 프로파일링으로 확인한다. 진행 파일은 백그라운드에서 최신 값만 쓰고, 복구용 저장과 최종 지표는 완료를 확인한다.
@@ -81,7 +84,7 @@ bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profi
 - `special_rows`, `special_settlements`, `special_matches`는 특수 PRISM의 입력 행, 국 정산, 반장별 최종 선별 횟수다. 일반 대국에서는 선별기의 난수 상태와 국별 후보를 GPU에 둔다. 연습에서 반드시 실행할 대안은 기존 연습 목표를 따른다.
 - GPU에서 보관한 PPO 입력은 수집 장치별로 섞는다. 매 epoch에 각 행을 한 번씩 사용하고 남은 표본 수에 비례해 각 장치에서 읽는다. PRISM 선호도와 Q 목표, 예측기 라벨은 원본 인덱스를 따른다. 장치별 난수 순서와 갱신 단위의 패딩 때문에 이전과 비트 단위로 같은 학습 궤적을 보장하지 않는다.
 - 장치마다 수집 조각과 학습 복제본이 대응하면 입력을 그 자리에서 복원한다. 손실 계산용 출력과 라벨은 주 장치에 모은다. `ppo_local_peer_input_mib_saved`는 주 장치로 옮기지 않은 압축 입력의 크기이며 실측 전송 시간과 구별한다. `WU_LOCAL_INPUTS=0`으로 중앙 분배, `WU_DEVICE_MINIBATCH=0`으로 종전 CPU 순열과 묶음별 패딩을 비교할 수 있다.
-- CPU는 커리큘럼 시작 국면 준비, 커널 제출, 기록과 스냅샷 연결, 갱신별 행 인덱스 준비, 저장을 담당한다. 가변 길이의 Python 관측과 대국 기록을 연결할 때 배정 보고와 압축된 입력의 도착을 기다릴 수 있다. PRISM은 두 분기의 정산 후 차이를 GPU에서 계산하고, 작은 결과표를 별도 스트림에서 전달한 뒤 다른 묶음에 실행 기회를 준다. 남은 대기는 `prism_outcomes_wait_ns`로 측정한다. `WU_DEVICE_JOBS=0`은 이전 관측 작업 구성 경로, `WU_SPECIAL_PRISM=0`은 이전 추가 후보 선별 경로를 사용한다.
+- CPU는 커리큘럼 시작 국면 준비, 커널 제출, 기록과 스냅샷 연결, 갱신별 행 인덱스 준비, 저장을 담당한다. 배정 보고와 전이 결과를 읽거나 수집기 간 작업량이 다를 때 대기가 남을 수 있다. 장치 IPC를 쓰지 않는 모드에서는 압축 입력도 전달한다. PRISM은 두 분기의 정산 후 차이를 GPU에서 계산하고, 작은 결과표를 별도 스트림에서 전달한 뒤 다른 묶음에 실행 기회를 준다. 남은 대기는 `prism_outcomes_wait_ns`로 측정한다. `WU_DEVICE_JOBS=0`은 이전 관측 작업 구성 경로, `WU_SPECIAL_PRISM=0`은 이전 추가 후보 선별 경로를 사용한다.
 
 
 ## PRISM 대기 시간 줄이기

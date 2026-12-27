@@ -204,6 +204,7 @@ class Targets:
     """One training-only side buffer. No table reference travels with a replay row."""
 
     def __init__(self, check=False):
+        self.device_inputs = False
         self.check = check
         self.host = None
         self.device = None
@@ -276,7 +277,8 @@ class Targets:
         row = None
         if (raw[:, 0] >= 0).any():
             row = raw.astype(np.int8)
-            row[o.choices[:, 0] == 0] = -1
+            if not self.device_inputs:
+                row[o.choices[:, 0] == 0] = -1
         if self.check:
             ob = t.observation
             np.testing.assert_array_equal(

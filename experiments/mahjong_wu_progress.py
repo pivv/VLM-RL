@@ -227,6 +227,22 @@ def timing(row):
                 f"  배치당 GPU→CPU 보관 {native['archive_bytes'] / n / 2**20:.2f} MiB"
                 f"  피처 복원 {native.get('reduction_bytes', 0) / n / 2**20:.2f} MiB"
             )
+    if total := native.get("device_inputs"):
+        text += (
+            f"\n    장치 입력 조립 {total:,}건"
+            f"  배정표 동시 처리 {native.get('scheduled_input_rows', 0):,}건"
+            f"  선행 추론 {native.get('ahead_forward_rows', 0):,}건"
+            f"  크기 별도 대기 {native.get('input_shape_wait_ns', 0) / 1e6 / n:.2f}ms/배치"
+            f"  크기 재계산 {native.get('capacity_reissues', 0):,}탁"
+            f"  기존 입력 복원 {native.get('archive_bytes', 0) / 2**20:.2f} MiB"
+        )
+        if batches := native.get("device_input_batches"):
+            rows = native["preview_rows"]
+            text += (
+                f"\n    후속 Actor {native['preview_batches']:,}/{batches:,}배치"
+                f"  추가 {rows:,}행 (본 추론 대비 {rows / total:.1%})"
+                f"  치·퐁 {native['preview_meld_rows']:,}행  리치·다마 {native['preview_declarations']:,}행"
+            )
     gaps = [
         f"{k[4:]} {v * 1000 / n:.3f}ms"
         for k, v in row["towers"].items()
@@ -264,6 +280,12 @@ def timing(row):
         )
         if towers:
             text += f"\n    추론 내역(배치당)  {towers}"
+        if "preview_forward" in row["towers"]:
+            preview = row["towers"]["preview_forward"]
+            total = sum(
+                row["towers"].get(k, 0) for k in ("observer", "actor", "critic")
+            )
+            text += f"  (위 추론 중 후속 {preview * 1000 / n:.1f}ms, 본 추론 {max(0, total - preview) * 1000 / n:.1f}ms)"
     return text
 
 

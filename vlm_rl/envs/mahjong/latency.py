@@ -96,6 +96,9 @@ class Timer:
     def mark(self, tensor, name=None):
         # The normal host reads at the end of sampling already wait for
         # these stream events. Never block the GPU for diagnostics.
+        preview = (
+            self.phase and self.stage == "preview" and name in ("actor", "observer")
+        )
         if tensor.is_cuda:
             import torch
 
@@ -103,10 +106,16 @@ class Timer:
             end.record(torch.cuda.current_stream(tensor.device))
             if name:
                 self.spans.append((name, self.previous, end))
+                if preview:
+                    # Reuse the same events. The preview is a subset of the
+                    # reported actor and observer times, not a new GPU span.
+                    self.spans.append(("preview_forward", self.previous, end))
         else:
             end = perf_counter()
             if name:
                 self.towers[name] += end - self.previous
+                if preview:
+                    self.towers["preview_forward"] += end - self.previous
         self.previous = end
 
     def snapshot(self):

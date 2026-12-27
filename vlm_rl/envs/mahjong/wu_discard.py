@@ -328,6 +328,11 @@ class Discards:
         )
         fn(*(a.ctypes.data for a in args), self.stride, self.width, self.size)
 
+        if getattr(self, "device_inputs", False):
+            from .wu_inputs import Builder
+
+            self.builder = Builder(self, safety, tokens, extra)
+            return
         flags = self.raw[: self.size * ROW].reshape(self.size, ROW)[:, 374]
         self.pricing = self.price_bank(np.flatnonzero(flags == 0))
         self.pricing.cpu(module, self, hands, safety, tokens, extra)

@@ -303,6 +303,10 @@ def show_stats(rows, info):
         )
     for w in r.get("workers_timing", []):
         line = f"  수집 {w['shard'] + 1}  {w['tables']}탁  초기화 {w['init_seconds']:.2f}초"
+        if "rollout_mib" in w:
+            line += f"  수집 데이터 {w['rollout_mib']:,.1f} MiB (입력 {w['input_mib']:,.1f} MiB)"
+        if "peak_mib" in w:
+            line += f"  수집 GPU 최대 할당/예약 {w['peak_mib']:,.1f}/{w['peak_reserved_mib']:,.1f} MiB"
         if w["prefetch"] != "none":
             line += f"  연습 {w['prefetch']} {w['prep_seconds']:.2f}초  지연 {w['prefetch_late_seconds']:.2f}초"
         prep = w.get("prep", {})

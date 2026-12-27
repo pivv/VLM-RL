@@ -537,3 +537,4 @@ extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bi
 #include "wu_select.hpp"
 #include "wu_special.hpp"
 #include "wu_jobs.hpp"
+#include "wu_inputs.hpp"

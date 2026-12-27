@@ -70,7 +70,13 @@ def test_metrics_leave_wu_inference_unchanged(device):
         for stage in ("encode", "kernel", "preview", "inputs", "inference")
     )
     assert sum(t["wall"].values()) == pytest.approx(t["seconds"])
-    assert set(t["towers"]) == {"observer", "actor", "critic"}
+    assert set(t["towers"]) == {"observer", "actor", "critic", "preview_forward"}
+    assert (
+        0
+        < t["towers"]["preview_forward"]
+        < t["towers"]["observer"] + t["towers"]["actor"]
+    )
+    assert "위 추론 중 후속" in live.timing(t)
     assert "p95" in live.timing(t)
 
 

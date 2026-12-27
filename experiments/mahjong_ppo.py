@@ -35,7 +35,7 @@ from experiments.mahjong_curriculum import (
 )
 from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
-from experiments.mahjong_parallel import ParallelTables, infer
+from experiments.mahjong_parallel import ParallelTables, infer, policy_forward
 from experiments.mahjong_rare import FLAT, RareReview
 from experiments.mahjong_wu_args import LEGACY_REPLAY
 from experiments.mahjong_wu_schedule import Progress
@@ -49,6 +49,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    wu_inputs,
     wu_resident,
     wu_review,
     wu_rollout,
@@ -1014,10 +1015,24 @@ def play(
         and not backend_settings()[1]
         and os.getenv("WU_NEXT_INPUTS", "1") != "0"
     )
+    # Full Encoded records are only needed by the scalar audit, durable
+    # replay or a nonresident label/PRISM implementation.
+    device_inputs = bool(
+        eligible
+        and rollout_cache is not None
+        and not backend_settings()[1]
+        and wu_inputs.enabled(engine)
+        and (not label_predictors or use_linked)
+        and not (legacy_reviews and (defense or tactics or rare))
+    )
     if ahead:
         flow.ahead = True
         flow.auto_deal = resident_deals and not single_round
-        flow.planned.enqueue(flow.group_ids, flow.limit, labels=True)
+        if device_inputs:
+            flow.utilities = [(m or policy).rank_utility for m in (policy, rival)]
+        flow.planned.enqueue(
+            flow.group_ids, flow.limit, labels=True, utilities=flow.utilities
+        )
     if flow is not None:
         scheduled, _, _ = flow.read()
     prepared_groups = {}
@@ -1054,16 +1069,46 @@ def play(
         )
         if dispatch is not None:
             dispatch.link_previews = True
+            dispatch.device_inputs = device_inputs
         if flow is not None and dispatch is not None:
             flow.bind(dispatch, int(model is not policy))
         return targets, lanes_in, dispatch
+
+    ahead_forward = (
+        device_inputs and ahead and os.getenv("WU_AHEAD_FORWARD", "1") != "0"
+    )
+
+    def forecast_for(model):
+        if not track_forecast or model is not policy:
+            return False
+        return "defense" if defense_prism else "risk" if risk_branches else True
 
     def prepare_groups(groups):
         for group, upcoming in groups:
             next_model = (policy, rival)[group]
             future = setup(next_model, upcoming)
             prepared_groups[next_model] = future
-            prefetch_inputs(next_model, future[2])
+            targets, lanes_in, dispatch = future
+            prefetch_inputs(next_model, dispatch)
+            if not ahead_forward:
+                continue
+            # The GPU has the committed position, including any automatic
+            # deal. Its host mirrors still describe the previous turn. Never
+            # use those choices for sampling, labels or trajectory ownership.
+            packet, _ = dispatch.prepared_inputs
+            if engine.cuda and getattr(packet.builder, "ready", None) is not None:
+                # Overflow needs a new shape report. Overlap its transfer
+                # with bookkeeping instead of introducing a wait here.
+                continue
+            obs = encode_batch(
+                next_model, (), tables=lanes_in, targets=targets, dispatch=dispatch
+            )
+            dispatch.prepared_obs = obs
+            dispatch.prepared_forward = policy_forward(
+                next_model, obs, forecast_for(next_model)
+            )
+            if timer and timer.phase:
+                timer.native["ahead_forward_rows"] += len(obs)
 
     if ahead:
         prepare_groups(scheduled)
@@ -1072,14 +1117,20 @@ def play(
         targets, lanes_in, dispatch = prepared_groups.pop(model, None) or setup(
             model, keys
         )
-        obs = encode_batch(
-            model,
-            (tables[key].observation for key in keys),
-            tables=lanes_in,
-            targets=targets,
-            dispatch=dispatch,
-        )
-        if compact:
+        obs = getattr(dispatch, "prepared_obs", None)
+        if obs is not None:
+            dispatch.prepared_obs = None
+            for row, lane in zip(obs, lanes_in, strict=True):
+                row.decision = len(lane.choices) > 1
+        else:
+            obs = encode_batch(
+                model,
+                (tables[key].observation for key in keys),
+                tables=lanes_in,
+                targets=targets,
+                dispatch=dispatch,
+            )
+        if compact and not isinstance(obs[0], wu_inputs.Key):
             obs[:] = [narrow(o) for o in obs]
         snapshots = None
         if defer:
@@ -1112,9 +1163,7 @@ def play(
             flow.uniforms.index_select(0, flow.batch_ids[int(model is not policy)])
             if device_rng
             else [rngs[k].random() for k in keys],
-            ("defense" if defense_prism else "risk" if risk_branches else True)
-            if track_forecast and model is policy
-            else False,
+            forecast_for(model),
             **({"dispatch": dispatch} if dispatch is not None else {}),
             **({"capture": capture} if capture is not None else {}),
         )

@@ -45,6 +45,8 @@ NAMES = (
     "wu_front",
     "wu_expand_jobs",
     "wu_price_jobs",
+    "wu_input_prices",
+    "wu_input_fill",
 )
 
 
@@ -410,6 +412,11 @@ def run(
         timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")
     if targets_out is not None:
         targets_out.prepare(layout, safety, result, draws)
+    if resident and getattr(discard, "device_inputs", False):
+        from .wu_inputs import Builder
+
+        discard.builder = Builder(discard, safety, tokens, extra)
+        return (lambda: None) if deferred else None
     if deferred:
         if not resident:
             raise ValueError("WU input prefetch requires resident lanes")

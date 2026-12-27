@@ -51,6 +51,7 @@ class Scheduled:
         self.group = group
         self.groups = groups
         self.fronts = {}
+        self.joined = []
         self.routes = torch.stack((slots, walls), 1).int()
         skip = group >= groups
         if deal is not None:
@@ -80,10 +81,19 @@ class Scheduled:
         ).flatten()
 
     def attach(self, plan):
-        return torch.cat((plan, self.totals()))
+        self.joined = [f for f in self.fronts.values() if f.builder is not None]
+        return torch.cat(
+            (plan, *(f.builder.summary for f in self.joined), self.totals())
+        )
 
     def receive(self, host):
-        self.host = host[-6 * self.groups :].view(self.groups, 6)
+        pos = len(host) - 6 * self.groups
+        self.host = host[pos:].view(self.groups, 6)
+        for f in reversed(self.joined):
+            width = f.builder.summary.numel()
+            f.input_sizes = host[pos - width : pos]
+            pos -= width
+        self.joined.clear()
 
     def redeal(self, ids, jobs):
         # jobs[:, 1] is the newly written bank, not the settled bank.
@@ -92,13 +102,19 @@ class Scheduled:
         self.sizes.index_copy_(0, ids, self.count(replacement))
         return self.totals()
 
-    def enqueue(self, groups, limit, *, labels=False):
+    def enqueue(self, groups, limit, *, labels=False, utilities=None):
         from .wu_front import Front, enabled
 
         if not enabled(self.pool):
             return
         for group in groups:
-            self.fronts[group] = Front(self, group, limit, labels and group == 0)
+            front = self.fronts[group] = Front(
+                self, group, limit, labels and group == 0
+            )
+            if utilities is not None and self.pool.cuda:
+                from .wu_inputs import Builder
+
+                front.builder = Builder.ahead(front, utilities[group])
 
     def take(self, group, ids):
         routes = self.routes.index_select(0, ids)
@@ -233,6 +249,7 @@ class Packet(Discards):
         self.jobs = layout.work
         self.device = self.remap = None
         self.check = check
+        self.device_inputs = False
         if layout.pool.cuda:
             self.view_device, self.event_device = layout.views, layout.events
         else:

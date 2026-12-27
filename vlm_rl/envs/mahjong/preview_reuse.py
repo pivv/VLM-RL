@@ -91,6 +91,8 @@ def combine(saved, fresh, index):
 
 def complete(fn, args, links, source, *, quote_width=None):
     """Run the predictor on missing rows only, restoring the original order."""
+    if isinstance(links, DeviceLinks):
+        return links.complete(fn, args, source, quote_width)
     shared = {i: j for i, j, same in links if same or quote_width is None}
     if not shared:
         return fn(*args)
@@ -111,3 +113,35 @@ def complete(fn, args, links, source, *, quote_width=None):
     return combine(
         saved, fresh, torch.tensor(order).to(state.device, non_blocking=True)
     )
+
+
+class DeviceLinks:
+    """One-based preview IDs for decline or declaration on each parent."""
+
+    def __init__(self, lookup, shared, reach):
+        self.lookup = lookup
+        self.shared = shared
+        self.reach = reach
+
+    def complete(self, fn, args, source, quote_width):
+        scores = quote_width is not None
+        known = self.reach if scores else self.shared
+        if not known:
+            return fn(*args)
+        saved = source.visibility if scores else source.opponents
+        key = self.lookup
+        # Declaration previews precede all projected hands in the layout.
+        valid = (key > 0) & (key <= self.reach if scores else True)
+        missing = len(key) - known
+        fresh = None
+        if missing:
+            idx = valid.int().argsort(stable=True)[:missing]
+            fresh = fn(
+                *(x.index_select(0, idx) if torch.is_tensor(x) else x for x in args)
+            )
+        if scores and quote_width != saved.size(1):
+            saved = F.pad(saved, (0, 0, 0, quote_width - saved.size(1)))
+        order = torch.where(
+            valid, key.long() - 1, (~valid).long().cumsum(0) + source.size - 1
+        )
+        return combine(saved, fresh, order)

@@ -589,6 +589,9 @@ def execute(ticket, device, models, native):
             + (bank.rewards.nbytes if bank.rewards is not None else 0)
             + (bank.grp.nbytes if bank.grp is not None else 0)
         ) / 2**20
+        worker.update(
+            input_mib=bank.data.nbytes / 2**20, rollout_mib=stats["device_mib"]
+        )
     worker.update(finish_seconds=(time.monotonic_ns() - played) / 1e9)
     if device == "cuda":
         worker.update(

@@ -224,6 +224,7 @@ using namespace cuda::std;
         .replace('#include "wu_select.hpp"', (ROOT / "wu_select.hpp").read_text())
         .replace('#include "wu_special.hpp"', (ROOT / "wu_special.hpp").read_text())
         .replace('#include "wu_jobs.hpp"', (ROOT / "wu_jobs.hpp").read_text())
+        .replace('#include "wu_inputs.hpp"', (ROOT / "wu_inputs.hpp").read_text())
         .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
     )
 

@@ -26,6 +26,26 @@ from vlm_rl.envs.mahjong.policy import MahjongPolicy
 
 @latency.timed("inference")
 @torch.no_grad()
+def policy_forward(model, obs, forecast):
+    """Only the frozen forward can run before the last host turn commits."""
+    inputs = model._inputs(obs)
+    output = model(
+        inputs,
+        **(
+            {
+                "forecast_predictions": True,
+                "predictions": forecast in ("risk", "defense"),
+                **({"action_values": True} if forecast == "defense" else {}),
+            }
+            if forecast
+            else {}
+        ),
+    )
+    return inputs, output
+
+
+@latency.timed("inference")
+@torch.no_grad()
 def infer(
     model, obs, uniforms, forecast, *, actor_only=False, dispatch=None, capture=None
 ):
@@ -37,19 +57,12 @@ def infer(
     if actor_only:
         logits = model.action_logits(obs)
     else:
-        inputs = model._inputs(obs)
-        output = model(
-            inputs,
-            **(
-                {
-                    "forecast_predictions": True,
-                    "predictions": forecast in ("risk", "defense"),
-                    **({"action_values": True} if forecast == "defense" else {}),
-                }
-                if forecast
-                else {}
-            ),
-        )
+        ready = getattr(dispatch, "prepared_forward", None)
+        if ready is None:
+            inputs, output = policy_forward(model, obs, forecast)
+        else:
+            dispatch.prepared_forward = None
+            inputs, output = ready
         logits, values = output[:2]
     lp = logits.log_softmax(-1)
     u = u.to(lp.device, non_blocking=True)
@@ -196,7 +209,11 @@ def _host_results(
         policy_best, q_best = policy_best.tolist(), q_best.tolist()
     rows = []
     for i, o in enumerate(obs):
-        row = forecasts[i] if forecasts is not None and len(o.choices) > 1 else None
+        row = None
+        if forecasts is not None:
+            chosen = o.decision if hasattr(o, "decision") else len(o.choices) > 1
+            if chosen:
+                row = forecasts[i]
         if risk is not None:
             signal = (
                 risk[i] if policy_best is None else (risk[i], policy_best[i], q_best[i])

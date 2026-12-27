@@ -43,6 +43,7 @@ class Progress:
         self.engine = engine
         self.auto_deal = False
         self.ahead = False
+        self.utilities = None
         self.group_ids = sorted({seat for row in owners for seat in row})
         self.limit = self.n
         self.states = torch.as_tensor(engine.states)
@@ -89,14 +90,14 @@ class Progress:
             self.previous = mahjong_grp.placement(
                 grp, self.board(initial, self.scores), self.utility
             ).double()
-        self._schedule(initial, self.active & False, self.active & False)
+        self._schedule(initial, self.active & False, self.active & False, first=True)
 
     @staticmethod
     def board(rows, scores):
         length = 4 + (rows[:, 25:26] & 8) // 2
         return torch.cat((length, rows[:, 0:1], rows[:, 2:3], scores), 1)
 
-    def _schedule(self, rows, deal, done):
+    def _schedule(self, rows, deal, done, *, first=False):
         # Only the dealer can have the first offer after a fresh deal.
         turn = torch.where(deal, rows[:, 1], rows[:, 17]).long().clamp(0, 3)
         owner = self.owner[self.ids, turn]
@@ -125,11 +126,22 @@ class Progress:
         )
         if self.auto_deal:
             self.next_slots = routes
+        if self.ahead and self.planned is not None:
+            self.planned.enqueue(
+                self.group_ids, self.limit, labels=True, utilities=self.utilities
+            )
+        # The caller selects the initial prefetch mode after construction.
+        # Include the opening's input sizes in this same schedule transfer.
+        if first:
+            self.opening = plan
+        else:
+            self.opening = None
+            self._publish(plan)
+
+    def _publish(self, plan):
         if self.planned is not None:
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
-        if self.ahead and self.planned is not None:
-            self.planned.enqueue(self.group_ids, self.limit, labels=True)
 
     @torch.no_grad()
     @latency.timed("schedule")
@@ -153,6 +165,9 @@ class Progress:
 
     @latency.timed("schedule")
     def read(self):
+        if self.opening is not None:
+            self._publish(self.opening)
+            self.opening = None
         ready, host = self.packet
         if ready is not None:
             wu_review.wait_report(ready, "schedule_wait_ns")
@@ -334,6 +349,17 @@ class TrialSchedule:
             for r in roots
         ]
         self.models = list(models)
+        self.utilities = None
+        if getattr(engine, "cuda", False):
+            from vlm_rl.envs.mahjong import wu_inputs
+            from vlm_rl.envs.mahjong.wt_batch import backend_settings
+
+            if (
+                wu_inputs.enabled(engine)
+                and not backend_settings()[1]
+                and all(getattr(m, "decision_tokens", False) for m in self.models)
+            ):
+                self.utilities = [m.rank_utility for m in self.models]
         self.lanes = active
         self.limit = len(active)
         self.rng = (
@@ -393,10 +419,12 @@ class TrialSchedule:
             self.engine, self.slot, self.walls, group, forced
         )
         if self.planned is not None:
+            if getattr(self.engine, "cuda", False):
+                self.planned.enqueue(
+                    range(forced), self.limit, utilities=self.utilities
+                )
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
-        if getattr(self.engine, "cuda", False) and self.planned is not None:
-            self.planned.enqueue(range(forced), self.limit)
 
     @latency.timed("schedule")
     def batches(self):

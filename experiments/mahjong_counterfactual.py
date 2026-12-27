@@ -17,6 +17,7 @@ from experiments.mahjong_wu_schedule import TrialSchedule
 from vlm_rl.envs.mahjong import (
     latency,
     placement,
+    wu_inputs,
     wu_resident,
     wu_review,
     wu_table,
@@ -579,11 +580,16 @@ def trial_batches(
             lanes = [t for t, _ in group] if resident else None
             dispatch = (
                 wu_resident.Dispatch(lanes)
-                if resident and predict is infer and lanes[0].pool.cuda
+                if resident
+                and predict is infer
+                and (lanes[0].pool.cuda or wu_inputs.enabled(lanes[0].pool))
                 else None
             )
             if dispatch is not None:
                 dispatch.link_previews = True
+                dispatch.device_inputs = (
+                    wu_inputs.enabled(dispatch.pool) and not backend_settings()[1]
+                )
                 dispatch.pipeline = pipeline
                 if schedule is not None:
                     dispatch.routes = schedule.routes[model]
@@ -614,7 +620,7 @@ def trial_batches(
                 actor_only=True,
                 **({"dispatch": dispatch} if dispatch is not None else {}),
             )
-            if dispatch is not None and pipeline:
+            if dispatch is not None and pipeline and callable(batch):
                 submitted.append((dispatch, batch))
                 continue
             if dispatch is not None:
