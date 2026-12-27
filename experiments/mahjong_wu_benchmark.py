@@ -171,7 +171,11 @@ def wu_summary(rows, last, manifest):
 
 
 def compare(wu, ref):
-    if ref.get("revision") != reference.REV or not ref.get("devices"):
+    if (
+        not isinstance(ref, dict)
+        or ref.get("revision") != reference.REV
+        or not ref.get("devices")
+    ):
         raise ValueError("Expected output of the pinned MahJax PPO example")
     for u in wu["updates"]:
         if u["devices"] and len(u["devices"]) != len(ref["devices"]):
@@ -392,7 +396,13 @@ def main():
         try:
             if args.jax_result:
                 prior = json.loads(args.jax_result.read_text())
-                ref = prior.get("mahjax", prior)
+                # Raw benchmark JSON stores the package version in "mahjax".
+                # A combined report stores the entire measurement under this key.
+                if not isinstance(prior, dict):
+                    raise ValueError("Expected a MahJax benchmark report")
+                ref = (
+                    prior["mahjax"] if isinstance(prior.get("mahjax"), dict) else prior
+                )
             elif not args.wu_only:
                 print(f"MahJax 실행 환경 확인  GPU {args.gpus}장", flush=True)
                 ref = upstream(args, Path(tmp))

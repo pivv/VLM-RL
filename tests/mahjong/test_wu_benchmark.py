@@ -64,6 +64,24 @@ def test_speed_report_does_not_count_drills_or_uncommitted_steps(tmp_path, monke
     }
     assert wu["trained_rows"] == 4_000_000
     assert report["comparison"]["end_to_end"]["ratio"] == 3.75
+    # The raw per-worker output uses the same key for a version string.
+    raw = tmp_path / "raw.json"
+    raw.write_text(json.dumps(dict(ref, mahjax="0.4.1")))
+    combined = tmp_path / "from-raw.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "compare-speed",
+            "--out",
+            str(tmp_path),
+            "--report",
+            str(combined),
+            "--jax-result",
+            str(raw),
+        ],
+    )
+    bench.main()
+    assert json.loads(combined.read_text())["comparison"] == report["comparison"]
     assert report["comparison"]["collection_per_all_steps"][
         "wu_seconds"
     ] == pytest.approx(1000 / 6)
