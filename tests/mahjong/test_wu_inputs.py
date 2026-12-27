@@ -164,3 +164,29 @@ def test_preview_forward_only_batches_required_rows(monkeypatch):
         assert stats["native"]["preview_meld_rows"] == 9
         assert stats["towers"]["preview_forward"] > 0
         assert "후속 Actor 2/3배치  추가 9행" in timing(stats)
+
+
+def test_front_check_uses_matching_observer_batches():
+    from experiments.mahjong_wu_compat import _compare_front_outputs
+    from vlm_rl.envs.mahjong.preview_reuse import Inputs
+
+    # Model two numerically distinct kernels for cached and full batches.
+    seen = []
+
+    def forward(batch, *, action_values):
+        assert action_values
+        reuse = isinstance(batch, Inputs) and batch.predictions is not None
+        seen.append(reuse)
+        if reuse:
+            batch.predictions = None
+        return batch[0] + (2e-5 if reuse else 0), batch[0], batch[0]
+
+    def inputs(value=0.0):
+        return Inputs((torch.tensor([value]),), [(0, 0, True)], object())
+
+    _compare_front_outputs(forward, inputs(), inputs())
+    assert seen == [True, True, False, False]
+    with pytest.raises(AssertionError, match="WU reuse actor"):
+        _compare_front_outputs(forward, inputs(2e-5), inputs())
+    with pytest.raises(ValueError, match="preview reuse"):
+        _compare_front_outputs(forward, inputs(), tuple(inputs()))

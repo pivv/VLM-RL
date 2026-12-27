@@ -25,6 +25,7 @@ from experiments.mahjong_yaku_drills import exercise
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import (
     latency,
+    preview_reuse,
     wt_batch,
     wt_kernels,
     wu_front,
@@ -35,6 +36,35 @@ from vlm_rl.envs.mahjong import (
     wu_turn,
     wu_wall,
 )
+
+
+def _compare_front_outputs(model, resident, reference):
+    """Compare the same prediction workload on both input implementations."""
+    # Inputs carries one-shot predictions. tuple() discards them and changes
+    # the observer batch (and potentially CUDA's floating-point reductions).
+    cached = isinstance(resident, preview_reuse.Inputs)
+    if cached != isinstance(reference, preview_reuse.Inputs):
+        raise ValueError(
+            "WU preview reuse differs between resident and reference inputs"
+        )
+    modes = []
+    if cached:
+        modes.append(("reuse", resident, reference))
+    modes.append(("recompute", tuple(resident), tuple(reference)))
+    for mode, left, right in modes:
+        for head, x, y in zip(
+            ("actor", "value", "Q"),
+            model(left, action_values=True),
+            model(right, action_values=True),
+            strict=True,
+        ):
+            torch.testing.assert_close(
+                x,
+                y,
+                rtol=1e-5,
+                atol=1e-5,
+                msg=lambda m, h=head, mode=mode: f"WU {mode} {h} {m}",
+            )
 
 
 def _compare(a, b, where):
@@ -294,12 +324,7 @@ def run(device, seed, tables, steps, compare_reviews=False):
         torch.testing.assert_close(
             torch.as_tensor(targets.read()), truth, rtol=0, atol=0
         )
-        for x, y in zip(
-            model(got, action_values=True),
-            model(tuple(expected), action_values=True),
-            strict=True,
-        ):
-            torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5)
+        _compare_front_outputs(model, got, expected)
         counts["checked_device_inputs"] += len(lanes)
         if device == "cuda":
             counts["checked_fixed_inputs"] += len(lanes)
