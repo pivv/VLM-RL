@@ -1008,7 +1008,7 @@ def check_replicas(device, seed, workers, *, trace=False):
 
 
 def check_pipeline(device, seed, workers):
-    """One real match per device and one prefetched drill. Never take an optimizer step."""
+    """Audit real collection. WU_DDP additionally checks a disposable zero-LR learner."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from unittest.mock import patch
@@ -1228,9 +1228,41 @@ def check_pipeline(device, seed, workers):
                     and not native["fixed_inputs"]
                 ):
                     raise RuntimeError("the fixed WU projection was not exercised")
+            ddp_rows = []
+            if os.getenv("WU_DDP") == "1" and workers > 1:
+                # Exercise the actual transfer, optimizer and rank rendezvous on
+                # fresh IPC banks. No experiment weights or generation are written.
+                print(
+                    "WU DDP 장치별 수집 입력과 역전파 검사 (임시 모델, LR 0)",
+                    flush=True,
+                )
+                probe = policy_from_config(cfg).to(device).eval()
+                probe.load_state_dict(policy.state_dict())
+                result = ppo.minibatch_update(
+                    probe,
+                    torch.optim.Adam(probe.parameters(), lr=0.0),
+                    rows,
+                    1,
+                    512 * workers,
+                    args.gae_lambda,
+                    supervision={},
+                    aux_weight=args.opponent_aux,
+                    call_weight=args.call_aux,
+                    q_weight=args.q_weight,
+                    microbatch=128 * workers,
+                    ddp_config=cfg,
+                )
+                ddp_rows = result["ppo_timing"]["rank_rows"]
+                if sum(ddp_rows) != sum(len(p.steps) for p in rows):
+                    raise RuntimeError("missing WU DDP decisions")
+                for old, after in zip(
+                    policy.parameters(), probe.parameters(), strict=True
+                ):
+                    torch.testing.assert_close(old, after, rtol=0, atol=0)
             return {
                 "result": "PASS",
                 "device": device,
+                "ddp_probe_rows": ddp_rows,
                 "device_practice_rows": joins["device_inputs"],
                 "practice_ahead_forward_rows": joins["ahead_forward_rows"],
                 "practice_preview_rows": joins["preview_rows"],

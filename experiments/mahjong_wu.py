@@ -122,6 +122,12 @@ def preflight(args, mark=print):
             f"일반 PPO {epochs}회 × {batch:,}행  연습 PPO {plan.epochs}회 × {plan.minibatch:,}행"
         )
     print(
+        "일반 PPO",
+        "DDP" if os.getenv("WU_DDP") == "1" and count > 1 else "기본 학습기",
+        "후속 타패 동시 진행",
+        "요청" if os.getenv("WU_ROLLING_PREVIEW") == "1" else "끔",
+    )
+    print(
         f"WU  {plan.updates}회 갱신  연습 {goals['practice_rounds']}국  일반 {goals['matches']}반장  "
         f"seed {plan.seed}"
     )
@@ -531,6 +537,8 @@ def train(args):
                 "gpus": info["gpus"],
                 "ppo_microbatch": info.get("ppo_microbatch"),
                 "normal_ppo": info.get("normal_ppo"),
+                "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
+                "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
             }
         )
         write_json(meta, info)

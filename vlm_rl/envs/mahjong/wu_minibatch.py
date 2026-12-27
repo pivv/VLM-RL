@@ -253,6 +253,14 @@ class DeviceBatches:
         ]
         cursors = [0] * len(orders)
         remaining = self.n
+        if hasattr(self, "partition"):
+            for k, logical, first, last in self.partition:
+                ids, inputs, truth = self._read(k, remaining, orders, cursors)
+                remaining -= k
+                yield ids, logical, first, last, inputs, truth
+            if remaining:
+                raise RuntimeError("unconsumed WU DDP rows")
+            return
         for logical, _, _ in _splits(self.n, size):
             for k, first, last in _splits(logical, microbatch):
                 ids, inputs, truth = self._read(k, remaining, orders, cursors)

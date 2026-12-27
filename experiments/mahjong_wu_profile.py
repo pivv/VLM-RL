@@ -202,9 +202,11 @@ def ppo_text(stats):
         f"PPO 초당 {stats['rows_per_second']:,.0f}행",
         f"순전파 전체 최대 {rows:,}행",
     ]
+    if counts := stats.get("rank_rows"):
+        parts.append(f"DDP 장치별 결정 {counts}")
     if peaks:
         parts += [
-            f"GPU당 평균 최대 {rows / len(peaks):,.1f}행",
+            f"GPU당 평균 최대 {rows / len(counts or peaks):,.1f}행",
             "학습기 최대 할당 "
             + "  ".join(f"GPU{i} {m:,} MiB" for i, m in enumerate(peaks)),
         ]

@@ -198,8 +198,21 @@ class Runtime:
             )
         self.forward = None
         if self.opts.learner_gpus > 1:
-            # Shard only the dense minibatch forward. Exact GAE, masked means,
-            # entropy, clipping, Q, optimizer and replay remain on one learner.
+            # LocalParallel provides the device list for DDP on normal updates
+            # and runs the forward pass on drills and local-backend updates.
+            if (
+                config.get("wu_tables")
+                and os.getenv("WU_DDP") == "1"
+                and (
+                    not self.device_rows
+                    or self.opts.shards != self.opts.learner_gpus
+                    or os.getenv("WU_LOCAL_INPUTS") == "0"
+                    or os.getenv("WU_DEVICE_MINIBATCH") == "0"
+                )
+            ):
+                raise ValueError(
+                    "WU_DDP requires IPC and one resident rollout shard per learner GPU"
+                )
             from vlm_rl.envs.mahjong.wu_minibatch import LocalParallel
 
             self.forward = LocalParallel(

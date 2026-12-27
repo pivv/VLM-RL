@@ -2018,6 +2018,7 @@ def minibatch_update(
     forward=None,
     microbatch=0,
     progress=None,
+    ddp_config=None,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
     cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
@@ -2035,7 +2036,7 @@ def minibatch_update(
     resident = isinstance(steps[0].obs, wu_rollout.Row) and (
         old.is_cuda or frozen is not None
     )
-    asynchronous = resident and hasattr(torch, "_assert_async")
+    chosen_ids = ignored = None
     if resident:
         chosen_ids = (
             frozen[:, 0].long()
@@ -2082,9 +2083,7 @@ def minibatch_update(
         targets = returns + rollout_values
     histogram = getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
-    metrics = Counter()
     forecast = bool(aux_weight and policy.has_forecast)
-    processed = 0
     with_heads = bool(
         aux_weight
         or call_weight
@@ -2111,6 +2110,110 @@ def minibatch_update(
             forward=forward,
         )
 
+    tensors = {
+        "old": old,
+        "adv": adv,
+        "targets": targets,
+        "chosen_ids": chosen_ids,
+        "pair_bank": pair_bank,
+    }
+    options = {
+        "cfg": cfg,
+        "n": n,
+        "epochs": epochs,
+        "size": size,
+        "microbatch": microbatch,
+        "n_pairs": n_pairs,
+        "aux_weight": aux_weight,
+        "call_weight": call_weight,
+        "gate_balance": gate_balance,
+        "branch_weight": branch_weight,
+        "q_weight": q_weight,
+        "rare_yaku_weight": rare_yaku_weight,
+        "forecast": forecast,
+        "histogram": histogram,
+        "labels": labels,
+        "with_heads": with_heads,
+        "resident": resident,
+    }
+    distributed = ddp_config is not None
+    if distributed:
+        from experiments import mahjong_wu_ddp
+
+        if plan is None:
+            raise ValueError("WU_DDP requires resident on-device minibatches")
+        result = mahjong_wu_ddp.update(
+            policy, optimizer, ddp_config, plan, tensors, options, progress
+        )
+    else:
+        result = _optimize(
+            policy,
+            optimizer,
+            plan,
+            forward,
+            progress,
+            steps=steps,
+            supervision=supervision,
+            ignored=ignored,
+            **tensors,
+            **options,
+        )
+    # Variance and clipping are properties of the entire frozen rollout.
+    var = targets.var(unbiased=False)
+    diagnostics = {
+        "value_explained_variance": 1
+        - returns.var(unbiased=False) / var.clamp_min(1e-8)
+    }
+    if histogram:
+        diagnostics["value_clip_fraction"] = (
+            (targets.abs() > policy.critic.centers[-1]).float().mean()
+        )
+    result.update(
+        zip(diagnostics, torch.stack(list(diagnostics.values())).tolist(), strict=True)
+    )
+    result["ppo_prism_pairs"] = n_pairs
+    return result
+
+
+def _optimize(
+    policy,
+    optimizer,
+    plan,
+    forward,
+    progress,
+    *,
+    cfg,
+    n,
+    epochs,
+    size,
+    microbatch,
+    n_pairs,
+    aux_weight,
+    call_weight,
+    gate_balance,
+    branch_weight,
+    q_weight,
+    rare_yaku_weight,
+    forecast,
+    histogram,
+    labels,
+    with_heads,
+    resident,
+    old,
+    adv,
+    targets,
+    chosen_ids,
+    pair_bank,
+    steps=None,
+    supervision=None,
+    ignored=None,
+    world=1,
+):
+    """Use identical PPO math for local and rank-local frozen inputs."""
+    device = old.device
+    metrics = Counter()
+    processed = 0
+    asynchronous = resident and hasattr(torch, "_assert_async")
     devices = getattr(forward, "device_ids", ()) or (device,)
     timing = (
         latency.LearnerTimer(old, microbatch, devices) if plan and progress else None
@@ -2311,7 +2414,9 @@ def minibatch_update(
                     metrics["aux_" + key] += len(ix) / n * term.detach()
             if timing:
                 timing.mark("loss")
-            (loss * (len(ix) / logical)).backward()
+            # DDP averages gradients. Weight each rank by its actual rows,
+            # including the last uneven global batch, without padding.
+            (loss * (len(ix) * world / logical)).backward()
             if timing:
                 timing.mark("backward")
             if last:
@@ -2345,17 +2450,15 @@ def minibatch_update(
                     metrics[key] += len(ix) / n * getattr(terms, key)
             if timing:
                 timing.mark()
-    var = targets.var(unbiased=False)
-    metrics["value_explained_variance"] = 1 - returns.var(
-        unbiased=False
-    ) / var.clamp_min(1e-8)
-    if histogram:
-        metrics["value_clip_fraction"] = (
-            (targets.abs() > policy.critic.centers[-1]).float().mean()
-        )
     # Transfer logged scalars once per update. Calling item() on each loss
     # inside the minibatch loop forces repeated synchronization on CUDA.
-    values = torch.stack(list(metrics.values())).tolist()
+    scalars = torch.stack(list(metrics.values()))
+    if world > 1:
+        # Apart from the common clipped gradient norm, all numerators above
+        # are local, divided by global counts.
+        torch.distributed.all_reduce(scalars)
+        scalars[list(metrics).index("grad_norm")] /= world
+    values = scalars.tolist()
     result = {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
     if timing:
         result["ppo_timing"] = timing.report(processed)
@@ -3832,6 +3935,14 @@ def main(argv=None, *, runtime=None):
                             if job
                             else 0,
                             progress=progress,
+                            ddp_config=config
+                            if (
+                                job
+                                and start_mode == "normal"
+                                and os.getenv("WU_DDP") == "1"
+                                and len(getattr(runtime.forward, "device_ids", ())) > 1
+                            )
+                            else None,
                             **(
                                 {"forward": runtime.forward}
                                 if runtime is not None
