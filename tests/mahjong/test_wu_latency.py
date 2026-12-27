@@ -44,6 +44,22 @@ def test_logical_ppo_timer_and_live_progress(monkeypatch):
     assert "512행" in text and "200.0ms" in text and "GPU1 230 MiB" in text
 
 
+def test_prism_progress_counts_decisions_separately_from_simulations():
+    row = {
+        "phase": "PRISM 정산",
+        "time": time.time(),
+        "current": 2135,
+        "total": 2135,
+        "prism_rollouts": 8540,
+        "prism_repeats": 2,
+        "prism_shuffle": False,
+    }
+    text = live.describe(row)
+    assert "비교 지점 2,135/2,135" in text and "8,540분기" in text
+    assert "원 패산 유지" in text
+    assert "미래 패산 재배열" in live.describe(dict(row, prism_shuffle=True))
+
+
 def test_nested_timing_is_exclusive_and_resets(monkeypatch):
     clock = iter([0, 1, 2, 5, 7, 8, 12, 12, 13, 14, 14])
     monkeypatch.setattr(latency, "perf_counter", lambda: next(clock))

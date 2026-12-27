@@ -17,6 +17,27 @@ def _file(out, name):
     return out / name
 
 
+class _CheckpointWriter:
+    """Hash the same bytes passed to the atomic stream, in write order."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.hash = hashlib.sha256()
+        self.hash_seconds = 0.0
+
+    def write(self, data):
+        count = self.stream.write(data)
+        if count != len(data):
+            raise OSError("incomplete checkpoint write")
+        t = time.perf_counter()
+        self.hash.update(data)
+        self.hash_seconds += time.perf_counter() - t
+        return count
+
+    def flush(self):
+        self.stream.flush()
+
+
 def commit(out, state, league, *, before_publish=None):
     """Keep the last two recovery points, plus every regular league snapshot."""
     step = state["iteration"]
@@ -33,15 +54,16 @@ def commit(out, state, league, *, before_publish=None):
     path = out / name
     started = time.perf_counter()
     with atomic(path) as f:
-        torch.save(state, f)
+        writer = _CheckpointWriter(f)
+        torch.save(state, writer)
     saved = time.perf_counter()
     manifest = out / f"commit-{step:04}.json"
-    sha = digest(path)
+    sha = writer.hash.hexdigest()
     if before_publish:
         before_publish(
             {
-                "checkpoint_write_seconds": saved - started,
-                "checkpoint_hash_seconds": time.perf_counter() - saved,
+                "checkpoint_write_seconds": saved - started - writer.hash_seconds,
+                "checkpoint_hash_seconds": writer.hash_seconds,
                 "checkpoint_mib": path.stat().st_size / 2**20,
             }
         )

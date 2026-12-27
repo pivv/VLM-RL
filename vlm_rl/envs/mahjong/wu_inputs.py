@@ -291,7 +291,7 @@ class Builder:
         )
 
     @torch.no_grad()
-    def encode(self, model, targets=None):
+    def encode(self, model, targets=None, *, stage=False):
         timer = latency.current()
         if self.ready is not None:
             start = perf_counter_ns()
@@ -315,6 +315,12 @@ class Builder:
             timer.native["preview_declarations"] += reach
         lookup = self.starts.new_zeros(lanes)
         links = preview_reuse.DeviceLinks(lookup, shared, reach) if shared else None
+        if stage:
+            # Only device tensors and routing state. No observation or action
+            # needs to leave the device while another table joins this call.
+            self.routing = (sizes, lookup, targets)
+            self.preview_rows = n
+            return self
         predictions = None
         measure = n and timer and timer.phase
         if n:
@@ -332,11 +338,29 @@ class Builder:
             del draft, inputs
         else:
             picks = self.starts  # never read without preview lanes
-        tensors = self.assemble(lanes, sizes[:5], lookup, picks)
+        batch = self.main(sizes, lookup, targets, picks, links, predictions)
         if measure:
             # The same kernel builds the whole main batch and joins the
             # selected discard. Do not charge that kernel to preview alone.
             timer.preview_spans.append((start, prepared, chosen, timer.stamp(lookup)))
+        return batch
+
+    def preview_inputs(self):
+        sizes, lookup, _ = self.routing
+        return self.assemble(self.preview_rows, sizes[5:10], lookup)
+
+    def resolve(self, picks=None):
+        sizes, lookup, targets = self.routing
+        del self.routing, self.preview_rows
+        if (picks is None) != (sizes[10] == 0):
+            raise RuntimeError("missing or unexpected joint preview")
+        return self.main(
+            sizes, lookup, targets, self.starts if picks is None else picks
+        )
+
+    def main(self, sizes, lookup, targets, picks, links=None, predictions=None):
+        lanes = self.lanes
+        tensors = self.assemble(lanes, sizes[:5], lookup, picks)
         if targets is not None:
             targets.device_inputs = True
             labels = (

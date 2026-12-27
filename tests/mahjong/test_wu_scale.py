@@ -84,6 +84,8 @@ def test_normal_ppo_is_independent_of_gpu_and_drill_count():
         cli("--normal-ppo", "mahjax", "--ppo-microbatch", "512"), 2, legacy
     )
     assert active == dict(cfg, ppo_microbatch=512)
+    boosted = cli("--normal-ppo", "mahjax", "--ppo-microbatch", "4096")
+    assert options.settings(boosted, 2, legacy) == dict(cfg, ppo_microbatch=4096)
     assert options.settings(cli(), 1, active) == active
     assert options.flags(active) == options.flags(old)
     assert len(list(ppo.batches(2172888, 8192, 512))) == 266 * 16

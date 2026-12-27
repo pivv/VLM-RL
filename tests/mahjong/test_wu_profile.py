@@ -99,6 +99,21 @@ def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
     assert len(json.loads(capsys.readouterr().out)) == 2
 
 
+def test_stream_checkpoint_digest_matches_recovery_file(tmp_path):
+    state = {
+        "iteration": 4,
+        "config": {"device": "cpu"},
+        "policy": {"w": torch.randn(257, 7)},
+    }
+    recovery.commit(tmp_path, state, True)
+    info = json.loads((tmp_path / "commit-0004.json").read_text())
+    assert info["sha256"] == recovery.digest(tmp_path / info["file"])
+    torch.testing.assert_close(
+        torch.load(tmp_path / info["file"], weights_only=True)["policy"],
+        state["policy"],
+    )
+
+
 def test_checkpoint_visibility_after_metrics(tmp_path):
     state = {"iteration": 1, "config": {"device": "cpu"}}
 

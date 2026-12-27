@@ -595,6 +595,17 @@ def execute(ticket, device, models, native):
         worker.update(
             input_mib=bank.data.nbytes / 2**20, rollout_mib=stats["device_mib"]
         )
+        if device == "cuda":
+            # finish() concatenates all input packets and retires the pieces.
+            # Return their cached storage before the IPC receiver clones the
+            # bank into learner-owned memory on this same device.
+            before = time.perf_counter()
+            torch.cuda.empty_cache()
+            worker.update(
+                handoff_release_seconds=time.perf_counter() - before,
+                handoff_allocated_mib=torch.cuda.memory_allocated() / 2**20,
+                handoff_reserved_mib=torch.cuda.memory_reserved() / 2**20,
+            )
     worker.update(finish_seconds=(time.monotonic_ns() - played) / 1e9)
     if device == "cuda":
         worker.update(

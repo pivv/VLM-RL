@@ -12,6 +12,7 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
+from experiments import mahjong_wu_joint as joint
 from experiments.mahjong_parallel import infer
 from experiments.mahjong_wu_schedule import TrialSchedule
 from vlm_rl.envs.mahjong import (
@@ -459,6 +460,7 @@ def trial_batches(
     timer=None,
     notify=None,
     pipeline=False,
+    coalesce=False,
 ):
     """Run both arms to settlement, batching by frozen model across tables.
 
@@ -576,6 +578,7 @@ def trial_batches(
                     model = model_for(roots[index].seed, t.turn)
                     groups[model].append((t, streams[t.turn].random()))
         submitted = []
+        waiting = []
         for model, group in groups.items():
             lanes = [t for t, _ in group] if resident else None
             dispatch = (
@@ -591,8 +594,14 @@ def trial_batches(
                     wu_inputs.enabled(dispatch.pool) and not backend_settings()[1]
                 )
                 dispatch.pipeline = pipeline
+                dispatch.joint = coalesce and dispatch.device_inputs and pipeline
                 if schedule is not None:
-                    dispatch.routes = schedule.routes[model]
+                    routes = schedule.routes[model]
+                    dispatch.routes = (
+                        routes.numpy()
+                        if torch.is_tensor(routes) and not routes.is_cuda
+                        else routes
+                    )
                     dispatch.planned = schedule.layouts.get(model)
                     if schedule.planned is not None and schedule.planned.fronts:
                         from vlm_rl.envs.mahjong.wt_batch import prefetch_inputs
@@ -612,6 +621,9 @@ def trial_batches(
                 if schedule is not None and schedule.rng is not None
                 else [u for _, u in group]
             )
+            if getattr(dispatch, "joint", False):
+                waiting.append((joint.Request(model, obs, dispatch), draws))
+                continue
             batch = predict(
                 model,
                 obs,
@@ -628,6 +640,23 @@ def trial_batches(
                 continue
             for (t, _), (action, *_) in zip(group, batch, strict=True):
                 moves.append((t, action))
+        if waiting:
+            yield joint.Pending(steps - previous_steps, [j for j, _ in waiting])
+            for work, draws in waiting:
+                batch = predict(
+                    work.model,
+                    work.obs,
+                    draws,
+                    False,
+                    actor_only=True,
+                    dispatch=work.dispatch,
+                )
+                if callable(batch):
+                    submitted.append((work.dispatch, batch))
+                else:
+                    _commit_branch(work.dispatch, batch)
+            waiting.clear()
+            del work, obs
         forced = None
         if device_moves and moves:
             if schedule is not None:
@@ -730,6 +759,7 @@ class PairedPipeline:
         self.inbox = SimpleQueue()
         self.waiting = deque()
         self.active = deque()
+        self.staged = []
         self.width = max(1, limit // 2)
         self.capacity = min(2, limit)
         self.run = run
@@ -737,6 +767,16 @@ class PairedPipeline:
 
     def publish(self, groups):
         self.inbox.put(tuple(r for group in groups for r in group))
+
+    def flush(self, live=()):
+        if not self.staged:
+            return
+        requests = [*live, *(j for _, pending in self.staged for j in pending.requests)]
+        joint.resolve(requests)
+        for wave, pending in self.staged:
+            if next(wave, None) != pending.steps:
+                raise RuntimeError("unbalanced joint PRISM turn")
+        self.staged.clear()
 
     def advance(self, *, drain=False):
         while True:
@@ -759,6 +799,9 @@ class PairedPipeline:
             self.completed += n
             self.pending_steps -= issued
             return 0
+        if isinstance(steps, joint.Pending):
+            self.staged.append((wave, steps))
+            steps = steps.steps
         self.pending_steps += steps
         if not drain:
             self.live_steps += steps

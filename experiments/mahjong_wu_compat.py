@@ -331,6 +331,45 @@ def check_review(t, o, a, proposal, risk, labels):
         raise ValueError(f"defense review mismatch for {t.choices[a]}")
 
 
+def check_joint(model, lanes):
+    """Compare mixed live + PRISM calls with the same three separate batches."""
+    from experiments import mahjong_wu_joint as joint
+    from experiments.mahjong_parallel import policy_forward
+
+    requests, expected = [], []
+    for i, group in enumerate((lanes[:2], lanes[2:8], lanes[8:])):
+
+        def encode(merge, group=group):
+            dispatch = wu_resident.Dispatch(group)
+            dispatch.device_inputs = True
+            dispatch.joint = merge
+            return wt_batch.encode_batch(
+                model, group, tables=group, dispatch=dispatch
+            ), dispatch
+
+        obs, _ = encode(False)
+        live = i == 0
+        expected.append(
+            policy_forward(model, obs, "defense")[1]
+            if live
+            else (model.action_logits(obs),)
+        )
+        requests.append(
+            joint.Request(model, *encode(True), live, "defense" if live else False)
+        )
+    joint.resolve(requests)
+    for request, target in zip(requests, expected, strict=True):
+        dispatch = request.dispatch
+        if request.live:
+            output = dispatch.prepared_forward[1]
+            torch.testing.assert_close(output[1], target[1], rtol=1e-5, atol=1e-5)
+            torch.testing.assert_close(output[-1], target[-1], rtol=1e-5, atol=1e-5)
+            logits = output[0]
+        else:
+            logits = dispatch.joint_logits
+        _actor_audit(logits, target[0])
+
+
 @torch.inference_mode()
 def run(device, seed, tables, steps, compare_reviews=False):
     if device == "cuda" and not torch.cuda.is_available():
@@ -539,6 +578,10 @@ def run(device, seed, tables, steps, compare_reviews=False):
         walls.reset([b for _, b in pairs], device)
         wu_table.Engine((b for _, b in pairs), walls)
         inputs([b.observation for _, b in pairs], [b for _, b in pairs])
+        if os.environ.get("WU_JOINT_INFERENCE", "1") != "0":
+            with wt_batch.feature_backend(device, check=False):
+                check_joint(model, [b for _, b in pairs])
+            counts["checked_joint_inputs"] += len(pairs)
         print("실제 대국의 패스·중복 부로와 선택한 후속 타패 대조", flush=True)
         inputs(list(response_views()))
         if not timer.native["replies"]:
@@ -798,6 +841,14 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
             "collection_seconds": round(total, 3),
             "branch_steps": stats.get("branch_steps", 0),
             "branch_steps_during_play": stats.get("prism_live_steps", 0),
+            **{
+                k: sum(p["native"].get(k, 0) for p in timer.completed.values())
+                for k in (
+                    "joint_preview_saved",
+                    "joint_main_saved",
+                    "joint_live_prism_rows",
+                )
+            },
             "steps": stats["env_steps"],
             "normal_steps_s": round(phase["steps"] / elapsed, 2),
             "normal_seconds": round(elapsed, 3),

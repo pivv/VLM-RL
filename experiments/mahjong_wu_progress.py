@@ -311,7 +311,13 @@ def describe(row):
     if "tables" in row:
         detail += f"  완료 {row['done']:,}/{row['tables']:,}{row['unit']}  정산 {row['rounds']:,}국  {row['steps']:,}스텝"
     if "total" in row:
-        detail += f"  {row['current']:,}/{row['total']:,} ({100 * row['current'] / max(1, row['total']):.1f}%)"
+        label = (
+            "비교 지점 " if row["phase"] in ("PRISM 정산", "PRISM 후보 평가") else ""
+        )
+        detail += f"  {label}{row['current']:,}/{row['total']:,} ({100 * row['current'] / max(1, row['total']):.1f}%)"
+    if "prism_rollouts" in row:
+        walls = "미래 패산 재배열" if row["prism_shuffle"] else "원 패산 유지"
+        detail += f"  실행 {row['prism_rollouts']:,}분기 (2행동 × {row['prism_repeats']}회, {walls})"
     detail += f"  최근 보고 {elapsed:.0f}초 전"
     if "cuda_mib" in row:
         used, reserved = row["cuda_mib"]

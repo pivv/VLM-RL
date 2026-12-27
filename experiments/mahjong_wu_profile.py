@@ -108,7 +108,10 @@ def preview_summary(profiles):
         sample = row["preview"]
         totals.update(
             batches=native["device_input_batches"],
-            calls=native["preview_batches"],
+            calls=native["preview_batches"] - native.get("joint_preview_saved", 0),
+            main_saved=native.get("joint_main_saved", 0),
+            preview_saved=native.get("joint_preview_saved", 0),
+            shared_rows=native.get("joint_live_prism_rows", 0),
             rows=native["preview_rows"],
             elapsed=row["seconds"],
         )
@@ -132,6 +135,10 @@ def preview_summary(profiles):
             ms_per_batch=1000 * extra / totals["batches"],
             fraction=extra / totals["elapsed"] if totals["elapsed"] else 0,
         )
+        if totals["main_saved"] or totals["preview_saved"]:
+            result["joint"] = {
+                k: totals[k] for k in ("main_saved", "preview_saved", "shared_rows")
+            }
         if totals["measured"]:
             scale = 1000 / totals["measured"]
             result.update(
@@ -163,6 +170,10 @@ def preview_text(stats):
             parts.append(
                 f"별도 본 입력 조립·결과 연결 {stats['main_join_ms']:.2f}ms/호출"
             )
+    if joint := stats.get("joint"):
+        parts.append(
+            f"합산으로 절약한 호출  본 추론 {joint['main_saved']:,}회  후속 {joint['preview_saved']:,}회  본 대국과 함께 추론한 PRISM {joint['shared_rows']:,}행"
+        )
     if "legacy_forward_ms_per_batch" in stats:
         parts.append(
             f"이전 로그 후속 추론만 {stats['legacy_forward_ms_per_batch']:.2f}ms/배치"
@@ -186,9 +197,13 @@ def ppo_text(stats):
     if stats["measured_steps"]:
         labels = {
             "inputs": "입력",
-            "forward": "복제·순전파·출력 수집",
+            "forward": "순전파"
+            if stats.get("backend") == "ddp"
+            else "복제·순전파·출력 수집",
             "loss": "손실",
-            "backward": "역전파",
+            "backward": "역전파·DDP 통합"
+            if stats.get("backend") == "ddp"
+            else "역전파",
             "reduce": "기울기 통합",
             "step": "클리핑·갱신",
         }

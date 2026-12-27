@@ -6,7 +6,7 @@ from experiments.mahjong_wu_scale import MICRO_BATCH
 
 LEGACY_REPLAY = 32_768
 DEFAULT_REPLAY = 0
-MICRO_BATCHES = (128, 256, 512, 1024, 2048)
+MICRO_BATCHES = (128, 256, 512, 1024, 2048, 4096)
 
 DEFAULTS = {
     "actor_width": 128,

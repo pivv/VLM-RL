@@ -1411,12 +1411,16 @@ class MahjongPolicy(DiscreteActorCritic):
         )
         if capture is not None:
             rows.predictions = capture
+        return self.preview_choices(inputs, scores, risks)
+
+    @staticmethod
+    def preview_choices(inputs, scores, risks):
         declared = inputs[2][..., 1] == 1
         plain = scores.masked_fill(declared, -torch.inf).argmax(1)
         reach = scores.masked_fill(~declared, -torch.inf).argmax(1)
         # Gather on the actor device. Neither the score
         # nor the hypothetical choice becomes an additional PPO action.
-        chosen = risks[torch.arange(len(rows), device=plain.device), plain]
+        chosen = risks[torch.arange(len(plain), device=plain.device), plain]
         result = torch.cat(
             (plain[:, None], reach[:, None], chosen.flatten(1).float()), 1
         )

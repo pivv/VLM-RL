@@ -55,7 +55,11 @@ def infer(
     if getattr(getattr(dispatch, "pool", None), "cuda", False):
         u = u.to(dispatch.pool.states.device, non_blocking=True)
     if actor_only:
-        logits = model.action_logits(obs)
+        logits = getattr(dispatch, "joint_logits", None)
+        if logits is not None:
+            dispatch.joint_logits = None
+        else:
+            logits = model.action_logits(obs)
     else:
         ready = getattr(dispatch, "prepared_forward", None)
         if ready is None:

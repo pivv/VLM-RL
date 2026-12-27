@@ -1001,8 +1001,19 @@ def play(
         "rank_only": rank_only,
         "rank_utility": rank_utility,
     }
+    coalesce = (
+        eligible
+        and prism_pipeline
+        and limit
+        and wu_inputs.enabled(engine)
+        and not backend_settings()[1]
+        and os.getenv("WU_JOINT_INFERENCE", "1") != "0"
+    )
     paired = (
-        cf.PairedPipeline(limit, partial(cf.trial_batches, pipeline=True, **trial_args))
+        cf.PairedPipeline(
+            limit,
+            partial(cf.trial_batches, pipeline=True, coalesce=coalesce, **trial_args),
+        )
         if eligible and prism_pipeline and limit
         else None
     )
@@ -1085,6 +1096,14 @@ def play(
         return "defense" if defense_prism else "risk" if risk_branches else True
 
     def prepare_groups(groups):
+        # Branch waves have disjoint tables. A staged wave has already built
+        # its actor inputs but has not consumed a draw or advanced its lane.
+        pending_models = (
+            {j.model for _, turn in paired.staged for j in turn.requests}
+            if paired
+            else set()
+        )
+        live_jobs = []
         for group, upcoming in groups:
             next_model = (policy, rival)[group]
             future = setup(next_model, upcoming)
@@ -1101,15 +1120,27 @@ def play(
                 # Overflow needs a new shape report. Overlap its transfer
                 # with bookkeeping instead of introducing a wait here.
                 continue
+            dispatch.joint = next_model in pending_models
             obs = encode_batch(
                 next_model, (), tables=lanes_in, targets=targets, dispatch=dispatch
             )
+            if dispatch.joint:
+                live_jobs.append(
+                    cf.joint.Request(
+                        next_model, obs, dispatch, True, forecast_for(next_model)
+                    )
+                )
+                continue
             dispatch.prepared_obs = obs
             dispatch.prepared_forward = policy_forward(
                 next_model, obs, forecast_for(next_model)
             )
             if timer and timer.phase:
                 timer.native["ahead_forward_rows"] += len(obs)
+        if paired is not None:
+            paired.flush(live_jobs)
+            if timer and timer.phase:
+                timer.native["ahead_forward_rows"] += sum(len(j.obs) for j in live_jobs)
 
     if ahead:
         prepare_groups(scheduled)
@@ -1255,7 +1286,11 @@ def play(
                 # Once most tables have finished, issue one tick from each
                 # independent wave. Never change membership or take a partial
                 # wave based on CPU worker timing.
-                waves = max(1, len(paired.active)) if 2 * lanes <= table_count else 1
+                waves = (
+                    max(1, len(paired.active))
+                    if coalesce or 2 * lanes <= table_count
+                    else 1
+                )
                 for _ in range(waves):
                     issued = paired.advance()
                     if issued and timer:
@@ -1278,6 +1313,8 @@ def play(
                 prepare_groups(scheduled)
                 if timer and timer.phase:
                     timer.native["ahead_ticks"] += 1
+            elif paired is not None:
+                paired.flush()
             for model, keys, targets, dispatch, obs, snapshots, batch in pending:
                 if callable(batch):
                     batch = batch()
@@ -1712,7 +1749,13 @@ def play(
                     prism_live_steps=paired.live_steps,
                     prism_unstarted_pairs=len(candidates) - paired.launched,
                 )
-            while (issued := paired.advance(drain=True)) is not None:
+            while True:
+                issued = paired.advance(drain=True)
+                if issued is None:
+                    break
+                if coalesce and len(paired.active) > 1 and issued:
+                    issued += paired.advance(drain=True) or 0
+                paired.flush()
                 counts["prism_tail_steps"] += issued
                 if issued and timer:
                     timer.batch(issued)
@@ -1751,7 +1794,14 @@ def play(
                     prism_live_steps=0,
                     prism_live_pairs=0,
                 )
-        report("PRISM 정산", current=len(candidates), total=len(candidates))
+        report(
+            "PRISM 정산",
+            current=len(candidates),
+            total=len(candidates),
+            prism_rollouts=counts["branch_rollouts"],
+            prism_repeats=branch_repeats,
+            prism_shuffle=paired_walls,
+        )
         if candidates and timer:
             timer.finish()
         for root in roots:
@@ -1888,6 +1938,16 @@ def batches(n, size, microbatch):
             yield ix, len(logical), i == 0, i + 1 == pieces
 
 
+def _sync_last_microbatch(stream, parallel):
+    """Keep forward and backward inside no_sync until the optimizer boundary."""
+    for item in stream:
+        if item[3]:  # last microbatch of this logical batch
+            yield item
+        else:
+            with parallel.no_sync():
+                yield item
+
+
 def minibatch_update(
     policy,
     optimizer,
@@ -2016,6 +2076,8 @@ def minibatch_update(
         metrics.clear()
         # Split into nearly equal batches so the tail isn't over-weighted.
         stream = plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
+        if isinstance(forward, torch.nn.parallel.DistributedDataParallel):
+            stream = _sync_last_microbatch(stream, forward)
         if timing:
             timing.mark()
         for item in stream:

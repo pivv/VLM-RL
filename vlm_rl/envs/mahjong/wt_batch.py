@@ -503,7 +503,9 @@ def encode_batch(model, observations, *, tables=None, targets=None, dispatch=Non
         if packet.layout.tables != list(tables) or not packet.device_inputs:
             raise RuntimeError("WU resident packet belongs to another batch")
         finish()
-        return packet.builder.encode(model, targets)
+        return packet.builder.encode(
+            model, targets, stage=getattr(dispatch, "joint", False)
+        )
     observations = list(tables if resident else observations)
     cache = (
         _prepare(

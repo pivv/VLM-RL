@@ -264,6 +264,14 @@ def show_stats(rows, info):
         f"  직전 {r['start']}  PRISM {r.get('branch_pairs', 0)}쌍 중 대안 우세 {r.get('branch_alt_better', 0)}, "
         f"동률 {r.get('branch_ties', 0)}  누적 {a['branch_pairs']}쌍  예측기 갱신 {a['predictor_update']}회"
     )
+    if r.get("branch_rollouts"):
+        unit = "반장" if r["start"] == "normal" else "국"
+        games = sum(worker["tables"] for worker in r.get("workers_timing", []))
+        per_game = f"  {unit}당 {r['branch_pairs'] / games:.2f}개" if games else ""
+        print(
+            f"  PRISM 비교 지점 {r['branch_pairs']:,}개{per_game}  실행 {r['branch_rollouts']:,}분기"
+            f"  분기 전이 {r['branch_steps']:,}스텝"
+        )
     if r.get("device_rows"):
         print(
             f"  학습 장치 입력 {r['device_rows']:,}건  {r['device_mib']:,.1f} MiB  파일은 행동과 PRISM 등 메타데이터"
@@ -313,6 +321,11 @@ def show_stats(rows, info):
             line += f"  수집 데이터 {w['rollout_mib']:,.1f} MiB (입력 {w['input_mib']:,.1f} MiB)"
         if "peak_mib" in w:
             line += f"  수집 GPU 최대 할당/예약 {w['peak_mib']:,.1f}/{w['peak_reserved_mib']:,.1f} MiB"
+        if "handoff_reserved_mib" in w:
+            line += (
+                f"  전송 전 할당/예약 {w['handoff_allocated_mib']:,.1f}/{w['handoff_reserved_mib']:,.1f} MiB"
+                f"  캐시 반환 {1000 * w['handoff_release_seconds']:.1f}ms"
+            )
         if w["prefetch"] != "none":
             line += f"  연습 {w['prefetch']} {w['prep_seconds']:.2f}초  지연 {w['prefetch_late_seconds']:.2f}초"
         prep = w.get("prep", {})
