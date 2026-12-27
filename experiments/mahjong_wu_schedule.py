@@ -6,6 +6,7 @@ new trajectory. The host needs the ordered batches for observation objects
 and review callbacks, but does not choose seats or calculate training pay.
 """
 
+import math
 import os
 from dataclasses import replace
 from random import Random
@@ -18,6 +19,44 @@ from vlm_rl.envs.mahjong import latency, wu_jobs, wu_review, wu_wall
 
 def _use_streams(states):
     return os.getenv("WU_DEVICE_RNG", "1" if states.is_cuda else "0") != "0"
+
+
+def check_history(device_games, reference_games):
+    """Audit every hand and seat. Only final uma points use floating point."""
+    device = sorted(device_games, key=lambda game: game["seed"])
+    reference = sorted(reference_games, key=lambda game: game["seed"])
+    if len(device) != len(reference):
+        raise ValueError(
+            f"WU settlement history mismatch: matches device={len(device)} "
+            f"reference={len(reference)}"
+        )
+    for actual, expected in zip(device, reference, strict=True):
+        prefix = f"WU settlement history mismatch: seed={expected['seed']}"
+        for key in ("seed", "length", "ranks", "boundaries", "points"):
+            left, right = actual[key], expected[key]
+            if left == right:
+                continue
+            if key in ("boundaries", "points"):
+                if len(left) != len(right):
+                    raise ValueError(
+                        f"{prefix} {key} count device={len(left)} reference={len(right)}"
+                    )
+                for i, (x, y) in enumerate(zip(left, right, strict=True)):
+                    if x == y:
+                        continue
+                    # The native settlement has units of 0.1. On CUDA the
+                    # division by 10 can multiply by 0.1 before adding uma.
+                    # Allow only roundoff, including cancellation against uma.
+                    if key == "points" and math.isfinite(x) and math.isfinite(y):
+                        tenth = round(y * 10) / 10
+                        tol = 4 * math.ulp(abs(tenth) + 20)
+                        if abs(x - tenth) <= tol and abs(y - tenth) <= tol:
+                            continue
+                    raise ValueError(
+                        f"{prefix} {key}[{i}] device={x!r} reference={y!r}"
+                    )
+                continue
+            raise ValueError(f"{prefix} {key} device={left!r} reference={right!r}")
 
 
 class Progress:

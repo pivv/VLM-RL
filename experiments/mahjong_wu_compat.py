@@ -1041,6 +1041,9 @@ def check_pipeline(device, seed, workers):
     cfg = ppo.training_config(args)
     policy = policy_from_config(cfg).to(device).eval()
     settings = {"WU_CHECK_LINKS": "1", "WU_GPU_ROLLOUT": "1", "WU_PREFETCH": "1"}
+    if device == "cpu" and os.getenv("WU_DDP") == "1":
+        # Gloo needs the same resident minibatch path used by CUDA DDP.
+        settings["WU_DEVICE_MINIBATCH"] = "1"
     with (
         TemporaryDirectory(prefix="wu-check-") as folder,
         patch.dict("os.environ", settings),

@@ -39,7 +39,7 @@ from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer, policy_forward
 from experiments.mahjong_rare import FLAT, RareReview
 from experiments.mahjong_wu_args import LEGACY_REPLAY
-from experiments.mahjong_wu_schedule import Progress
+from experiments.mahjong_wu_schedule import Progress, check_history
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
 from play.mahjong.table import Table
@@ -1836,10 +1836,8 @@ def play(
             paths = dict(sorted(paths.items()))
         flow.finish(paths, rollout_cache, audit=audit_progress, order=host_order)
         history = flow.history(rollout_cache)
-        if audit_progress and sorted(history, key=lambda g: g["seed"]) != sorted(
-            grp_games, key=lambda g: g["seed"]
-        ):
-            raise ValueError("WU settlement history mismatch")
+        if audit_progress:
+            check_history(history, grp_games)
         if device_pay:
             grp_games = history
             if flow.boundaries:

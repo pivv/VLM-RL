@@ -9,7 +9,7 @@ import torch
 
 from experiments import mahjong_grp as grp
 from experiments.mahjong_curriculum import transform_wall
-from experiments.mahjong_wu_schedule import Progress, TrialSchedule
+from experiments.mahjong_wu_schedule import Progress, TrialSchedule, check_history
 from vlm_rl import ppo
 from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_wall
 from vlm_rl.envs.mahjong import wu_rollout as wr
@@ -105,6 +105,40 @@ def test_routing_redeal_no_decision_and_terminal_residual():
     records = flow.history(cache)
     assert [row["seed"] for row in records] == [1]
     torch.testing.assert_close(grp.device_examples(cache.grp), grp.examples(records))
+
+
+def test_settlement_history_allows_only_final_point_roundoff():
+    # A native signed score in tenths can be divided by 10 or multiplied
+    # by its reciprocal before adding the placement bonus.
+    # Pipeline seed 1222. Seat 2 gives -31.7 vs -31.700000000000003.
+    scores, uma = (217, -50, -117, -50), (20, 10, -20, -10)
+    game = {
+        "seed": 1222,
+        "length": 8,
+        "boundaries": [[1, 0, 25000, 25000, 25000, 25000]],
+        "ranks": [1, 2, 4, 3],
+        "points": [s / 10 + bonus for s, bonus in zip(scores, uma, strict=True)],
+    }
+    alt = dict(
+        game, points=[s * 0.1 + bonus for s, bonus in zip(scores, uma, strict=True)]
+    )
+    assert alt != game
+    second = dict(game, seed=1223)
+    check_history([second, alt], [game, second])
+    for field, changed in [
+        ("seed", 1234),
+        ("length", 4),
+        ("ranks", [1, 2, 3, 4]),
+        ("boundaries", []),
+        ("boundaries", [[1, 0, 24900, 25100, 25000, 25000]]),
+        ("points", [game["points"][0] + 0.1, *game["points"][1:]]),
+        ("points", [game["points"][0] + 1e-8, *game["points"][1:]]),
+        ("points", [float("nan"), *game["points"][1:]]),
+    ]:
+        with pytest.raises(ValueError, match=f"seed=1222 {field}"):
+            check_history([{**game, field: changed}], [game])
+    with pytest.raises(ValueError, match="matches"):
+        check_history([], [game])
 
 
 def test_placement_ipc_grades_and_window_resume(tmp_path):
