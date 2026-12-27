@@ -114,6 +114,7 @@ def arena_status(out, manifest, step):
                     "step": row["step"],
                     "opponent": row["opponent"],
                     "pairs": result.get("pairs"),
+                    "excluded": result.get("excluded_pairs", 0),
                     "gap": result.get("rank_gap"),
                     "ci": result.get("rank_gap_95"),
                     "error": row.get("error"),
@@ -149,7 +150,8 @@ def arena_lines(status, limit=1):
         if game["error"]:
             yield f"{prefix} 실패  arena.jsonl 확인"
         elif game["pairs"] is not None and game["gap"] is not None:
-            yield f"{prefix} {2 * game['pairs']}반장  평균순위차 WU−상대 {game['gap']:+.3f}"
+            skipped = f"  제외 {game['excluded']}쌍" if game.get("excluded") else ""
+            yield f"{prefix} {2 * game['pairs']}반장{skipped}  평균순위차 WU−상대 {game['gap']:+.3f}"
     if status["next"]:
         stage, normal, name, n = status["next"]
         yield f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
@@ -182,7 +184,7 @@ def record(out, folder, stage, name):
         report[side].pop("path", None)
     data = {
         k: review.read(folder / (k + ".json"))
-        for k in ("config", "timing", "paired", "summary", "behavior")
+        for k in ("config", "timing", "paired", "summary", "behavior", "excluded")
         if (folder / (k + ".json")).exists()
     }
     key = [
@@ -351,6 +353,57 @@ def evaluate(out, stage, name, opponent, pairs, workers, tables, devices, stop):
             f.seek(max(0, log.stat().st_size - 1200))
             raise RuntimeError(f.read().decode(errors="replace"))
     record(out, folder, stage, name)
+
+
+def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
+    """Retry one committed matchup without taking the live watcher's lifetime lock."""
+    pointer = review.latest(out)
+    if not pointer or step > review.read(pointer)["step"]:
+        raise ValueError(f"아직 저장되지 않은 아레나 시점 {step}")
+    previous = None
+    for stage in plan_for_run(review.read(out / "run.json"), out):
+        if stage.step == step:
+            break
+        previous = out / "models" / stage.model
+    else:
+        raise ValueError(f"아레나 일정에 없는 저장 시점 {step}")
+    pairs = dict(stage.pairs).get(opponent)
+    if not pairs:
+        raise ValueError(f"{step}회에 예정되지 않은 상대 {opponent}")
+    folder = out / "arena-progress" / f"{step:04}" / opponent
+    folder.mkdir(parents=True, exist_ok=True)
+    result = folder / "comparison.json"
+    with lock(folder / "retry.lock", wait=False):
+        if result.exists() and review.read(result)["pairs"] == pairs:
+            record(out, folder, stage, opponent)
+        else:
+            # compare also locks this folder. Do not race a running match
+            # or append a misleading failure for an already busy worker.
+            with lock(folder / "compare.lock", wait=False):
+                pass
+            other = previous if opponent == "previous" else opponent
+            try:
+                evaluate(
+                    out,
+                    stage,
+                    opponent,
+                    other,
+                    pairs,
+                    workers,
+                    tables,
+                    devices,
+                    Event(),
+                )
+            except RuntimeError as exc:
+                failure(out, stage, opponent, exc)
+                refresh(out)
+                raise
+        refresh(out)
+        report = review.read(result)
+        print(
+            f"{step}회 {opponent} 유효 {report['pairs']}/{pairs}쌍  평균순위 WU {report['A']['avg_rank']:.3f}  상대 {report['B']['avg_rank']:.3f}  차이 {report['rank_gap']:+.3f}"
+        )
+        print(result)
 
 
 def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):

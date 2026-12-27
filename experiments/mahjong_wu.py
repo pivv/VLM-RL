@@ -1022,6 +1022,12 @@ def main():
     monitor.add_argument("--arena-tables", type=int, default=32)
     monitor.add_argument("--arena-gpus", type=int, choices=[0, 1], default=0)
     monitor.add_argument("--follow", action="store_true")
+    monitor.add_argument(
+        "--retry",
+        nargs=2,
+        metavar=("STEP", "OPPONENT"),
+        help="resume one scheduled matchup while training continues",
+    )
     analysis = commands.add_parser(
         "analysis", help="pack training and evaluation logs without weights"
     )
@@ -1145,6 +1151,26 @@ def main():
 
         if args.workers < 1 or args.arena_tables < 1:
             p.error("positive worker and table counts are required")
+        if args.retry:
+            from experiments.mahjong_wu_evaluation import retry
+
+            if args.follow:
+                p.error("--retry cannot be combined with --follow")
+            try:
+                return retry(
+                    args.out,
+                    int(args.retry[0]),
+                    args.retry[1],
+                    workers=args.workers,
+                    tables=args.arena_tables,
+                    devices=args.arena_gpus,
+                )
+            except BlockingIOError:
+                raise SystemExit(
+                    "이미 진행 중인 아레나입니다. match.log를 확인하세요."
+                ) from None
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise SystemExit(str(exc)) from None
         if watch(
             args.out,
             workers=args.workers,

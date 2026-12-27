@@ -61,7 +61,14 @@ class Behavior:
                 stats = self.seats[seat]
                 stats["wins"] += 1
                 stats["win_points"] += win["hand_points"]
-                stats["win_han"] += win["han"]
+                # Natural yakuman have no han/fu. Counted yakuman still
+                # carry their actual han and belong in the ordinary sum.
+                if win["han"] is not None:
+                    stats["win_han"] += win["han"]
+                    stats["wins_with_han"] += 1
+                else:
+                    stats["wins_yakuman"] += 1
+                    stats["yakuman_units"] += win["yakuman"]
                 stats["wins_open"] += (deal, seat) in self.calls
                 stats["wins_riichi"] += (deal, seat) in self.declared
                 for yaku, _ in win["yaku"]:

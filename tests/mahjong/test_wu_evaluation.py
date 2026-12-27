@@ -128,3 +128,47 @@ def test_prediction_metrics_and_unmeasured_actions():
     assert record in review_sample(
         [record] + [{"review": False} for i in range(80)], 42
     )
+
+
+def test_single_retry_while_watching(tmp_path, monkeypatch):
+    run = {
+        "tables_per_gpu": 1024,
+        "shards": 2,
+        "wu_packing": "68x4",
+        "schedule": ["normal"] * 425,
+    }
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / "commit-0119.json", {"step": 119})
+    stage = ev.plan_for_run(run, tmp_path)[0]
+    ev.failure(tmp_path, stage, "wh", "missing han")
+    calls = []
+
+    def evaluate(out, stage, name, opponent, pairs, workers, tables, devices, stop):
+        calls.append((stage.step, opponent, pairs, devices))
+        folder = out / "arena-progress" / "0119" / name
+        write_json(folder / "config.json", {"start": ev.INTERIM_SEED})
+        write_json(
+            folder / "comparison.json",
+            {
+                "A": {"sha256": "a", "avg_rank": 2.1},
+                "B": {"sha256": "b", "avg_rank": 2.9},
+                "pairs": 16,
+                "rank_gap": -0.8,
+            },
+        )
+        ev.record(out, folder, stage, name)
+
+    monkeypatch.setattr(ev, "evaluate", evaluate)
+    monkeypatch.setattr(ev, "refresh", lambda out: None)
+    with ev.lock(tmp_path / "arena-progress.lock", wait=False):
+        for _ in range(2):
+            ev.retry(tmp_path, 119, "wh")
+        with pytest.raises(ValueError):
+            ev.retry(tmp_path, 119, "wt")
+        with pytest.raises(ValueError):
+            ev.retry(tmp_path, 185, "wh")
+    assert calls == [(119, "wh", 16, 0)]
+    assert len((tmp_path / "arena.jsonl").read_text().splitlines()) == 2
+    status = ev.arena_status(tmp_path, run, 119)
+    assert status["results"][0]["gap"] == -0.8
+    assert status["results"][0]["error"] is None

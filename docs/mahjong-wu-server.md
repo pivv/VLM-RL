@@ -355,6 +355,14 @@ WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
 | 83,072 · 122,880 · 143,360 · 163,840 · 184,320 | WH, 직전 WU | 32 |
 | 204,800 | 최종 여덟 상대, 별도 시드 | 256 |
 
+WU 아레나는 개별 대국의 패보 검증이나 행동 통계 집계가 실패하면 같은 시드의 두 반장을 모두 제외한다. 유효 쌍만 순위, 화료, 방총, 행동 통계와 신뢰구간에 넣는다. `comparison.json`의 `requested_pairs`, `pairs`, `excluded_pairs`가 요청, 유효, 제외 쌍 수다. `excluded.json`에 시드와 사유를 남긴다. 역만 화료는 그대로 포함하고 판수 합계의 분모는 `wins_with_han`으로 둔다. 유효 쌍이 없거나 장치나 모델 로드가 실패하면 대결 오류로 보고한다. `--verify-only`는 계속 엄격하게 검사한다.
+
+학습 중에도 다음 명령으로 특정 중간 대결을 다시 실행할 수 있다. 기존 패보는 재검증하고 없는 대국을 진행한다. 모든 쌍의 결과가 있으면 중복 대결을 피한다.
+
+```bash
+bash scripts/mahjong_wu.sh arena-watch --out runs/wu-vrpo-6x128 --retry 119 wh
+```
+
 중간 평가 실패는 `arena.jsonl`에 남기고 다음 상대와 학습을 계속한다. `--no-interim`으로 자동 평가를 끄고 별도 CPU 노드에서 `bash scripts/mahjong_wu.sh arena-watch --follow --out runs/wu-vrpo-6x128`로 대신할 수 있다. 종료 후 빠진 중간 대결은 같은 명령에서 `--follow`를 빼고 다시 수집한다. 최종 대결의 `--arena-gpus 2`는 상대 두 종류를 병렬 처리하고 종류마다 GPU 한 장을 쓴다. `--arena-tables` 기본값은 GPU 256탁, CPU 32탁이다. 외부 모델의 추론은 CPU에서 진행한다. `timing.json`에서 실제 소요 시간과 처리량을 확인한다.
 
 분석만 하려면 실행 폴더의 **`analysis.jsonl.gz` 한 파일**을 복사한다. 약 10회 갱신마다, 아레나 결과 기록 후, 학습 프로세스 종료 때 교체한다. 최신 확정 상태까지 다시 만들려면 `bash scripts/mahjong_wu.sh analysis --out runs/wu-vrpo-6x128`을 쓴다. 이 파일은 가중치와 전체 패보를 담지 않는다.

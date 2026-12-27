@@ -75,6 +75,7 @@ def play(
     workers,
     publish,
     events=False,
+    failed=None,
 ):
     """Advance mixed lineups on the same table engine, then verify off-stream."""
     began = perf_counter()
@@ -88,7 +89,15 @@ def play(
         nonlocal done
         while pending and (wait or pending[0][1].done() or len(pending) >= workers * 2):
             job, future = pending.pop(0)
-            publish(job, future.result())
+            try:
+                data = future.result()
+            except (ValueError, TypeError, KeyError, IndexError, AssertionError) as exc:
+                if failed is None:
+                    raise
+                failed(job, exc)
+                stats["failed"] += 1
+                continue
+            publish(job, data)
             done += 1
 
     kind = EventLane if events else wu_table.Lane
@@ -133,17 +142,36 @@ def play(
                 for name in sorted(groups, key=lambda name: name in futures):
                     group = groups[name]
                     before = perf_counter()
-                    actions = (
-                        [f.result() for f in futures[name]]
-                        if name in futures
-                        else decisions(policies[name], group)
-                    )
+                    if name in futures:
+                        actions = []
+                        for t, future in zip(group, futures[name], strict=True):
+                            try:
+                                actions.append(future.result())
+                            except (
+                                ValueError,
+                                TypeError,
+                                KeyError,
+                                IndexError,
+                                AssertionError,
+                            ) as exc:
+                                if failed is None:
+                                    raise
+                                failed(active.pop(t), exc)
+                                if events:
+                                    t.close_sessions()
+                                stats["failed"] += 1
+                                actions.append(None)
+                    else:
+                        actions = decisions(policies[name], group)
                     elapsed = perf_counter() - before
                     seconds[name] += elapsed
                     stats[name + "_decisions"] += len(group)
                     stats[name + "_batches"] += 1
                     for t, a in zip(group, actions, strict=True):
-                        selected[t] = a, elapsed / len(group)
+                        if t in active:
+                            selected[t] = a, elapsed / len(group)
+                if not active:
+                    break
                 before = perf_counter()
                 for t, (a, duration) in selected.items():
                     c = t.choices[a]

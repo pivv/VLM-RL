@@ -50,7 +50,12 @@ def bundle(folder, results, pairs, suite="all"):
     for name in arena.SUITES[suite]:
         row = review.read(results / name / "comparison.json")
         cfg = review.read(results / name / "config.json")
-        if row["pairs"] != pairs or row["A"]["sha256"] != manifest["files"]["model.pt"]:
+        if (
+            not 0 < row["pairs"] <= pairs
+            or row.get("requested_pairs", row["pairs"]) != pairs
+            or row["pairs"] + row.get("excluded_pairs", 0) != pairs
+            or row["A"]["sha256"] != manifest["files"]["model.pt"]
+        ):
             raise ValueError(f"inconsistent comparison for {name}")
         if cfg["checkpoint"] != row["A"]["sha256"] or cfg["opponent"] != (
             "past" if name in arena.REFERENCES else name

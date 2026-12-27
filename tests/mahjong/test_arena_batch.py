@@ -111,3 +111,77 @@ def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch, suite):
     compare.compare(args)
     assert {b for _, b in completed} == set(compare.SUITES[suite])
     assert {slot for slot, _ in completed} == {0, 1}
+
+
+def test_behavior_keeps_natural_and_counted_yakuman_separate():
+    from .test_riichi_kan import deal
+
+    t = deal([0, 1, 2, 4, 5, 6, 11, 12, 13, 21, 22, 23, 28], [28])
+    t.play(1)
+    w = t.result["wins"][0]
+    assert w["han"] is None
+    wins = [
+        w,
+        dict(w, han=13, yakuman=0, yaku=[(1, 1), (52, 12)]),
+        dict(w, yakuman=2, hand_points=96000, yaku=[(37, 13), (47, 13)]),
+    ]
+    stats = batch.Behavior().finish(
+        {"rounds": [{"wins": [win], "actions": []} for win in wins]}
+    )[w["seat"]]
+    assert stats["wins"] == 3 and stats["win_points"] == 192000
+    assert stats["win_han"] == 13 and stats["wins_with_han"] == 1
+    assert stats["wins_yakuman"] == 2 and stats["yakuman_units"] == 3
+    assert stats["yaku.37"] == 2
+    json.dumps(stats, allow_nan=False)
+
+
+def test_failed_verification_excludes_whole_seed_and_resumes(tmp_path, monkeypatch):
+    model = tmp_path / "dummy.pt"
+    model.write_bytes(b"test")
+    monkeypatch.setattr(arena, "load", lambda _: torch.nn.Identity())
+    monkeypatch.setattr(batch, "decisions", lambda p, tables: [0] * len(tables))
+    verify = batch.verify
+
+    def reject(seed, *args):
+        if seed == 1222:
+            raise TypeError("bad han")
+        return verify(seed, *args)
+
+    monkeypatch.setattr(batch, "verify", reject)
+    out = tmp_path / "arena"
+    cmd = [
+        "past",
+        "--checkpoint",
+        str(model),
+        "--previous",
+        str(model),
+        "--games",
+        "2",
+        "--start",
+        "1222",
+        "--arena-tables",
+        "4",
+        "--out",
+        str(out),
+    ]
+
+    def read(name):
+        return json.loads((out / f"{name}.json").read_text())
+
+    arena.main(cmd + ["--skip-failed-pairs"])
+    assert read("paired")["pairs"] == 1 and read("paired")["excluded_pairs"] == 1
+    assert "bad han" in read("excluded")["1222"]["ppo"]
+    for p in ("ppo", "past"):
+        assert read("summary")[p]["games"] == 1
+        assert read("all_seats")[p]["seats"] == 4
+        assert read("behavior")[p]["hands"] == read("all_seats")[p]["hands"]
+    monkeypatch.setattr(batch, "verify", verify)
+    arena.main(cmd + ["--skip-failed-pairs"])
+    assert read("paired")["pairs"] == 2 and read("excluded") == {}
+    (out / "1222-past.json").write_text("broken")
+    arena.main(cmd + ["--skip-failed-pairs"])
+    assert read("paired")["pairs"] == 1 and read("paired")["seeds"][0]["seed"] == 1223
+    for p in ("ppo", "past"):
+        assert read("behavior")[p]["hands"] == read("all_seats")[p]["hands"]
+    with pytest.raises(json.JSONDecodeError):
+        arena.main(cmd + ["--verify-only"])

@@ -358,7 +358,7 @@ def test_external_compare_and_offline_verification(tmp_path, monkeypatch):
         "deal_in_rate": 0.1,
     }
     write_json(out / "all_seats.json", {"ppo": row, "epsilon": row})
-    write_json(out / "paired.json", {"rank_gap": 0.0})
+    write_json(out / "paired.json", {"rank_gap": 0.0, "pairs": 127})
     arena.compare(args)
     assert calls[0] == ["bash", "scripts/mahjong_opponents.sh", "epsilon"]
     cmd = calls[1][2:]
@@ -367,7 +367,15 @@ def test_external_compare_and_offline_verification(tmp_path, monkeypatch):
         and "--previous" not in cmd
         and cmd[cmd.index("--games") + 1] == "128"
     )
-    assert review.read(out / "comparison.json")["B"]["path"] == "epsilon"
+    report = review.read(out / "comparison.json")
+    assert report["B"]["path"] == "epsilon"
+    assert (
+        report["pairs"] == 127
+        and report["excluded_pairs"] == 1
+        and report["requested_pairs"] == 128
+    )
+    assert cmd.pop() == "--skip-failed-pairs"
+    write_json(out / "paired.json", {"rank_gap": 0.0, "pairs": 128})
     calls.clear()
     args.verify_only = True
     arena.compare(args)

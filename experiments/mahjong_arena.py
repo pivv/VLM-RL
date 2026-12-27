@@ -256,6 +256,11 @@ def main(argv=None):
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--verify-only", action="store_true")
     p.add_argument(
+        "--skip-failed-pairs",
+        action="store_true",
+        help="Exclude both lineups if an individual record fails verification",
+    )
+    p.add_argument(
         "--single-no-red",
         action="store_true",
         help="one hand against three fixed local seats, one direction",
@@ -289,6 +294,8 @@ def main(argv=None):
         p.error("select a candidate or a checkpoint")
     if a.arena_tables < 0:
         p.error("--arena-tables must be nonnegative")
+    if a.skip_failed_pairs and (a.verify_only or a.single_no_red):
+        p.error("--skip-failed-pairs requires a live paired arena")
     candidate = "ppo" if a.checkpoint else a.candidate or "web"
     players = (candidate, a.opponent)
     native = a.arena_tables > 0 and not a.single_no_red and "web" not in players
@@ -365,13 +372,34 @@ def main(argv=None):
             raise
     else:
         models = ()
-    lock = threading.Lock()
+    lock = threading.RLock()
     lineups = (candidate,) if a.single_no_red else (candidate, a.opponent)
     results = {}
     pairs = []
     totals = {name: Summary() for name in lineups}
     behavior = {name: Counter() for name in players}
     all_seats = {name: Summary() for name in (candidate, a.opponent)}
+
+    excluded = {}
+
+    def failed(job, exc):
+        i, focus = job
+        seed = a.start + i
+        reason = f"{type(exc).__name__}: {exc}"[:512]
+        with lock:
+            excluded.setdefault(seed, {})[focus] = reason
+            for name in lineups:
+                results.pop((i, name), None)
+            dump(a.out / "excluded.json", excluded)
+        print(f"[{a.out.name}] 제외  seed {seed}  {focus}  {reason}", flush=True)
+
+    def run_one(job):
+        try:
+            one(job)
+        except (ValueError, TypeError, IndexError, KeyError, AssertionError) as exc:
+            if not a.skip_failed_pairs:
+                raise
+            failed(job, exc)
 
     @torch.inference_mode()
     def one(job):
@@ -422,29 +450,41 @@ def main(argv=None):
         i, focus = job
         seed, seat = a.start + i, i % 4
         with lock:
-            for i_seat, stats in enumerate(observed):
-                side = (
-                    candidate
-                    if (i_seat == seat) == (focus == candidate)
-                    else a.opponent
-                )
-                behavior[side].update(stats)
-            results[job] = verified
+            if seed in excluded:
+                return
+            # Only publish statistics for whole, verified pairs. Never count
+            # the surviving half of a failed seed, even for behavior metrics.
+            results[job] = verified, observed
             if all((i, name) in results for name in lineups):
                 if len(lineups) == 2:
-                    pairs.append(pair_row(*(results[i, name] for name in lineups)))
+                    try:
+                        pair = pair_row(*(results[i, name][0] for name in lineups))
+                    except ValueError as exc:
+                        if not a.skip_failed_pairs:
+                            raise
+                        failed(job, exc)
+                        return
+                    pairs.append(pair)
                     count_lineup(
-                        all_seats, results[i, candidate], candidate, a.opponent
+                        all_seats, results[i, candidate][0], candidate, a.opponent
                     )
                     count_lineup(
-                        all_seats, results[i, a.opponent], a.opponent, candidate
+                        all_seats, results[i, a.opponent][0], a.opponent, candidate
                     )
                     dump(
                         a.out / "all_seats.json",
                         {name: t.seat_rates() for name, t in all_seats.items()},
                     )
                 for name in lineups:
-                    totals[name].add(results.pop((i, name)))
+                    game, seats = results.pop((i, name))
+                    totals[name].add(game)
+                    for i_seat, stats in enumerate(seats):
+                        side = (
+                            candidate
+                            if (i_seat == seat) == (name == candidate)
+                            else a.opponent
+                        )
+                        behavior[side].update(stats)
                 dump(
                     a.out / "summary.json",
                     {name: t.report(a.single_no_red) for name, t in totals.items()},
@@ -471,7 +511,7 @@ def main(argv=None):
             pending = []
             for job in jobs:
                 if file(job).exists():
-                    one(job)
+                    run_one(job)
                 else:
                     pending.append(job)
             if pending:
@@ -486,23 +526,34 @@ def main(argv=None):
                     tables=a.arena_tables,
                     workers=a.workers,
                     publish=publish,
+                    failed=failed if a.skip_failed_pairs else None,
                     events=bool(bridges),
                 )
                 dump(a.out / "timing.json", timing)
-                print(
-                    f"[{a.out.name}] {timing['steps_s']:,.1f}스텝/s  {len(pending)}반장 {timing['elapsed']:.1f}초  "
-                    f"같은 처리량 기준 256반장 {timing['estimated_256_seconds'] / 60:.1f}분",
-                    flush=True,
-                )
+                if timing["games"]:
+                    print(
+                        f"[{a.out.name}] {timing['steps_s']:,.1f}스텝/s  {timing['games']}반장 {timing['elapsed']:.1f}초  "
+                        f"같은 처리량 기준 256반장 {timing['estimated_256_seconds'] / 60:.1f}분",
+                        flush=True,
+                    )
         else:
             with ThreadPoolExecutor(max_workers=a.workers) as pool:
-                list(pool.map(one, jobs))
+                list(pool.map(run_one, jobs))
     finally:
         for bridge in bridges:
             bridge.close()
+    if a.skip_failed_pairs:
+        dump(a.out / "excluded.json", excluded)
+        if not pairs:
+            raise ValueError(f"유효 대결 쌍이 없습니다. {a.out / 'excluded.json'} 확인")
+        if len(pairs) + len(excluded) != a.games:
+            raise RuntimeError("arena pair accounting mismatch")
     dump(a.out / "behavior.json", behavior)
     if pairs:
-        dump(a.out / "paired.json", paired_summary(pairs))
+        report = paired_summary(pairs)
+        if a.skip_failed_pairs:
+            report.update(requested_pairs=a.games, excluded_pairs=len(excluded))
+        dump(a.out / "paired.json", report)
     print((a.out / "summary.json").read_text())
 
 

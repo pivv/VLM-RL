@@ -325,6 +325,8 @@ def match(args, a, reference, out):
         cmd.extend(["--previous", str(b)])
     if args.verify_only:
         cmd.append("--verify-only")
+    else:
+        cmd.append("--skip-failed-pairs")
     with lock(out / "compare.lock", wait=False):
         if (
             (external and not args.verify_only)
@@ -364,13 +366,24 @@ def match(args, a, reference, out):
                 f"{key}      {row['avg_rank']:.3f}   "
                 + " ".join(f"{r:7.2%}" for r in rates)
             )
+        if pairs["pairs"] < args.pairs:
+            print(
+                f"유효 {pairs['pairs']}/{args.pairs}쌍  제외 {args.pairs - pairs['pairs']}쌍  {out / 'excluded.json'} 확인"
+            )
         ci = pairs.get("bootstrap_95", {}).get("rank_gap")
         print(f"평균 순위 차이 A−B {pairs['rank_gap']:+.3f} (음수면 A 우세)")
         if ci:
             print(f"시드 쌍 기준 95% 신뢰구간 [{ci[0]:+.3f}, {ci[1]:+.3f}]")
         arena.dump(
             out / "comparison.json",
-            dict(report, pairs=args.pairs, rank_gap=pairs["rank_gap"], rank_gap_95=ci),
+            dict(
+                report,
+                pairs=pairs["pairs"],
+                requested_pairs=args.pairs,
+                excluded_pairs=args.pairs - pairs["pairs"],
+                rank_gap=pairs["rank_gap"],
+                rank_gap_95=ci,
+            ),
         )
         print(f"비교 결과  {out.resolve()}")
 
