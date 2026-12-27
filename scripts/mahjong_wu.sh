@@ -33,6 +33,46 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == precompile ]]; then
+    shift
+    export CUDA_VISIBLE_DEVICES=""
+    # Run the compiler as a standalone script. Importing MahjongEnv would pull
+    # in numpy and torch. A shared venv may point to another node's interpreter.
+    compiler=vlm_rl/envs/mahjong/wu_cubin.py
+    py=""
+    for candidate in "${PYTHON_BIN:-.venv-cuda/bin/python}" python3 python; do
+        if "$candidate" -c 'import sys; assert sys.version_info >= (3, 10)' 2>/dev/null; then
+            py="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$py" ]]; then
+        echo "WU precompile requires Python 3.10+. Set PYTHON_BIN to a working Python." >&2
+        exit 1
+    fi
+    if [[ " $* " == *" --help "* || " $* " == *" -h "* ]]; then
+        exec "$py" -u "$compiler" "$@"
+    fi
+    check_nvrtc='from cuda.bindings import nvrtc; from importlib.metadata import version; assert version("nvidia-cuda-cccl")=="13.0.85" and version("nvidia-cuda-nvrtc").startswith("13.") and int(nvrtc.nvrtcVersion()[0])==0'
+    if ! "$py" -c "$check_nvrtc" 2>/dev/null; then
+        tag=$("$py" -c 'import sys,platform; print(sys.implementation.cache_tag+"-"+platform.machine())')
+        "$py" -c 'import runpy,sys; runpy.run_path(sys.argv[1])["cache_dir"]()' "$compiler"
+        libs="$WU_CUBIN_CACHE/packages-$tag"
+        export PYTHONPATH="$libs${PYTHONPATH:+:$PYTHONPATH}"
+        export LD_LIBRARY_PATH="$libs/nvidia/cu13/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        if ! "$py" -c "$check_nvrtc" 2>/dev/null; then
+            if [[ " $* " == *" --check-only "* || "${WU_CUBIN_REQUIRED:-0}" == 1 ]]; then
+                echo "NVRTC packages missing in $py. Run precompile --arch 90 on the CPU node first." >&2
+                exit 1
+            fi
+            echo "WU CPU 컴파일 패키지 설치  $py  $libs"
+            (umask 077; "$py" -m pip install --target "$libs" --upgrade \
+                'cuda-bindings>=13,<14' 'nvidia-cuda-cccl==13.0.85' 'nvidia-cuda-nvrtc==13.0.88')
+            "$py" -c "$check_nvrtc"
+        fi
+    fi
+    exec "$py" -u "$compiler" "$@"
+fi
 if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
     export CUDA_VISIBLE_DEVICES=""
     for candidate in .venv/bin/python .venv-cuda/bin/python .venv-wu-eval/bin/python python3; do
@@ -52,10 +92,19 @@ if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-
         "$py" -m pip install -e .
     fi
 fi
-if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == precompile || "${1:-}" == compat ]]; then
+if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == compat ]]; then
     if [[ -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
         py=.venv-cuda/bin/python
-        if [[ ! -x "$py" ]]; then
+        if [[ -d .venv-cuda ]] && ! "$py" -c 'import sys; assert sys.version_info >= (3,11)' 2>/dev/null; then
+            # Never modify another node's virtual environment via a dangling link.
+            if python3 -c 'import torch,numpy,cuda.bindings.nvrtc; from importlib.metadata import version; assert torch.version.cuda.startswith("13.") and version("nvidia-cuda-cccl")=="13.0.85" and version("nvidia-cuda-nvrtc").startswith("13.")' 2>/dev/null; then
+                py=python3
+            else
+                echo "This node cannot use .venv-cuda. Set PYTHON_BIN to its working CUDA 13 training Python." >&2
+                exit 1
+            fi
+        fi
+        if [[ "$py" != python3 && ! -x "$py" ]]; then
             python3 -c 'import sys; assert sys.version_info >= (3,11), "Python 3.11+ required"'
             python3 -m venv .venv-cuda
         fi
@@ -66,11 +115,6 @@ if [[ "${1:-}" == train || "${1:-}" == pack || "${1:-}" == precompile || "${1:-}
             "$py" -m pip install -e '.[wt-cuda]'
         fi
     fi
-fi
-if [[ "${1:-}" == precompile ]]; then
-    shift
-    export CUDA_VISIBLE_DEVICES=""
-    exec "$py" -u -m experiments.mahjong_wu_compile "$@"
 fi
 if [[ "${1:-}" == compat ]]; then
     shift

@@ -2,7 +2,6 @@
 
 import ctypes
 import os
-import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -13,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import latency
+from . import latency, wu_cubin
+from .wu_cubin import _ok
 
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
@@ -114,104 +114,9 @@ def _host():
     return fn
 
 
-def _source():
-    # Keep the vendored DP unchanged. Use libcudacxx in place of host STL.
-    # Invalid rows are rejected before launch. A new failed invariant must
-    # fault the kernel rather than silently produce an ordinary training row.
-    src = DP.with_suffix(".hpp").read_text() + "\n" + DP.with_suffix(".cpp").read_text()
-    src = re.sub(r"^#(?:include|pragma).*", "", src, flags=re.MULTILINE)
-    src = re.sub(r'throw std::invalid_argument\("[^"]*"\);', "__trap();", src)
-    src = src.replace("std::memcpy", "memcpy").replace("std::", "cuda::std::")
-    return (
-        """
-#include <cuda/std/cstdint>
-#include <cuda/std/array>
-#include <cuda/std/__algorithm/any_of.h>
-#include <cuda/std/__algorithm/find.h>
-#include <cuda/std/__algorithm/clamp.h>
-#include <cuda/std/__algorithm/min.h>
-#include <cuda/std/__algorithm/max.h>
-using namespace cuda::std;
-"""
-        + src
-        + "\n"
-        + KERNEL.read_text()
-        .replace('#include "wt_preview.hpp"', (ROOT / "wt_preview.hpp").read_text())
-        .replace('#include "wu_discard.hpp"', (ROOT / "wu_discard.hpp").read_text())
-        .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
-        .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
-        .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
-        .replace('#include "wu_resident.hpp"', (ROOT / "wu_resident.hpp").read_text())
-        .replace('#include "wu_link.hpp"', (ROOT / "wu_link.hpp").read_text())
-        .replace('#include "wu_select.hpp"', (ROOT / "wu_select.hpp").read_text())
-        .replace('#include "wu_special.hpp"', (ROOT / "wu_special.hpp").read_text())
-        .replace('#include "wu_jobs.hpp"', (ROOT / "wu_jobs.hpp").read_text())
-        .replace('#include "wu_table.hpp"', (ROOT / "wu_table.hpp").read_text())
-    )
-
-
-def _ok(result, operation="NVRTC"):
-    status, *out = result
-    if int(status):
-        raise RuntimeError(
-            f"WT CUDA kernel failure in {operation}: {status!r} (code {int(status)})"
-        )
-    return out[0] if out else None
-
-
 @cache
 def compile_cubin(arch):
-    """Build native code for this GPU. Avoid a driver-side PTX JIT/version dependency."""
-    from importlib.metadata import distribution
-
-    from cuda.bindings import nvrtc
-
-    from .wu_cubin import cached
-
-    cccl = distribution("nvidia-cuda-cccl")
-    include = Path(cccl.locate_file("nvidia/cu13/include"))
-    options = [
-        b"--std=c++17",
-        b"--device-as-default-execution-space",
-        f"--gpu-architecture=sm_{arch}".encode(),
-        f"-I{include}/cccl".encode(),
-        f"-I{include}".encode(),
-    ]
-    source = _source().encode()
-    version = (
-        cccl.version,
-        distribution("nvidia-cuda-nvrtc").version,
-        tuple(map(int, nvrtc.nvrtcVersion()[1:])),
-    )
-    return cached(
-        arch,
-        source,
-        options,
-        version,
-        _trace.get() or (lambda msg: print(msg, flush=True)),
-    )
-
-
-def _compile(arch, source, options):
-    from cuda.bindings import nvrtc
-
-    prog = _ok(nvrtc.nvrtcCreateProgram(source, b"wt.cu", 0, [], []))
-    try:
-        (result,) = nvrtc.nvrtcCompileProgram(prog, len(options), options)
-        if int(result):
-            log = b" " * _ok(nvrtc.nvrtcGetProgramLogSize(prog))
-            _ok(nvrtc.nvrtcGetProgramLog(prog, log))
-            raise RuntimeError(
-                f"NVRTC sm_{arch} compilation failed ({result!r}): {log.decode(errors='replace')}"
-            )
-        size = _ok(nvrtc.nvrtcGetCUBINSize(prog), "nvrtcGetCUBINSize")
-        if not size:
-            raise RuntimeError(f"NVRTC produced an empty sm_{arch} image")
-        data = bytes(size)
-        _ok(nvrtc.nvrtcGetCUBIN(prog, data), "nvrtcGetCUBIN")
-        return data
-    finally:
-        _ok(nvrtc.nvrtcDestroyProgram(prog))
+    return wu_cubin.compile_cubin(arch, _trace.get())
 
 
 @cache

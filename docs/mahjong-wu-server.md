@@ -19,7 +19,7 @@ cd VLM-RL
 
 ## 선택 사항 · CPU 노드에서 H100용 커널 미리 컴파일
 
-CPU와 GPU 노드가 같은 사용자로 같은 저장소와 Python 환경을 쓴다면 CPU 노드에서 먼저 실행한다. GPU나 드라이버 없이 NVRTC로 H100용 바이너리를 만든다.
+CPU와 GPU 노드가 같은 사용자로 저장소를 공유한다면 CPU 노드에서 먼저 실행한다. GPU나 드라이버 없이 NVRTC로 H100용 바이너리를 만든다. 이 명령은 Python 3.10 이상에서 실행되며 PyTorch를 가져오지 않는다. 학습용 가상환경 경로가 끊겼다면 노드의 Python을 찾는다. CUDA 패키지가 없는 경우 pip로 전용 캐시 하위 디렉터리에 설치한다. `--check-only`는 설치를 건너뛴다.
 
 ```bash
 git pull --ff-only origin master
