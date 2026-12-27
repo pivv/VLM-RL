@@ -160,10 +160,45 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
     assert "WU_PRISM_ACTIONS" not in os.environ
     assert info["sessions"][-1]["prism_actions"] == "wide"
     assert info["sessions"][-1]["skip_checks"] and info["prism_rollin"]
+    assert info["sessions"][-1]["skip_e2e"]
     assert info["critic_mode"] == "vrpo" and info["goals"]["matches"] == 204800
     with pytest.raises(ValueError, match="new run"):
         monkeypatch.setattr(sys, "argv", [*sys.argv, "--critic-mode", "ppo"])
         wu.main()
+
+
+@pytest.mark.parametrize("skip", [True, False])
+def test_skip_only_e2e_preserves_preflight_and_arena_settings(
+    tmp_path, monkeypatch, skip
+):
+    import sys
+
+    out = tmp_path / "wu-probe"
+    calls = []
+    monkeypatch.setattr(wu, "watch", lambda *_: calls.append("train") or 0)
+    monkeypatch.setattr(wu, "e2e", lambda *_: calls.append("e2e"))
+    flags = ["--skip-e2e"] if skip else []
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "wu",
+            "train",
+            "--device",
+            "cpu",
+            "--profile",
+            "large",
+            "--out",
+            str(out),
+            *flags,
+        ],
+    )
+    wu.main()
+    assert calls == (["train"] if skip else ["e2e", "train"])
+    info = review.read(out / "run.json")
+    assert info["sessions"][-1]["skip_e2e"] is skip
+    assert not info["sessions"][-1]["skip_checks"]
+    assert "Actor·Critic 순전파" in (out / "preflight.log").read_text()
 
 
 @pytest.mark.parametrize("suite", ["all", "core"])
@@ -173,7 +208,13 @@ def test_train_arena_chain(tmp_path, monkeypatch, suite):
     from experiments import mahjong_wu_pipeline as pipeline
 
     out = tmp_path / "wu-test"
-    flags = ["--gpus", "2", "--actor-width", "128", "--skip-checks"]
+    flags = [
+        "--gpus",
+        "2",
+        "--actor-width",
+        "128",
+        "--skip-e2e" if suite == "core" else "--skip-checks",
+    ]
     calls = []
 
     def process(cmd, check):

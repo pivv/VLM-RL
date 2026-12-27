@@ -90,7 +90,16 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01 --features
 
 ### 시작 전 작은 학습 검사
 
-새 대규모 실행은 입력 검사를 통과한 뒤 본 학습을 시작하기 전에 E2E 검사를 자동으로 실행한다. 기존 실행 재개, `--until 0`, `--skip-checks`에서는 생략한다. 아래 명령으로 검사만 실행할 수도 있다. 실제 사용할 모델 옵션과 최적화 환경 변수를 그대로 준다.
+새 대규모 실행은 입력 검사를 통과한 뒤 본 학습을 시작하기 전에 E2E 검사를 자동으로 실행한다. 기존 실행 재개, `--until 0`, `--skip-checks`, `--skip-e2e`에서는 생략한다. `--skip-e2e`는 장치·입력·순전파 검사를 유지하고 임시 학습과 저장·복구 검사만 생략한다. `launch` 앞 세 검사는 그대로 실행된다. `train-arena`로 바로 시작하는 예시는 아래와 같다.
+
+```bash
+WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh train-arena --gpus 2 \
+  --skip-e2e --critic-mode vrpo --ppo-microbatch 2048 --interval 10 --out runs/wu-vrpo-6x128
+```
+
+프로세스 목록에 `experiments.mahjong_fleet train`이 보이면 이미 본 학습에 들어간 상태다. 이때는 `status --out runs/wu-vrpo-6x128 --sample 15`와 `train.log`에서 PPO 진행을 확인한다. 새 실행에서 첫 그래프 컴파일을 제외하고 싶으면 `WU_COMPILE=0`을 함께 지정한다. BF16, FlashAttention, DDP 설정은 유지된다.
+
+아래 명령으로 검사만 실행할 수도 있다. 실제 사용할 모델 옵션과 최적화 환경 변수를 그대로 준다.
 
 ```bash
 WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh e2e --gpus 2 --critic-mode vrpo --ppo-microbatch 2048
@@ -353,6 +362,7 @@ bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02 -
 bash scripts/mahjong_wu.sh status --out runs/wu-01 --sample 30
 ```
 
+- E2E 중에는 같은 출력 경로로 임시 폴더의 수집기별 진행을 조회한다. E2E에서 120초간 단계와 처리 건수가 바뀌지 않으면 검사 프로세스의 Python 호출 위치를 `preflight.log`에 남긴다. 본 학습 PPO 구간에서는 측정 중 증가한 학습 행 수를 확인한다.
 - 시작과 끝에 같은 수집기가 같은 작업을 수행하고 있으면 두 진행 보고의 스텝 차이를 보고 시각 차이로 나눈다. 자기대국·연습에서 활성 탁 수가 일정하면 전체 탁을 한 번씩 진행하는 데 걸린 시간도 표시한다. 작업 재배정과 단계 전환을 가로질러 속도를 계산하지 않는다.
 - Linux에서는 같은 출력 경로를 쓰는 로컬 수집기 PID별 CPU 사용률을 논리 코어 한 개 기준으로 표시한다. GPU 값은 `nvidia-smi`에서 약 1초 간격으로 관측한 장치 전체의 평균·최대 사용률과 처음·마지막 메모리 사용량이다. CPU가 코어 하나를 계속 쓰고 GPU 사용률이 낮으면 입력 준비·환경·라벨 처리 시간을 먼저 확인한다.
 - 세부 시간은 새 코드로 기동한 수집기에서 자동으로 기록한다. 이전 버전으로 실행 중인 프로세스는 해당 시점까지의 세부 시간을 복원할 수 없다. 다음 정상 재개부터 자동으로 적용된다.

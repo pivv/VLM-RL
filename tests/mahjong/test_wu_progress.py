@@ -7,6 +7,7 @@ import pytest
 from experiments import mahjong_wu as wu
 from experiments import mahjong_wu_e2e as probe
 from experiments import mahjong_wu_progress as live
+from experiments import mahjong_wu_sample as sample
 from experiments.rollout_pool import Pool
 from experiments.run_storage import write_json
 from vlm_rl.envs.mahjong import wt_kernels
@@ -73,6 +74,42 @@ def test_e2e_reports_live_steps_while_learner_waits(tmp_path):
     stream = Mock()
     probe._progress(tmp_path, stop, stream)
     assert "수집 1 자기대국 7국 670스텝" in stream.write.call_args_list[0].args[0]
+
+
+def test_sample_live_e2e_and_previous_format(tmp_path, capsys, monkeypatch):
+    out = tmp_path / ".wu-e2e-test"
+    out.mkdir()
+    (out / "probe.log").touch()
+    live.probe_status(tmp_path, "WU E2E 수집기 시작 준비")
+    assert sample.probe_folder(tmp_path) == out
+    old = tmp_path / ".wu-e2e-stale"
+    old.mkdir()
+    (old / "probe.log").touch()
+    assert sample.probe_folder(tmp_path) is None
+    live.probe_status(tmp_path, "WU E2E 수집기 시작 준비", scratch=out)
+    pool = Pool(out / "rollouts")
+    meta = pool.publish(lambda f: f.write(b"test"), 1, ttl=10)
+    lease = pool.claim(meta, now=0)
+    live.Progress(lease.folder / f"{lease.token}.progress")(
+        "자기대국", tables=1, done=0, unit="반장", rounds=6, steps=512
+    )
+    monkeypatch.setattr(sample, "cpu_times", lambda _: {})
+    sample.sample(tmp_path, 0)
+    assert "512스텝" in capsys.readouterr().out
+    for folder in (tmp_path, out):
+        wu.status(folder)
+        assert "수집 1 자기대국 6국 512스텝" in capsys.readouterr().out
+    (tmp_path / "preflight.json").unlink()
+    assert sample.probe_folder(tmp_path) is None
+
+
+def test_sample_learner_instead_of_idle_collectors(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sample, "cpu_times", lambda _: {})
+    stage = {"update": 1, "phase": "PPO DDP", "current": 4096, "time": 1}
+    records = iter([stage, dict(stage, current=8192)])
+    monkeypatch.setattr(sample, "learner", lambda _: next(records))
+    sample.sample(tmp_path, 0)
+    assert "학습기  PPO DDP  +4,096행" in capsys.readouterr().out
 
 
 def test_only_current_worker_and_update_are_visible(tmp_path, capsys):

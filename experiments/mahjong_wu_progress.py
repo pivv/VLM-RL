@@ -63,14 +63,17 @@ def preflight(out, interval):
             path.unlink(missing_ok=True)
 
 
-def probe_status(out, message):
+def probe_status(out, message, *, scratch=None):
     """Keep E2E progress visible before the production run.json/train.log exist."""
     try:
         with (out / "preflight.log").open("a") as log:
             print(
                 time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), message, file=log
             )
-        write_json(out / "preflight.json", {"phase": message, "time": time.time()})
+        row = {"phase": message, "time": time.time()}
+        if scratch:
+            row["scratch"] = scratch.name
+        write_json(out / "preflight.json", row)
     except OSError as exc:
         print(f"WU E2E progress write failed for {out}  {exc}", flush=True)
 

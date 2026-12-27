@@ -485,6 +485,12 @@ def show_stats(rows, info):
 
 
 def status(out, *, detail=True, record=False):
+    from experiments.mahjong_wu_sample import probe_folder, probe_snapshot
+
+    if not record and (scratch := probe_folder(out)):
+        _, message = probe_snapshot(scratch)
+        print(f"[{now()}] WU E2E  {message}  {scratch / 'probe.log'}")
+        return None
     try:
         current = review.read(out / "preflight.json")
     except FileNotFoundError:
@@ -701,17 +707,17 @@ def train(args):
                 pointer = review.latest(out)
                 if pointer is None or review.read(pointer)["step"] == 0:
                     recover_first_update(out)
-        if (
-            not args.skip_checks
-            and info["profile"] == "large"
-            and args.until != 0
-            and not meta.exists()
-        ):
-            e2e(args, info)
+        skip_e2e = args.skip_checks or args.skip_e2e
+        if info["profile"] == "large" and args.until != 0 and not meta.exists():
+            if skip_e2e:
+                print("WU E2E 생략  본 학습 시작", flush=True)
+            else:
+                e2e(args, info)
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
                 "skip_checks": args.skip_checks,
+                "skip_e2e": skip_e2e,
                 "revision": info["revision"],
                 "gpus": info["gpus"],
                 "ppo_microbatch": info.get("ppo_microbatch"),
@@ -850,7 +856,12 @@ def main():
             cmd.add_argument(
                 "--skip-checks",
                 action="store_true",
-                help="skip matrix, input and model probes, retaining device and run configuration checks",
+                help="skip matrix, input, model and E2E probes, retaining device and run configuration checks",
+            )
+            cmd.add_argument(
+                "--skip-e2e",
+                action="store_true",
+                help="skip only the disposable two-update run, keeping input and model checks",
             )
             cmd.add_argument(
                 "--features",

@@ -1,5 +1,6 @@
 """Small, disposable WU run using the production fleet and real log writer."""
 
+import faulthandler
 import gzip
 import json
 import sys
@@ -15,33 +16,33 @@ from experiments import mahjong_recovery as recovery
 from experiments import mahjong_wu_evaluation as evaluation
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_wu_progress import probe_status
-from experiments.mahjong_wu_sample import collectors
+from experiments.mahjong_wu_sample import probe_snapshot
 from experiments.run_storage import write_json
 
 
-def _progress(out, stop, stream):
+def _progress(out, stop, stream, trace=None):
     start = perf_counter()
+    changed = start
+    previous = None
     while not stop.wait(15):
         try:
-            stage = json.loads((out / "learner-progress.json").read_text())
-        except (OSError, ValueError):
-            stage = {}
-        # The learner stays at "dispatched" for an entire match. Report
-        # actual progress from the current leases, including during PRISM.
-        try:
-            live = collectors(out)
-        except (OSError, ValueError, KeyError):
-            live = {}
-        phase = stage.get("phase", "수집기 준비")
-        if live:
-            phase = "  ".join(
-                f"수집 {i + 1} {row.get('phase', '')} {row.get('rounds', 0)}국 {row.get('steps', 0):,}스텝"
-                for i, (_, row) in live.items()
-            )
-        message = f"WU E2E +{perf_counter() - start:.0f}s  {stage.get('update', 0)}/2  {phase}"
+            key, snapshot = probe_snapshot(out)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"WU E2E 진행 기록 확인 실패  {exc}", file=stream, flush=True)
+            continue
+        now = perf_counter()
+        if key != previous:
+            if previous is not None:
+                changed = now
+                if trace:
+                    faulthandler.dump_traceback_later(120, file=trace)
+            previous = key
+        message = f"WU E2E +{now - start:.0f}s  {snapshot}"
+        if now - changed >= 60:
+            message += f"  진행 변화 없음 {now - changed:.0f}초  {out.parent / 'preflight.log'}"
         print(message, file=stream, flush=True)
         if (out.parent / "preflight.json").exists():
-            probe_status(out.parent, message)
+            probe_status(out.parent, message, scratch=out)
 
 
 def check(args, train):
@@ -49,13 +50,23 @@ def check(args, train):
         raise ValueError("WU probe needs one local worker per shard")
     started = perf_counter()
     args.until = 2
-    with TemporaryDirectory(prefix=".wu-e2e-", dir=args.out) as scratch:
+    with (
+        TemporaryDirectory(prefix=".wu-e2e-", dir=args.out) as scratch,
+        (args.out / "preflight.log").open("a") as trace,
+    ):
         args.out = out = Path(scratch)
+        message = f"WU E2E  검사 로그  {out / 'probe.log'}"
+        print(message, flush=True)
+        if (out.parent / "preflight.json").exists():
+            probe_status(out.parent, message, scratch=out)
         write_json(
             out / "run.json", {"schedule": ["normal", "yaku"], "shards": args.shards}
         )
         stop = Event()
-        reporter = Thread(target=_progress, args=(out, stop, sys.stdout), daemon=True)
+        reporter = Thread(
+            target=_progress, args=(out, stop, sys.stdout, trace), daemon=True
+        )
+        faulthandler.dump_traceback_later(120, file=trace)
         reporter.start()
         try:
             with (out / "probe.log").open("w") as log, redirect_stdout(log):
@@ -66,6 +77,7 @@ def check(args, train):
         finally:
             stop.set()
             reporter.join()
+            faulthandler.cancel_dump_traceback_later()
         print("WU E2E  체크포인트·Adam 복원과 분석 파일 대조", flush=True)
         if (out.parent / "preflight.json").exists():
             probe_status(out.parent, "WU E2E  체크포인트·Adam 복원과 분석 파일 대조")

@@ -10,6 +10,58 @@ from statistics import mean
 from experiments.mahjong_wu_review import read
 
 
+def probe_folder(out):
+    """Locate the disposable fleet. Older E2E markers did not name the folder."""
+    if out.name.startswith(".wu-e2e-") and (out / "probe.log").is_file():
+        return out
+    try:
+        marker = read(out / "preflight.json")
+    except FileNotFoundError:
+        return None
+    if not marker.get("phase", "").startswith("WU E2E"):
+        return None
+    if name := marker.get("scratch"):
+        if Path(name).name == name and name.startswith(".wu-e2e-"):
+            return out / name
+        return None
+    # Don't guess between a crashed worker's directory and a live probe.
+    candidates = list(out.glob(".wu-e2e-*/probe.log"))
+    if len(candidates) == 1:
+        return candidates[0].parent
+    return None
+
+
+def learner(out):
+    try:
+        return read(out / "learner-progress.json")
+    except FileNotFoundError:
+        return {}
+
+
+def probe_snapshot(out):
+    """A heartbeat is not progress. Compare actual work, ignoring timestamps."""
+    stage = learner(out)
+    live = collectors(out)
+    update = stage.get("update", 0)
+    phase = stage.get("phase", "수집기 준비")
+    key = [update, phase, stage.get("current")]
+    if live:
+        lines = []
+        for i, (token, row) in live.items():
+            steps = row.get("steps", 0)
+            key.append((i, token, row["phase"], steps, row.get("current")))
+            age = max(0, time.time() - row["time"])
+            lines.append(
+                f"수집 {i + 1} {row['phase']} {row.get('rounds', 0)}국 {steps:,}스텝  최근 보고 {age:.0f}초 전"
+            )
+        phase = "  ".join(lines)
+    elif "time" in stage:
+        if "total" in stage:
+            phase += f" {stage['current']:,}/{stage['total']:,}"
+        phase += f"  최근 보고 {max(0, time.time() - stage['time']):.0f}초 전"
+    return key, f"{update}/2  {phase}"
+
+
 def collectors(out):
     root = out / "rollouts"
     rows = {}
@@ -98,11 +150,17 @@ def compare(first, last):
 
 
 def sample(out, seconds):
+    probe = probe_folder(out)
+    if probe:
+        out = probe
+        before, message = probe_snapshot(out)
+        print(f"WU E2E 측정 시작  {message}  {out}")
     print(
-        f"{seconds}초 동안 수집 진행과 이 노드의 CPU·GPU 사용률을 측정합니다.",
+        f"{seconds}초 동안 작업 진행과 이 노드의 CPU·GPU 사용률을 측정합니다.",
         flush=True,
     )
     first = collectors(out)
+    start_stage = learner(out)
     cpu = cpu_times(out)
     started = time.monotonic()
     gpus = defaultdict(list)
@@ -113,7 +171,33 @@ def sample(out, seconds):
     end = cpu_times(out)
     elapsed = time.monotonic() - started
     last = collectors(out)
-    compare(first, last)
+    if probe:
+        after, message = probe_snapshot(out)
+        if not out.exists():
+            print("측정 중 E2E 임시 폴더가 정리되었습니다. 본 학습 상태를 확인하세요.")
+        else:
+            print(f"WU E2E 측정 종료  {message}")
+            if before == after:
+                print(
+                    f"측정한 {seconds}초 동안 단계와 처리 건수 변화 없음  {out / 'probe.log'}"
+                )
+            elif first and last:
+                compare(first, last)
+    elif not first and not last and (stage := learner(out)):
+        if (stage.get("update"), stage["phase"]) != (
+            start_stage.get("update"),
+            start_stage.get("phase"),
+        ):
+            print(f"학습 단계 변경  {stage['phase']}")
+        elif (rows := stage.get("current", 0) - start_stage.get("current", 0)) > 0:
+            print(f"학습기  {stage['phase']}  +{rows:,}행")
+        else:
+            age = max(0, time.time() - stage["time"])
+            print(
+                f"학습기  {stage['phase']}  측정 중 처리량 변화 미확인  최근 보고 {age:.0f}초 전"
+            )
+    else:
+        compare(first, last)
     for key, t in end.items():
         if key in cpu:
             print(
