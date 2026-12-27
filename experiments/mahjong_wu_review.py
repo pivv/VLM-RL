@@ -67,6 +67,7 @@ def prism_metrics(rows):
     """Sum distinct decisions before dividing. Epochs and alternate actions
     do not multiply the count of labelled roots in the original PPO paths.
     """
+    rows = [r for r in rows if not r.get("metrics_incomplete")]
     keys = (
         "matches practice_rounds env_steps branch_steps branch_pairs branch_rollouts "
         "branch_extra_actions ppo_steps ppo_prism_pairs prism_rollin_rows rollin_nonzero_rows"

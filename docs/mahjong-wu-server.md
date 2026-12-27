@@ -80,6 +80,12 @@ WU_CUBIN_REQUIRED=1 WU_DDP=1 WU_ROLLING_PREVIEW=1 \
 bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01 --features cpu
 ```
 
+### 첫 갱신의 지표 기록 실패 복구
+
+첫 PPO 갱신이 끝난 뒤 `metrics.jsonl`에 쓰는 도중 중단되어 `commit-0000.json`과 `recovery-0001.pt`만 있고 `commit-0001.json`이 없다면, 같은 실행 명령에 `--recover-unlogged`를 추가한다. 원래의 `--out`을 유지한다. 이 옵션은 보조 리플레이가 꺼진 대규모 WU의 첫 갱신에 한해 사용한다. 일반적인 재시작에서는 완료 표시가 있는 저장만 사용한다.
+
+복구 과정은 저장 파일의 CRC와 초기 설정, 모델 구성, 옵티마이저, GRP 대국 수를 확인한다. 기존 가중치를 다시 쓰지 않는다. 첫 갱신의 대국 수는 GRP에서 가져오고 경과 시간은 파일 시간 차이로 추정한다. 손실과 상세 통계는 `metrics_incomplete`로 누락을 표시한다. 검증 실패 시 해당 파일을 덮어쓰지 않고 중단한다.
+
 ### 아키텍처 비교
 
 ```bash

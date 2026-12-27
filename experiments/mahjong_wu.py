@@ -287,13 +287,20 @@ def show_stats(rows, info):
     stats = review.summary(rows, len(schedule))
     a = stats["all"]
     goals = info["goals"]
+    incomplete = bool(rows and rows[0].get("metrics_incomplete"))
+    steps = f"환경 {a['env_steps']:,} + 분기 {a['branch_steps']:,}스텝"
+    if incomplete:
+        steps = f"2회차부터 {steps}" if n > 1 else "첫 갱신 상세 통계 누락"
     print(
         f"WU  {n}/{len(schedule)} ({100 * n / len(schedule):.1f}%)  연습 {a['practice_rounds']}/{goals['practice_rounds']}국  "
-        f"일반 {a['matches']}/{goals['matches']}반장  환경 {a['env_steps']:,} + 분기 {a['branch_steps']:,}스텝"
+        f"일반 {a['matches']}/{goals['matches']}반장  {steps}"
     )
     if not rows:
         return
     r = rows[-1]
+    if r.get("metrics_incomplete"):
+        print("  첫 갱신의 대국 수는 GRP 기록에서 복구했습니다.")
+        return
     if "prism_step_share" in r and "prism_rollin_share" not in r:
         print(
             f"  PRISM 환경 스텝 비율 {r['prism_step_share']:.2%}  {r.get('branch_steps', 0):,} 분기 스텝  "
@@ -600,6 +607,13 @@ def train(args):
             info["sessions"] = old["sessions"]
         elif (out / "config.json").exists():
             raise ValueError("choose a dedicated WU output folder")
+        if args.recover_unlogged:
+            from experiments.mahjong_recovery import recover_first_update
+
+            with lock(out / "learner.lock", wait=False):
+                pointer = review.latest(out)
+                if pointer is None or review.read(pointer)["step"] == 0:
+                    recover_first_update(out)
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
@@ -684,6 +698,11 @@ def main():
             )
         if action == "train":
             options.options(cmd)
+            cmd.add_argument(
+                "--recover-unlogged",
+                action="store_true",
+                help="validate the first WU checkpoint left by a failed metric write and resume from it",
+            )
             cmd.add_argument(
                 "--skip-checks",
                 action="store_true",

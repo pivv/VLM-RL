@@ -83,6 +83,33 @@ from vlm_rl.rollout import PolicyStep, Rollout
 POINT_SCALE = 50.0
 
 
+def _metric_scalar(value):
+    """Keep compact rollout scalars numeric in both JSONL and stdout."""
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        return float(value)
+    if isinstance(value, np.bool_):
+        return bool(value)
+    raise TypeError(f"unsupported metric type {type(value).__name__}")
+
+
+def log_metrics(path, row):
+    line = json.dumps(row, default=_metric_scalar, allow_nan=False)
+    summary = json.dumps(
+        {
+            k: v
+            for k, v in row.items()
+            if "." not in k and k not in ("results", "grp", "branch_reviews")
+        },
+        default=_metric_scalar,
+        allow_nan=False,
+    )
+    with path.open("a") as f:
+        print(line, file=f)
+    print(summary, flush=True)
+
+
 def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
     """Pay table score changes early, preserving the exact final objective.
 
@@ -3877,18 +3904,7 @@ def main(argv=None, *, runtime=None):
             seconds=round(elapsed + perf_counter() - start, 2),
             **stats,
         )
-        with (args.out / "metrics.jsonl").open("a") as f:
-            print(json.dumps(d, allow_nan=False), file=f)
-        print(
-            json.dumps(
-                {
-                    k: v
-                    for k, v in d.items()
-                    if "." not in k and k not in ("results", "grp", "branch_reviews")
-                }
-            ),
-            flush=True,
-        )
+        log_metrics(args.out / "metrics.jsonl", d)
 
     native_context = nullcontext()
     if args.jax_tables and runtime is None:
