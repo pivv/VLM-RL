@@ -40,6 +40,20 @@ def latest(out):
     )
 
 
+def completed_after_failure(out, pointer):
+    """A later commit and clean fleet exit supersede a stale launcher error."""
+    if not pointer:
+        return False
+    try:
+        failure = (out / "failed.json").stat().st_mtime_ns
+        return (
+            pointer.stat().st_mtime_ns > failure
+            and (out / "complete").stat().st_mtime_ns > failure
+        )
+    except FileNotFoundError:
+        return False
+
+
 def open_log(log):
     return gzip.open(log, "rb") if log.suffix == ".gz" else log.open("rb")
 

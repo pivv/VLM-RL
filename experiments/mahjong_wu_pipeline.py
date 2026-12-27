@@ -14,13 +14,16 @@ from experiments.run_storage import digest, write_json
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 
 
-def finished(out):
+def finished(out, *, package_missing=False):
     """An --until pause can also create 'complete'. Check the transaction."""
     pointer = review.latest(out)
     if (
         not pointer
         or not (out / "complete").is_file()
-        or (out / "failed.json").exists()
+        or (
+            (out / "failed.json").exists()
+            and not review.completed_after_failure(out, pointer)
+        )
     ):
         return None
     info = review.read(pointer)
@@ -29,7 +32,12 @@ def finished(out):
         return None
     folder = out / "review" / f"{out.name}-{step:04}"
     if not folder.exists():
-        return None
+        if not package_missing:
+            return None
+        # If the launcher exited before the learner, it never got to pack().
+        # Use the same Python environment as the ordinary training export.
+        print("최종 저장 확인  결과 폴더 생성", flush=True)
+        subprocess.run([*SCRIPT, "pack", "--out", str(out)], check=True)
     manifest = review.verify(folder)
     if (
         manifest["checkpoint"] != info["sha256"]
@@ -126,7 +134,14 @@ def run(args, train_flags):
             print(f"진행 중인 학습 완료를 기다립니다. {out}", flush=True)
             with lock(out / "wu.lock"):
                 waiting = True
-        folder = finished(out)
+        if args.wait_only:
+            # The old launcher may have released wu.lock with its independent
+            # fleet still writing. Never launch training or package it early.
+            print("학습기 종료 및 최종 저장 확인 대기", flush=True)
+            with lock(out / "wu.lock"), lock(out / "learner.lock"):
+                folder = finished(out, package_missing=True)
+        else:
+            folder = finished(out)
         if not folder and not (waiting or args.wait_only):
             print(f"1/2  WU 학습 시작 또는 재개  {out}", flush=True)
             try:

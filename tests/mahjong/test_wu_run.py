@@ -328,6 +328,57 @@ def test_train_arena_wait_and_partial_stop(tmp_path, monkeypatch):
         pipeline.run(args, [])
 
 
+def test_wait_only_follows_detached_fleet_and_exports_final(
+    tmp_path, monkeypatch, capsys
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from experiments import mahjong_wu_pipeline as pipeline
+    from experiments.rollout_pool import lock
+
+    out = result(tmp_path)
+    (out / "wu.lock").touch()
+    failure = out / "failed.json"
+    write_json(failure, {"reason": "학습 중단 (1) BlockingIOError"})
+    os.utime(failure, (1, 1))
+    args = SimpleNamespace(out=out, workers=2, pairs=128, wait_only=True)
+    seen = Event()
+    calls = []
+
+    def observe(path, *, wait=True):
+        if path.name == "learner.lock":
+            seen.set()
+        return lock(path, wait=wait)
+
+    def process(cmd, check):
+        assert check
+        calls.append(cmd[2])
+        if cmd[2] == "pack":
+            review.pack(out)
+
+    monkeypatch.setattr(pipeline, "lock", observe)
+    monkeypatch.setattr(pipeline.subprocess, "run", process)
+    monkeypatch.setattr(pipeline, "bundle", lambda *args: out)
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        with lock(out / "learner.lock"):
+            future = threads.submit(pipeline.run, args, [])
+            assert seen.wait(5) and not future.done() and not calls
+            assert not pipeline.finished(out)
+            (out / "complete").touch()
+        future.result(timeout=10)
+    assert calls == ["pack", "compare"]
+    assert failure.exists()
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "학습 완료" in text and "중단됨" not in text
+    # A new failure after the final commit must still prevent a tournament.
+    later = (out / "complete").stat().st_mtime + 1
+    os.utime(failure, (later, later))
+    assert not pipeline.finished(out)
+
+
 def test_lock_diagnostics_do_not_claim_a_run(tmp_path, monkeypatch, capsys):
     import fcntl
     import socket

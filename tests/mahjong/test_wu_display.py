@@ -300,11 +300,26 @@ def test_duplicate_launch_failure_does_not_hide_learner(out, capsys, verbose):
     with lock(out / "learner.lock"):
         wu.status(out, verbose=verbose)
         text = capsys.readouterr().out
-        assert "학습기 잠금" in text and "BlockingIOError" in text
+        if verbose:
+            assert "학습기 잠금" in text and "이전 실행기 오류" in text
+            assert "BlockingIOError" in text
+        else:
+            assert "기존 학습 진행 중" in text and "BlockingIOError" not in text
         assert "PRISM 사후 평가" in text and "중단됨" not in text
     assert wu.review.read(out / "failed.json") == marker
     wu.status(out, verbose=verbose)
     assert "중단됨" in capsys.readouterr().out
+
+
+def test_learner_lock_alone_is_not_a_progress_report(out, capsys):
+    from experiments.rollout_pool import lock
+
+    write_json(out / "failed.json", {"reason": "학습 중단 (1) BlockingIOError"})
+    with lock(out / "learner.lock"):
+        wu.status(out)
+        text = capsys.readouterr().out
+        assert "진행 상황 확인 필요" in text
+        assert "진행 중" not in text and "학습 중단" not in text
 
 
 def test_collector_memory_in_display_and_profile(out, monkeypatch, capsys):

@@ -626,7 +626,12 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
             state = lock_state(out / "learner.lock")
             if state.startswith("사용 중"):
                 busy = state
-    failed = failure is not None and not busy
+    superseded = (
+        failure is not None
+        and complete
+        and review.completed_after_failure(out, pointer)
+    )
+    failed = failure is not None and not (busy or superseded)
     if complete:
         phase = "중간 저장 후 정지" if step < len(schedule) else "학습 완료"
     if failure is not None:
@@ -649,9 +654,12 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
             f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
             f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
         )
-        if busy:
-            print("  학습기 잠금", busy)
-            print("  실행기 오류", failure.get("time", ""), reason or "원인 미기록")
+        if busy or superseded:
+            if busy:
+                print("  학습기 잠금", busy)
+            print(
+                "  이전 실행기 오류", failure.get("time", ""), reason or "원인 미기록"
+            )
         elif failed:
             print("  중단", failure.get("time", ""), reason or "원인 미기록")
         if not detail:
@@ -666,8 +674,15 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         panel.header(now(), step, schedule, "중단됨" if failed else state)
         panel.lines.extend(overview)
         if busy:
-            panel.add("학습기 잠금", busy)
-            panel.add("실행기 오류", failure.get("time", ""), reason or "원인 미기록")
+            # The failed launch timestamp is not the running learner's start.
+            panel.elapsed(None, modified)
+            recent = any(
+                time.time() - row["time"] < progress.STALE_SECONDS for _, row in records
+            )
+            if recent:
+                panel.add("상태", "기존 학습 진행 중", "이전 실행기 기록은 --verbose")
+            else:
+                panel.add("상태", "학습기 잠금 유지", "최근 진행 상황 확인 필요")
         elif failed:
             panel.add("중단", failure.get("time", ""), reason or "원인 미기록")
             panel.add("오류", f"{out / 'train.log'} 확인")
