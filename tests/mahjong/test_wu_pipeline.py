@@ -456,3 +456,43 @@ def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeyp
     assert pair[ix, 4].bool().equal(ix == 3)
     assert pair[ix, 2:4][ix == 3].tolist() == [[1250, 925]]
     assert all(not isinstance(x, LocalInputs) for _, _, _, _, x, _ in plan.epoch(1, 0))
+
+
+def test_prism_refills_only_after_a_whole_wave_fits():
+    from experiments.mahjong_counterfactual import PairedPipeline
+    from experiments.mahjong_wu_joint import Pending
+
+    starts = []
+    finished = []
+
+    def run(roots):
+        starts.append(roots)
+        yield 8
+        # Four still running, one of which is preparing its next discard.
+        yield Pending(3, [], live=4)
+        yield 3
+        yield 1
+        finished.extend(roots)
+
+    paired = PairedPipeline(4, run, repeats=2, refill=True)
+    paired.publish((range(8),))
+    assert paired.advance() == paired.advance() == 8
+    assert paired.running == paired.peak == 16
+    assert paired.advance() == 3
+    assert paired.running == 12
+    paired.flush()
+    assert paired.advance() == 3
+    paired.flush()
+    assert paired.running == 8 and paired.launched == 4
+    assert paired.advance() == 1
+    assert paired.refills == 1 and paired.launched == 6
+    assert not finished
+    for _ in range(100):
+        result = paired.advance(drain=True)
+        if result is None:
+            break
+        paired.flush()
+        assert paired.running <= paired.budget
+    assert paired.running == paired.pending_steps == 0
+    assert paired.completed == 8 and sorted(finished) == list(range(8))
+    assert starts == [[0, 1], [2, 3], [4, 5], [6, 7]]

@@ -75,6 +75,7 @@ class Progress:
         record,
         round_rewards=True,
         focus_only=False,
+        practice_limit=0,
     ):
         self.keys = list(tables)
         self.lanes = list(tables.values())
@@ -85,7 +86,9 @@ class Progress:
         self.ahead = False
         self.utilities = None
         self.group_ids = sorted({seat for row in owners for seat in row})
-        self.limit = self.n
+        if practice_limit < 0 or (practice_limit and not single_round):
+            raise ValueError("active table limits apply only to single-hand practice")
+        self.capacity = self.limit = min(practice_limit or self.n, self.n)
         self.states = torch.as_tensor(engine.states)
         d = self.states.device
         self.ids = torch.arange(self.n, device=d)
@@ -102,7 +105,12 @@ class Progress:
         )
         self.owner = torch.tensor(owners, dtype=torch.long, device=d)
         self.tracked = torch.tensor(tracked, dtype=torch.bool, device=d)
-        self.active = torch.ones(self.n, dtype=torch.bool, device=d)
+        self.active = self.ids < self.capacity
+        # Openings and their RNGs already live on device. Waiting hands do
+        # not move, earn credit, or draw a uniform until their first turn.
+        self.admitted = (
+            self.ids.new_full((), self.capacity) if self.capacity < self.n else None
+        )
         self.collect = self.tracked if focus_only else self.owner == 0
         self.round_rewards = round_rewards
         self.single = single_round
@@ -176,6 +184,8 @@ class Progress:
         if self.rng is not None and not first:
             self.uniforms = self.rng.draw(self.ids.masked_fill(bucket >= 2, -1))
         self.order = order
+        if self.planned is not None:
+            self.planned.set_order(order, sizes)
         self.edges = edges
         plan = torch.cat((sizes, order, edges))
         if self.ahead and self.planned is not None:
@@ -219,6 +229,10 @@ class Progress:
         done = closed if self.single else closed & (rows[:, 24] != 0)
         deal = closed & ~done
         self.active = self.active & ~done
+        if self.admitted is not None:
+            old = self.admitted
+            self.admitted = (old + done.sum()).clamp_max(self.n)
+            self.active |= (self.ids >= old) & (self.ids < self.admitted)
         self._schedule(rows, deal, done)
         self.post = rows
 
@@ -226,11 +240,10 @@ class Progress:
     def read(self):
         if self.opening is not None:
             if self.rng is not None:
-                self.uniforms = self.rng.draw(
-                    self.ids.masked_fill(self.rolling.held, -1)
-                    if self.rolling
-                    else self.ids
+                ready = (
+                    self.active & ~self.rolling.held if self.rolling else self.active
                 )
+                self.uniforms = self.rng.draw(self.ids.masked_fill(~ready, -1))
             self._publish(self.opening)
             self.opening = None
         ready, host = self.packet
@@ -514,6 +527,8 @@ class TrialSchedule:
                 cursor.masked_fill(group >= len(self.models), -1)
             )
         self.order = (group * len(group) + self.rows).argsort()
+        if self.planned is not None:
+            self.planned.set_order(self.order, counts)
         if self.rollin is not None:
             from vlm_rl.envs.mahjong.wu_rollin import eligible
 

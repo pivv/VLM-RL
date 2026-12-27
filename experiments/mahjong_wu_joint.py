@@ -31,6 +31,8 @@ class Request:
 class Pending:
     steps: int
     requests: list
+    # Includes lanes doing a preview, even though their table has not stepped.
+    live: int | None = None
 
 
 def combine(batches):

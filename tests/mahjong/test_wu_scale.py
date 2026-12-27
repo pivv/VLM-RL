@@ -49,6 +49,18 @@ def build(config):
     [
         ["--critic-mode", "vrpo", "--ppo-microbatch", "2048"],
         ["--critic-mode", "vrpo", "--ppo-microbatch", "4096"],
+        [
+            "--critic-mode",
+            "vrpo",
+            "--practice-pack",
+            "4",
+            "--practice-tables-per-gpu",
+            "1024",
+            "--practice-prism-batch",
+            "2048",
+            "--prism-batch",
+            "2048",
+        ],
         ["--self-play-only", "--prism-step-share", "0.12", "--no-ron-distribution"],
         ["--no-normal-prism"],
     ],
@@ -61,6 +73,8 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
     def learner(cmd, runtime):
         actual = ppo.parse_args(cmd)[1]
         assert runtime.ppo_microbatch == config["ppo_microbatch"]
+        for key in options.LIMITS:
+            assert getattr(runtime.opts, key) == config[key]
         for key in (
             "critic_mode",
             "reader_layers",
@@ -74,6 +88,7 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "no_normal_prism",
             "ron_distribution",
             "wu_tables",
+            "wu_packing",
             "aux_replay",
         ):
             assert getattr(actual, key) == getattr(expected, key)
@@ -95,6 +110,11 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "cpu",
             "--ppo-microbatch",
             str(config["ppo_microbatch"]),
+            *(
+                item
+                for key in options.LIMITS
+                for item in ("--" + key.replace("_", "-"), str(config[key]))
+            ),
             *options.flags(config),
         ],
     )
@@ -416,3 +436,60 @@ def test_arena_missing_files_never_download_offline(tmp_path, opponent):
     assert process.returncode != 0
     assert "prepare-arena" in process.stderr
     assert not (tmp_path / "network_attempt").exists()
+
+
+def test_pack_remaining_drills_only_and_restore_after_another_restart():
+    from experiments.mahjong_wu_evaluation import plan_for_run
+
+    base = options.settings(cli("--critic-mode", "vrpo"), 2)
+    jobs = scale.plan()
+    base["schedule"] = [j.task for j in jobs]
+    packed = options.settings(
+        cli(
+            "--practice-pack",
+            "4",
+            "--practice-tables-per-gpu",
+            "1024",
+            "--practice-prism-batch",
+            "2048",
+        ),
+        2,
+        base,
+        completed=35,
+    )
+    assert packed["wu_packing"] == "35x4"
+    assert packed["prism_batch"] == 1024
+    previous = ppo.training_config(build(base))
+    args = build(packed)
+    cfg = ppo.training_config(args)
+    assert ppo.compatible_resume(previous, cfg, completed=35)
+    assert not ppo.compatible_resume(previous, cfg, completed=36)
+    assert not ppo.compatible_resume(previous, dict(cfg, lr=0.1), completed=35)
+    changed = scale.from_config(cfg)
+    assert changed[:35] == jobs[:35]
+    assert len(changed) < len(jobs)
+    assert scale.totals(changed) == scale.totals(jobs)
+    assert changed[35].size + changed[35].extra == 3840
+    assert [j for j in changed if j.task == "normal"] == [
+        j for j in jobs if j.task == "normal"
+    ]
+    assert recipe.planned_budget(cfg, len(changed), 0) == (204800, 912000)
+    assert [s.matches for s in plan_for_run(base)] == [
+        s.matches for s in plan_for_run(packed)
+    ]
+    assert list(review.snapshots(cfg))[-1] == len(changed)
+    assert options.settings(cli(), 2, packed, completed=39) == packed
+    revised = options.settings(cli("--practice-pack", "2"), 2, packed, completed=39)
+    assert revised["wu_packing"] == "35x4,39x2"
+    assert ppo.compatible_resume(cfg, ppo.training_config(build(revised)), completed=39)
+    offsets = {}
+    high = 0
+    for j in changed:
+        assert j.offset == offsets.get(j.task, 0)
+        offsets[j.task] = j.offset + j.size
+        assert (j.clock - 1) * 2048 >= high
+        high = (j.clock - 1) * 2048 + j.size + j.extra
+    normal = [i for i, j in enumerate(changed, 1) if j.task == "normal"]
+    assert normal[1] == args.tempo_from
+    assert normal[4] == args.defense_prism_from
+    assert scale.learning_rate(args, normal[1]) == scale.learning_rate(build(base), 51)

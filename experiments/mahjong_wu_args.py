@@ -3,10 +3,31 @@
 import argparse
 import json
 
-from experiments.mahjong_wu_scale import MICRO_BATCH
+from experiments.mahjong_wu_scale import MICRO_BATCH, PRISM_BATCH, repack
 
 LEGACY_REPLAY = 32_768
 DEFAULT_REPLAY = 0
+LIMITS = {
+    "practice_tables_per_gpu": (0, 128, 256, 384, 512, 768, 1024, 1536, 1920, 2048),
+    "practice_prism_batch": (256, 512, 1024, 2048, 4096),
+    "prism_batch": (256, 512, 1024, 2048, 4096),
+}
+
+
+def collection_options(parser):
+    for name, choices in LIMITS.items():
+        parser.add_argument(
+            "--" + name.replace("_", "-"),
+            type=int,
+            choices=choices,
+            help={
+                "practice_tables_per_gpu": "active hands per practice collector, refill at settlement (0 = all)",
+                "practice_prism_batch": "concurrent PRISM arms per practice collector",
+                "prism_batch": "concurrent PRISM arms per normal collector",
+            }[name],
+        )
+
+
 MICRO_BATCHES = (128, 256, 512, 1024, 2048, 4096)
 
 DEFAULTS = {
@@ -54,6 +75,13 @@ def policy_options(parser):
 
 def options(parser):
     policy_options(parser)
+    collection_options(parser)
+    parser.add_argument(
+        "--practice-pack",
+        type=int,
+        choices=(1, 2, 4),
+        help="combine up to N like practice blocks per policy collection, from the next save boundary",
+    )
     parser.add_argument("--self-play-only", action="store_true", default=None)
     parser.add_argument(
         "--normal-ppo",
@@ -134,7 +162,7 @@ ORIGINAL_ARCH = architecture(
 )
 
 
-def settings(args, count, saved=None):
+def settings(args, count, saved=None, *, completed=0):
     """Persist logical batches across restarts even when fewer workers return."""
     saved = saved or {}
     if saved.get("jax_tables"):
@@ -159,6 +187,8 @@ def settings(args, count, saved=None):
         )
     if not large and (
         args.tables_per_gpu
+        or getattr(args, "practice_pack", None)
+        or any(getattr(args, key, None) is not None for key in LIMITS)
         or getattr(args, "ppo_microbatch", None)
         or getattr(args, "normal_ppo", None)
         or args.drill_multiplier
@@ -268,6 +298,22 @@ def settings(args, count, saved=None):
             "WU settings changed. Choose a new --out or resume without overrides"
         )
     if large:
+        packing = saved.get("wu_packing", "")
+        factor = getattr(args, "practice_pack", None)
+        if factor is not None and (
+            "schedule" not in saved or completed < len(saved["schedule"])
+        ):
+            packing = repack(packing, completed, factor)
+        config["wu_packing"] = packing
+        for key, choices in LIMITS.items():
+            value = getattr(args, key, None)
+            if value is None:
+                value = saved.get(
+                    key, 0 if key == "practice_tables_per_gpu" else PRISM_BATCH
+                )
+            if value not in choices:
+                raise ValueError(f"invalid WU {key}")
+            config[key] = value
         config["normal_ppo"] = getattr(args, "normal_ppo", None) or saved.get(
             "normal_ppo", "original" if saved else "mahjax"
         )
@@ -353,6 +399,8 @@ def flags(config):
             "--replay-half-life",
             str(config.get("replay_half_life", 0)),
         ]
+        if config.get("wu_packing"):
+            result += ["--wu-packing", config["wu_packing"]]
     if config.get("wu_lr"):
         result += ["--wu-lr", config["wu_lr"]]
     result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]

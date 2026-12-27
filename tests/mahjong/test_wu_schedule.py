@@ -293,3 +293,38 @@ def test_device_redeal_preserves_inactive_walls_and_delays_host_commit(device):
             assert actual.slot == ref.slot
             assert actual._row == ref._row
             assert actual.choices == ref.choices
+
+
+def test_practice_refill_does_not_consume_rng_or_credit_in_queue(monkeypatch):
+    monkeypatch.setenv("WU_DEVICE_RNG", "1")
+    e, tables = setup_rows(5)
+    flow = Progress(
+        e,
+        tables,
+        [[0] * 4] * 5,
+        [[True] * 4] * 5,
+        grp=None,
+        utility=grp.BONUS,
+        rank_only=False,
+        scale=50,
+        single_round=True,
+        record=False,
+        practice_limit=2,
+    )
+    rngs = [Random(seed * 4) for seed in range(5)]
+    groups, _, _ = flow.read()
+    for running, ended in [([0, 1], [1]), ([0, 2], [0, 2]), ([3, 4], [3]), ([4], [4])]:
+        assert groups == [(0, [(j, None) for j in running])]
+        assert flow.uniforms[running].tolist() == [rngs[j].random() for j in running]
+        for j in ended:
+            out = int(flow.slots[j]) ^ 1
+            e.states[out, 23] = 1
+            e.states[out, 4] += 10
+        flow.advance()
+        groups, deals, done = flow.read()
+        assert not deals and done == [(j, None) for j in ended]
+        flow.settle()
+    assert not groups
+    assert flow.count == 7
+    assert flow.last[:, 0].tolist() == [3, 2, 4, 5, 7]
+    assert flow.paid[:, 0].tolist() == pytest.approx([0.02] * 5)

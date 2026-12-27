@@ -27,6 +27,28 @@ def now():
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def gpu_indices(cuda, count):
+    """Match local CUDA ordinals to nvidia-smi, even with reordered visibility."""
+    try:
+        rows = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=4,
+        ).stdout.splitlines()
+        ids = {
+            uuid.strip().removeprefix("GPU-").lower(): int(i)
+            for i, uuid in (line.split(",", 1) for line in rows)
+        }
+        return [
+            ids[str(cuda.get_device_properties(i).uuid).removeprefix("GPU-").lower()]
+            for i in range(count)
+        ]
+    except (OSError, subprocess.SubprocessError, AttributeError, ValueError, KeyError):
+        return []
+
+
 def _check_vrpo_isolation(model, inputs, hidden):
     """Vary only the critic's access to private hands, never the observer batch."""
     import torch
@@ -76,15 +98,16 @@ def preflight(args, mark=print):
         raise SystemExit(
             f"CUDA unavailable in {sys.executable} (torch {torch.__version__}). Check nvidia-smi and CUDA_VISIBLE_DEVICES."
         )
-    config = options.settings(args, count, saved)
+    pointer = review.latest(args.out)
+    completed = review.read(pointer)["step"] if pointer else 0
+    config = options.settings(args, count, saved, completed=completed)
     features = args.features or saved.get("features", device)
     if device == "cpu" and features != "cpu":
         raise SystemExit("--features cuda requires CUDA training")
     config["features"] = features
     if config["profile"] == "large":
         # Preserve the schedule on a trained run. Step zero has no PPO data.
-        pointer = review.latest(args.out)
-        trained = pointer and review.read(pointer)["step"] > 0
+        trained = completed > 0
         config["wu_lr"] = saved.get("wu_lr", "updates") if trained else "matches"
     verbose = getattr(args, "verbose", True)
     if verbose:
@@ -159,7 +182,9 @@ def preflight(args, mark=print):
         from experiments.mahjong_wu_evaluation import suite_for
 
         if verbose:
-            scale.describe(plan.wu_tables, plan.wu_drills, suite_for(args.out))
+            scale.describe(
+                plan.wu_tables, plan.wu_drills, suite_for(args.out), plan.wu_packing
+            )
             print(
                 f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
             )
@@ -167,8 +192,21 @@ def preflight(args, mark=print):
             print(
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
             )
+        jobs = scale.from_config(vars(plan))
+        peak = max(
+            (j.size + j.extra for j in jobs[completed:] if j.task != "normal"),
+            default=0,
+        )
+        cap = config["practice_tables_per_gpu"] or peak
         print(
-            f"일반 최대 {plan.batch}탁  연습 최대 {plan.drill_batch}탁  순전파당 전체 최대 {config['ppo_microbatch']}행  GAE {scale.WINDOW}스텝"
+            f"연습 수집기당 동시 최대 {min(cap, (peak + config['shards'] - 1) // config['shards']):,}탁  PRISM 분기 상한 연습 {config['practice_prism_batch']:,} · 일반 {config['prism_batch']:,}"
+        )
+        if plan.wu_packing:
+            print(
+                f"연습 묶음 변경 이력 {plan.wu_packing}  총 연습 국수 유지 · 수집 후 정책 갱신 횟수 변경"
+            )
+        print(
+            f"일반 최대 {plan.batch}탁  연습 묶음 최대 {peak}국  순전파당 전체 최대 {config['ppo_microbatch']}행  GAE {scale.WINDOW}스텝"
         )
         epochs, batch = scale.optimizer_batch(
             config["normal_ppo"], "normal", plan.epochs, plan.minibatch
@@ -217,6 +255,7 @@ def preflight(args, mark=print):
         revision=review.git("rev-parse", "HEAD"),
         started=now(),
         gpus=gpus,
+        gpu_indices=gpu_indices(torch.cuda, count) if device == "cuda" else [],
         device=device,
         python=sys.version.split()[0],
         torch=str(torch.__version__),
@@ -489,7 +528,7 @@ def show_stats(rows, info):
         print(
             f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {g['candidate_rmse']:.1f}  채택 {g['accepted']}"
         )
-    if (eta := display.remaining(rows, schedule)) is not None:
+    if (eta := display.remaining(rows, schedule, info.get("wu_packing"))) is not None:
         print(
             f"  누적 {rows[-1]['seconds'] / 3600:.2f}h  잔여 약 {eta / 3600:.2f}h (일반·연습별 최근 최대 8회 중앙값)"
         )
@@ -577,7 +616,7 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         if verbose:
             print(gpu)
         else:
-            panel.devices(gpu)
+            panel.devices(gpu, info.get("gpu_indices"))
         if record:
             with (out / "devices.jsonl").open("a") as f:
                 usage = {
@@ -594,6 +633,7 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
                             "phase": phase,
                             "progress": samples,
                             "gpu": gpu,
+                            "gpu_indices": info.get("gpu_indices"),
                             "util_percent": usage,
                         },
                         ensure_ascii=False,
@@ -645,6 +685,9 @@ def fleet_command(args, info, role="train"):
         info["features"],
         *options.flags(info),
     ]
+    for key in options.LIMITS:
+        if key in info:
+            cmd.extend(["--" + key.replace("_", "-"), str(info[key])])
     if "ppo_microbatch" in info:
         cmd.extend(
             [
@@ -807,7 +850,20 @@ def train(args):
         meta = out / "run.json"
         if meta.exists():
             old = review.read(meta)
-            if old["schedule"] != info["schedule"] or old["device"] != info["device"]:
+            pointer = review.latest(out)
+            done = review.read(pointer)["step"] if pointer else 0
+            repacked = old.get("wu_packing", "") != info.get("wu_packing", "")
+            if (
+                old["device"] != info["device"]
+                or (old["schedule"] != info["schedule"] and not repacked)
+                or (
+                    repacked
+                    and (
+                        old["schedule"][:done] != info["schedule"][:done]
+                        or old["goals"] != info["goals"]
+                    )
+                )
+            ):
                 raise ValueError("use the original schedule and device")
             info["started"] = old["started"]
             info["sessions"] = old["sessions"]
@@ -835,6 +891,7 @@ def train(args):
                 "revision": info["revision"],
                 "gpus": info["gpus"],
                 "ppo_microbatch": info.get("ppo_microbatch"),
+                **{k: info[k] for k in (*options.LIMITS, "wu_packing") if k in info},
                 "normal_ppo": info.get("normal_ppo"),
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "optimizations": info.get("optimizations"),
@@ -1054,6 +1111,10 @@ def main():
                 config["shards"] * config["tables_per_gpu"],
                 config["drill_multiplier"],
                 args.arena_suite,
+                config["wu_packing"],
+            )
+            print(
+                f"수집기당 연습 동시 상한 {config['practice_tables_per_gpu'] or '전체'}  PRISM 연습 {config['practice_prism_batch']} · 일반 {config['prism_batch']}"
             )
         else:
             print("388회 갱신  연습 9,120국  일반 1,024반장")

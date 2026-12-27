@@ -11,7 +11,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from random import Random
-from time import perf_counter, thread_time_ns, time
+from time import monotonic_ns, perf_counter, thread_time_ns, time
 
 import numpy as np
 import torch
@@ -167,6 +167,7 @@ def play(
     native=None,
     window=0,
     prism_batch=0,
+    practice_limit=0,
     async_review=None,
     native_prism=None,
     prism_pipeline=None,
@@ -616,6 +617,7 @@ def play(
             round_rewards=round_rewards,
             focus_only=focus_only,
             record=record_grp and start == "normal",
+            practice_limit=practice_limit,
         )
         audit_progress = (
             rollout_cache is not None and rollout_cache.check
@@ -656,9 +658,18 @@ def play(
 
     def report(phase, *, pending_steps=0, **fields):
         if progress:
+            if paired is not None and paired.launched:
+                fields.update(
+                    prism_live=paired.running,
+                    prism_peak=paired.peak,
+                    prism_queue=len(paired.waiting),
+                    prism_refills=paired.refills,
+                )
             progress(
                 phase,
                 tables=table_count,
+                active_limit=flow.capacity if flow else table_count,
+                prism_limit=prism_batch,
                 done=table_count - len(tables),
                 unit="국" if single_round else "반장",
                 rounds=counts.get("rounds", 0),
@@ -1130,6 +1141,8 @@ def play(
         cf.PairedPipeline(
             limit,
             partial(cf.trial_batches, pipeline=True, coalesce=coalesce, **trial_args),
+            repeats=branch_repeats,
+            refill=coalesce and prism_batch >= 2048,
         )
         if eligible and prism_pipeline and limit
         else None
@@ -1221,6 +1234,7 @@ def play(
         return targets, lanes_in, dispatch
 
     rotating = bool(flow and flow.rolling)
+    per_lane_clock = rotating or bool(flow and flow.admitted is not None)
     lane_steps = Counter()
 
     def forecast_for(model):
@@ -1396,7 +1410,7 @@ def play(
                 "연습" if single_round else "자기대국",
                 pending_steps=paired.pending_steps if paired else 0,
             )
-            if not rotating and window and tick and tick % window == 0:
+            if not per_lane_clock and window and tick and tick % window == 0:
                 for key, path in paths.items():
                     if path and (not cuts[key] or len(path) != cuts[key][-1]):
                         cuts[key].append(len(path))
@@ -1496,7 +1510,7 @@ def play(
                         not focus_only or seat == drill_seats[seed]
                     )
                     c = t.choices[a]
-                    if rotating and window:
+                    if per_lane_clock and window:
                         if lane_steps[key] and lane_steps[key] % window == 0:
                             for player in range(4):
                                 seat_key = (seed, player)
@@ -1849,7 +1863,10 @@ def play(
                 if timer:
                     timer.switch("other")
             if timer:
-                timer.batch(sum(map(len, groups.values())) if rotating else lanes)
+                if flow is not None:
+                    timer.native["live_slots"] += min(lanes, flow.capacity)
+                    timer.native["slot_budget"] += flow.capacity
+                timer.batch(sum(map(len, groups.values())) if per_lane_clock else lanes)
     if rotating:
         flow.rolling.finish()
     if timer:
@@ -1903,6 +1920,8 @@ def play(
         extra = gathered(3)
         uncommon = gathered(4)
         candidates = roots + extra + uncommon
+        if timer:
+            timer.details["prism_begin_ns"] = monotonic_ns()
         if candidates and timer:
             timer.start("prism")
         if paired is not None:
@@ -1921,8 +1940,9 @@ def play(
                 issued = paired.advance(drain=True)
                 if issued is None:
                     break
-                if coalesce and len(paired.active) > 1 and issued:
-                    issued += paired.advance(drain=True) or 0
+                if coalesce and issued:
+                    for _ in range(len(paired.active) - 1):
+                        issued += paired.advance(drain=True) or 0
                 paired.flush()
                 counts["prism_tail_steps"] += issued
                 if issued and timer:
@@ -1935,7 +1955,12 @@ def play(
                 )
             counts["prism_tail_seconds"] = perf_counter() - tail_start
             if timer:
-                timer.details["prism_tail_steps"] = counts["prism_tail_steps"]
+                timer.details.update(
+                    prism_tail_steps=counts["prism_tail_steps"],
+                    prism_peak=paired.peak,
+                    prism_limit=prism_batch,
+                    prism_refills=paired.refills,
+                )
             if paired.completed != len(candidates) or paired.pending_steps:
                 raise RuntimeError("incomplete PRISM branch pipeline")
         else:
@@ -1962,6 +1987,8 @@ def play(
                     prism_live_steps=0,
                     prism_live_pairs=0,
                 )
+        if timer:
+            timer.details["prism_end_ns"] = monotonic_ns()
         report(
             "PRISM 정산",
             current=len(candidates),
@@ -3071,6 +3098,7 @@ def parse_args(argv=None):
     ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
+    ap.add_argument("--wu-packing", default="")
     ap.add_argument("--wu-arch", type=json.loads)
     args = ap.parse_args(argv)
     previous = None
@@ -3089,6 +3117,8 @@ def parse_args(argv=None):
         args.wu_lr = args.wu_lr or "matches"
     elif args.wu_lr:
         ap.error("--wu-lr requires --wu-tables")
+    elif args.wu_packing:
+        ap.error("--wu-packing requires --wu-tables")
     elif args.wu_drills != 1:
         ap.error("--wu-drills requires --wu-tables")
     if args.decision_tokens or args.wu_arch is not None:
@@ -3521,7 +3551,12 @@ def parse_args(argv=None):
         and 0 < args.practice_updates <= args.updates - args.schedule_updates
     ):
         ap.error("practice requires a v3 extension with enough extra updates")
-    train_end = args.seed + args.updates * max(
+    seed_slots = (
+        len(wu.plan(args.wu_tables, args.wu_drills))
+        if args.wu_packing
+        else args.updates
+    )
+    train_end = args.seed + seed_slots * max(
         args.batch, args.drill_batch + args.yaku_extra
     )
     eval_end = args.eval_start + args.eval_seeds
@@ -3622,6 +3657,7 @@ def training_config(args):
         "wu_tables": 0,
         "wu_lr": None,
         "wu_drills": 1,
+        "wu_packing": "",
         "calculated_hand": False,
         "hand_table": False,
         "hand_table_mode": "single",
@@ -3676,6 +3712,23 @@ def training_config(args):
 def compatible_resume(previous, config, *, completed=None):
     """Allow a longer run only when every previously scheduled update is unchanged."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
+    if old.get("wu_packing", "") != config.get("wu_packing", ""):
+        if completed is None or not old.get("wu_tables") or not config.get("wu_tables"):
+            return False
+        earlier, later = wu.from_config(old), wu.from_config(config)
+        if (
+            completed > min(len(earlier), len(later))
+            or earlier[:completed] != later[:completed]
+        ):
+            return False
+        # Only derived counts and activation indices may move.
+        for cfg, jobs in ((old, earlier), (config, later)):
+            if any(cfg.get(k, 0) != v for k, v in wu.plan_fields(jobs).items()):
+                return False
+        old.update(wu.plan_fields(later))
+        old.pop("wu_packing", None)
+        if config.get("wu_packing"):
+            old["wu_packing"] = config["wu_packing"]
     if (
         old.get("wu_tables")
         and old.get("compact_replay")
@@ -3789,7 +3842,7 @@ def next_practice(args, index, games):
     job = wu.job_for(args, index)
     if job.task == "normal" or not args.practice_from_matches:
         return None
-    first = args.seed + (index - 1) * max(
+    first = args.seed + ((job.clock or index) - 1) * max(
         args.batch, args.drill_batch + args.yaku_extra
     )
     context = (
@@ -3984,6 +4037,10 @@ def main(argv=None, *, runtime=None):
         else None
     )
     schedule_updates = args.schedule_updates or args.updates
+    tempo_start = args.tempo_from
+    if args.wu_packing and not getattr(args, "probe_shards", 0):
+        schedule_updates = len(wu.plan(args.wu_tables, args.wu_drills))
+        tempo_start = wu.job_for(args, args.tempo_from).clock
     start = perf_counter()
     game_type = 169 if args.long else 161
 
@@ -4025,8 +4082,10 @@ def main(argv=None, *, runtime=None):
                 if progress:
                     progress("정책·커리큘럼 준비")
                 grp_start = perf_counter()
+                job = wu.job_for(args, i) if args.wu_tables else None
+                clock = job.clock if job and job.clock else i
                 if online:
-                    validation = online.refresh(i)
+                    validation = online.refresh(clock)
                     grp_checkpoint = online.source()
                 grp_refresh = perf_counter() - grp_start
                 start_mode, call_offset = scheduled_start(args, i)
@@ -4037,7 +4096,6 @@ def main(argv=None, *, runtime=None):
                     else None
                 )
                 single_round = bool(args.drill_batch and start_mode != "normal")
-                job = wu.job_for(args, i) if args.wu_tables else None
                 size = (
                     job.size
                     if job
@@ -4045,7 +4103,7 @@ def main(argv=None, *, runtime=None):
                     if single_round
                     else args.batch
                 )
-                first = args.seed + (i - 1) * max(
+                first = args.seed + (clock - 1) * max(
                     args.batch, args.drill_batch + args.yaku_extra
                 )
                 coverage = None
@@ -4078,10 +4136,10 @@ def main(argv=None, *, runtime=None):
                 lr = (
                     wu.learning_rate(args, i)
                     if args.wu_lr == "matches"
-                    else schedule(args.lr, args.final_lr, i, schedule_updates)
+                    else schedule(args.lr, args.final_lr, clock, schedule_updates)
                 )
                 entropy = schedule(
-                    args.entropy_coef, args.final_entropy, i, schedule_updates
+                    args.entropy_coef, args.final_entropy, clock, schedule_updates
                 )
                 for group in opt.param_groups:
                     group["lr"] = lr
@@ -4152,7 +4210,7 @@ def main(argv=None, *, runtime=None):
                     and 0 < args.defense_prism_from <= i
                     and start_mode == "normal",
                     risk_branches=args.decision_drills
-                    and i > schedule_updates // 2
+                    and clock > schedule_updates // 2
                     and start_mode == "normal",
                 )
                 collected_at = perf_counter()
@@ -4202,7 +4260,7 @@ def main(argv=None, *, runtime=None):
                     prefetch_start = perf_counter()
                     runtime.prefetch(args, i + 1, online.state["games"])
                     stats["prefetch_submit_seconds"] = perf_counter() - prefetch_start
-                gain = tempo_gain(i, args.tempo_from)
+                gain = tempo_gain(clock, tempo_start)
                 if gain is not None:
                     stats["tempo_gain"] = gain
                 before_review = perf_counter()
@@ -4293,7 +4351,13 @@ def main(argv=None, *, runtime=None):
                 if timing is not None:
                     stats.update(timing)
                 if progress:
-                    progress("예측기 리플레이 및 PRISM 사후 평가")
+                    progress(
+                        "예측기 리플레이 및 PRISM 사후 평가"
+                        if replay is not None and train_predictors
+                        else "PRISM 사후 평가"
+                        if review is not None
+                        else "학습 통계 정리"
+                    )
                 if replay is not None and not train_predictors:
                     losses.update(replay_size=len(replay.rows), replay_draws=0)
                 elif replay is not None:
@@ -4338,6 +4402,7 @@ def main(argv=None, *, runtime=None):
                     )
                 if job:
                     stats["wu_phase"] = job.phase + 1
+                    stats["wu_schedule_step"] = clock
                     stats.pop("grp", None)
                     stats.pop("results", None)
                     if "branch_reviews" in stats:

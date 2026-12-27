@@ -1,11 +1,36 @@
 """Offline timing report for committed WU updates. Requires only the stdlib."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from math import ceil
 from statistics import median
 
 from experiments import mahjong_wu_review as review
+
+
+def device_samples(sample):
+    """Pair whole-device samples with recent local reports only."""
+    from experiments.mahjong_wu_display import phase_name
+    from experiments.mahjong_wu_progress import STALE_SECONDS
+
+    phases = {}
+    learner = None
+    for p in sample.get("progress", []):
+        if "phase" not in p or sample["unix"] - p.get("time", 0) >= STALE_SECONDS:
+            continue
+        if "shard" in p:
+            phases[p.get("gpu_index", p["shard"])] = phase_name(p["phase"])
+        else:
+            learner = phase_name(p["phase"])
+    ids = sample.get("gpu_indices")
+    for i, used in re.findall(r"GPU(\d+) \d+% (\d+)/\d+ MiB", sample.get("gpu", "")):
+        if ids is not None and int(i) not in ids:
+            continue
+        logical = ids.index(int(i)) if ids else int(i)
+        phase = phases.get(logical, learner)
+        if phase:
+            yield phase, logical, int(used)
 
 
 def read(out):
@@ -41,6 +66,7 @@ def read(out):
                     r.setdefault("gpu_samples", []).append(
                         sample.get("util_percent", {})
                     )
+                    r.setdefault("device_samples", []).extend(device_samples(sample))
     return rows
 
 
@@ -250,6 +276,8 @@ def ppo_text(stats):
 
 
 def summarize(rows):
+    from experiments.mahjong_wu_display import peak_memory
+
     # Critical-path wall times are per update. Never add times from concurrent
     # workers, the background practice pool, or overlapping PRISM branches.
     grouped = defaultdict(list)
@@ -268,7 +296,14 @@ def summarize(rows):
         transfers = defaultdict(list)
         active = 0
         usage = defaultdict(list)
+        device_memory = defaultdict(list)
+        allocator = defaultdict(list)
         for r in group:
+            for phase_name, index, mib in r.get("device_samples", []):
+                device_memory[phase_name, index].append(mib)
+            for phase_name, peaks in peak_memory(r).items():
+                for index, mib in peaks.items():
+                    allocator[phase_name, index].append(mib)
             for key in ("prefetch_gpu_wait_ms", "prefetch_gpu_copy_ms"):
                 if key in r:
                     transfers[key].append(r[key])
@@ -316,6 +351,13 @@ def summarize(rows):
                     )
         paired = [r for r in group if "prism_tail_steps" in r]
         total = sum(r.get("branch_steps", 0) for r in paired)
+        measured = [
+            r
+            for r in group
+            if r.get("update_seconds", 0) > 0 and "prism_after_play_seconds" in r
+        ]
+        duration = sum(r["update_seconds"] for r in measured)
+        tail_seconds = sum(r["prism_after_play_seconds"] for r in measured)
         result.append(
             {
                 "phase": phase,
@@ -348,6 +390,14 @@ def summarize(rows):
                     k: cost for k, v in previews.items() if (cost := preview_summary(v))
                 },
                 "prism_started_during_play_workers": active,
+                "prism_after_play": {
+                    "updates": len(measured),
+                    "seconds": tail_seconds,
+                    "update_seconds": duration,
+                    "share": tail_seconds / duration,
+                }
+                if duration
+                else None,
                 "prism_tail_step_fraction": sum(r["prism_tail_steps"] for r in paired)
                 / total
                 if total
@@ -357,6 +407,14 @@ def summarize(rows):
                 "gpu_util_percent": {
                     k: dict(distribution(v), zero_samples=v.count(0))
                     for k, v in usage.items()
+                },
+                "device_memory_mib": {
+                    f"{name} GPU{i}": distribution(values)
+                    for (name, i), values in device_memory.items()
+                },
+                "allocator_peak_mib": {
+                    f"{name} GPU{i}": distribution(values)
+                    for (name, i), values in allocator.items()
                 },
                 "host_ms_per_batch": {
                     phase: {
@@ -389,6 +447,14 @@ def show(out, last, as_json):
     if not report:
         print("저장 완료된 갱신이 없습니다.")
         return
+    measured = [s["prism_after_play"] for s in report if s["prism_after_play"]]
+    if measured:
+        seconds = sum(m["seconds"] for m in measured)
+        total = sum(m["update_seconds"] for m in measured)
+        n = sum(m["updates"] for m in measured)
+        print(
+            f"갱신 {n}/{len(rows)}회 측정  모두 대국을 마친 뒤 남은 PRISM {seconds:.1f}초 / {total:.1f}초 ({seconds / total:.1%})"
+        )
     print("구간별 중앙값 / p95 (초)   병렬 작업과 하위 구간은 중복될 수 있습니다.")
     for section in report:
         print(
@@ -426,6 +492,14 @@ def show(out, last, as_json):
                     for k, v in usage.items()
                 )
             )
+        for title, key in (
+            ("장치 사용량 표본", "device_memory_mib"),
+            ("프로세스 최대 할당", "allocator_peak_mib"),
+        ):
+            for name, data in sorted(section[key].items()):
+                print(
+                    f"  {title}  {name}  중앙 {data['median'] / 1024:.1f} · 최대 {data['max'] / 1024:.1f} GiB  {data['n']}건"
+                )
         for fields in (
             [
                 ("갱신", "update_seconds"),
@@ -470,8 +544,13 @@ def show(out, last, as_json):
                 print(
                     f"  {label} 최대  중앙값 {v['median']:.3f}ms  p95 {v['p95']:.3f}ms"
                 )
+        if tail_time := section["prism_after_play"]:
+            print(
+                f"  전체 수집기 대국 종료 후 PRISM {tail_time['seconds']:.1f}초 / "
+                f"갱신 {tail_time['update_seconds']:.1f}초 ({tail_time['share']:.1%}, {tail_time['updates']}회 합산)"
+            )
         if (ratio := section["prism_tail_step_fraction"]) is not None:
-            print(f"  본 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
+            print(f"  수집기별 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
         for name, parts in section["host_ms_per_batch"].items():
             if tail := section["slowest_5pct"].get(name):
                 print(f"  {name} {tail_text(tail)}")

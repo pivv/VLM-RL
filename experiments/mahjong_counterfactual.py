@@ -726,7 +726,11 @@ def trial_batches(
                 moves.append((t, action))
         staged = bool(waiting)
         if waiting:
-            yield joint.Pending(steps - previous_steps, [j for j, _ in waiting])
+            yield joint.Pending(
+                steps - previous_steps,
+                [j for j, _ in waiting],
+                schedule.limit if schedule is not None else len(next_active),
+            )
             for work, draws in waiting:
                 if work.draft:
                     continue
@@ -883,15 +887,27 @@ class PairedPipeline:
     membership regardless of thread timing. The short tail starts after join.
     """
 
-    def __init__(self, limit, run):
+    def __init__(self, limit, run, *, repeats=1, refill=False):
         self.inbox = SimpleQueue()
         self.waiting = deque()
         self.active = deque()
         self.staged = []
         self.width = max(1, limit // 2)
         self.capacity = min(2, limit)
+        self.repeats = repeats
+        self.budget = limit * 2 * repeats
+        # Allow one extra partially resident wave only when its entire initial
+        # population fits in the lanes released by the first two. The waves
+        # retain their own tables, wall, RNG and any recorded roll-in data.
+        self.refill = refill and self.capacity == 2
+        self.live = {}
+        self.peak = self.refills = 0
         self.run = run
         self.launched = self.completed = self.live_steps = self.pending_steps = 0
+
+    @property
+    def running(self):
+        return sum(self.live.values())
 
     def publish(self, groups):
         self.inbox.put(tuple(r for group in groups for r in group))
@@ -912,7 +928,14 @@ class PairedPipeline:
                 self.waiting.extend(self.inbox.get_nowait())
             except Empty:
                 break
-        while len(self.active) < self.capacity and self.waiting:
+        while len(self.active) < self.capacity + int(self.refill) and self.waiting:
+            topping_up = len(self.active) >= self.capacity
+            if (
+                topping_up
+                and (not drain or len(self.waiting) >= self.width)
+                and self.running + 2 * self.width * self.repeats > self.budget
+            ):
+                break
             # Charge actual arms against the historical two-action capacity.
             # Never split one root across waves or duplicate its anchor.
             n = used = 0
@@ -926,20 +949,32 @@ class PairedPipeline:
                     break
             if not drain and used < 2 * self.width and n == len(self.waiting):
                 break
+            size = used * self.repeats
+            if topping_up and self.running + size > self.budget:
+                break
             roots = [self.waiting.popleft() for _ in range(n)]
-            self.active.append((self.run(roots), n, 0))
+            wave = self.run(roots)
+            self.live[wave] = size
+            self.peak = max(self.peak, self.running)
+            self.refills += int(topping_up)
+            self.active.append((wave, n, 0))
             self.launched += n
         if not self.active:
             return None
         wave, n, issued = self.active.popleft()
         steps = next(wave, None)
         if steps is None:
+            del self.live[wave]
             self.completed += n
             self.pending_steps -= issued
             return 0
         if isinstance(steps, joint.Pending):
             self.staged.append((wave, steps))
+            self.live[wave] = steps.live if steps.live is not None else steps.steps
             steps = steps.steps
+        else:
+            # The first CPU-only yield can also include the forced root move.
+            self.live[wave] = min(self.live[wave], steps)
         self.pending_steps += steps
         if not drain:
             self.live_steps += steps

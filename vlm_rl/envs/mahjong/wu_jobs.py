@@ -51,6 +51,7 @@ class Scheduled:
         self.group = group
         self.groups = groups
         self.fronts = {}
+        self.order = None
         self.joined = []
         self.routes = torch.stack((slots, walls), 1).int()
         skip = group >= groups
@@ -69,6 +70,12 @@ class Scheduled:
             sizes,
         )
         return torch.as_tensor(sizes)
+
+    def set_order(self, order, counts):
+        # The scheduler already sorted by (policy, physical row). Reuse
+        # that permutation for ready and lookahead groups on both paths.
+        self.order = order
+        self.counts = counts[: self.groups]
 
     def totals(self):
         by_group = (

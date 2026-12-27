@@ -186,3 +186,65 @@ def test_rolling_preview_keeps_ppo_and_prism_rows(monkeypatch):
     baseline = run(0)
     assert baseline[3] > 0
     torch.testing.assert_close(run(1), baseline, rtol=1e-5, atol=1e-5)
+
+
+@torch.inference_mode()
+def test_refill_with_rolling_previews_and_prism(monkeypatch):
+    for flag in (
+        "WU_LAYOUT_AHEAD",
+        "WU_DEVICE_INPUTS",
+        "WU_DEVICE_RNG",
+        "WU_FIXED_INPUTS",
+        "WU_AHEAD_FORWARD",
+        "WU_JOINT_INFERENCE",
+        "WU_ROLLING_PREVIEW",
+    ):
+        monkeypatch.setenv(flag, "1")
+    torch.manual_seed(1222)
+    model = policy("WU")
+
+    def run(cap):
+        labels = {}
+        cache = wu_rollout.Capture()
+        with wt_batch.feature_backend("cpu"), latency.collect() as timer:
+            paths, stats = mahjong_ppo.play(
+                model,
+                range(1279, 1285),
+                game_type=169,
+                start="tenpai",
+                single_round=True,
+                round_rewards=True,
+                supervision=labels,
+                focus_only=True,
+                contexts={
+                    s: (0, 0, 25000, 25000, 25000, 25000) for s in range(1279, 1285)
+                },
+                branches_per_match=1,
+                prism_selection=True,
+                paired_walls=True,
+                timer=timer,
+                compact=True,
+                prism_pipeline=True,
+                prism_batch=8,
+                rollout_cache=cache,
+                async_review=True,
+                practice_limit=cap,
+                window=16,
+            )
+            bank = cache.finish(paths)
+        assert stats["practice_rounds"] == 6
+        assert stats["branch_steps"] > 0
+        assert len(bank.frozen) == sum(len(path.steps) for path in paths)
+        native = timer.completed["practice"]["native"]
+        assert native["rolling_preview_calls"] > 0
+        assert native["slot_budget"] == timer.completed["practice"]["batches"] * (
+            cap or 6
+        )
+        return (
+            stats["env_steps"],
+            stats["branch_steps"],
+            sorted(map(len, (p.steps for p in paths))),
+            sorted(bank.rewards.tolist()),
+        )
+
+    assert run(3) == run(0)

@@ -161,6 +161,18 @@ def unpack(data, job, seeds, supervision, *, bank=None):
     return paths, stats
 
 
+def prism_after_play(workers):
+    """Wall time left draining trials after the last local worker entered PRISM."""
+    if not workers or not all(
+        "prism_end_ns" in w and "prism_begin_ns" in w for w in workers
+    ):
+        return None
+    return (
+        max(w["prism_end_ns"] for w in workers)
+        - max(w["prism_begin_ns"] for w in workers)
+    ) / 1e9
+
+
 class Runtime:
     def __init__(self, options, poll=None, *, publish=None):
         self.opts = options
@@ -253,7 +265,10 @@ class Runtime:
             from experiments.mahjong_wu_evaluation import checkpoint_name
 
             name = checkpoint_name(
-                cfg["wu_tables"], cfg.get("wu_drills", 1), state["iteration"]
+                cfg["wu_tables"],
+                cfg.get("wu_drills", 1),
+                state["iteration"],
+                cfg.get("wu_packing", ""),
             )
             if name:
                 # Only a committed manifest makes this file visible to pack.
@@ -302,6 +317,15 @@ class Runtime:
         seeds = list(seeds)
         count = min(self.opts.shards, len(seeds))
         groups = [seeds[i::count] for i in range(count)]
+        if self.config.get("wu_tables"):
+            practice = kwargs.get("single_round")
+            key = "practice_prism_batch" if practice else "prism_batch"
+            if width := getattr(self.opts, key, None):
+                kwargs["prism_batch"] = width
+            if practice and (
+                cap := getattr(self.opts, "practice_tables_per_gpu", None)
+            ):
+                kwargs["practice_limit"] = cap
         # All workers use one immutable policy and rival snapshot. No league
         # checkpoint is selected on a worker and no PPO steps happen in flight.
         plan = {
@@ -399,6 +423,10 @@ class Runtime:
             result["prefetch_max_seconds"] = max(
                 w.get("prep_seconds", 0) for w in workers
             )
+        # Only compare monotonic clocks on a shared host. Trials already
+        # co-scheduled with play are included in the live collection time.
+        if self.links and (tail_seconds := prism_after_play(workers)) is not None:
+            result["prism_after_play_seconds"] = tail_seconds
         if self.links and all(ready):
             result["collector_finish_spread_seconds"] = (max(ready) - min(ready)) / 1e9
         if any(tails):
@@ -493,6 +521,8 @@ def execute(ticket, device, models, native):
     def diagnostics():
         fields = {}
         if device == "cuda":
+            if "WU_WORKER_INDEX" in os.environ:
+                fields["gpu_index"] = torch.cuda.current_device()
             fields["cuda_mib"] = [
                 int(measure() / 2**20)
                 for measure in (
@@ -560,6 +590,8 @@ def execute(ticket, device, models, native):
         feature_backend(cfg.get("batch_features"), models["check"]),
         latency.collect() as timer,
     ):
+        if device == "cuda":
+            timer.cuda_device = torch.cuda.current_device()
         paths, stats = ppo.play(
             models["policy"],
             group,
@@ -643,8 +675,14 @@ def execute(ticket, device, models, native):
     worker.update(finish_seconds=(time.monotonic_ns() - played) / 1e9)
     if device == "cuda":
         worker.update(
-            peak_mib=torch.cuda.max_memory_allocated() / 2**20,
-            peak_reserved_mib=torch.cuda.max_memory_reserved() / 2**20,
+            peak_mib=max(
+                [torch.cuda.max_memory_allocated() / 2**20]
+                + [r["peak_mib"] for r in timer.completed.values()]
+            ),
+            peak_reserved_mib=max(
+                [torch.cuda.max_memory_reserved() / 2**20]
+                + [r["reserved_mib"] for r in timer.completed.values()]
+            ),
         )
     stats["collector_latency"] = timer.completed
     stats["collector_completed_ns"] = time.monotonic_ns()
@@ -865,6 +903,8 @@ def train(args):
                 "--wu-drills",
                 str(args.wu_drills),
             ]
+            if args.wu_packing:
+                cmd += ["--wu-packing", args.wu_packing]
             if args.aux_replay is not None:
                 cmd += ["--aux-replay", str(args.aux_replay)]
             cmd += ["--replay-half-life", str(args.replay_half_life)]
@@ -908,6 +948,10 @@ def main():
     ap.add_argument(
         "--ppo-microbatch", type=int, choices=MICRO_BATCHES, default=MICRO_BATCH
     )
+    from experiments.mahjong_wu_args import collection_options
+
+    collection_options(ap)
+    ap.add_argument("--wu-packing", default="")
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")
     ap.add_argument("--wu-lr", choices=["matches", "updates"])

@@ -66,7 +66,8 @@ def test_collectors_fit_and_share_one_summary(out, capsys):
     assert "10,492스텝/s" in compact and "p95 최대 291ms" in compact
     assert compact.count("524,605스텝") == 2 and compact.count("추론 55%") == 1
     assert "GC 포함 14%" in compact and "추론 내역" not in compact
-    assert len(compact.splitlines()) == 8
+    assert len(compact.splitlines()) == 9
+    assert "874스텝/배치" in compact and "GPU0     일반" in compact
     assert max(map(display.cells, compact.splitlines())) < 80
     log = json.loads((out / "devices.jsonl").read_text())
     assert log["progress"][1]["timing"]["wall"]["labels"] == 3
@@ -243,3 +244,112 @@ def test_failed_status_recovers_only_last_attempt_error(out, capsys, verbose):
     wu.status(out, verbose=verbose)
     text = capsys.readouterr().out
     assert "KeyboardInterrupt" in text and "misaligned address" not in text
+
+
+def test_collector_memory_in_display_and_profile(out, monkeypatch, capsys):
+    from experiments.mahjong_wu_profile import device_samples, summarize
+
+    info = wu.review.read(out / "run.json")
+    info.update(gpu_indices=[1, 0])
+    write_json(out / "run.json", info)
+    pool = Pool(out / "rollouts")
+    meta = pool.publish(lambda f: f.write(b"x"), 2, ttl=100)
+    for i, phase in enumerate(["연습", "PRISM 후보 평가"]):
+        lease = pool.claim(meta)
+        write_json(
+            lease.folder / f"{lease.token}.progress",
+            {
+                "phase": phase,
+                "gpu_index": i,
+                "time": time.time(),
+                "tables": 1920,
+                "done": 480,
+                "rounds": 480,
+                "steps": 72000,
+                "unit": "국",
+                "active_limit": 1024,
+                "prism_live": 710,
+                "prism_limit": 2048,
+                "prism_queue": 0,
+                "prism_refills": 3,
+                "prism_peak": 2048,
+                "cuda_mib": [4096 + i * 1024, 6144],
+                "latency": {
+                    "batches": 100,
+                    "steps": 72000,
+                    "seconds": 12,
+                    "p50_ms": 110,
+                    "p95_ms": 153,
+                    "wall": {"inference": 7, "schedule": 3},
+                    "native": {
+                        "live_slots": 100000,
+                        "slot_budget": 102400,
+                        "schedule_wait_ns": 1200000000,
+                    },
+                    "towers": {"gap_schedule": 0.01},
+                },
+            },
+        )
+    wu.status(out, record=True)
+    text = capsys.readouterr().out
+    assert "GPU1     연습" in text and "GPU0     PRISM" in text
+    assert "투입 대기 416국" in text and "평균 가동 98%" in text
+    assert "CPU 대기 12.0ms" in text and "GPU 주 스트림 간격 0.10ms" in text
+    assert "4.0/6.0 GiB" in text and "5.0/6.0 GiB" in text
+    assert "동시 710/2,048" in text and "잔여 분기 정리" in text
+    assert "추가 투입 3회" in text and "CUDA 1" in text
+    assert max(map(display.cells, text.splitlines())) < 80
+    point = json.loads((out / "devices.jsonl").read_bytes())
+    values = list(device_samples(point))
+    assert values == [("PRISM", 1, 52241), ("연습", 0, 52298)]
+    assert list(device_samples(dict(point, unix=point["unix"] + 100))) == []
+    row = {
+        "start": "yaku",
+        "device_samples": values,
+        "collector_latency": [
+            {"practice": {"device": 0, "peak_mib": 5100, "batches": 4, "wall": {}}},
+            {"prism": {"device": 1, "peak_mib": 4000, "batches": 7, "wall": {}}},
+        ],
+        "ppo_timing": {"peak_mib": [7000, 8000]},
+    }
+    section = summarize([row])[0]
+    assert section["device_memory_mib"]["연습 GPU0"]["max"] == 52298
+    assert section["allocator_peak_mib"]["PPO GPU1"]["max"] == 8000
+    assert section["allocator_peak_mib"]["PRISM GPU1"]["max"] == 4000
+
+
+def test_gpu_indices_use_cuda_order(monkeypatch):
+    cuda = Mock()
+    cuda.get_device_properties.side_effect = [Mock(uuid="a"), Mock(uuid="GPU-b")]
+    monkeypatch.setattr(
+        wu.subprocess, "run", Mock(return_value=Mock(stdout="3,GPU-b\n1, GPU-A\n"))
+    )
+    assert wu.gpu_indices(cuda, 2) == [1, 3]
+
+
+def test_last_commit_shows_prism_wall_time_separately_from_step_share():
+    panel = display.Panel(80)
+    panel.saved(
+        [
+            {
+                "start": "yaku",
+                "seconds": 60,
+                "update_seconds": 60,
+                "env_steps": 1000,
+                "branch_steps": 2000,
+                "prism_live_steps": 1500,
+                "prism_after_play_seconds": 12,
+                "ppo_timing": {"peak_mib": [13500, 11700]},
+                "collector_latency": [
+                    {"practice": {"peak_mib": 5303}, "prism": {"peak_mib": 6270}},
+                    {"practice": {"peak_mib": 5142}, "prism": {"peak_mib": 6133}},
+                ],
+            },
+        ],
+        {"goals": {"matches": 204800, "practice_rounds": 912000}, "schedule": ["yaku"]},
+    )
+    screen = str(panel)
+    assert "종료 후 12.0초 / 갱신 60.0초 (20.0%)" in screen
+    assert "대국 중 진행 75%" in screen and "분기 스텝 67%" in screen
+    assert "PRISM G0 6.1/G1 6.0" in screen and "PPO G0 13.2/G1 11.4" in screen
+    assert max(map(display.cells, screen.splitlines())) < 80

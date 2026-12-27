@@ -40,12 +40,37 @@ def duration(seconds):
     return f"{m}분 {s}초" if m else f"{s}초"
 
 
+def phase_name(phase):
+    if phase in ("PRISM 후보 평가", "PRISM 정산"):
+        return "PRISM"
+    if phase.startswith("PPO"):
+        return "PPO"
+    return {"자기대국": "일반", "수집 결과 압축": "압축"}.get(phase, phase)
+
+
+def peak_memory(row):
+    """Per-process allocator peaks. DDP ranks and collectors own different pools."""
+    peaks = {}
+    for i, phases in enumerate(row.get("collector_latency", [])):
+        for phase, data in phases.items():
+            if data.get("peak_mib") is not None:
+                name = {"practice": "연습", "normal": "일반", "prism": "PRISM"}.get(
+                    phase, phase
+                )
+                peaks.setdefault(name, {})[data.get("device", i)] = data["peak_mib"]
+    if learner := row.get("ppo_timing", {}).get("peak_mib"):
+        peaks["PPO"] = dict(enumerate(learner))
+    return peaks
+
+
 class Panel:
     """Wrap at metric boundaries, including on terminals with double-width Hangul."""
 
     def __init__(self, columns=None):
         self.width = min(100, (columns or shutil.get_terminal_size().columns) - 1)
         self.lines = []
+        self.work = {}
+        self.learner = None
 
     def add(self, label, *fields):
         prefix = label + " " * max(2, 9 - cells(label))
@@ -92,6 +117,11 @@ class Panel:
             phase = row["phase"]
             stats = row.get("latency", {})
             parts = []
+            if not stale:
+                if i is None:
+                    self.learner = phase_name(phase)
+                else:
+                    self.work[row.get("gpu_index", i)] = row
             if "total" in row:
                 unit = (
                     "지점" if phase.startswith("PRISM") else "행" if i is None else ""
@@ -114,6 +144,36 @@ class Panel:
                 parts.append(f"{stats['steps'] / stats['seconds']:,.0f}/s")
             label = "학습" if i is None else f"수집 {i + 1}"
             self.add(label, phase.replace(" epoch", ""), *parts, last)
+            if not stale and phase in ("연습", "자기대국") and row.get("active_limit"):
+                remaining = max(0, row["tables"] - row["done"])
+                cap = row["active_limit"]
+                parts = [f"진행 {min(remaining, cap):,}/{cap:,}탁"]
+                if remaining > cap:
+                    parts.append(f"투입 대기 {remaining - cap:,}국")
+                elif 0 < remaining < cap // 2:
+                    parts.append("남은 탁 감소")
+                native = stats.get("native", {})
+                if budget := native.get("slot_budget"):
+                    parts.append(
+                        f"평균 가동 {native.get('live_slots', 0) / budget:.0%}"
+                    )
+                self.add("", *parts)
+            if not stale and "prism_live" in row:
+                queued = row["prism_queue"]
+                self.add(
+                    "분기",
+                    f"동시 {row['prism_live']:,}/{row['prism_limit']:,}",
+                    f"최대 {row['prism_peak']:,}",
+                    f"대기 {queued:,}지점",
+                    f"추가 투입 {row['prism_refills']:,}회"
+                    if row["prism_refills"]
+                    else "",
+                    "잔여 분기 정리"
+                    if phase == "PRISM 후보 평가"
+                    and not queued
+                    and row["prism_live"] < row["prism_limit"] // 2
+                    else "",
+                )
             if not stale and (ppo := row.get("ppo")):
                 speed = ppo.get("rows_per_second", 0)
                 if speed:
@@ -147,6 +207,14 @@ class Panel:
                 ]
                 if costs:
                     self.add("최적화", *costs)
+                if peaks := ppo.get("peak_mib"):
+                    self.add(
+                        "학습 최대",
+                        *(f"GPU{i} {m / 1024:.1f} GiB" for i, m in enumerate(peaks)),
+                        "DDP 0번만 보고"
+                        if len(peaks) == 1 and ppo.get("backend") == "ddp"
+                        else "",
+                    )
             if mix := row.get("prism_data"):
                 n = mix["original"] + mix["rollin"]
                 share = (mix["roots"] + mix["rollin"]) / max(1, n)
@@ -167,6 +235,7 @@ class Panel:
         self.add(
             label,
             f"합계 {speed:,.0f}스텝/s",
+            f"{sum(s['steps'] for s in group) / batches:,.0f}스텝/배치",
             f"배치 평균 {elapsed * 1000 / batches:.0f}ms",
             f"p95 최대 {p95:.0f}ms",
         )
@@ -184,8 +253,24 @@ class Panel:
                 ),
                 f"(GC 포함 {gc / elapsed:.0%})" if gc / elapsed >= 0.01 else "",
             )
+        waits = sum(
+            s.get("native", {}).get(k, 0)
+            for s in group
+            for k in ("schedule_wait_ns", "prism_schedule_wait_ns")
+        )
+        if waits:
+            gap = sum(
+                s.get("towers", {}).get(k, 0)
+                for s in group
+                for k in ("gap_schedule", "gap_prism_schedule")
+            )
+            self.add(
+                "탁 배정",
+                f"배치당 CPU 대기 {waits / 1e6 / batches:.1f}ms",
+                f"GPU 주 스트림 간격 {gap * 1000 / batches:.2f}ms",
+            )
 
-    def devices(self, line):
+    def devices(self, line, gpu_ids=None):
         # Preserve the full nvidia-smi sample in devices.jsonl.
         entries = []
         for item in line.split("  "):
@@ -193,8 +278,40 @@ class Panel:
             if match:
                 i, util, used, total, power = match.groups()
                 item = f"GPU{i} {util}%  {int(used) / 1024:.1f}/{int(total) / 1024:.1f} GiB  {float(power):.0f}W"
+                index = int(i)
+                logical = (
+                    (gpu_ids.index(index) if index in gpu_ids else None)
+                    if gpu_ids is not None
+                    else index
+                )
+                row = self.work.get(logical)
+                phase = (
+                    phase_name(row["phase"])
+                    if row
+                    else self.learner
+                    if logical is not None
+                    else None
+                )
+                if phase:
+                    details = [
+                        phase,
+                        f"{util}%",
+                        f"전체 {int(used) / 1024:.1f}/{int(total) / 1024:.1f} GiB",
+                        f"{float(power):.0f}W",
+                    ]
+                    if row and (mem := row.get("cuda_mib")):
+                        details.append(
+                            f"수집 할당/예약 {mem[0] / 1024:.1f}/{mem[1] / 1024:.1f} GiB"
+                        )
+                    if logical != index:
+                        details.append(f"CUDA {logical}")
+                    if int(total) and int(used) / int(total) >= 0.95:
+                        details.append("메모리 여유 5% 이하")
+                    self.add(f"GPU{i}", *details)
+                    continue
             entries.append(item)
-        self.add("장치", *entries)
+        if entries:
+            self.add("장치", *entries)
 
     def saved(self, rows, info):
         stats = review.summary(rows, len(info["schedule"]))
@@ -236,19 +353,63 @@ class Panel:
             fields.append(f"PRISM {r['prism_training_share']:.1%}")
         if fields:
             self.add("직전", *fields)
-        if (eta := remaining(rows, info["schedule"])) is not None:
+        if peaks := peak_memory(r):
+            self.add(
+                "할당 최대",
+                *(
+                    f"{name} "
+                    + "/".join(
+                        f"G{i} {x / 1024:.1f}" for i, x in sorted(values.items())
+                    )
+                    for name, values in peaks.items()
+                ),
+                "GiB",
+            )
+        if r.get("collect_seconds") is not None:
+            self.add(
+                "직전 시간",
+                f"수집 {r['collect_seconds']:.1f}초",
+                f"PPO {r.get('ppo_update_seconds', 0):.1f}초",
+                f"연습 준비 지연 {r['prefetch_late_max_seconds']:.1f}초"
+                if r.get("prefetch_late_max_seconds", 0) >= 0.1
+                else "",
+                f"수집기 차이 {r['collector_finish_spread_seconds']:.1f}초"
+                if r.get("collector_finish_spread_seconds", 0) >= 1
+                else "",
+            )
+        if r.get("branch_steps") and r.get("update_seconds"):
+            branches = r["branch_steps"]
+            tail = r.get("prism_after_play_seconds")
+            self.add(
+                "직전 분기",
+                f"종료 후 {tail:.1f}초 / 갱신 {r['update_seconds']:.1f}초 ({tail / r['update_seconds']:.1%})"
+                if tail is not None
+                else "",
+                f"대국 중 진행 {r['prism_live_steps'] / branches:.0%}"
+                if "prism_live_steps" in r
+                else "",
+                f"분기 스텝 {branches / (branches + r['env_steps']):.0%}"
+                if "env_steps" in r
+                else "",
+            )
+        if (
+            eta := remaining(rows, info["schedule"], info.get("wu_packing"))
+        ) is not None:
             self.add("예상", f"전체 잔여 약 {duration(eta)}")
 
     def __str__(self):
         return "\n".join(self.lines)
 
 
-def remaining(rows, schedule):
+def remaining(rows, schedule, packing=None):
     # A normal update and a practice update have very different wall times.
     samples = {True: [], False: []}
     prev = 0
-    for row in rows:
-        samples[row["start"] == "normal"].append(row["seconds"] - prev)
+    packed_from = int(packing.split(",")[-1].split("x")[0]) if packing else 0
+    for i, row in enumerate(rows):
+        normal = row["start"] == "normal"
+        if normal or i >= packed_from:
+            samples[normal].append(row["seconds"] - prev)
         prev = row["seconds"]
     upcoming = [stage == "normal" for stage in schedule[len(rows) :]]
     if upcoming and all(len(samples[k]) >= 2 for k in set(upcoming)):

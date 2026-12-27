@@ -469,9 +469,7 @@ def planned_budget(cfg, updates, practice):
     if cfg.get("wu_tables"):
         from experiments import mahjong_wu_scale as scale
 
-        totals = scale.totals(
-            scale.plan(cfg["wu_tables"], cfg.get("wu_drills", 1))[:updates]
-        )
+        totals = scale.totals(scale.from_config(cfg)[:updates])
         return totals["matches"], totals["practice_rounds"]
     if not cfg.get("drill_batch"):
         return updates * cfg["batch"], 0

@@ -40,7 +40,16 @@ class Front:
         # Compact physical lanes in the same stable order as the old planner.
         # limit is the preceding live population, an upper bound even if every
         # seat changes policy at once.
-        ids = (~eligible).int().argsort(stable=True)[:limit]
+        if getattr(schedule, "order", None) is None:
+            ids = (~eligible).int().argsort(stable=True)[:limit]
+        elif not group:
+            ids = schedule.order[:limit]
+        else:
+            # Wrap unused padding to the beginning, never repeating a row.
+            # The group starts at a device offset, not a host scalar.
+            first = schedule.counts[:group].sum()
+            positions = (torch.arange(limit, device=device) + first) % len(sizes)
+            ids = schedule.order.index_select(0, positions)
         chosen = eligible.index_select(0, ids)
         routes = schedule.routes.index_select(0, ids)
         rows = sizes.index_select(0, ids).masked_fill(~chosen[:, None], 0)
@@ -50,7 +59,11 @@ class Front:
         torch.cumsum(rows[:, :4].T, 1, dtype=torch.int32, out=offsets[:, 1:])
         after, before, posts, replies = offsets[:, -1].unbind()
         stride, width = rows[:, 4:].amax(0).unbind()
-        count = eligible.sum(dtype=torch.int32)
+        count = (
+            schedule.counts[group].int()
+            if getattr(schedule, "order", None) is not None
+            else eligible.sum(dtype=torch.int32)
+        )
         live = torch.stack(
             (
                 count,

@@ -72,8 +72,13 @@ class Timer:
         self.phase = None
         self.completed = {}
         self.details = {}
+        self.cuda_device = None
 
     def start(self, phase):
+        if self.cuda_device is not None:
+            import torch
+
+            torch.cuda.reset_peak_memory_stats(self.cuda_device)
         self.phase = phase
         self.stage = "other"
         self.start_time = self.since = self.last = perf_counter()
@@ -211,7 +216,21 @@ class Timer:
             else:
                 pending.append((name, start, end))
         self.spans = pending
+        memory = {}
+        if self.cuda_device is not None:
+            import torch
+
+            memory = {
+                "device": self.cuda_device,
+                "peak_mib": round(
+                    torch.cuda.max_memory_allocated(self.cuda_device) / 2**20
+                ),
+                "reserved_mib": round(
+                    torch.cuda.max_memory_reserved(self.cuda_device) / 2**20
+                ),
+            }
         return {
+            **memory,
             "phase": self.phase,
             "seconds": total,
             "steps": self.steps,

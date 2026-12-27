@@ -239,3 +239,26 @@ def test_prism_weighted_coverage():
     assert practice["prism"]["prism_training_share"] == 0.125
     assert practice["prism"]["rollin_nonzero_rate"] == 0
     assert "13/110" in profile.review.prism_text(a)
+
+
+def test_prism_time_counts_only_after_last_worker_and_weights_by_duration():
+    from experiments.mahjong_fleet import prism_after_play
+
+    # The first 4 seconds of the longest drain overlap another worker.
+    workers = [
+        {"prism_begin_ns": 3_000_000_000, "prism_end_ns": 10_000_000_000},
+        {"prism_begin_ns": 7_000_000_000, "prism_end_ns": 8_000_000_000},
+    ]
+    assert prism_after_play(workers) == 3.0
+    assert prism_after_play([workers[0], {}]) is None
+    rows = [
+        {"start": "yaku", "update_seconds": 20, "prism_after_play_seconds": 3},
+        {"start": "yaku", "update_seconds": 30, "prism_after_play_seconds": 7},
+        {"start": "yaku", "update_seconds": 10, "prism_tail_max_seconds": 4},
+    ]
+    assert profile.summarize(rows)[0]["prism_after_play"] == {
+        "updates": 2,
+        "seconds": 10,
+        "update_seconds": 50,
+        "share": 0.2,
+    }

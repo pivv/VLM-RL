@@ -493,9 +493,26 @@ def records(out, step, *, samples=None, since=None):
                             "seconds",
                             "steps",
                             "wall",
+                            "peak_mib",
+                            "reserved_mib",
                         )
                         if k in stats
                     }
+                    native = stats.get("native", {})
+                    point["timing"]["routing"] = {
+                        k: native[k]
+                        for k in (
+                            "live_slots",
+                            "slot_budget",
+                            "schedule_wait_ns",
+                            "prism_schedule_wait_ns",
+                        )
+                        if k in native
+                    }
+                    point["timing"]["schedule_gap_seconds"] = sum(
+                        stats.get("towers", {}).get(key, 0)
+                        for key in ("gap_schedule", "gap_prism_schedule")
+                    )
                     if preview := preview_summary([stats]):
                         point["timing"]["preview"] = preview
                 samples.append(point)

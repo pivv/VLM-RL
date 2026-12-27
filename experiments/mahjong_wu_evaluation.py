@@ -30,11 +30,11 @@ class Stage:
 
 
 @lru_cache(maxsize=16)
-def stages(tables, multiplier, suite="all"):
+def stages(tables, multiplier, suite="all", packing=""):
     if not tables:
         return ()
-    plan = scale.plan(tables, multiplier)
-    files = scale.milestones(tables, multiplier)
+    plan = scale.plan(tables, multiplier, packing)
+    files = scale.milestones(tables, multiplier, packing)
     rows = []
     matches = 0
     threshold = 81920
@@ -68,8 +68,15 @@ def stages(tables, multiplier, suite="all"):
     return tuple(rows)
 
 
-def checkpoint_name(tables, multiplier, step):
-    return next((s.model for s in stages(tables, multiplier) if s.step == step), None)
+def checkpoint_name(tables, multiplier, step, packing=""):
+    return next(
+        (
+            s.model
+            for s in stages(tables, multiplier, packing=packing)
+            if s.step == step
+        ),
+        None,
+    )
 
 
 def suite_for(out):
@@ -82,6 +89,7 @@ def plan_for_run(run, out=None):
         (run.get("tables_per_gpu") or 0) * run.get("shards", 1),
         run.get("drill_multiplier") or 1,
         suite_for(out) if out is not None else "all",
+        run.get("wu_packing", ""),
     )
 
 
