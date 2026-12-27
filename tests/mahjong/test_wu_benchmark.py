@@ -248,3 +248,83 @@ def test_saved_probe_survives_missing_jax_and_combines_on_another_node(
     assert res["comparison"]["end_to_end"]["ratio"] == 3.5
     assert res["graph_probe"] == partial["graph_probe"]
     assert len(list(out.iterdir())) == 2
+
+
+def test_retry_partial_graph_without_overwriting_or_running_jax(
+    tmp_path, monkeypatch, capsys
+):
+    import shlex
+
+    out = tmp_path / "training with spaces"
+    out.mkdir()
+    (out / "commit-0001.json").write_text('{"step":1}')
+    # One fully committed update is enough to exercise report merging.
+    row = {
+        "iteration": 1,
+        "start": "normal",
+        "matches": 4096,
+        "env_steps": 3382467,
+        "branch_steps": 4455605,
+        "ppo_steps": 3927424,
+        "update_seconds": 1544.7,
+        "collect_seconds": 1239.6,
+        "ppo_update_seconds": 285.5,
+        "prism_after_play_seconds": 421.6,
+    }
+    (out / "metrics.jsonl").write_text(json.dumps(row) + "\n")
+    jax = tmp_path / "speed-jax.json"
+    jax.write_text(
+        json.dumps(
+            {
+                "mahjax": {
+                    "revision": bench.reference.REV,
+                    "devices": ["H100", "H100"],
+                    "rows": 524288,
+                    "per_device": 1024,
+                    "horizon": 256,
+                    "minibatch": 2048,
+                    "median_seconds": {
+                        "train_step": 4.170,
+                        "rollout": 1.487,
+                        "update": 2.535,
+                    },
+                }
+            }
+        )
+    )
+    probe = tmp_path / "speed-wu.json"
+    original = '{"wu": {}, "graph_probe_error": "exit 1"}'
+    probe.write_text(original)
+    report = tmp_path / "speed-combined.json"
+    report.write_text("old measurement")
+    monkeypatch.setattr(bench, "upstream", lambda *args: pytest.fail("ran JAX again"))
+    monkeypatch.setattr(
+        bench, "probe", lambda *args: pytest.fail("started GPU during merge")
+    )
+    cmd = ["compare-speed", "--out", str(out), "--jax-result", str(jax)]
+    monkeypatch.setattr(
+        "sys.argv", cmd + ["--probe-result", str(probe), "--report", str(report)]
+    )
+    with pytest.raises(SystemExit, match="미완료 graph_probe"):
+        bench.main()
+    captured = capsys.readouterr()
+    assert "80.2%" in captured.out and "2.32배" in captured.out
+    assert "exit 1" in captured.err and "probe_info" not in captured.err
+    partial = json.loads((tmp_path / "speed-combined-2.json").read_text())
+    assert partial["comparison"]["collection_per_all_steps"]["ratio"] == pytest.approx(
+        55.76, abs=0.05
+    )
+    retry = shlex.split(captured.err.strip().splitlines()[-1])
+    assert retry[:3] == ["bash", "scripts/mahjong_wu.sh", "compare-speed"]
+    assert (
+        "--probe" in retry and "--probe-result" not in retry and "--report" not in retry
+    )
+
+    monkeypatch.setattr(bench, "probe", lambda *args: [{"device": i} for i in range(2)])
+    monkeypatch.setattr("sys.argv", retry[2:] + ["--report", str(report)])
+    bench.main()
+    completed = json.loads((tmp_path / "speed-combined-3.json").read_text())
+    assert completed["mahjax"] == partial["mahjax"]
+    assert completed["comparison"] == partial["comparison"]
+    assert len(completed["graph_probe"]) == 2
+    assert probe.read_text() == original and report.read_text() == "old measurement"

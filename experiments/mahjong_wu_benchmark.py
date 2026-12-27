@@ -3,10 +3,12 @@
 import argparse
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,6 +16,65 @@ from experiments import mahjong_wu_bench_jax as reference
 from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
 from experiments.run_storage import atomic
+
+
+def reserve_report(requested):
+    """Claim a new report, even when two nodes start the same command."""
+    requested.parent.mkdir(parents=True, exist_ok=True)
+    for n in count(1):
+        candidate = (
+            requested
+            if n == 1
+            else requested.with_name(f"{requested.stem}-{n}{requested.suffix}")
+        )
+        try:
+            candidate.touch(exist_ok=False)
+        except FileExistsError:
+            if candidate.is_dir():
+                raise IsADirectoryError(candidate)
+            continue
+        if candidate != requested:
+            print(f"기존 보고서 보존  {requested}  새 보고서  {candidate}", flush=True)
+        return candidate
+
+
+def saved_probe(path, arch, gpus):
+    """A partial comparison can contain valid WU timings but no CUDA probe."""
+    previous = json.loads(path.read_text())
+    if not isinstance(previous, dict):
+        raise TypeError(f"{path}  WU 측정 보고서 형식을 확인하세요.")
+    meta = previous.get("probe_info")
+    rows = previous.get("graph_probe")
+    if not isinstance(meta, dict) or not isinstance(rows, list):
+        reason = previous.get("graph_probe_error") or "그래프 측정 기록 없음"
+        raise TypeError(f"{path}  재사용할 수 있는 그래프 결과 없음  ({reason})")
+    if meta.get("arch") != arch or meta.get("gpus") != gpus:
+        raise ValueError(f"{path}  그래프 측정 모델 구조 또는 GPU 수가 다릅니다.")
+    if len(rows) != gpus or not all(isinstance(row, dict) and row for row in rows):
+        raise ValueError(f"{path}  GPU별 그래프 결과가 불완전합니다.")
+    return meta, rows
+
+
+def retry_probe(args, reference_path):
+    cmd = [
+        "bash",
+        "scripts/mahjong_wu.sh",
+        "compare-speed",
+        "--out",
+        str(args.out),
+        "--gpus",
+        str(args.gpus),
+        "--last",
+        str(args.last),
+        "--probe-rows",
+        str(args.probe_rows),
+    ]
+    if reference_path:
+        cmd.extend(["--jax-result", str(reference_path)])
+    else:
+        cmd.append("--wu-only")
+    # Omit --report to avoid another collision with a partial measurement.
+    return shlex.join([*cmd, "--probe"])
 
 
 def runtime_env(gpus):
@@ -210,7 +271,9 @@ def display(wu, ref, diff):
     )
     times = wu["wall_seconds"]
     print(
-        f"전체 {times['total']:.1f}초  수집 {times['collection']:.1f}초  PPO {times['ppo']:.1f}초  기타 {times['other']:.1f}초"
+        f"전체 {times['total']:.1f}초  "
+        f"수집 {times['collection']:.1f}초 ({times['collection'] / times['total']:.1%})  "
+        f"PPO {times['ppo']:.1f}초 ({times['ppo'] / times['total']:.1%})  기타 {times['other']:.1f}초"
     )
     if (tail := times["prism_tail_within_collection"]) is not None:
         print(
@@ -219,10 +282,15 @@ def display(wu, ref, diff):
     print(
         f"본 대국 {wu['main_steps']:,}스텝  분기 {wu['branch_steps']:,}스텝  훈련 {wu['trained_rows']:,}행"
     )
+    print(
+        f"분기 포함 스텝 수는 본 대국의 {1 + wu['branch_steps'] / wu['main_steps']:.2f}배  "
+        f"수집 {(wu['main_steps'] + wu['branch_steps']) / times['collection']:,.0f}스텝/s  "
+        f"PPO {wu['trained_rows'] / times['ppo']:,.0f}행/s"
+    )
     for section in wu["profile"]:
         if (q := section["prism_overlap"]) and q["queued_utilization"] is not None:
             print(
-                f"대기 중 가동 {q['queued_utilization']:.1%}  미투입 {q['unstarted_pairs']:,}지점"
+                f"분기 대기열 있을 때 가동 {q['queued_utilization']:.1%}  본 대국 종료 시 미투입 {q['unstarted_pairs']:,}지점"
             )
         for name, costs in section["host_ms_per_batch"].items():
             print(
@@ -231,9 +299,11 @@ def display(wu, ref, diff):
             )
             if stats := section["collector_acceleration"].get(name):
                 print(profile.acceleration_text(stats))
+            else:
+                print(f"{name} 수집 그래프 사용 기록 없음")
         if (ppo := section["latest_ppo"]) and ppo.get("ms_per_step"):
             print(
-                "PPO 갱신당  "
+                "PPO optimizer 1회당  "
                 + "  ".join(f"{k} {v:.1f}ms" for k, v in ppo["ms_per_step"].items())
             )
     if not ref:
@@ -283,7 +353,11 @@ def display(wu, ref, diff):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--report",
+        type=Path,
+        help="Output path. Existing reports are preserved using numbered filenames.",
+    )
     parser.add_argument(
         "--probe",
         action="store_true",
@@ -363,11 +437,10 @@ def main():
     path = args.report or Path("runs") / (
         "wu-speed-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f") + ".json"
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.touch(exist_ok=False)
-    except FileExistsError:
-        parser.error(f"{path} already exists")
+        path = reserve_report(path)
+    except OSError as exc:
+        parser.error(f"보고서 저장 경로 확인  {path}  {exc}")
     result = {"wu": wu}
     errors = []
 
@@ -418,16 +491,9 @@ def main():
         if args.probe or args.probe_result:
             try:
                 if args.probe_result:
-                    previous = json.loads(args.probe_result.read_text())
-                    meta = previous["probe_info"]
-                    if (
-                        meta["arch"] != info.get("arch", {})
-                        or meta["gpus"] != args.gpus
-                    ):
-                        raise ValueError(
-                            "WU graph probe architecture or GPU count differs"
-                        )
-                    rows = previous["graph_probe"]
+                    meta, rows = saved_probe(
+                        args.probe_result, info.get("arch", {}), args.gpus
+                    )
                 else:
                     meta = {
                         "node": socket.gethostname(),
@@ -446,11 +512,21 @@ def main():
             except (
                 OSError,
                 ValueError,
+                TypeError,
                 KeyError,
                 subprocess.CalledProcessError,
             ) as exc:
                 failure("graph_probe", exc)
             save()
+            if "graph_probe_error" in result:
+                reuse = (args.jax_result or path) if ref is not None else None
+                print(
+                    "빈 GPU 노드에서 WU 그래프만 다시 측정하려면 아래 명령을 실행하세요.",
+                    retry_probe(args, reuse),
+                    sep="\n",
+                    file=sys.stderr,
+                    flush=True,
+                )
     if errors:
         raise SystemExit(
             f"미완료 {', '.join(errors)}  성공한 항목은 {path}에 저장했습니다."
