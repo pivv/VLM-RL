@@ -384,6 +384,8 @@ WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
 
 WU 아레나는 개별 대국의 패보 검증이나 행동 통계 집계가 실패하면 같은 시드의 두 반장을 모두 제외한다. 유효 쌍만 순위, 화료, 방총, 행동 통계와 신뢰구간에 넣는다. `comparison.json`의 `requested_pairs`, `pairs`, `excluded_pairs`가 요청, 유효, 제외 쌍 수다. `excluded.json`에 시드와 사유를 남긴다. 역만 화료는 그대로 포함하고 판수 합계의 분모는 `wins_with_han`으로 둔다. 유효 쌍이 없거나 장치나 모델 로드가 실패하면 대결 오류로 보고한다. `--verify-only`는 계속 엄격하게 검사한다.
 
+저장된 중간·최종 대결 결과는 `bash scripts/mahjong_wu.sh arena-results --out runs/wu-vrpo-6x128`로 조회한다. 대국을 시작하지 않는다. 같은 시점과 상대에 대한 중복 시도는 성공한 결과를 우선해 한 번만 표시한다. 평균 순위 차이가 음수면 WU 쪽 평균 순위가 더 높다.
+
 학습 중에도 다음 명령으로 특정 중간 대결을 다시 실행할 수 있다. 기존 패보는 재검증하고 없는 대국을 진행한다. 모든 쌍의 결과가 있으면 중복 대결을 피한다.
 
 ```bash

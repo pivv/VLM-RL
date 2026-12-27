@@ -186,3 +186,65 @@ def test_pipeline_watcher_survives_previous_stop_during_restart(tmp_path):
     ev.watch(tmp_path, follow=True, stop=stop)
     stop.wait.assert_called_once_with(10)
     assert (tmp_path / "failed.json").is_file()
+
+
+def test_arena_results_read_only_and_success_survives_retry(
+    tmp_path, monkeypatch, capsys
+):
+    from experiments import mahjong_wu as wu
+
+    run = {"tables_per_gpu": 1024, "shards": 2, "wu_packing": "68x4"}
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / "commit-0141.json", {"step": 141})
+    stage = ev.plan_for_run(run, tmp_path)[0]
+    ev.failure(tmp_path, stage, "wh", "missing han")
+    capsys.readouterr()
+    monkeypatch.setattr("sys.argv", ["wu", "arena-results", "--out", str(tmp_path)])
+    wu.main()
+    text = capsys.readouterr().out
+    assert "missing han" in text and "집계된 대결 결과 없음" in text
+    assert "다음 185회" in text
+    ev.journal(
+        tmp_path,
+        {
+            "type": "arena",
+            "id": [119, "wh", "success"],
+            "step": 119,
+            "opponent": "wh",
+            "result": {
+                "A": {"avg_rank": 2.4},
+                "B": {"avg_rank": 2.6},
+                "pairs": 15,
+                "excluded_pairs": 1,
+                "rank_gap": -0.2,
+                "rank_gap_95": [-0.5, 0.1],
+            },
+        },
+    )
+    ev.failure(tmp_path, stage, "wh", "busy")
+    capsys.readouterr()
+    saved = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    wu.main()
+    text = capsys.readouterr().out
+    assert "busy" not in text and "missing han" not in text
+    assert "30반장" in text and "제외 1쌍" in text
+    assert "WU 2.400  상대 2.600  차이 -0.200" in text and "+0.100" in text
+    assert saved == {p: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_follow_existing_learner_after_duplicate_launch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    write_json(tmp_path / "commit-0001.json", {"step": 1})
+    write_json(tmp_path / "run.json", {"schedule": ["normal", "normal"]})
+    write_json(tmp_path / "failed.json", {"reason": "BlockingIOError"})
+    event = Mock()
+    event.is_set.return_value = False
+    event.wait.return_value = True
+    monkeypatch.setattr(ev, "Event", lambda: event)
+    with ev.lock(tmp_path / "learner.lock"):
+        ev.watch(tmp_path, follow=True)
+    event.wait.assert_called_once_with(10)
+    event.wait.reset_mock()
+    ev.watch(tmp_path, follow=True)
+    event.wait.assert_not_called()

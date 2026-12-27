@@ -1097,6 +1097,9 @@ def _main():
     )
     test.add_argument("--arena-gpus", type=int, default=0)
     test.add_argument("--with-mortal", action="store_true")
+    commands.add_parser(
+        "arena-results", help="Show saved arena ranks without running games"
+    ).add_argument("--out", type=Path, required=True)
     monitor = commands.add_parser(
         "arena-watch", help="evaluate missed interim checkpoints"
     )
@@ -1231,6 +1234,10 @@ def _main():
         from experiments.mahjong_wu_evaluation import archive
 
         print(archive(args.out))
+    elif args.action == "arena-results":
+        from experiments.mahjong_wu_evaluation import show_results
+
+        show_results(args.out)
     elif args.action == "arena-watch":
         from experiments.mahjong_wu_evaluation import watch
 

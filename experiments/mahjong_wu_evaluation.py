@@ -14,7 +14,7 @@ from threading import Event, Thread
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_compare import CORE
-from experiments.rollout_pool import lock
+from experiments.rollout_pool import lock, lock_state
 from experiments.run_storage import atomic, write_json
 
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
@@ -109,11 +109,16 @@ def arena_status(out, manifest, step):
                 ):
                     continue
                 key = row["step"], row["opponent"]
+                # A failed retry doesn't invalidate a completed set of pairs.
+                if row["type"] == "arena_error" and matches.get(key, {}).get("pairs"):
+                    continue
                 result = row.get("result", {})
                 matches[key] = {
                     "step": row["step"],
                     "opponent": row["opponent"],
                     "pairs": result.get("pairs"),
+                    "wu_rank": result.get("A", {}).get("avg_rank"),
+                    "rival_rank": result.get("B", {}).get("avg_rank"),
                     "excluded": result.get("excluded_pairs", 0),
                     "gap": result.get("rank_gap"),
                     "ci": result.get("rank_gap_95"),
@@ -153,8 +158,45 @@ def arena_lines(status, limit=1):
             skipped = f"  제외 {game['excluded']}쌍" if game.get("excluded") else ""
             yield f"{prefix} {2 * game['pairs']}반장{skipped}  평균순위차 WU−상대 {game['gap']:+.3f}"
     if status["next"]:
-        stage, normal, name, n = status["next"]
-        yield f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
+        yield next_match(status)
+
+
+def next_match(status):
+    stage, normal, name, n = status["next"]
+    return f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
+
+
+def show_results(out):
+    """Read the committed interim and final journal without starting a game."""
+    pointer = review.latest(out)
+    if not pointer or not (out / "run.json").is_file():
+        raise SystemExit(f"저장된 WU 실행을 찾을 수 없습니다. {out}")
+    step = review.read(pointer)["step"]
+    status = arena_status(out, review.read(out / "run.json"), step)
+    print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
+    played = False
+    for game in sorted(status["results"], key=lambda row: row["step"]):
+        prefix = f"{game['step']:>4}회  {game['opponent']:<9}"
+        if game["error"]:
+            print(prefix, "실패 ", game["error"].strip().split("\n")[-1][:110])
+            continue
+        if not game["pairs"] or game["gap"] is None:
+            continue
+        played = True
+        ranks = ""
+        if game["wu_rank"] is not None and game["rival_rank"] is not None:
+            ranks = f"WU {game['wu_rank']:.3f}  상대 {game['rival_rank']:.3f}  "
+        ci = game["ci"]
+        interval = f"  95% CI [{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else ""
+        excluded = f"  제외 {game['excluded']}쌍" if game["excluded"] else ""
+        print(
+            f"{prefix} {2 * game['pairs']:3}반장  {ranks}"
+            f"차이 {game['gap']:+.3f}{interval}{excluded}"
+        )
+    if not played:
+        print("집계된 대결 결과 없음")
+    if status["next"]:
+        print(next_match(status))
 
 
 def journal(out, row):
@@ -465,7 +507,11 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
                 if (
                     step == len(run["schedule"])
                     or stop.is_set()
-                    or (not managed and (out / "failed.json").exists())
+                    or (
+                        not managed
+                        and (out / "failed.json").exists()
+                        and not lock_state(out / "learner.lock").startswith("사용 중")
+                    )
                 ):
                     break
             if not follow or stop.wait(10):
