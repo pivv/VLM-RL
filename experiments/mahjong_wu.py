@@ -529,10 +529,17 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
     modified = pointer.stat().st_mtime if pointer else None
     age = f"{time.time() - modified:.0f}s" if modified else "—"
     complete = (out / "complete").is_file()
-    failed = (out / "failed.json").is_file()
+    try:
+        failure = review.read(out / "failed.json")
+    except FileNotFoundError:
+        failure = None
+    except json.JSONDecodeError:
+        failure = {}
+    failed = failure is not None
     if complete:
         phase = "중간 저장 후 정지" if step < len(schedule) else "학습 완료"
     if failed:
+        reason = failure.get("reason") or progress.last_error(out)
         phase = f"중단됨  {out / 'train.log'} 확인"
     samples = []
     records = []
@@ -548,6 +555,8 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
             f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
             f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
         )
+        if failed:
+            print("  중단", failure.get("time", ""), reason or "원인 미기록")
         for i, row in records:
             label = f"수집 {i + 1}  " if i is not None else ""
             print("  " + label + progress.describe(row))
@@ -556,6 +565,7 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         state = phase if phase != "수집 외 단계" else ("" if records else "준비 중")
         panel.header(now(), step, schedule, "중단됨" if failed else state)
         if failed:
+            panel.add("중단", failure.get("time", ""), reason or "원인 미기록")
             panel.add("오류", f"{out / 'train.log'} 확인")
         elif not complete:
             panel.elapsed(started, modified)
@@ -736,14 +746,11 @@ def watch(args, info):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
         if child.returncode:
-            # Restrict diagnostics to this attempt, even when a startup failure
-            # left no trace in an existing run's append-only log.
-            with (out / "train.log").open("rb") as src:
-                src.seek(max(session_offset, src.seek(0, os.SEEK_END) - 8192))
-                print(src.read().decode(errors="replace"), flush=True)
+            reason = progress.last_error(out, session_offset)
             refresh(out, wait=False)
+            print(f"전체 로그  {out / 'train.log'}", flush=True)
             raise SystemExit(
-                f"학습 중단 ({child.returncode}). 같은 명령으로 재개할 수 있습니다."
+                f"학습 중단 ({child.returncode})  {reason or '오류 메시지 없음'}"
             )
         mark("최종 분석 파일 갱신")
         refresh(out)
@@ -808,8 +815,11 @@ def train(args):
         failed.unlink(missing_ok=True)
         try:
             step = watch(args, info)
-        except BaseException:
-            write_json(failed, {"time": now()})
+        except BaseException as exc:
+            reason = " ".join(str(exc).split())[:360]
+            if not isinstance(exc, SystemExit):
+                reason = f"{type(exc).__name__} {reason}".strip()
+            write_json(failed, {"time": now(), "reason": reason})
             raise
         if step == len(info["schedule"]):
             package(out)

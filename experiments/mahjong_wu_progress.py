@@ -1,6 +1,8 @@
 """Live WU diagnostics. These files never participate in training or recovery."""
 
 import faulthandler
+import os
+import re
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -18,6 +20,28 @@ from experiments.mahjong_wu_review import read
 from experiments.run_storage import write_json
 
 STALE_SECONDS = 60
+
+
+def last_error(out, offset=0):
+    """Read a bounded tail, ignoring previous attempts and long JSON metrics."""
+    try:
+        with (out / "train.log").open("rb") as src:
+            end = src.seek(0, os.SEEK_END)
+            src.seek(max(offset, end - 131072))
+            lines = src.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        line = line.strip()
+        if re.match(r"^\[\d{4}-\d\d-\d\d .+ UTC\] [0-9a-f]{7,64}$", line):
+            break
+        if re.match(
+            r"^(?:[\w.]+(?:Error|Exception|Exit)|KeyboardInterrupt)(?::|$)|"
+            r"^(?:Fatal Python error|CUDA error|terminate called|Killed\b)",
+            line,
+        ):
+            return " ".join(line.split())[:240]
+    return None
 
 
 def session_start(info):

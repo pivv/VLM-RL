@@ -216,3 +216,30 @@ def test_prism_counts_and_failed_run(out, capsys):
     wu.status(out)
     text = capsys.readouterr().out
     assert "중단됨" in text and "train.log" in text and "분기" not in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_failed_status_recovers_only_last_attempt_error(out, capsys, verbose):
+    write_json(out / "failed.json", {"time": "2026-12-27 16:19:41 UTC"})
+    log = out / "train.log"
+    log.write_text(
+        "RuntimeError: old attempt\n[2026-12-27 15:44:16 UTC] "
+        + "a" * 40
+        + "\n"
+        + json.dumps({"actor": -0.00597})
+        + "\n"
+    )
+    wu.status(out, verbose=verbose)
+    text = capsys.readouterr().out
+    assert "old attempt" not in text and "원인 미기록" in text
+    with log.open("a") as f:
+        print("torch.AcceleratorError: CUDA error: misaligned address", file=f)
+        print("For debugging consider passing CUDA_LAUNCH_BLOCKING=1", file=f)
+    wu.status(out, verbose=verbose)
+    text = capsys.readouterr().out
+    assert "16:19:41 UTC" in text and "misaligned address" in text
+    assert "actor" not in text
+    write_json(out / "failed.json", {"reason": "KeyboardInterrupt"})
+    wu.status(out, verbose=verbose)
+    text = capsys.readouterr().out
+    assert "KeyboardInterrupt" in text and "misaligned address" not in text
