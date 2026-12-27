@@ -18,8 +18,35 @@ class LocalInputs(tuple):
     """One already placed input tuple per replica, in device order."""
 
 
+def _align_replica(replica):
+    """Repack only misaligned views of DataParallel's coalesced broadcasts."""
+    # DataParallel binds copies as tensor attributes, not Parameters. A clone
+    # must keep its BroadcastBackward edge and any shared parameter aliases.
+    copies = {}
+
+    def aligned(t):
+        if t not in copies:
+            copies[t] = t.clone(memory_format=torch.contiguous_format)
+        return copies[t]
+
+    for layer in replica.modules():
+        for name, t in layer._former_parameters.items():
+            if t.data_ptr() % 16:
+                setattr(layer, name, aligned(t))
+                layer._former_parameters[name] = getattr(layer, name)
+        for name, t in layer._buffers.items():
+            if t is not None and t.data_ptr() % 16:
+                setattr(layer, name, aligned(t))
+    return len(copies)
+
+
 class LocalParallel(torch.nn.DataParallel):
     """Let DataParallel gather predictions and reduce gradients normally."""
+
+    def replicate(self, module, device_ids):
+        replicas = super().replicate(module, device_ids)
+        self.realigned = tuple(_align_replica(replica) for replica in replicas)
+        return replicas
 
     def scatter(self, inputs, kwargs, device_ids):
         if not inputs or not isinstance(inputs[0], LocalInputs):

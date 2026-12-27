@@ -817,6 +817,41 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
     return rows
 
 
+class _TraceLearner(torch.nn.Module):
+    """Isolate deferred CUDA failures inside each DataParallel worker thread."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, inputs, **kwargs):
+        from torch.utils._python_dispatch import TorchDispatchMode
+        from torch.utils._pytree import tree_leaves
+
+        device = inputs[0].device
+
+        class Trace(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                try:
+                    out = func(*args, **(kwargs or {}))
+                    if device.type == "cuda":
+                        torch.cuda.current_stream(device).synchronize()
+                    return out
+                except RuntimeError:
+                    tensors = [
+                        f"{tuple(t.shape)} {t.dtype} stride={t.stride()} offset16={t.data_ptr() % 16}"
+                        for t in tree_leaves((args, kwargs))
+                        if isinstance(t, torch.Tensor)
+                    ]
+                    print(f"WU FAIL {device} {func} {tensors[:8]}", flush=True)
+                    raise
+
+        if device.type == "cuda":
+            torch.cuda.current_stream(device).synchronize()
+        with Trace():
+            return self.model(inputs, **kwargs)
+
+
 @torch.no_grad()
 def _check_learner_inputs(forward, inputs, expected, ids):
     """Check the exact IPC inputs before launching either replica path."""
@@ -840,7 +875,11 @@ def _check_learner_inputs(forward, inputs, expected, ids):
 
     def run(name, batch):
         print(f"WU {name} 순전파  {len(ids)}행", flush=True)
-        result = forward(batch, action_values=True)
+        try:
+            result = forward(batch, action_values=True)
+        finally:
+            if hasattr(forward, "realigned"):
+                print(f"WU GPU별 가중치·버퍼 재정렬 {forward.realigned}", flush=True)
         if ids.is_cuda:
             for i in getattr(forward, "device_ids", (ids.device,)):
                 torch.cuda.synchronize(i)
@@ -859,7 +898,7 @@ def _check_learner_inputs(forward, inputs, expected, ids):
 
 
 @torch.no_grad()
-def check_replicas(device, seed, workers):
+def check_replicas(device, seed, workers, *, trace=False):
     """Replay a small WU bank on each device without waiting for a match."""
     from vlm_rl.envs.mahjong import wu_rollout
     from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalParallel
@@ -878,6 +917,8 @@ def check_replicas(device, seed, workers):
             rows = wt_batch.encode_batch(policy, views)
             batches.append((rows, tuple(policy._inputs(rows, fused_upload=False))))
     policy.to(device)
+    if trace:
+        policy = _TraceLearner(policy)
     forward = (
         LocalParallel(policy, device_ids=list(range(workers)))
         if device == "cuda" and workers > 1
@@ -1198,11 +1239,19 @@ def main():
         metavar="DEVICES",
         help="check learner minibatches and replicas without playing a match",
     )
+    parser.add_argument(
+        "--trace-ops",
+        action="store_true",
+        help="synchronize each PyTorch operation in --replicas only",
+    )
     args = parser.parse_args()
+    trace = vars(args).pop("trace_ops")
     replicas = vars(args).pop("replicas")
     if replicas is not None:
-        print(json.dumps(check_replicas(args.device, args.seed, replicas)))
+        print(json.dumps(check_replicas(args.device, args.seed, replicas, trace=trace)))
         return
+    if trace:
+        parser.error("--trace-ops requires --replicas")
     compare_prism = vars(args).pop("compare_prism")
     count = vars(args).pop("pipeline")
     if count is not None:

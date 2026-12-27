@@ -293,6 +293,49 @@ def test_paired_pipeline_two_live_waves_and_short_tail():
     )
 
 
+def test_parallel_broadcast_alignment_keeps_tied_weights_and_gradients(monkeypatch):
+    from importlib import import_module
+
+    from vlm_rl.envs.mahjong.wu_minibatch import LocalParallel
+
+    # Use the real DataParallel replication logic, substituting only the
+    # device transfer with a dense CPU allocation for each broadcast.
+    def broadcast(tensors, devices, detach=False):
+        if not tensors:
+            return [[] for _ in devices]
+        sizes = [t.numel() for t in tensors]
+        flat = torch.cat([t.flatten() for t in tensors])
+        views = [x.view_as(t) for x, t in zip(flat.split(sizes), tensors, strict=True)]
+        return [list(tensors), views]
+
+    monkeypatch.setattr(
+        import_module("torch.nn.parallel.replicate"),
+        "_broadcast_coalesced_reshape",
+        broadcast,
+    )
+    model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Linear(1, 4))
+    model.register_buffer("scalar", torch.ones(1))
+    model.register_buffer("scale", torch.ones(4))
+    model[1].register_parameter("alias", model[1].weight)
+    parallel = LocalParallel.__new__(LocalParallel)
+    torch.nn.Module.__init__(parallel)
+    left, right = parallel.replicate(model, [0, 1])
+    assert parallel.realigned[0] == 0 and parallel.realigned[1] > 0
+    assert right[1].weight is right[1].alias is right[1]._former_parameters["weight"]
+    assert right[1].weight.data_ptr() % 16 == right.scale.data_ptr() % 16 == 0
+    x = torch.randn(2, 4)
+    expected = model(x)
+    got = left(x) + right(x)
+    torch.testing.assert_close(got, 2 * expected)
+    params = tuple(model.parameters())
+    for a, b in zip(
+        torch.autograd.grad(got.sum(), params),
+        torch.autograd.grad(2 * expected.sum(), params),
+        strict=True,
+    ):
+        torch.testing.assert_close(a, b)
+
+
 def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeypatch):
     from experiments.mahjong_wu_compat import fixtures
     from vlm_rl.envs.mahjong.wu_minibatch import (
