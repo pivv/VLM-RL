@@ -187,7 +187,10 @@ def run(args):
                 np.isfinite(np.asarray(metrics[k])).all()
                 for k in ("policy_loss", "value_loss", "entropy")
             ):
-                raise RuntimeError("nonfinite MahJax losses")
+                raise RuntimeError(
+                    "nonfinite MahJax losses. Very short rollouts or tiny minibatches "
+                    "can leave no known GAE targets. Retry with --steps 256 --minibatch 2048."
+                )
     rows = batch * args.steps
     return {
         "revision": REV,

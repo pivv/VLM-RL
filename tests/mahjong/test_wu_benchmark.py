@@ -102,3 +102,131 @@ def test_interim_arena_status_before_and_after_journal(tmp_path):
     assert "wh 32반장" in lines[0] and "-0.125" in lines[0]
     (tmp_path / "arena-options.json").write_text('{"suite":"core"}')
     assert arena_status(tmp_path, run, 119)["next"] == (351, 54400, "mahjax", 32)
+
+
+def test_runtime_selects_matching_python_and_isolates_cpu_arena(tmp_path, monkeypatch):
+    runtime = bench.runtime
+    monkeypatch.setenv("MAHJONG_JAX_VENV", str(tmp_path))
+    site = tmp_path / "lib/python3.11/site-packages"
+    (site / "jax").mkdir(parents=True)
+    (site / "jax/__init__.py").touch()
+    monkeypatch.setattr(
+        runtime, "interpreters", lambda: [("broken-link", "3.12"), ("matching", "3.11")]
+    )
+    checked = []
+    monkeypatch.setattr(
+        runtime, "validate", lambda py, env, devices=0: checked.append((py, devices))
+    )
+    py, env = runtime.resolve(
+        {
+            "PYTHONPATH": "mahjax-deps",
+            "PYTHONHOME": "inherited",
+            "CUDA_VISIBLE_DEVICES": "4,5",
+        },
+        devices=2,
+    )
+    assert py == "matching"
+    assert env["PYTHONPATH"] == str(site) and "PYTHONHOME" not in env
+    assert env["CUDA_VISIBLE_DEVICES"] == "4,5" and env["JAX_PLATFORMS"] == "cuda"
+    assert checked == [("matching", 0), ("matching", 2)]
+    with pytest.raises(ValueError, match="--prepare --python-version 3.12"):
+        runtime.resolve({}, version="3.12")
+
+
+def test_cross_prepare_does_not_reuse_incompatible_venv(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    runtime = bench.runtime
+    monkeypatch.setenv("MAHJONG_JAX_VENV", str(tmp_path))
+    monkeypatch.setattr(runtime, "HERE", "3.11")
+    monkeypatch.setattr(runtime, "interpreters", lambda: [("cpu", "3.11")])
+    calls = []
+
+    def mock_run(cmd, check):
+        assert check
+        calls.append(cmd)
+        if "--target" in cmd:
+            target = Path(cmd[cmd.index("--target") + 1])
+            target.mkdir()
+
+    monkeypatch.setattr(runtime.subprocess, "run", mock_run)
+    runtime.prepare("3.12")
+    runtime.prepare("3.12")
+    assert len(calls) == 2
+    assert (
+        "--only-binary=:all:" in calls[1]
+        and calls[1][calls[1].index("--python-version") + 1] == "3.12"
+    )
+    assert (tmp_path / "packages/python3.12/.wu-installed").is_file()
+
+
+def test_saved_probe_survives_missing_jax_and_combines_on_another_node(
+    tmp_path, monkeypatch
+):
+    out = tmp_path / "train"
+    out.mkdir()
+    row = {
+        "iteration": 1,
+        "start": "normal",
+        "matches": 2,
+        "env_steps": 200,
+        "branch_steps": 50,
+        "ppo_steps": 190,
+        "update_seconds": 7,
+        "collect_seconds": 5,
+        "ppo_update_seconds": 1.9,
+    }
+    (out / "metrics.jsonl").write_text(json.dumps(row) + "\n")
+    (out / "commit-0001.json").write_text('{"step":1}')
+    probe = tmp_path / "probe.json"
+
+    def missing(*args):
+        raise ValueError("No installed jax")
+
+    monkeypatch.setattr(bench, "upstream", missing)
+    monkeypatch.setattr(bench, "probe", lambda *args: [{"device": i} for i in range(2)])
+    cmd = ["compare-speed", "--out", str(out), "--gpus", "2"]
+    monkeypatch.setattr("sys.argv", cmd + ["--probe", "--report", str(probe)])
+    with pytest.raises(SystemExit, match="미완료 mahjax"):
+        bench.main()
+    partial = json.loads(probe.read_text())
+    assert (
+        partial["mahjax_error"] == "No installed jax"
+        and len(partial["graph_probe"]) == 2
+    )
+    assert "comparison" not in partial
+    ref = tmp_path / "ref.json"
+    ref.write_text(
+        json.dumps(
+            {
+                "mahjax": {
+                    "revision": bench.reference.REV,
+                    "devices": ["a", "b"],
+                    "per_device": 10,
+                    "horizon": 5,
+                    "minibatch": 20,
+                    "rows": 100,
+                    "median_seconds": {"train_step": 1, "rollout": 0.6, "update": 0.4},
+                }
+            }
+        )
+    )
+    joined = tmp_path / "joined.json"
+    monkeypatch.setattr(bench, "probe", missing)
+    monkeypatch.setattr(
+        "sys.argv",
+        cmd
+        + [
+            "--jax-result",
+            str(ref),
+            "--probe-result",
+            str(probe),
+            "--report",
+            str(joined),
+        ],
+    )
+    bench.main()
+    res = json.loads(joined.read_text())
+    assert res["comparison"]["end_to_end"]["ratio"] == 3.5
+    assert res["graph_probe"] == partial["graph_probe"]
+    assert len(list(out.iterdir())) == 2

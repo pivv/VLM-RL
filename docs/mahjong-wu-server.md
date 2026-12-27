@@ -49,8 +49,10 @@ bash scripts/mahjong_wu.sh compare-speed --out "$out" --wu-only --last 2
 인터넷이 되는 CPU 노드에서 다음 명령을 한 번 실행한다. 학습 환경과 분리된 `runs/mahjax-cuda`에 의존성을 준비하고, [MahJax PPO 예제](https://github.com/nissymori/mahjax/blob/f4f1b8003878abdcd7ba842c568b557aa7ecb7e1/examples/ppo/ppo.py)의 소스 3개를 `runs/refs` 아래에 받아 체크섬을 확인한다. 별도 경로를 쓸 때는 두 노드 모두 `MAHJONG_JAX_VENV`를 동일하게 설정한다.
 
 ```bash
-bash scripts/mahjong_wu.sh compare-speed --prepare
+bash scripts/mahjong_wu.sh compare-speed --prepare --python-version 3.12
 ```
+
+`--python-version`에는 GPU 노드의 Python 버전을 지정한다. 위 예시는 GPU 노드가 Python 3.12일 때 사용한다. 기존 가상환경이 있으면 Python 버전과 패키지 임포트를 확인한다. 설치가 필요하면 학습용 PyTorch와 분리된 `runs/mahjax-cuda/packages/python3.12`에 준비한다. CPU 노드에서 GPU 노드와 같은 버전의 Python을 실행할 수 없으면 대상 버전용 패키지만 설치한다. GPU 노드는 같은 버전의 인터프리터로 실행하며 `WU_JAX_PYTHON`으로 먼저 시도할 경로를 줄 수 있다. GPU 노드에서 `bash scripts/mahjong_wu.sh compare-speed --check-only --gpus 2`로 실제 JAX 임포트와 두 장치 인식을 검사할 수 있다.
 
 학습이 멈춘 시점이나 빈 GPU 두 장에서 다음 명령을 실행한다. WU 학습 프로세스가 이미 두 장을 점유한 상태에서는 메모리 부족과 측정 간섭이 생길 수 있다. GPU 노드는 준비된 파일만 읽는다.
 
@@ -59,6 +61,22 @@ out=runs/wu-vrpo-6x128
 bash scripts/mahjong_wu.sh compare-speed --out "$out" --gpus 2 --last 2 \
     --probe --report runs/wu-speed-before.json
 ```
+
+빈 GPU 노드가 두 대 있고 각각 GPU가 두 장이라면 아래 세 명령으로 나눌 수 있다. 첫 두 명령은 동시에 실행할 수 있다. 같은 저장소와 `runs`를 공유하는 경우다. 매번 새로운 보고서 파일명을 쓴다.
+
+```bash
+# 노드 A에서 MahJax 실행과 WU 저장 기록 비교
+bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 --gpus 2 --report runs/speed-jax.json
+
+# 노드 B에서 WU 추론과 탁 배정만 측정
+bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 --gpus 2 --wu-only --probe --report runs/speed-wu.json
+
+# 두 명령 완료 후 한 곳에서 GPU를 쓰지 않고 결과 합치기
+bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 --gpus 2 \
+  --jax-result runs/speed-jax.json --probe-result runs/speed-wu.json --report runs/speed-combined.json
+```
+
+합칠 때 전체 시간의 기준은 그 시점에 저장된 최근 WU 일반 갱신이다. 각 노드의 원본 보고서에는 측정 시작 시점의 WU 갱신 번호와 설정이 남는다. 두 측정은 독립적이다. 한쪽이 실패해도 다른 쪽을 마저 실행하고 부분 결과를 남긴 뒤 종료 코드 1을 반환한다. `mahjax_error`와 `graph_probe_error`로 실패한 항목을 구별한다. 학습 폴더는 읽기만 한다.
 
 - WU 측은 실제 저장된 일반 갱신을 사용한다. 각 갱신의 코드 버전, 장치, 최적화 설정, 본 대국·분기 스텝, PPO·롤인 행 수와 시간, 대기열 가동률, 후속 타패, 메모리 등은 JSON에 들어간다. 분기 잔여 시간은 수집 시간에 포함된다. 갱신 두 번이 설정 변경 전후에 걸치면 `--last 1`로 좁혀 본다.
 - MahJax는 두 장에서 장치당 1,024탁, 256스텝, 전체 미니배치 2,048행으로 시작한다. `--tables`, `--steps`, `--minibatch`, `--repeats`로 바꿀 수 있다. 전체 갱신과 분리 실행은 동일한 초기 상태, 가중치와 난수에서 시작한다. 각 항목은 첫 실행을 따로 기록하고 이후 네 번의 중앙값을 표시한다. 환경은 원래 행동과 난수를 재사용해 보상과 종료를 대조한다. 추론은 저장된 관측을 사용해 행동 일치율을 기록한다. 분리 실행 시간은 각각 독립적으로 해석한다.
@@ -69,8 +87,8 @@ bash scripts/mahjong_wu.sh compare-speed --out "$out" --gpus 2 --last 2 \
 
 ```bash
 WU_FAST=1 WU_COMPILE=0 WU_COLLECT_FAST=1 WU_CUBIN_REQUIRED=1 \
-    bash scripts/mahjong_wu.sh train-arena --gpus 2 --critic-mode vrpo \
-    --practice-prism-batch 4096 --interval 10 --out runs/wu-vrpo-6x128
+    bash scripts/mahjong_wu.sh train-arena --gpus 2 --skip-checks --critic-mode vrpo \
+    --ppo-microbatch 4096 --practice-prism-batch 4096 --interval 10 --out runs/wu-vrpo-6x128
 ```
 
 | 개별 설정 | 동작 |

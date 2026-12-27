@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -10,47 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from experiments import mahjong_wu_bench_jax as reference
+from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
-
-
-def jax_python():
-    return Path(os.environ.get("MAHJONG_JAX_VENV", "runs/mahjax-cuda")) / "bin/python"
-
-
-def prepare():
-    reference.source(reference.SOURCE, fetch=True)
-    py = jax_python()
-    if not py.exists():
-        subprocess.run(
-            ["bash", "scripts/mahjong_jax.sh", "setup"],
-            check=True,
-            env={**os.environ, "PYTHON_BIN": sys.executable},
-        )
-    else:
-        subprocess.run(
-            [
-                str(py),
-                "-m",
-                "pip",
-                "install",
-                "-r",
-                "scripts/mahjong_jax_requirements.txt",
-            ],
-            check=True,
-        )
-    subprocess.run(
-        [
-            str(py),
-            "-c",
-            (
-                "from importlib.metadata import version; "
-                "print('  '.join(p+' '+version(p) for p in 'mahjax flax jax optax pydantic omegaconf'.split()))"
-            ),
-        ],
-        check=True,
-        env={**os.environ, "JAX_PLATFORMS": "cpu"},
-    )
-    print("MahJax PPO 소스와 실행 환경 준비 완료", flush=True)
+from experiments.run_storage import atomic
 
 
 def runtime_env(gpus):
@@ -66,14 +29,12 @@ def runtime_env(gpus):
 
 def upstream(args, folder):
     reference.source(reference.SOURCE)
-    if not jax_python().is_file():
-        raise ValueError("Run compare-speed --prepare on the connected node first")
     path = folder / "reference.json"
-    env = runtime_env(args.gpus)
-    env.update(JAX_PLATFORMS="cuda", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    py, env = runtime.resolve(runtime_env(args.gpus))
     subprocess.run(
         [
-            str(jax_python()),
+            py,
+            "-S",
             "-u",
             "-m",
             "experiments.mahjong_wu_bench_jax",
@@ -324,7 +285,21 @@ def main():
         action="store_true",
         help="Also validate and time WU CUDA graphs on repeated fixture inputs",
     )
+    parser.add_argument(
+        "--probe-result",
+        type=Path,
+        help="Attach an existing WU graph probe from another node",
+    )
+    parser.add_argument(
+        "--python-version",
+        help="Target CPython minor on the GPU node for --prepare (e.g. 3.12)",
+    )
     group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Verify the offline JAX installation and visible GPUs without timing",
+    )
     group.add_argument("--prepare", action="store_true")
     group.add_argument(
         "--jax-result", type=Path, help="Reuse a previous report without running JAX"
@@ -344,8 +319,24 @@ def main():
     }.items():
         parser.add_argument("--" + name.replace("_", "-"), type=int, default=default)
     args = parser.parse_args()
-    if args.prepare:
-        return prepare()
+    if args.python_version and not args.prepare:
+        parser.error("--python-version is only used with --prepare")
+    if args.probe_result and args.probe:
+        parser.error("select --probe or --probe-result")
+    if args.prepare or args.check_only:
+        if args.gpus < 1:
+            parser.error("--gpus must be positive")
+        try:
+            reference.source(reference.SOURCE, fetch=args.prepare)
+            if args.prepare:
+                runtime.prepare(args.python_version)
+                print("MahJax PPO 소스와 패키지 준비 완료")
+            else:
+                runtime.resolve(runtime_env(args.gpus), devices=args.gpus)
+                print("MahJax CUDA 검사 통과")
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(str(exc)) from None
+        return
     if (
         not args.out
         or min(
@@ -368,29 +359,93 @@ def main():
     path = args.report or Path("runs") / (
         "wu-speed-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f") + ".json"
     )
-    if path.exists():
-        parser.error(f"{path} already exists")
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.touch(exist_ok=False)
+    except FileExistsError:
+        parser.error(f"{path} already exists")
     result = {"wu": wu}
+    errors = []
+
+    def save():
+        with atomic(path) as output:
+            output.write(
+                json.dumps(
+                    result, ensure_ascii=False, allow_nan=False, indent=2
+                ).encode()
+            )
+
+    def failure(name, exc):
+        reason = (
+            f"exit {exc.returncode}"
+            if isinstance(exc, subprocess.CalledProcessError)
+            else str(exc)
+        )
+        result[name + "_error"] = reason
+        errors.append(name)
+        print(f"{name} 실패  {reason}", file=sys.stderr, flush=True)
+
+    save()
+    print("WU 통계 저장", path, flush=True)
     ref = None
     with TemporaryDirectory() as tmp:
-        if args.jax_result:
-            prior = json.loads(args.jax_result.read_text())
-            ref = prior.get("mahjax", prior)
-        elif not args.wu_only:
-            ref = upstream(args, Path(tmp))
-        if ref:
-            result.update(mahjax=ref, comparison=compare(wu, ref))
+        try:
+            if args.jax_result:
+                prior = json.loads(args.jax_result.read_text())
+                ref = prior.get("mahjax", prior)
+            elif not args.wu_only:
+                print(f"MahJax 실행 환경 확인  GPU {args.gpus}장", flush=True)
+                ref = upstream(args, Path(tmp))
+                ref["node"] = socket.gethostname()
+            if ref is not None:
+                result["comparison"] = compare(wu, ref)
+                result["mahjax"] = ref
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            ref = None
+            failure("mahjax", exc)
+        save()
         display(wu, ref, result.get("comparison"))
-        path.write_text(
-            json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2)
+        if args.probe or args.probe_result:
+            try:
+                if args.probe_result:
+                    previous = json.loads(args.probe_result.read_text())
+                    meta = previous["probe_info"]
+                    if (
+                        meta["arch"] != info.get("arch", {})
+                        or meta["gpus"] != args.gpus
+                    ):
+                        raise ValueError(
+                            "WU graph probe architecture or GPU count differs"
+                        )
+                    rows = previous["graph_probe"]
+                else:
+                    meta = {
+                        "node": socket.gethostname(),
+                        "arch": info.get("arch", {}),
+                        "rows": args.probe_rows,
+                        "gpus": args.gpus,
+                    }
+                    print(
+                        f"WU 그래프 대조  GPU {args.gpus}장  장치당 {args.probe_rows}행",
+                        flush=True,
+                    )
+                    rows = probe(args, Path(tmp), info)
+                if len(rows) != args.gpus:
+                    raise ValueError("WU graph probe missing worker output")
+                result.update(probe_info=meta, graph_probe=rows)
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                subprocess.CalledProcessError,
+            ) as exc:
+                failure("graph_probe", exc)
+            save()
+    if errors:
+        raise SystemExit(
+            f"미완료 {', '.join(errors)}  성공한 항목은 {path}에 저장했습니다."
         )
-        print("저장", path, flush=True)
-        if args.probe:
-            result["graph_probe"] = probe(args, Path(tmp), info)
-            path.write_text(
-                json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2)
-            )
+    print("측정 결과 저장", path, flush=True)
 
 
 if __name__ == "__main__":
