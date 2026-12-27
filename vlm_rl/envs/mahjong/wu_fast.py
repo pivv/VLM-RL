@@ -174,6 +174,20 @@ def _augment(q, k, v, prior, factors):
     return torch.cat(qs, -1), torch.cat(ks, -1), F.pad(v, (0, extra + pad))
 
 
+def _flash(q, k, v, scale):
+    # sdpa_kernel(FLASH_ATTENTION) changes process-wide flags on some builds.
+    # During practice, a different replica may be executing OutcomeReader's
+    # masked MHA at the same time. Scope Flash to this unmasked op instead.
+    # _augment has already aligned the head width and encoded the mask.
+    with _dispatch:
+        _select_flash()
+    result = torch.ops.aten._scaled_dot_product_flash_attention(
+        q, k, v, dropout_p=0.0, is_causal=False, scale=scale
+    )[0]
+    _calls["flash_calls"] += 1
+    return result
+
+
 def attention(module, tokens, prior, count, factors=None):
     # All three projections share their input. Project just once even on
     # prefix readout, keeping the full key/value gradients.
@@ -184,15 +198,7 @@ def attention(module, tokens, prior, count, factors=None):
     q, k, v = projected.view(b, length, 3, heads, d).permute(2, 0, 3, 1, 4).unbind()
     q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
     if tokens.is_cuda:
-        from torch.nn.attention import SDPBackend, sdpa_kernel
-
-        # Some torch builds use process-wide SDPA flags (DataParallel threads).
-        # Never silently time an unfused math fallback as FlashAttention.
-        with _dispatch:
-            _select_flash()
-            with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
-                result = F.scaled_dot_product_attention(q, k, v, scale=1 / sqrt(d))
-            _calls["flash_calls"] += 1
+        result = _flash(q, k, v, 1 / sqrt(d))
     else:
         result = F.scaled_dot_product_attention(q, k, v, scale=1 / sqrt(d))
     result = result[..., :d].transpose(1, 2).reshape(b, count, width)

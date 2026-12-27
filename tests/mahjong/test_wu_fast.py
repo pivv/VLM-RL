@@ -1,5 +1,7 @@
 """Check the actual WU masks, sparse gradients and varying token widths."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,11 +15,64 @@ from experiments.mahjong_mixed import policy_from_config
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import table_context as tc
 from vlm_rl.envs.mahjong import vrpo, wu_fast, wu_rollout, wu_table
+from vlm_rl.envs.mahjong import yaku_distance as yd
+from vlm_rl.envs.mahjong.action_tokens import OutcomeReader
 from vlm_rl.envs.mahjong.opponent_tiles import seat_history_mask
 from vlm_rl.envs.mahjong.policy import _encoder
 from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches
 
 from .test_wu_scale import build, cli
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_flash_does_not_disable_another_replicas_masked_reader(monkeypatch, device):
+    cuda = device == "cuda"
+    if cuda and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        pytest.skip("needs CUDA BF16")
+    other = "cuda:1" if cuda and torch.cuda.device_count() > 1 else device
+    reader = OutcomeReader(16).to(other)
+    valid = torch.tensor([[True, True, False]], device=other)
+    query = torch.randn(1, 3, 16, device=other, requires_grad=True)
+    rows = torch.zeros(1, 4, yd.WIDTH, dtype=torch.long, device=other)
+    rows[0, :, yd.PARENT] = torch.tensor([1, 2, 2, 0], device=other)
+    expected = reader(query, rows, valid).detach()
+    entered, resume = Event(), Event()
+    op = torch.ops.aten._scaled_dot_product_flash_attention
+
+    def held(q, k, v, **kwargs):
+        entered.set()
+        assert resume.wait(15)
+        if cuda:
+            return op(q, k, v, **kwargs)
+        # Only substitute the unavailable CUDA operation on CPU CI.
+        return (F.scaled_dot_product_attention(q, k, v, **kwargs),)
+
+    backend = torch.backends.cuda
+    flags = (backend.math_sdp_enabled, backend.mem_efficient_sdp_enabled)
+    original = [f() for f in flags]
+    q = torch.randn(
+        1,
+        4,
+        7,
+        40,
+        device=device,
+        dtype=torch.bfloat16 if cuda else torch.float32,
+        requires_grad=True,
+    )
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(torch.ops.aten, "_scaled_dot_product_flash_attention", held)
+        future = pool.submit(wu_fast._flash, q, q, q, 32**-0.5)
+        try:
+            assert entered.wait(15)
+            assert [f() for f in flags] == original
+            actual = reader(query, rows, valid)
+            actual.square().sum().backward()
+            assert torch.isfinite(query.grad).all()
+        finally:
+            resume.set()
+        future.result().float().square().mean().backward()
+        assert torch.isfinite(q.grad).all()
+    torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize("keep", [6, 23])

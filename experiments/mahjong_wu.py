@@ -548,6 +548,8 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         panel.header(now(), step, schedule, "중단됨" if failed else state)
         if failed:
             panel.add("오류", f"{out / 'train.log'} 확인")
+        elif not complete:
+            panel.elapsed(info, modified)
         panel.live(records)
     if info["device"] == "cuda":
         gpu = gpu_line()

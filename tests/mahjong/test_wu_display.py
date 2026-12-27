@@ -1,6 +1,7 @@
 """Read the same fleet files as a live GPU run, without starting the learner."""
 
 import json
+import os
 import sys
 import time
 from unittest.mock import Mock
@@ -117,6 +118,22 @@ def test_watch_exits_without_signalling_or_writing(out, monkeypatch, capsys):
     text = capsys.readouterr().out
     assert text.count("저장 0/2") == 2 and "\x1b" not in text
     assert {f.name for f in out.iterdir()} == {"run.json"}
+
+
+def test_resume_separates_session_elapsed_and_checkpoint_age(out, monkeypatch, capsys):
+    info = json.loads((out / "run.json").read_bytes())
+    info["sessions"] = [
+        {"start": "1970-01-01 00:00:00 UTC"},
+        {"start": "1970-01-01 01:01:00 UTC"},
+    ]
+    write_json(out / "run.json", info)
+    pointer = out / "commit-0000.json"
+    write_json(pointer, {"step": 0})
+    os.utime(pointer, (3600, 3600))
+    monkeypatch.setattr(time, "time", lambda: 3780)
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "이번 실행 2분 0초" in text and "마지막 저장 후 3분" in text
 
 
 def test_prism_counts_and_failed_run(out, capsys):

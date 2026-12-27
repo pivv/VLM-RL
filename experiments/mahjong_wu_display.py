@@ -4,6 +4,7 @@ import re
 import shutil
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from statistics import median
 from unicodedata import east_asian_width
 
@@ -70,6 +71,26 @@ class Panel:
                 name = f"연습 · {name}"
         self.lines.append("-" * self.width)
         self.add("WU", stamp, f"저장 {step:,}/{len(schedule):,}", name, state)
+
+    def elapsed(self, info, modified):
+        # A resumed session may start much later than its last checkpoint.
+        # Keep downtime out of the session timer.
+        now = time.time()
+        fields = []
+        if sessions := info.get("sessions"):
+            try:
+                start = datetime.strptime(
+                    sessions[-1]["start"], "%Y-%m-%d %H:%M:%S UTC"
+                )
+                fields.append(
+                    f"이번 실행 {duration(now - start.replace(tzinfo=UTC).timestamp())}"
+                )
+            except (KeyError, TypeError, ValueError):
+                pass  # Some older manifests do not have UTC session timestamps.
+        if modified is not None:
+            fields.append(f"마지막 저장 후 {duration(now - modified)}")
+        if fields:
+            self.add("경과", *fields)
 
     def live(self, records):
         groups = {}
