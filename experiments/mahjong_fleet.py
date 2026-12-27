@@ -164,6 +164,9 @@ def unpack(data, job, seeds, supervision, *, bank=None):
 class Runtime:
     def __init__(self, options, poll=None, *, publish=None):
         self.opts = options
+        self.probe_shards = (
+            options.shards if getattr(options, "role", None) == "probe" else 0
+        )
         self.pool = Pool(options.out / "rollouts")
         self.poll = poll
         self.links = getattr(poll, "links", {})
@@ -247,10 +250,10 @@ class Runtime:
         state["rollout_shards"] = self.opts.shards
         cfg = state["config"]
         if cfg.get("wu_tables"):
-            from experiments.mahjong_wu_scale import milestones
+            from experiments.mahjong_wu_evaluation import checkpoint_name
 
-            name = milestones(cfg["wu_tables"], cfg.get("wu_drills", 1)).get(
-                state["iteration"]
+            name = checkpoint_name(
+                cfg["wu_tables"], cfg.get("wu_drills", 1), state["iteration"]
             )
             if name:
                 # Only a committed manifest makes this file visible to pack.
@@ -880,7 +883,7 @@ def train(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("role", choices=("train", "worker", "collect"))
+    ap.add_argument("role", choices=("train", "worker", "collect", "probe"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--experiment", choices=("WT", "WU"), default="WT")
     ap.add_argument(
@@ -926,7 +929,11 @@ def main():
     elif args.learner_gpus > 1:
         ap.error("multi-device learner requires CUDA")
     torch.set_num_threads(1)
-    if args.role == "collect":
+    if args.role == "probe":
+        from experiments.mahjong_wu_e2e import check
+
+        check(args, train)
+    elif args.role == "collect":
         work(args.out, args.device)
     elif args.role == "worker":
         with local_workers(args) as poll:

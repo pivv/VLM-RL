@@ -5,19 +5,23 @@ import hashlib
 import json
 import math
 import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import SimpleQueue
 
 import numpy as np
 import torch
 
+from experiments.mahjong_arena_stats import Behavior
 from experiments.mahjong_mixed import load
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
 from play.mahjong.model import CHECKPOINTS, load_models
 from play.mahjong.table import Table
 
+MIAI = ("miai", "miai-a", "miai-c", "miai-h")
 DAN = (90, 45, 0, -135)
 
 
@@ -142,7 +146,17 @@ def paired_summary(rows):
     return result
 
 
-def simulate(models, seed, seat, record, action, table_type=Table, *, single=False):
+def simulate(
+    models,
+    seed,
+    seat,
+    record,
+    action,
+    table_type=Table,
+    *,
+    single=False,
+    inspect_move=None,
+):
     table = table_type(models, seed, 171 if single else 169)
     moves = [] if record is None else record["moves"]
     match = play_match(
@@ -153,6 +167,7 @@ def simulate(models, seed, seat, record, action, table_type=Table, *, single=Fal
         action,
         moves.append if record is None else None,
         single_round=single,
+        inspect_move=inspect_move,
     )
     if single:
         # Use a one-hand score delta, with initial seat as the tiebreak.
@@ -186,16 +201,44 @@ def fingerprint(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def external_player(name, workers, bridges):
+    from experiments.mahjong_external import External
+
+    # One PrismBridge process has a single request/response stream. MJAI
+    # sessions of the other adapters can share one loaded inference engine.
+    if name != "epsilon" or workers == 1:
+        bridge = External(name)
+        bridges.append(bridge)
+        return bridge.choose
+    available = SimpleQueue()
+    for _ in range(workers):
+        bridge = External(name)
+        bridges.append(bridge)
+        available.put(bridge)
+
+    def choose(table):
+        bridge = available.get()
+        try:
+            return bridge.choose(table)
+        finally:
+            available.put(bridge)
+
+    return choose
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "opponent", choices=("mahjax", "mortal", "epsilon", "miai", "web", "past")
+        "opponent", choices=("mahjax", "mortal", "epsilon", *MIAI, "web", "past")
     )
     p.add_argument(
         "--checkpoint",
         type=Path,
         help="PPO candidate, default is the supervised web AI",
     )
+    p.add_argument("--candidate", choices=("mahjax", "mortal", "epsilon", *MIAI, "web"))
+    p.add_argument("--arena-tables", type=int, default=0)
+    p.add_argument("--arena-device", choices=("cpu", "cuda"), default="cpu")
     p.add_argument("--previous", type=Path, help="frozen reference for opponent=past")
     p.add_argument("--out", type=Path)
     p.add_argument(
@@ -224,7 +267,7 @@ def main(argv=None):
 
             t = Table((), 1000570000, 169)
             t.play(choose(t, official(Path("runs/mahjax-weights"))))
-        elif a.opponent in ("epsilon", "miai", "mortal"):
+        elif a.opponent in ("epsilon", *MIAI, "mortal"):
             from contextlib import closing
 
             from experiments.mahjong_external import ArenaTable, External
@@ -242,7 +285,15 @@ def main(argv=None):
         p.error("games and workers must be positive")
     if (a.opponent == "past") != (a.previous is not None):
         p.error("--previous is required exclusively for past")
-    candidate = "ppo" if a.checkpoint else "web"
+    if a.candidate and a.checkpoint:
+        p.error("select a candidate or a checkpoint")
+    if a.arena_tables < 0:
+        p.error("--arena-tables must be nonnegative")
+    candidate = "ppo" if a.checkpoint else a.candidate or "web"
+    players = (candidate, a.opponent)
+    native = a.arena_tables > 0 and not a.single_no_red and "web" not in players
+    if a.arena_device == "cuda" and not native and not a.verify_only:
+        p.error("CUDA arena needs batched four-seat matches without the web AI")
     if a.single_no_red and a.opponent not in ("web", "past"):
         p.error("the external adapters require red hanchan")
     if candidate == a.opponent:
@@ -258,10 +309,17 @@ def main(argv=None):
     }
     if "web" not in (candidate, a.opponent):
         del cfg["web"]
-    if a.opponent == "miai":
+    if a.candidate:
+        cfg["candidate"] = candidate
+    if any(n in MIAI for n in players):
         from experiments.mahjong_external import MIAI_BOT, MIAI_VERSION
 
-        cfg["miai"] = {"version": MIAI_VERSION, "bot": MIAI_BOT}
+        for n in players:
+            if n in MIAI:
+                cfg[n] = {
+                    "version": MIAI_VERSION,
+                    "bot": MIAI_BOT if n == "miai" else n[-1].upper(),
+                }
     if a.checkpoint:
         cfg["checkpoint"] = fingerprint(a.checkpoint)
     if a.previous:
@@ -274,25 +332,37 @@ def main(argv=None):
         raise ValueError("missing config")
     else:
         dump(config, cfg)
-    bridge = None
+    external, bridges = {}, []
+    table_type = Table
     if not a.verify_only:
         models = load_models() if "web" in cfg else ()
         policies = {
-            name: load(file)
+            name: load(file).to(a.arena_device)
             for name, file in (("ppo", a.checkpoint), ("past", a.previous))
             if file
         }
-        if a.opponent == "mahjax":
+        if "mahjax" in players:
             from experiments.mahjong_mahjax import choose, official, public_inputs
 
             infer = official(Path("runs/mahjax-weights"))
             infer(
                 public_inputs(Table((), 0, 169).observation, False)
             ).block_until_ready()
-        elif a.opponent in ("mortal", "epsilon", "miai"):
-            from experiments.mahjong_external import ArenaTable, External
+            external["mahjax"] = lambda table: choose(table, infer)
+        try:
+            for name in players:
+                if name in ("mortal", "epsilon", *MIAI):
+                    from experiments.mahjong_external import ArenaTable
 
-            bridge = External(a.opponent)
+                    table_type = ArenaTable
+                    workers = min(
+                        a.workers, a.games * 2, a.arena_tables if native else a.workers
+                    )
+                    external[name] = external_player(name, workers, bridges)
+        except BaseException:
+            for bridge in bridges:
+                bridge.close()
+            raise
     else:
         models = ()
     lock = threading.Lock()
@@ -300,6 +370,7 @@ def main(argv=None):
     results = {}
     pairs = []
     totals = {name: Summary() for name in lineups}
+    behavior = {name: Counter() for name in players}
     all_seats = {name: Summary() for name in (candidate, a.opponent)}
 
     @torch.inference_mode()
@@ -323,9 +394,7 @@ def main(argv=None):
                     return choose_greedy(t.choices, logits, policies[name]), []
                 if name == "web":
                     return t.suggest(), []
-                if a.opponent == "mahjax":
-                    return choose(t, infer), []
-                return bridge.choose(t), []
+                return external[name](t), []
 
             data = simulate(
                 models,
@@ -333,14 +402,33 @@ def main(argv=None):
                 seat,
                 None,
                 decide,
-                Table if bridge is None else ArenaTable,
+                table_type,
                 single=a.single_no_red,
             )
             dump(path, data)
+        observer = Behavior()
         verified = simulate(
-            (), seed, seat, json.loads(path.read_text()), None, single=a.single_no_red
+            (),
+            seed,
+            seat,
+            json.loads(path.read_text()),
+            None,
+            single=a.single_no_red,
+            inspect_move=observer.inspect,
         )["match"]
+        count_result(job, verified, observer.finish(verified))
+
+    def count_result(job, verified, observed):
+        i, focus = job
+        seed, seat = a.start + i, i % 4
         with lock:
+            for i_seat, stats in enumerate(observed):
+                side = (
+                    candidate
+                    if (i_seat == seat) == (focus == candidate)
+                    else a.opponent
+                )
+                behavior[side].update(stats)
             results[job] = verified
             if all((i, name) in results for name in lineups):
                 if len(lineups) == 2:
@@ -362,19 +450,57 @@ def main(argv=None):
                     {name: t.report(a.single_no_red) for name, t in totals.items()},
                 )
             count = sum(totals[candidate].ranks) * len(lineups) + len(results)
-            print(seed, focus, verified["ranks"][seat], count, flush=True)
-
-    try:
-        with ThreadPoolExecutor(max_workers=a.workers) as pool:
-            list(
-                pool.map(
-                    one,
-                    ((i, name) for i in range(a.games) for name in lineups),
-                )
+            print(
+                f"[{a.out.name}] {seed} {focus} {verified['ranks'][seat]}  {count}/{len(jobs)}반장",
+                flush=True,
             )
+
+    jobs = [(i, name) for i in range(a.games) for name in lineups]
+    try:
+        if native and not a.verify_only:
+            from experiments.mahjong_arena_batch import play
+
+            def file(job):
+                return a.out / f"{a.start + job[0]}-{job[1]}.json"
+
+            def publish(job, data):
+                observed = data.pop("behavior")
+                dump(file(job), data)
+                count_result(job, data["match"], observed)
+
+            pending = []
+            for job in jobs:
+                if file(job).exists():
+                    one(job)
+                else:
+                    pending.append(job)
+            if pending:
+                timing = play(
+                    pending,
+                    candidate,
+                    a.opponent,
+                    policies,
+                    external,
+                    start=a.start,
+                    device=a.arena_device,
+                    tables=a.arena_tables,
+                    workers=a.workers,
+                    publish=publish,
+                    events=bool(bridges),
+                )
+                dump(a.out / "timing.json", timing)
+                print(
+                    f"[{a.out.name}] {timing['steps_s']:,.1f}스텝/s  {len(pending)}반장 {timing['elapsed']:.1f}초  "
+                    f"같은 처리량 기준 256반장 {timing['estimated_256_seconds'] / 60:.1f}분",
+                    flush=True,
+                )
+        else:
+            with ThreadPoolExecutor(max_workers=a.workers) as pool:
+                list(pool.map(one, jobs))
     finally:
-        if bridge is not None:
+        for bridge in bridges:
             bridge.close()
+    dump(a.out / "behavior.json", behavior)
     if pairs:
         dump(a.out / "paired.json", paired_summary(pairs))
     print((a.out / "summary.json").read_text())

@@ -1,4 +1,4 @@
-"""Run training and the final CPU tournament in separate processes."""
+"""Run training and the final tournament in separate processes."""
 
 import shutil
 import subprocess
@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from experiments import mahjong_wu_compare as arena
+from experiments import mahjong_wu_evaluation as evaluation
 from experiments import mahjong_wu_review as review
 from experiments.rollout_pool import lock
 from experiments.run_storage import digest, write_json
@@ -82,10 +83,35 @@ def run(args, train_flags):
     review.name(out.name)
     if args.pairs < 1 or args.workers < 1:
         raise SystemExit("--pairs and --workers must be positive")
+    gpu_count = getattr(args, "arena_gpus", None)
+    if gpu_count is None:
+        # A CPU node may be watching the shared volume using --wait-only.
+        gpu_count = 0
+        if not args.wait_only:
+            for i, flag in enumerate(train_flags):
+                if flag == "--gpus":
+                    gpu_count = int(train_flags[i + 1])
+                elif flag.startswith("--gpus="):
+                    gpu_count = int(flag.split("=", 1)[1])
+    options = ["--arena-gpus", str(gpu_count)]
+    for key in ("arena_tables", "arena_jobs"):
+        if (value := getattr(args, key, None)) is not None:
+            options.extend(["--" + key.replace("_", "-"), str(value)])
+    jobs = getattr(args, "arena_jobs", None)
+    tables = getattr(args, "arena_tables", None)
+    if (
+        gpu_count < 0
+        or (jobs is not None and jobs < 1)
+        or (tables is not None and tables < int(gpu_count > 0))
+    ):
+        raise SystemExit("invalid arena GPU, job or table count")
     if args.wait_only and (train_flags or not (out / "wu.lock").exists()):
         raise SystemExit("--wait-only requires an existing run and no training options")
     out.mkdir(exist_ok=True, parents=True)
-    with lock(out / "train-arena.lock", wait=False):
+    with (
+        lock(out / "train-arena.lock", wait=False),
+        evaluation.alongside(out, getattr(args, "interim", False), args.workers),
+    ):
         try:
             with lock(out / "wu.lock", wait=False):
                 waiting = False
@@ -119,12 +145,16 @@ def run(args, train_flags):
                 str(args.pairs),
                 "--workers",
                 str(args.workers),
+                *options,
+                "--arena-log",
+                str(out),
                 "--out",
                 str(results),
             ],
             check=True,
         )
         target = bundle(folder, results, args.pairs)
+        print(f"분석용 파일  {out / 'analysis.jsonl.gz'}")
         print(f"대결 완료  {target.resolve() / 'arena.json'}")
         print(f"bash scripts/mahjong_wu.sh receive 'SERVER:{target.resolve()}'")
         print(f"bash scripts/mahjong_wu.sh publish runs/incoming/{target.name}")

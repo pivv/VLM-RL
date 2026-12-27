@@ -124,6 +124,7 @@ class TileReader(nn.Module):
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
         self.more_reads = nn.ModuleList()
+        self.joint_encoder = None
         self.joint_hand = False
         self.face_mix = None
         self.register_parameter("seat_summary", None)
@@ -168,11 +169,20 @@ class TileReader(nn.Module):
         update = self.face_mix(x, x, x, need_weights=False)[0]
         return self.mix_norm(x + update).reshape_as(queries)
 
-    def join_hand(self, depth):
+    def join_hand(self, depth, *, encoder=None):
         if self.final_read != "unified" or self.private_read is None:
             raise ValueError("Joint hand layers require a unified reader")
         self.joint_hand = True
         width = self.read.embed_dim
+        if encoder is not None:
+            # Keep the first two independent attention initializations. Each
+            # parameter must have a single owner for checkpointing and DDP.
+            encoder.layers[0].self_attn = self.read
+            if depth > 1:
+                encoder.layers[1].self_attn = self.private_read
+            self.joint_encoder = encoder
+            self.read = self.norm = self.private_read = self.private_norm = None
+            return
         # Preserve the initialization budget. The second attention now acts
         # on the whole sequence with the same isolation mask as layer one.
         if depth > 1:
@@ -200,7 +210,10 @@ class TileReader(nn.Module):
         itself and its own history. In particular, our public projection
         cannot see private counts through a rival block or a shared event.
         """
-        heads = self.read.num_heads
+        encoder = self.joint_encoder
+        heads = (
+            encoder.layers[0].self_attn if encoder is not None else self.read
+        ).num_heads
         group = query.size(2)
         n = 4 * group
         hand_keys = hand.size(1) if self.joint_hand else 0
@@ -245,6 +258,30 @@ class TileReader(nn.Module):
         # Share the mask, never the weights. Reapply seat isolation on
         # every layer, including public keys that could relay private facts.
         encoded = tokens
+        if encoder is not None:
+            for i, layer in enumerate(encoder.layers):
+                previous = encoded
+                # Only the 4 x (34 faces + summary) rows feed output heads.
+                # Retain all public and private K/V and their gradients.
+                count = n if i == len(encoder.layers) - 1 else tokens.size(1)
+                if flash:
+                    q, k = factors
+                    encoded = wu_fast.block(
+                        layer, encoded, prior, count, (q[:, :, :count], k)
+                    )
+                else:
+                    with wu_fast.precision(encoded):
+                        encoded = tc.read_prefix(
+                            layer, encoded, None, count, mask=mask[:, :count]
+                        )
+            encoded = encoder.norm(encoded)
+            # The auxiliary heads see the penultimate representation only.
+            intermediate = F.layer_norm(previous[:, group:n], (tokens.size(-1),))
+            return (
+                encoded[:, :group].unsqueeze(1),
+                intermediate.unflatten(1, (3, group)),
+                encoded[:, group:n].unflatten(1, (3, group)),
+            )
         for read, norm in ((self.read, self.norm), *self.more_reads):
             previous = encoded
             if flash:

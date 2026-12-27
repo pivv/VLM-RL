@@ -29,13 +29,19 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 fetch() {
-    local url=$1 file=$2 hash=$3
-    if [[ ! -f "$file" ]] || ! echo "$hash  $file" | sha256sum -c --status; then
-        require_online "$file"
-        curl -fsSL --retry 3 "$url" -o "$file.part"
-        echo "$hash  $file.part" | sha256sum -c -
-        mv "$file.part" "$file"
-    fi
+    local url=$1 file=$2 hash=$3 source
+    shift 3
+    if [[ -f "$file" ]] && echo "$hash  $file" | sha256sum -c --status; then return; fi
+    require_online "$file"
+    for source in "$url" "$@"; do
+        echo "Download $source"
+        if curl -fsSL --retry 2 --connect-timeout 15 "$source" -o "$file.part" && echo "$hash  $file.part" | sha256sum -c -; then
+            mv "$file.part" "$file"
+            return
+        fi
+    done
+    echo "Download or SHA-256 check failed for $file" >&2
+    return 1
 }
 
 if [[ $target == miai || $target == miai-h || $target == all ]]; then
@@ -89,7 +95,8 @@ if [[ $target == mortal || $target == all ]]; then
         fetch "$base/$path" "$root/$path" "$hash"
     done < "$root/SHA256SUMS.txt"
     (cd "$root" && sha256sum --quiet -c SHA256SUMS.txt)
-    if [[ ! -f "$root/runtime/mortal/libriichi.so" ]]; then
+    bridge="$root/runtime/mortal/libriichi$("$py" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
+    if [[ ! -f "$bridge" && ! -f "$root/runtime/mortal/libriichi.so" ]]; then
         require_online "Mortal runtime"
         if ! command -v cargo >/dev/null && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
             export PATH="$HOME/.cargo/bin:$PATH"
@@ -109,7 +116,9 @@ if [[ $target == mortal || $target == all ]]; then
                     cargo) sha=9853db03d68578a30972e2755c89c66aec035fec641cf8f3a7117c81eec2578d ;;
                 esac
                 pkg="$component-1.90.0-x86_64-unknown-linux-gnu"
-                fetch "https://static.rust-lang.org/dist/2025-09-18/$pkg.tar.xz" "$toolchain/$pkg.tar.xz" "$sha"
+                path="dist/2025-09-18/$pkg.tar.xz"
+                fetch "https://static.rust-lang.org/$path" "$toolchain/$pkg.tar.xz" "$sha" \
+                    "https://static-rust-lang-org.s3.amazonaws.com/$path"
                 tar -xJf "$toolchain/$pkg.tar.xz" -C "$tmp"
                 bash "$tmp/$pkg/install.sh" --prefix="$tmp/rust" --disable-ldconfig
             done
@@ -120,8 +129,8 @@ if [[ $target == mortal || $target == all ]]; then
         sed -i '/"exe-wrapper",/d' "$tmp/runtime/Cargo.toml"
         (cd "$tmp/runtime" && PYO3_PYTHON="$py" CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false \
             CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p libriichi --lib)
-        cp "$tmp/runtime/target/release/libriichi.so" "$root/runtime/mortal/libriichi.so.part"
-        mv "$root/runtime/mortal/libriichi.so.part" "$root/runtime/mortal/libriichi.so"
+        cp "$tmp/runtime/target/release/libriichi.so" "$bridge.part"
+        mv "$bridge.part" "$bridge"
     fi
     echo "Mortal-S42 weights and libriichi ready  $root"
 fi

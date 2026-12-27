@@ -53,13 +53,17 @@ def events(move):
         }
 
 
-class ArenaTable(Table):
-    def deal(self):
+class ArenaEvents:
+    """The same private MJAI stream for scalar and native batched tables."""
+
+    def close_sessions(self):
         # Separate caches for each seat, hand and table, including parallel games.
         for session, _, _ in getattr(self, "_mikiri", {}).values():
             session.close()
         self._mikiri = {}
-        super().deal()
+
+    def start_events(self):
+        self.close_sessions()
         self._dealt = [list(map(pai, p.hand[:13])) for p in self.board.players]
         self._start = {
             "type": "start_kyoku",
@@ -96,9 +100,7 @@ class ArenaTable(Table):
             )
             self._remaining = o.remaining
 
-    def play(self, index):
-        n = len(self.observation.history)
-        super().play(index)
+    def advance_events(self, n):
         if self.phase != "play":
             return
         for m in self.observation.history[n:]:
@@ -119,6 +121,17 @@ class ArenaTable(Table):
                 yield row | {"pai": "?"}
             else:
                 yield row.copy()
+
+
+class ArenaTable(ArenaEvents, Table):
+    def deal(self):
+        super().deal()
+        self.start_events()
+
+    def play(self, index):
+        n = len(self.observation.history)
+        super().play(index)
+        self.advance_events(n)
 
 
 def action_key(kind, tiles, drawn=False):
@@ -164,11 +177,11 @@ def mortal_key(response):
     return {"none": "pass", "ryukyoku": "yao9", "daiminkan": "daiminkan"}[kind]
 
 
-def miai_key(engine, table, seat, history):
+def miai_key(engine, table, seat, history, bot=MIAI_BOT):
     # The local table may ask for ron, pon and chi in separate phases of
     # the same MJAI event. Reuse the same decision across all these offers.
     if seat not in table._mikiri:
-        session = engine.new_mjai_session(seat=seat, bot=MIAI_BOT, top_k=1)
+        session = engine.new_mjai_session(seat=seat, bot=bot, top_k=1)
         result = session.feed([{"type": "start_game"}, *history])
     else:
         session, consumed, key = table._mikiri[seat]
@@ -211,6 +224,10 @@ def prism_events(history):
 
 class External:
     def __init__(self, name):
+        self.bot = MIAI_BOT
+        if name in ("miai-a", "miai-b", "miai-c", "miai-h"):
+            self.bot = name[-1].upper()
+            name = "miai"
         self.name = name
         self.lock = Lock()
         if name == "mortal":
@@ -226,7 +243,8 @@ class External:
 
             self.lib = MikiriLibrary(root / "libmikiri_c.so")
             self.engine = self.lib.load_file(
-                root / f"riichi-4p-{MIAI_VERSION}.safetensors"
+                root
+                / f"riichi-4p-{'H-' if self.bot == 'H' else ''}{MIAI_VERSION}.safetensors"
             )
         elif name == "epsilon":
             jar = "epsilon-prism-1.0-SNAPSHOT-all.jar"
@@ -284,7 +302,7 @@ class External:
             else:
                 key = mortal_key(result)
         elif self.name == "miai":
-            key = miai_key(self.engine, t, o.seat, history)
+            key = miai_key(self.engine, t, o.seat, history, self.bot)
         else:
             req = {
                 "seat": o.seat,

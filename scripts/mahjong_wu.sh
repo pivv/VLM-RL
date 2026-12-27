@@ -6,7 +6,7 @@ export WU_CUBIN_CACHE="${WU_CUBIN_CACHE:-$PWD/.cache/wu-cubin-$UID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
 # Apply the preset only to actual training and the PPO benchmark. Keep
 # reference comparisons and arena inference in their original precision.
-if [[ "${1:-}" == train && "${WU_FAST:-0}" == 1 ]]; then
+if [[ ( "${1:-}" == train || "${1:-}" == e2e ) && "${WU_FAST:-0}" == 1 ]]; then
     export WU_DDP="${WU_DDP:-1}" WU_ROLLING_PREVIEW="${WU_ROLLING_PREVIEW:-1}"
 elif [[ "${1:-}" == compat || "${1:-}" == compare ]]; then
     export WU_FAST=0 WU_BF16=0 WU_BUCKETS=0
@@ -101,7 +101,10 @@ if [[ "${1:-}" == precompile ]]; then
     fi
     exec "$py" -u "$compiler" "$@"
 fi
-if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+if [[ ${1:-} == arena-test ]]; then export WU_ARENA_OFFLINE=1; fi
+if [[ ( ${1:-} == compare || ${1:-} == arena-test ) && " $* " =~ [[:space:]]--arena-gpus[=[:space:]][1-9] && " $* " != *" --verify-only "* ]]; then
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then py=.venv-cuda/bin/python; fi
+elif [[ ( "${1:-}" == compare || "${1:-}" == arena-test || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
     export CUDA_VISIBLE_DEVICES=""
     for candidate in .venv/bin/python .venv-cuda/bin/python .venv-wu-eval/bin/python python3; do
         if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
@@ -120,7 +123,9 @@ if [[ ( "${1:-}" == compare || "${1:-}" == prepare-arena ) && -z "${PYTHON_BIN:-
         "$py" -m pip install -e .
     fi
 fi
-if [[ "${1:-}" == train || "${1:-}" == ppo-speed || "${1:-}" == pack || "${1:-}" == compat ]]; then
+if [[ "${1:-}" == e2e && " $* " =~ [[:space:]]--device[=[:space:]]cpu ]]; then
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv/bin/python ]]; then py=.venv/bin/python; fi
+elif [[ "${1:-}" == e2e || "${1:-}" == train || "${1:-}" == ppo-speed || "${1:-}" == pack || "${1:-}" == compat ]]; then
     if [[ -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
         py=.venv-cuda/bin/python
         if [[ -d .venv-cuda ]] && ! "$py" -c 'import sys; assert sys.version_info >= (3,11)' 2>/dev/null; then

@@ -1,0 +1,121 @@
+import gzip
+import json
+from collections import Counter
+
+import pytest
+import torch
+
+from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_wu_evaluation as ev
+from experiments.mahjong_wu_diagnostics import Predictions, q_outcomes, review_sample
+from experiments.run_storage import write_json
+
+
+def test_stable_schedule_and_previous():
+    jobs = ev.stages(2048, 1)
+    assert [x.matches for x in jobs] == [
+        9600,
+        19200,
+        28800,
+        41600,
+        54400,
+        83072,
+        102400,
+        122880,
+        143360,
+        163840,
+        184320,
+        204800,
+    ]
+    assert dict(jobs[4].pairs) == {
+        "wh": 32,
+        "previous": 32,
+        "wt": 32,
+        "epsilon": 32,
+        "miai-c": 32,
+    }
+    assert [s.model for s in jobs if s.step in (944, 968, 1018)] == [
+        "curriculum.pt",
+        "hanchan-102400.pt",
+        "model.pt",
+    ]
+    assert all(n % 4 == 0 for s in jobs for _, n in s.pairs)
+    assert len(ev.stages(8192, 10)) == len(jobs)
+
+
+def test_committed_only_and_deduplication(tmp_path):
+    out = tmp_path
+    write_json(out / "run.json", {"schedule": ["normal", "yaku"]})
+    write_json(out / "commit-0001.json", {"step": 1})
+    row = {
+        "iteration": 1,
+        "seconds": 4,
+        "start": "normal",
+        "matches": 8,
+        "ppo_steps": 100,
+        "ppo_prism_pairs": 4,
+        "prism_rollin_rows": 20,
+        "rollin_nonzero_rows": 15,
+        "branch_reviews": [{"seed": 1}],
+    }
+    (out / "metrics.jsonl").write_text(json.dumps(row) + '\n{"incomplete":')
+    (out / "arena.jsonl").write_text('{"torn":')
+    for _ in range(2):
+        ev.journal(out, {"id": [1, "wh"], "type": "arena"})
+    with gzip.open(ev.archive(out)) as f:
+        header, update, result = map(json.loads, f)
+    assert header["commit"]["step"] == 1
+    assert update["prism"]["prism_training_share"] == pytest.approx(0.2)
+    assert update["metrics"]["branch_reviews"] == row["branch_reviews"]
+    assert result["id"] == [1, "wh"]
+
+
+def test_failed_opponent_does_not_block_another(tmp_path, monkeypatch):
+    stages = ev.stages(2048, 1)
+    out = tmp_path
+    write_json(
+        out / "run.json",
+        {"tables_per_gpu": 1024, "shards": 2, "schedule": ["normal"] * 1018},
+    )
+    write_json(out / "commit-0462.json", {"step": 462})
+    (out / "models").mkdir()
+    for stage in stages[:2]:
+        (out / "models" / stage.model).touch()
+    attempts = []
+
+    def evaluate(out, stage, name, opp, *args):
+        attempts.append((name, opp))
+        if name == "wh":
+            raise FileNotFoundError(name)
+
+    monkeypatch.setattr(ev, "evaluate", evaluate)
+    monkeypatch.setattr(ev, "refresh", lambda out: None)
+    assert ev.watch(out) == 2
+    assert attempts[-1] == ("previous", out / "models" / stages[0].model)
+    assert len((out / "arena.jsonl").read_text().splitlines()) == 2
+
+
+def test_prediction_metrics_and_unmeasured_actions():
+    meter = Predictions()
+    meter.binary(
+        "wait", torch.tensor([0.1, 0.5, 0.6, 0.7, 0.9]), torch.tensor([0, 1, -1, 0, 1])
+    )
+    row = meter.report()["wait"]
+    assert (row["n"], row["positive"], row["auc"]) == (4, 2, 0.75)
+    totals = Counter()
+    pair = cf.Comparison(
+        0,
+        1,
+        4.0,
+        kind="test",
+        additional=(cf.Comparison(0, 2, 9.0),),
+        audit={"q_top": 2},
+    )
+    record = {"before": 1, "review": False}
+    q_outcomes(totals, record, pair)
+    q_outcomes(totals, {"before": 3}, pair)
+    assert totals["decision_q.disagree"] == 2 and totals["decision_q.measured"] == 1
+    assert totals["decision_q.q_better"] == 1 and totals["decision_q.margin_sum"] == 5
+    assert record in review_sample(
+        [record] + [{"review": False} for i in range(80)], 42
+    )

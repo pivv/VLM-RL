@@ -3,7 +3,11 @@
 import os
 import subprocess
 import sys
+from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
+from time import perf_counter
 
 from experiments import mahjong_wu_review as review
 
@@ -20,7 +24,8 @@ REFERENCES = {
 }
 CHECKPOINTS = ROOT / "checkpoints/mahjong"
 EXTERNAL = ("mahjax", "epsilon", "miai")
-SUITE = (*REFERENCES, *EXTERNAL)
+VARIANTS = ("miai-a", "miai-c", "miai-h")
+SUITE = (*REFERENCES, *EXTERNAL, *VARIANTS)
 STAGES = {
     "curriculum": "curriculum.pt",
     "102400": "hanchan-102400.pt",
@@ -28,8 +33,19 @@ STAGES = {
 }
 
 
+def resources(p):
+    p.add_argument("--arena-gpus", type=int, help="GPU slots for matchups (0 for CPU)")
+    p.add_argument(
+        "--arena-tables", type=int, help="tables per matchup, 0 for scalar CPU"
+    )
+    p.add_argument("--arena-jobs", type=int, help="concurrent opponent processes")
+
+
 def options(p):
-    p.add_argument("a", type=Path, help="run directory, review, .pt, wh or wt")
+    resources(p)
+    p.add_argument(
+        "a", type=Path, help="run, review, .pt, wh, wt, web or external player"
+    )
     p.add_argument(
         "b",
         type=Path,
@@ -46,6 +62,7 @@ def options(p):
     p.add_argument("--start", type=int, default=1000570000)
     p.add_argument("--out", type=Path)
     p.add_argument("--verify-only", action="store_true")
+    p.add_argument("--arena-log", type=Path, help="record final suite on this run")
 
 
 def resolve(path, stage):
@@ -95,26 +112,125 @@ def compare(args):
         raise ValueError("positive pair and worker counts required")
     if args.pairs % 4:
         print("시작 좌석 균형을 맞추려면 --pairs를 4의 배수로 지정하세요.")
-    a = resolve(args.a, args.stage)
-    if str(args.b).lower() == "all" and not args.b.exists():
-        for name in SUITE:
-            match(args, a, Path(name), args.out / name if args.out else None)
+    from experiments.mahjong_wu_practice import available_cpus
+
+    candidate = adapter(args.a)
+    a = args.a if candidate else resolve(args.a, args.stage)
+    suite = str(args.b).lower() == "all" and not args.b.exists()
+    refs = [Path(x) for x in SUITE if x != candidate] if suite else [args.b]
+    devices = args.arena_gpus or 0
+    if devices < 0 or (args.arena_tables is not None and args.arena_tables < 0):
+        raise ValueError("invalid arena resources")
+    if args.verify_only:
+        devices = 0
+    if devices:
+        import torch
+
+        if devices > torch.cuda.device_count():
+            raise ValueError(
+                f"arena requested {devices} GPUs but {torch.cuda.device_count()} are visible"
+            )
+        if args.arena_tables == 0:
+            raise ValueError("scalar evaluation requires --arena-gpus 0")
+    cpus = available_cpus()
+    jobs = (
+        args.arena_jobs
+        if args.arena_jobs is not None
+        else (devices or max(1, cpus // max(3, args.workers + 1)))
+    )
+    if jobs < 1:
+        raise ValueError("--arena-jobs must be positive")
+    jobs = min(len(refs), jobs)
+    tables = args.arena_tables
+    if tables is None:
+        tables = 256 if devices else 32
+    print(
+        f"대결 {len(refs)}종  동시 {jobs}종  CPU 한도 {cpus}  GPU {devices}  상대당 최대 {tables}탁  CPU 워커 {args.workers}",
+        flush=True,
+    )
+    slots = SimpleQueue()
+    for j in range(jobs):
+        slots.put(j % devices if devices else None)
+
+    from experiments import mahjong_wu_evaluation as evaluation
+
+    failed = []
+    if args.arena_log:
+        if not suite or args.out is None:
+            raise ValueError("final arena log needs all and an output directory")
+        meta = review.read(args.arena_log / "run.json")
+        final = evaluation.Stage(
+            len(meta["schedule"]), meta["goals"]["matches"], "model.pt", ()
+        )
+
+    def run(ref):
+        index = slots.get()
+        try:
+            local = Namespace(**vars(args))
+            local.arena_jobs = jobs
+            local.arena_tables = tables
+            local.gpu_index = index
+            out = args.out / ref.name if suite and args.out else args.out
+            match(local, a, ref, out)
+            if args.arena_log:
+                evaluation.record(args.arena_log, out, final, ref.name)
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as exc:
+            if not args.arena_log:
+                raise
+            failed.append(ref.name)
+            evaluation.failure(args.arena_log, final, ref.name, exc)
+        finally:
+            if args.arena_log:
+                evaluation.refresh(args.arena_log)
+            slots.put(index)
+
+    started = perf_counter()
+    if jobs == 1:
+        for ref in refs:
+            run(ref)
     else:
-        match(args, a, args.b, args.out)
+        with ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(run, refs))
+    print(f"전체 대결 경과 {perf_counter() - started:.1f}초", flush=True)
+    if failed:
+        raise SystemExit(f"아레나 일부 실패 {failed}  완료한 대결은 보존했습니다.")
+
+
+def adapter(path):
+    name = str(path).lower()
+    # The checkout itself includes a web/ directory.
+    if name == "miai-b":
+        return "miai"
+    return name if name in (*EXTERNAL, *VARIANTS, "mortal", "web") else None
 
 
 def setup_opponent(opponent, env):
     from experiments.rollout_pool import lock
 
+    if opponent in ("miai-a", "miai-c"):
+        opponent = "miai"
     refs = ROOT / "runs/refs"
     refs.mkdir(parents=True, exist_ok=True)
-    with lock(refs / f"{opponent}.lock"):
+    if (
+        opponent == "miai-h"
+        and "WU_ARENA_OFFLINE" not in env
+        and (refs / "players/.wu-ready").exists()
+    ):
+        env = dict(env, WU_ARENA_OFFLINE="1")
+    family = "miai" if opponent == "miai-h" else opponent
+    with lock(refs / f"{family}.lock"):
         subprocess.run(
             ["bash", "scripts/mahjong_opponents.sh", opponent], env=env, check=True
         )
 
 
-def prepare(check_only):
+def prepare(check_only, mortal=False):
     """Prepare a shared checkout from a network-enabled CPU node."""
     import torch
 
@@ -137,9 +253,10 @@ def prepare(check_only):
     )
     # Use the JDK in the shared checkout even if the CPU node has a system JDK.
     env.pop("JAVA_HOME", None)
-    for name in EXTERNAL:
+    for name in (*EXTERNAL, *VARIANTS, *(["mortal"] if mortal else [])):
         print(f"{name}  {'오프라인 검사' if check_only else '준비'}", flush=True)
-        setup_opponent(name, env)
+        if name not in ("miai-a", "miai-c"):
+            setup_opponent(name, env)
         subprocess.run(
             ["bash", "scripts/mahjong_arena.sh", name, "--check-only"],
             env=env,
@@ -147,29 +264,39 @@ def prepare(check_only):
         )
     if not check_only:
         (ROOT / "runs/refs/players/.wu-ready").touch()
-    print("WU 대결 준비 완료  WH, WT, MahJax, Epsilon, Miai")
+    print(
+        "WU 대결 준비 완료  WH, WT, MahJax, Epsilon, Miai A/B/C/H"
+        + (", Mortal-S42" if mortal else "")
+    )
 
 
 def match(args, a, reference, out):
     from experiments import mahjong_arena as arena
     from experiments.rollout_pool import lock
 
-    name = str(reference).lower()
-    external = name in (*EXTERNAL, "mortal") and not reference.exists()
-    opponent = name if external else "past"
-    b = None if external else resolve(reference, args.stage)
-    a_hash = arena.fingerprint(a)
+    candidate = adapter(a) or "ppo"
+    opponent = adapter(reference) or "past"
+    if candidate == opponent:
+        raise ValueError("select two different players")
+    external = [
+        x for x in (candidate, opponent) if x in (*EXTERNAL, *VARIANTS, "mortal")
+    ]
+    b = resolve(reference, args.stage) if opponent == "past" else None
+    a_hash = arena.fingerprint(a) if candidate == "ppo" else None
     b_hash = arena.fingerprint(b) if b else None
     tag = b_hash[:12] if b_hash else opponent
     print(
         f"A {a}\nB {b or opponent}\n{args.pairs}쌍, 총 {2 * args.pairs}반장", flush=True
     )
-    out = out or Path("runs/wu-arena") / f"{a_hash[:12]}-vs-{tag}-{args.start}"
+    out = (
+        out
+        or Path("runs/wu-arena") / f"{(a_hash or candidate)[:12]}-vs-{tag}-{args.start}"
+    )
     out.mkdir(exist_ok=True, parents=True)
     cmd = [
         opponent,
-        "--checkpoint",
-        str(a),
+        "--checkpoint" if a_hash else "--candidate",
+        str(a) if a_hash else candidate,
         "--games",
         str(args.pairs),
         "--start",
@@ -179,15 +306,35 @@ def match(args, a, reference, out):
         "--out",
         str(out),
     ]
+    device = (
+        "cuda"
+        if args.gpu_index is not None and "web" not in (candidate, opponent)
+        else "cpu"
+    )
+    cmd += ["--arena-device", device, "--arena-tables", str(args.arena_tables)]
     if b:
         cmd.extend(["--previous", str(b)])
     if args.verify_only:
         cmd.append("--verify-only")
     with lock(out / "compare.lock", wait=False):
-        if external and not args.verify_only:
+        if (
+            (external and not args.verify_only)
+            or args.arena_jobs > 1
+            or device == "cuda"
+        ):
             env = dict(os.environ, PYTHON_BIN=sys.executable)
-            # Keep JAX, Java and the opponents' Python extensions out of PPO.
-            setup_opponent(opponent, env)
+            if device == "cuda":
+                visible = env.get("CUDA_VISIBLE_DEVICES")
+                env["CUDA_VISIBLE_DEVICES"] = (
+                    visible.split(",")[args.gpu_index]
+                    if visible
+                    else str(args.gpu_index)
+                )
+            else:
+                env["CUDA_VISIBLE_DEVICES"] = ""
+            if not args.verify_only:
+                for bot in external:
+                    setup_opponent(bot, env)
             subprocess.run(
                 ["bash", "scripts/mahjong_arena.sh", *cmd], env=env, check=True
             )
@@ -198,7 +345,7 @@ def match(args, a, reference, out):
         print("모델   평균순위      1위      2위      3위      4위    화료율    방총률")
         report = {}
         for key, name, path, checksum in (
-            ("A", "ppo", a, a_hash),
+            ("A", candidate, a, a_hash),
             ("B", opponent, b or opponent, b_hash),
         ):
             row = seats[name]
@@ -217,3 +364,76 @@ def match(args, a, reference, out):
             dict(report, pairs=args.pairs, rank_gap=pairs["rank_gap"], rank_gap_95=ci),
         )
         print(f"비교 결과  {out.resolve()}")
+
+
+def smoke(devices, mortal=False):
+    """Offline inference through each adapter, collecting all failures at once."""
+    import torch
+
+    from experiments import mahjong_arena_batch as batch
+    from experiments import mahjong_ppo as ppo
+    from experiments import mahjong_recipe as recipe
+    from experiments.mahjong_mixed import load, policy_from_config
+    from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_turn, wu_wall
+
+    if not 0 <= devices <= torch.cuda.device_count():
+        raise ValueError("invalid number of visible arena GPUs")
+    torch.set_num_threads(1)
+    failures = []
+    for i in range(max(1, devices)):
+        device = "cuda" if devices else "cpu"
+        if devices:
+            torch.cuda.set_device(i)
+        with torch.inference_mode(), wt_batch.feature_backend(device):
+            lanes = [batch.EventLane(1222 + j, 169) for j in range(4)]
+            wu_wall.deal(lanes)
+            walls = wu_wall.WallPool()
+            walls.reset(lanes)
+            wu_table.Engine(lanes, walls).deal(lanes)
+            for name in ("wu", *REFERENCES):
+                try:
+                    if name == "wu":
+                        cmd = recipe.command(
+                            "public_players_forecast_critic", "train", experiment="WU"
+                        )
+                        _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", "vrpo"])
+                        model = policy_from_config(ppo.training_config(args))
+                    else:
+                        model = load(resolve(Path(name), "final"))
+                    actions = batch.decisions(model.to(device).eval(), lanes)
+                    wu_turn.play_batch(list(zip(lanes, actions, strict=True)))
+                    print(f"{name}  {device} {i}  4탁 추론·전이 통과", flush=True)
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    ImportError,
+                    subprocess.SubprocessError,
+                ) as exc:
+                    failures.append((name, str(exc)))
+    env = dict(
+        os.environ,
+        PYTHON_BIN=sys.executable,
+        WU_ARENA_OFFLINE="1",
+        CUDA_VISIBLE_DEVICES="",
+    )
+    for name in (*EXTERNAL, *VARIANTS, *(["mortal"] if mortal else [])):
+        try:
+            setup_opponent(name, env)
+            subprocess.run(
+                ["bash", "scripts/mahjong_arena.sh", name, "--check-only"],
+                check=True,
+                env=env,
+                timeout=180,
+            )
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            ImportError,
+            subprocess.SubprocessError,
+        ) as exc:
+            failures.append((name, str(exc)))
+    if failures:
+        raise SystemExit(f"아레나 사전 검사 실패  {failures}")
+    print("아레나 사전 검사 통과  학습·모델 저장 없음")

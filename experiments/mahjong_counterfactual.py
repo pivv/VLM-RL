@@ -41,6 +41,7 @@ class Comparison:
     wall_seeds: tuple[int, ...] = ()
     q_target_gap: float | None = None
     additional: tuple["Comparison", ...] = ()
+    audit: dict | None = None
 
     def contrasts(self):
         return (self, *self.additional)
@@ -948,7 +949,14 @@ class PairedPipeline:
 
 @torch.no_grad()
 def review_before(
-    policy, paths, supervision, *, tempo_gain=None, scale=None, batch_size=None
+    policy,
+    paths,
+    supervision,
+    *,
+    tempo_gain=None,
+    scale=None,
+    batch_size=None,
+    practice=False,
 ):
     """Re-evaluate only the measured observations. No more environment steps."""
     rows = [
@@ -971,7 +979,12 @@ def review_before(
             )
             parts.append(
                 review_before(
-                    policy, [subset], supervision, tempo_gain=tempo_gain, scale=scale
+                    policy,
+                    [subset],
+                    supervision,
+                    tempo_gain=tempo_gain,
+                    scale=scale,
+                    practice=practice,
                 )
             )
         return tuple([x for part in parts for x in part[k]] for k in range(4))
@@ -983,7 +996,32 @@ def review_before(
             raise ValueError("invalid TEMPO gain or Q scale")
         # Freeze once before the first PPO minibatch. Retain the unsmoothed
         # observations for actor preference, audits and review selection.
-        logits, _, q = policy(policy._inputs(obs), action_values=True)
+        inputs = policy._inputs(obs)
+        central = getattr(policy, "central", None) is not None
+        vectors = central and not practice
+        kwargs = (
+            ({"practice": True} if practice else {"vector_q": True}) if central else {}
+        )
+        logits, _, q = policy(inputs, action_values=True, **kwargs)
+        audit = None
+        if getattr(policy, "decision_tokens", False):
+            # One bounded read per review batch. The learner still uses only
+            # the acting seat's Q for TEMPO and never consumes these records.
+            q_all = q if vectors else q.unsqueeze(-1)
+            q = q_all[..., 0]
+            preferred = q.masked_fill(~logits.isfinite(), -torch.inf).argmax(-1)
+            probs = logits.softmax(-1)
+            audit = (
+                torch.cat(
+                    (probs[..., None], q_all.float(), inputs[2][..., :6].float()), -1
+                )
+                .cpu()
+                .tolist()
+            )
+            hand = inputs[1][:, :14, 1].cpu().tolist()
+            preferred = preferred.tolist()
+            context = inputs[0][:, :20].cpu().tolist()
+            public = inputs[1][:, 14:, :9].cpu().tolist()
         indices = [
             (i, c.alternative, c.played)
             for i, (_, pair) in enumerate(rows)
@@ -999,6 +1037,19 @@ def review_before(
                 for c in pair.contrasts()
             ]
             updated = replace(updated_group[0], additional=tuple(updated_group[1:]))
+            if audit is not None:
+                detail = {
+                    "q_top": preferred[i],
+                    "hand": hand[i],
+                    "state": context[i],
+                    "public": [t for t in public[i] if t[0]],
+                    "actions_p_q_tiles": [
+                        [a, *v]
+                        for a, v in enumerate(audit[i])
+                        if v[0] > 0 or a == preferred[i]
+                    ],
+                }
+                updated = replace(updated, audit=detail)
             supervision["branch", id(step.obs)] = updated
             rows[i] = (step, updated)
     # Compare like decision types. Padding and masked duplicate tile copies
@@ -1064,6 +1115,10 @@ def review_after(policy, review, *, batch_size=None):
             ),
             "review": False,
         }
+        if pair.audit is not None:
+            from experiments.mahjong_wu_diagnostics import q_outcomes
+
+            q_outcomes(stats, record, pair)
         records.append(record)
         if step.action in actions:
             gap = pair.gap if step.action == pair.played else -pair.gap

@@ -63,6 +63,8 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
         for key in (
             "critic_mode",
             "reader_layers",
+            "reader_ffn",
+            "wu_arch",
             "oracle_forecast",
             "oracle_risk",
             "league_size",
@@ -129,6 +131,29 @@ def test_scaled_schedule(n, cap, factor):
     assert options.settings(cli(), 1, config) == config
 
 
+def test_width_sweep_preserves_six_layers_gate_two_and_old_runs():
+    for width in (128, 160, 192, 256):
+        cfg = options.settings(
+            cli("--actor-width", str(width), "--critic-width", str(width)), 2
+        )
+        args = build(cfg)
+        assert args.wu_arch == cfg["arch"] and args.reader_ffn
+        assert args.wu_arch["actor_layers"] == args.wu_arch["critic_layers"] == 6
+        assert (
+            args.wu_arch["draw_gate_layer"]
+            == args.wu_arch["critic_draw_gate_layer"]
+            == 2
+        )
+        assert args.wu_arch["actor_width"] == args.wu_arch["critic_width"] == width
+    old = dict(cfg, arch=options.ORIGINAL_ARCH)
+    del old["reader_ffn"]
+    old_args = build(options.settings(cli(), 2, old))
+    assert not old_args.reader_ffn and old_args.wu_arch is None
+    assert "wu_arch" not in ppo.training_config(old_args)
+    del old["arch"]
+    assert build(options.settings(cli(), 2, old)).wu_arch is None
+
+
 def test_normal_ppo_is_independent_of_gpu_and_drill_count():
     cfg = options.settings(cli(), 2)
     assert cfg["normal_ppo"] == "mahjax" and cfg["ppo_microbatch"] == 256
@@ -153,7 +178,7 @@ def test_rules():
         options.settings(cli(), 8)
     )
     with pytest.raises(ValueError):
-        options.settings(cli("--draw-gate-layer", "4"), 2)
+        options.settings(cli("--draw-gate-layer", "6"), 2)
     with pytest.raises(ValueError):
         options.settings(cli("--actor-width", "98"), 2)
     with pytest.raises(ValueError):
@@ -205,7 +230,7 @@ def test_custom_arch_training_and_milestones(tmp_path):
     assert policy.encoder.layers[0].self_attn.embed_dim == 96
     assert len(policy.critic_decoder.layers) == 4
     assert policy.critic_features.actions.draw_encoder.layer == 3
-    assert policy.opponents.tiles.read.embed_dim == 64
+    assert policy.opponents.tiles.joint_encoder.layers[0].self_attn.embed_dim == 64
     assert len(policy.public_encoder.layers) == 3
     obs = chi_table().observation
     logits, v, q = policy(policy._inputs([obs]), action_values=True)
@@ -332,7 +357,16 @@ def test_suite_resolves_candidate_once(tmp_path, monkeypatch):
     parser = argparse.ArgumentParser()
     arena.options(parser)
     args = parser.parse_args(
-        ["wu-01", "all", "--out", str(tmp_path), "--stage", "latest"]
+        [
+            "wu-01",
+            "all",
+            "--out",
+            str(tmp_path),
+            "--stage",
+            "latest",
+            "--arena-jobs",
+            "1",
+        ]
     )
     refs = []
     snapshots = []
@@ -347,10 +381,7 @@ def test_suite_resolves_candidate_once(tmp_path, monkeypatch):
     )
     arena.compare(args)
     assert snapshots == [("wu-01", "latest")]
-    assert refs == [
-        (tmp_path / "model.pt", b, tmp_path / b)
-        for b in ("wh", "wt", "mahjax", "epsilon", "miai")
-    ]
+    assert refs == [(tmp_path / "model.pt", b, tmp_path / b) for b in arena.SUITE]
 
 
 @pytest.mark.parametrize("opponent", arena.EXTERNAL)

@@ -412,15 +412,18 @@ def test_summary_per_seat_separate_face_counts_and_gradients(model):
     reader = model.opponents.tiles
     seen = []
     hooks = [
-        m.register_forward_pre_hook(lambda m, a: seen.append(a[0].size(1)))
-        for m in (reader.read, reader.more_reads[0][0])
+        layer.self_attn.register_forward_pre_hook(
+            lambda m, a: seen.append((a[0].size(1), a[1].size(1)))
+        )
+        for layer in reader.joint_encoder.layers
     ]
     try:
         extra, public, counts, waits, _ = model(x, observer_only=True)
     finally:
         for hook in hooks:
             hook.remove()
-    assert seen == [4 * 35 + 5 + 1 + 14] * 2
+    length = 4 * 35 + 5 + 1 + 14
+    assert seen == [(length, length), (4 * 35, length)]
     assert reader.private_read is None
     assert counts.shape == (1, 4, 34, 5)
     assert waits.shape_logits.shape[1:3] == (4, 34)
@@ -457,7 +460,8 @@ def test_critic_value_is_a_separate_query_and_never_an_actor_input(model, monkey
     original = tc.read_prefix
 
     def save(layer, tokens, padding, count, **kwargs):
-        sizes.append((tokens.size(1), count))
+        if layer not in model.opponents.tiles.joint_encoder.layers:
+            sizes.append((tokens.size(1), count))
         return original(layer, tokens, padding, count, **kwargs)
 
     monkeypatch.setattr(tc, "read_prefix", save)
@@ -471,14 +475,7 @@ def test_critic_value_is_a_separate_query_and_never_an_actor_input(model, monkey
     b = books[0].bias.size(1)
     expected = []
     for rows in (n, n + 1):
-        expected.extend(
-            [
-                (rows + b, rows + b),
-                (rows + b, rows + b),
-                (rows + b, rows + b),
-                (rows + b, rows),
-            ]
-        )
+        expected.extend([(rows + b, rows + b)] * 5 + [(rows + b, rows)])
     assert sizes == expected
     rows = books[1][0]
     dv = torch.autograd.grad(v.sum(), rows, retain_graph=True)[0]
@@ -605,7 +602,9 @@ def test_wu_preserves_prism_switch_with_gated_draws(model):
 
 @pytest.mark.parametrize("layer", [1, 2])
 def test_wu_complete_token_adapters_before_gate_and_checkpoint_layer(model, layer):
-    m = policy_from_config(wk_config("WU") | {"draw_gate_layer": layer}).eval()
+    cfg = wk_config("WU")
+    cfg["wu_arch"].update(draw_gate_layer=layer, critic_draw_gate_layer=layer)
+    m = policy_from_config(cfg).eval()
     m.load_state_dict(model.state_dict())
     observed = []
     hooks = []
@@ -721,7 +720,12 @@ def test_fixed_followup_keeps_quotes_and_standing_table(model, monkeypatch):
 def test_wu_shared_blocks_and_separate_weights(model):
     assert len(model.encoder.layers) == len(model.critic_encoder.layers) == 1
     assert (
-        len(model.actor_decoder.decoder.layers) == len(model.critic_decoder.layers) == 3
+        len(model.actor_decoder.decoder.layers) == len(model.critic_decoder.layers) == 5
+    )
+    assert (
+        model.actions.draw_encoder.layer
+        == model.critic_features.actions.draw_encoder.layer
+        == 2
     )
     assert len(model.public_encoder.layers) == 2
     for a, b in (

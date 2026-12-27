@@ -545,6 +545,7 @@ class MahjongPolicy(DiscreteActorCritic):
         ron_distribution=False,
         critic_mode="ppo",
         reader_layers=None,
+        reader_ffn=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -1416,13 +1417,21 @@ class MahjongPolicy(DiscreteActorCritic):
             critic_mode == "vrpo" and not decision_tokens
         ):
             raise ValueError("central critic requires WU")
+        if reader_ffn and reader_layers is None:
+            raise ValueError("reader FFN requires joint reader layers")
         if reader_layers is not None:
             if reader_layers < 1 or not decision_tokens:
                 raise ValueError(
                     "reader depth requires positive layers and WU decision tokens"
                 )
             with torch.random.fork_rng(devices=[]):
-                self.opponents.tiles.join_hand(reader_layers)
+                reader = self.opponents.tiles
+                encoder = (
+                    _encoder(reader.read.embed_dim, reader_layers)
+                    if reader_ffn
+                    else None
+                )
+                reader.join_hand(reader_layers, encoder=encoder)
         if (oracle_forecast or not oracle_risk) and critic_mode != "vrpo":
             raise ValueError("Oracle options require VRPO")
         self.oracle_forecast = oracle_forecast

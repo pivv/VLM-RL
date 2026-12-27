@@ -16,6 +16,11 @@ def cpu_count(workers):
         if not 1 <= n <= 16:
             raise ValueError("WU_PREP_CPUS must be 1..16 per collector")
         return n
+    # Reserve CPU time for learner-side batching, checkpointing and driver work.
+    return max(1, min(4, (available_cpus() - 1) // workers))
+
+
+def available_cpus():
     cores = (
         len(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")
@@ -29,8 +34,7 @@ def cpu_count(workers):
             cores = min(cores, int(quota) // int(period))
     except OSError:
         pass
-    # Reserve CPU time for learner-side batching, checkpointing and driver work.
-    return max(1, min(4, (cores - 1) // workers))
+    return max(1, cores)
 
 
 def _start():

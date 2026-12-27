@@ -199,7 +199,14 @@ def test_native_training_rows_and_grads(monkeypatch):
     for use_plan, size in (("0", 64), ("1", 128)):
         monkeypatch.setenv("WU_DEVICE_MINIBATCH", use_plan)
         ref, actual = copy.deepcopy(m), copy.deepcopy(m)
-        assert fit(ref, paths, sup, size) == fit(actual, loaded, new, size)
+        expected = fit(ref, paths, sup, size)
+        measured = fit(actual, loaded, new, size)
+        # Only the packed bank carries the tensor used by the diagnostic sampler.
+        diagnostics = measured.pop("predictor_metrics")
+        assert diagnostics["tenpai"]["n"] > 0
+        defense = diagnostics["vs_riichi"]
+        assert defense["choice"] == defense["safe"] + defense["unconfirmed"]
+        assert expected == measured
         for x, y in zip(ref.parameters(), actual.parameters(), strict=True):
             torch.testing.assert_close(x, y, rtol=0, atol=0)
 

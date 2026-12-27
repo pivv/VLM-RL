@@ -143,10 +143,17 @@ def test_two_joint_reads_and_early_blockers_are_seat_private():
     model = policy_from_config(ppo.training_config(args)).eval()
     probe = model.opponents.tiles
     assert len(model.public_encoder.layers) == 2
-    assert len(probe.more_reads) == 1
-    second = probe.more_reads[0][0]
-    assert probe.read.in_proj_weight is not second.in_proj_weight
+    assert args.reader_ffn
+    first_block, second_block = probe.joint_encoder.layers
+    first, second = first_block.self_attn, second_block.self_attn
+    assert first.in_proj_weight is not second.in_proj_weight
+    assert first_block.linear1.weight is not second_block.linear1.weight
+    assert all(
+        b.norm_first and b.linear1.out_features == 64
+        for b in probe.joint_encoder.layers
+    )
     legacy = cfg.copy()
+    del legacy["reader_ffn"]
     del legacy["reader_layers"]
     legacy_args = build(opts.settings(cli(), 2, legacy))
     assert legacy_args.reader_layers is None
@@ -166,7 +173,7 @@ def test_two_joint_reads_and_early_blockers_are_seat_private():
     def watch(layer, data):
         inputs.append(data[0].detach().clone())
 
-    hooks = [layer.register_forward_pre_hook(watch) for layer in (probe.read, second)]
+    hooks = [layer.register_forward_pre_hook(watch) for layer in (first, second)]
     original = model(x, actor_only=True, predictions=True)
     # Change only the visibility of one private tile, holding every event
     # and public count fixed. No such count should reach our public row.
@@ -178,18 +185,37 @@ def test_two_joint_reads_and_early_blockers_are_seat_private():
     assert len(inputs) == 4
     for a, b in zip(inputs[:2], inputs[2:], strict=True):
         torch.testing.assert_close(a[:, :35], b[:, :35], atol=0, rtol=0)
-        torch.testing.assert_close(a[:, 140:-14], b[:, 140:-14], atol=0, rtol=0)
+        if a.size(1) > 140:
+            torch.testing.assert_close(a[:, 140:-14], b[:, 140:-14], atol=0, rtol=0)
         for seat in (1, 2, 3):
             assert not torch.equal(
                 a[:, seat * 35 : (seat + 1) * 35], b[:, seat * 35 : (seat + 1) * 35]
             )
-    assert inputs[0].size(1) == inputs[1].size(1) and inputs[0].size(1) >= 140 + 5 + 14
+    assert inputs[0].size(1) >= 140 + 5 + 14
+    assert inputs[1].size(1) == 140
     original[2].square().mean().backward()
-    for layer in (probe.read, second):
-        assert (
-            layer.in_proj_weight.grad is not None
-            and layer.in_proj_weight.grad.abs().sum() > 0
-        )
+    for block in probe.joint_encoder.layers:
+        for weight in (
+            block.self_attn.in_proj_weight,
+            block.linear1.weight,
+            block.linear2.weight,
+        ):
+            assert weight.grad is not None and weight.grad.abs().sum() > 0
+
+
+def test_previous_joint_reader_resumes_without_new_weights():
+    old = opts.settings(cli("--no-reader-ffn"), 2)
+    del old["reader_ffn"]
+    resumed = opts.settings(cli(), 2, old)
+    assert not resumed["reader_ffn"] and resumed["reader_layers"] == 2
+    config = ppo.training_config(build(resumed))
+    assert "reader_ffn" not in config
+    before = policy_from_config(config)
+    assert before.opponents.tiles.joint_encoder is None
+    assert len(before.opponents.tiles.more_reads) == 1
+    policy_from_config(config).load_state_dict(before.state_dict(), strict=True)
+    with pytest.raises(ValueError, match="new run"):
+        opts.settings(cli("--reader-ffn"), 2, old)
 
 
 @pytest.mark.parametrize("fast", [False, True])

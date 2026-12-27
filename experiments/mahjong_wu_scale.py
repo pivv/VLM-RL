@@ -72,6 +72,19 @@ def plan(tables=MATCH_BATCH, multiplier=1):
     return tuple(result)
 
 
+def job_for(args, index):
+    job = plan(args.wu_tables, args.wu_drills)[index - 1]
+    count = getattr(args, "probe_shards", 0)
+    if not count:
+        return job
+    # Both prefetch and live collection must see exactly the same seeds.
+    if index == 1 and job.task == "normal":
+        return Update(job.phase, job.task, count, 0)
+    if index == 2 and job.task == "yaku":
+        return Update(job.phase, job.task, 8, 0, 4)
+    raise ValueError("unexpected WU probe schedule")
+
+
 def totals(rows):
     return {
         "matches": sum(x.size for x in rows if x.task == "normal"),
@@ -138,6 +151,8 @@ def configure(args):
 
 
 def describe(tables, multiplier):
+    from experiments.mahjong_wu_evaluation import stages
+
     jobs = plan(tables, multiplier)
     for phase, name in enumerate(PHASES):
         rows = [x for x in jobs if x.phase == phase]
@@ -146,6 +161,12 @@ def describe(tables, multiplier):
             f"{phase + 1}. {name}  {len(rows)}회 갱신  연습 {budget['practice_rounds']:,}국  일반 {budget['matches']:,}반장"
         )
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
+    for stage in stages(tables, multiplier):
+        if stage.pairs:
+            print(
+                f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",
+                ", ".join(f"{n} {p * 2}반장" for n, p in stage.pairs),
+            )
     for step, filename in milestones(tables, multiplier).items():
         print(f"저장 {step}회  일반 {totals(jobs[:step])['matches']:,}반장  {filename}")
 

@@ -72,6 +72,7 @@ def policy_from_config(cfg):
                 "ron_distribution",
                 "critic_mode",
                 "reader_layers",
+                "reader_ffn",
                 "oracle_forecast",
                 "oracle_risk",
                 "draw_gate_layer",

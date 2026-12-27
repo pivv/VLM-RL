@@ -100,7 +100,8 @@ def log_metrics(path, row):
         {
             k: v
             for k, v in row.items()
-            if "." not in k and k not in ("results", "grp", "branch_reviews")
+            if "." not in k
+            and k not in ("results", "grp", "branch_reviews", "predictor_metrics")
         },
         default=_metric_scalar,
         allow_nan=False,
@@ -2395,6 +2396,9 @@ def _optimize(
     )
     local = None
     broadcasts = 0
+    from experiments.mahjong_wu_diagnostics import Predictions
+
+    probes = Predictions()
     suffix = wu_rollin.learner(plan, device, forward, rollin_scale)
     for epoch in range(epochs):
         metrics.clear()
@@ -2411,7 +2415,7 @@ def _optimize(
             stream = _sync_last_microbatch(stream, forward)
         if timing:
             timing.mark()
-        for item in stream:
+        for micro_index, item in enumerate(stream):
             review = ()
             if plan:
                 ix, logical, first, last, inputs, linked = item
@@ -2496,6 +2500,22 @@ def _optimize(
                         logp.isfinite().all(), "invalid WU action probability"
                     )
                 if aux_weight:
+                    if (
+                        epoch == 0
+                        and micro_index % 8 == 0
+                        and linked is not None
+                        and linked.size(1) >= 1200
+                        and getattr(policy, "decision_tokens", False)
+                        and policy.public_players
+                        and policy.opponent_tiles
+                    ):
+                        probes.add(
+                            pred,
+                            linked,
+                            estimates if forecast else None,
+                            inputs,
+                            selected,
+                        )
                     auxiliary = opponents.losses(
                         pred[0],
                         [supervision.get(id(o), ignored) for o in obs]
@@ -2680,6 +2700,8 @@ def _optimize(
         scalars[list(metrics).index("grad_norm")] /= world
     values = scalars.tolist()
     result = {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
+    if probes.counts:
+        result["predictor_metrics"] = probes.report(world)
     if practice:
         result["vrpo_practice_critic_lr_factor"] = vrpo.PRACTICE_LR_FACTOR
     if timing:
@@ -2836,6 +2858,7 @@ def parse_args(argv=None):
     ap.add_argument("--token-roles", action="store_true")
     ap.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
     ap.add_argument("--reader-layers", type=int)
+    ap.add_argument("--reader-ffn", action=argparse.BooleanOptionalAction)
     ap.add_argument(
         "--legacy-reader", dest="reader_layers", action="store_const", const=None
     )
@@ -2856,7 +2879,6 @@ def parse_args(argv=None):
         "--draw-gate-layer",
         type=int,
         choices=(1, 2),
-        default=1,
         help="WU joint layers completed before reading action-specific draws",
     )
     ap.add_argument(
@@ -3042,6 +3064,17 @@ def parse_args(argv=None):
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch", type=json.loads)
     args = ap.parse_args(argv)
+    previous = None
+    if args.decision_tokens and args.resume and (args.out / "config.json").exists():
+        previous = json.loads((args.out / "config.json").read_text())
+    if args.reader_ffn is None:
+        args.reader_ffn = (
+            previous.get("reader_ffn", False)
+            if previous is not None
+            else args.reader_layers is not None
+        )
+    if args.reader_ffn and args.reader_layers is None:
+        ap.error("--reader-ffn requires --reader-layers")
     if args.wu_tables:
         wu.configure(args)
         args.wu_lr = args.wu_lr or "matches"
@@ -3049,12 +3082,29 @@ def parse_args(argv=None):
         ap.error("--wu-lr requires --wu-tables")
     elif args.wu_drills != 1:
         ap.error("--wu-drills requires --wu-tables")
-    if args.wu_arch is not None:
-        from experiments.mahjong_wu_args import architecture
+    if args.decision_tokens or args.wu_arch is not None:
+        from experiments.mahjong_wu_args import ORIGINAL_ARCH, architecture
 
-        args.wu_arch = architecture(args.wu_arch)
-        if not args.decision_tokens or args.draw_gate_layer != 1:
+        if not args.decision_tokens or (
+            args.wu_arch is not None and args.draw_gate_layer is not None
+        ):
             ap.error("--wu-arch requires WU and specifies its own gate layer")
+        if args.wu_arch is None:
+            args.wu_arch = (
+                previous.get("wu_arch", ORIGINAL_ARCH) if previous is not None else {}
+            )
+            if args.draw_gate_layer is not None:
+                args.wu_arch = dict(
+                    args.wu_arch,
+                    draw_gate_layer=args.draw_gate_layer,
+                    critic_draw_gate_layer=args.draw_gate_layer,
+                )
+        args.wu_arch = architecture(args.wu_arch)
+        if args.wu_arch == ORIGINAL_ARCH:
+            args.wu_arch = None
+        args.draw_gate_layer = 1
+    if args.draw_gate_layer is None:
+        args.draw_gate_layer = 1
     if args.check_features and not args.batch_features:
         ap.error("--check-features requires --batch-features")
     if args.batch_features and (
@@ -3552,6 +3602,7 @@ def training_config(args):
         "ron_distribution": False,
         "critic_mode": "ppo",
         "reader_layers": None,
+        "reader_ffn": False,
         "oracle_forecast": False,
         "oracle_risk": True,
         "prism_step_share": 0.0,
@@ -3686,7 +3737,7 @@ def tempo_gain(update, start):
 def scheduled_start(args, i):
     """Derive the call index from the schedule, never a worker-local counter."""
     if getattr(args, "wu_tables", 0):
-        job = wu.plan(args.wu_tables, args.wu_drills)[i - 1]
+        job = wu.job_for(args, i)
         return job.task, job.offset if job.task == "call_drill" else None
     if not args.curriculum:
         return "normal", None
@@ -3726,7 +3777,7 @@ def history_checkpoint(args, i):
 
 def next_practice(args, index, games):
     """Describe a deterministic CPU-only deal. No policy or device data required."""
-    job = wu.plan(args.wu_tables, args.wu_drills)[index - 1]
+    job = wu.job_for(args, index)
     if job.task == "normal" or not args.practice_from_matches:
         return None
     first = args.seed + (index - 1) * max(
@@ -3761,6 +3812,12 @@ def main(argv=None, *, runtime=None):
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     config = training_config(args)
+    if getattr(runtime, "probe_shards", 0):
+        args.probe_shards = runtime.probe_shards
+        # Include late-stage PRISM data and audit fields in the first log write.
+        args.tempo_from = args.paired_wall_from = args.tactics_prism_from = (
+            args.rare_prism_from
+        ) = args.defense_prism_from = 1
     grp_checkpoint = None
     if args.grp_checkpoint:
         path = Path(args.grp_checkpoint)
@@ -3834,6 +3891,7 @@ def main(argv=None, *, runtime=None):
         ron_distribution=args.ron_distribution,
         critic_mode=args.critic_mode,
         reader_layers=args.reader_layers,
+        reader_ffn=args.reader_ffn,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -3970,11 +4028,7 @@ def main(argv=None, *, runtime=None):
                     else None
                 )
                 single_round = bool(args.drill_batch and start_mode != "normal")
-                job = (
-                    wu.plan(args.wu_tables, args.wu_drills)[i - 1]
-                    if args.wu_tables
-                    else None
-                )
+                job = wu.job_for(args, i) if args.wu_tables else None
                 size = (
                     job.size
                     if job
@@ -4149,6 +4203,7 @@ def main(argv=None, *, runtime=None):
                         paths,
                         supervision,
                         tempo_gain=gain,
+                        practice=single_round,
                         batch_size=wu.MICRO_BATCH if job else None,
                         scale=1000 * POINT_SCALE,
                     )
@@ -4279,9 +4334,9 @@ def main(argv=None, *, runtime=None):
                     if "branch_reviews" in stats:
                         # Keep exact counts and a bounded audit sample per update.
                         rows = stats.pop("branch_reviews")
-                        stats["branch_reviews"] = Random(first).sample(
-                            rows, min(len(rows), 8)
-                        )
+                        from experiments.mahjong_wu_diagnostics import review_sample
+
+                        stats["branch_reviews"] = review_sample(rows, first)
                         del rows
                 if job and runtime is not None:
                     pending_metrics = stats | losses

@@ -355,7 +355,15 @@ class AuxiliaryReplay:
                 if attention:
                     # Optional ablation. Only the observer attention modules.
                     # No replay gradients to public embeddings, actor, critic or Q.
-                    modules.extend((head.tiles.read, head.tiles.private_read))
+                    if head.tiles.joint_encoder is not None:
+                        modules.extend(
+                            layer.self_attn for layer in head.tiles.joint_encoder.layers
+                        )
+                    else:
+                        modules.append(head.tiles.read)
+                        modules.extend(read for read, _ in head.tiles.more_reads)
+                        if head.tiles.private_read is not None:
+                            modules.append(head.tiles.private_read)
                     if head.tiles.table_read is not None:
                         modules.append(head.tiles.table_read)
             if head.wait_head is not None:

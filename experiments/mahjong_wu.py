@@ -99,6 +99,7 @@ def preflight(args, mark=print):
     )
     reader = (
         f"자리별 34패·손패 합류 후 {plan.reader_layers}층"
+        + (" (Transformer · FFN)" if plan.reader_ffn else " (Attention)")
         if plan.reader_layers
         else "기존 34패 1층 · 상대 손패 보정 1회"
     )
@@ -530,14 +531,14 @@ def status(out, *, detail=True, record=False):
     return step
 
 
-def watch(args, info):
+def fleet_command(args, info, role="train"):
     out = args.out
     cmd = [
         sys.executable,
         "-u",
         "-m",
         "experiments.mahjong_fleet",
-        "train",
+        role,
         "--experiment",
         "WU",
         "--out",
@@ -567,6 +568,27 @@ def watch(args, info):
         )
     if args.until is not None:
         cmd.extend(["--until", str(args.until)])
+    return cmd
+
+
+def e2e(args, info):
+    if info["profile"] != "large":
+        raise ValueError("e2e requires --profile large")
+    env = dict(os.environ)
+    if args.device == "cpu":
+        env.update(WU_DEVICE_MINIBATCH="1", WU_GPU_ROLLOUT="1")
+    print(
+        "WU E2E  임시 폴더에서 수집기별 1반장 + 역 연습, 학습·저장·복구 검사",
+        flush=True,
+    )
+    subprocess.run(fleet_command(args, info, "probe"), check=True, env=env)
+
+
+def watch(args, info):
+    from experiments.mahjong_wu_evaluation import refresh
+
+    out = args.out
+    cmd = fleet_command(args, info)
     print(f"전체 로그  {out / 'train.log'}")
     with (out / "train.log").open("ab") as log:
         log.write(f"\n[{now()}] {info['revision']}\n".encode())
@@ -583,10 +605,15 @@ def watch(args, info):
         )
         try:
             last = None
+            archived = -10
             while True:
                 for_status = review.latest(out)
                 if for_status != last and for_status:
                     print(f"저장 완료  {for_status.name}")
+                    step = int(for_status.stem[7:])
+                    if step >= archived + 10:
+                        refresh(out)
+                        archived = step
                 status(out, detail=for_status != last, record=True)
                 last = for_status
                 try:
@@ -602,6 +629,7 @@ def watch(args, info):
                 except subprocess.TimeoutExpired:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
+        refresh(out)
         if child.returncode:
             subprocess.run(["tail", "-c", "3000", out / "train.log"], check=False)
             raise SystemExit(
@@ -641,6 +669,13 @@ def train(args):
                 pointer = review.latest(out)
                 if pointer is None or review.read(pointer)["step"] == 0:
                     recover_first_update(out)
+        if (
+            not args.skip_checks
+            and info["profile"] == "large"
+            and args.until != 0
+            and not meta.exists()
+        ):
+            e2e(args, info)
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
@@ -684,7 +719,12 @@ def main():
     commands = p.add_subparsers(dest="action", required=True)
     arena.options(commands.add_parser("compare"))
     setup = commands.add_parser(
-        "prepare-arena", help="prepare and test all five WU opponents on CPU"
+        "prepare-arena", help="prepare and test WU opponents on CPU"
+    )
+    setup.add_argument(
+        "--with-mortal",
+        action="store_true",
+        help="also build and check the optional Mortal-S42 opponent",
     )
     setup.add_argument(
         "--check-only",
@@ -694,11 +734,35 @@ def main():
     chain = commands.add_parser(
         "train-arena",
         allow_abbrev=False,
-        help="train, then play five opponents",
+        help="train, then play the reference suite",
         description="Forward extra arguments to train. Attach to an active run or evaluate an already finished run.",
     )
     chain.add_argument("--out", type=Path, default=DEFAULT)
     chain.add_argument("--workers", type=int, default=2, help="CPU arena workers")
+    arena.resources(chain)
+    chain.add_argument(
+        "--interim",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="CPU arena during training",
+    )
+    test = commands.add_parser(
+        "arena-test", help="offline model and live table check, no training"
+    )
+    test.add_argument("--arena-gpus", type=int, default=0)
+    test.add_argument("--with-mortal", action="store_true")
+    monitor = commands.add_parser(
+        "arena-watch", help="evaluate missed interim checkpoints"
+    )
+    monitor.add_argument("--out", type=Path, required=True)
+    monitor.add_argument("--workers", type=int, default=2)
+    monitor.add_argument("--arena-tables", type=int, default=32)
+    monitor.add_argument("--arena-gpus", type=int, choices=[0, 1], default=0)
+    monitor.add_argument("--follow", action="store_true")
+    analysis = commands.add_parser(
+        "analysis", help="pack training and evaluation logs without weights"
+    )
+    analysis.add_argument("--out", type=Path, required=True)
     chain.add_argument("--pairs", type=int, default=128, help="pairs per opponent")
     chain.add_argument(
         "--wait-only", action="store_true", help="never start or resume training"
@@ -714,6 +778,19 @@ def main():
     plan = commands.add_parser("plan")
     options.options(plan)
     plan.set_defaults(device="cuda")
+    probe = commands.add_parser(
+        "e2e",
+        help="two disposable updates with production collectors, PPO, metrics and recovery",
+    )
+    options.options(probe)
+    probe.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    probe.add_argument(
+        "--out",
+        type=Path,
+        default=Path("runs"),
+        help="parent for a private temporary folder",
+    )
+    probe.set_defaults(profile="large", skip_checks=True, features=None, until=None)
     for action in ("train", "status", "pack"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--out", type=Path, default=DEFAULT)
@@ -769,8 +846,27 @@ def main():
         show(args.out, args.last, args.json)
     elif args.action == "compare":
         arena.compare(args)
+    elif args.action == "arena-test":
+        arena.smoke(args.arena_gpus, args.with_mortal)
+    elif args.action == "analysis":
+        from experiments.mahjong_wu_evaluation import archive
+
+        print(archive(args.out))
+    elif args.action == "arena-watch":
+        from experiments.mahjong_wu_evaluation import watch
+
+        if args.workers < 1 or args.arena_tables < 1:
+            p.error("positive worker and table counts are required")
+        if watch(
+            args.out,
+            workers=args.workers,
+            tables=args.arena_tables,
+            devices=args.arena_gpus,
+            follow=args.follow,
+        ):
+            raise SystemExit("일부 비교 실패. arena.jsonl을 확인한 뒤 다시 실행하세요.")
     elif args.action == "prepare-arena":
-        arena.prepare(args.check_only)
+        arena.prepare(args.check_only, args.with_mortal)
     elif args.action == "plan":
         from experiments import mahjong_wu_scale as scale
 
@@ -782,6 +878,13 @@ def main():
             )
         else:
             print("388회 갱신  연습 9,120국  일반 1,024반장")
+    elif args.action == "e2e":
+        from tempfile import TemporaryDirectory
+
+        args.out.mkdir(exist_ok=True, parents=True)
+        with TemporaryDirectory(prefix=".wu-check-", dir=args.out) as scratch:
+            args.out = Path(scratch)
+            e2e(args, preflight(args))
     elif args.action == "train":
         if args.interval < 1 or (args.until is not None and args.until < 0):
             p.error("positive interval and nonnegative --until required")

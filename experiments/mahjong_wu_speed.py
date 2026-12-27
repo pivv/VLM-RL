@@ -33,6 +33,7 @@ def example(
     stats_out=None,
     architecture=None,
     reader_layers=2,
+    reader_ffn=None,
     oracle_forecast=None,
     oracle_risk=True,
 ):
@@ -44,6 +45,7 @@ def example(
         critic_mode == "vrpo" if oracle_forecast is None else oracle_forecast
     )
     args.reader_layers = reader_layers
+    args.reader_ffn = reader_layers is not None if reader_ffn is None else reader_ffn
     args.oracle_risk = oracle_risk
     if architecture is not None:
         args.wu_arch = wa.architecture(architecture)
@@ -344,6 +346,7 @@ def main():
     reader.add_argument(
         "--legacy-reader", dest="reader_layers", action="store_const", const=None
     )
+    parser.add_argument("--reader-ffn", action=argparse.BooleanOptionalAction)
     parser.add_argument("--oracle-forecast", action=argparse.BooleanOptionalAction)
     parser.add_argument(
         "--oracle-risk", action=argparse.BooleanOptionalAction, default=True
@@ -407,11 +410,12 @@ def main():
         args.critic_mode,
         architecture=arch or None,
         reader_layers=args.reader_layers,
+        reader_ffn=args.reader_ffn,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
     )
     print(
-        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}  34패 합류 층수 {args.reader_layers or '기존 별도 보정'}",
+        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}  34패 합류 층수 {args.reader_layers or '기존 별도 보정'}  FFN {sample[1].reader_ffn}",
         flush=True,
     )
     bank, targets = sample[-2:]

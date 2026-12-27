@@ -86,16 +86,27 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01 --features
 
 복구 과정은 저장 파일의 CRC와 초기 설정, 모델 구성, 옵티마이저, GRP 대국 수를 확인한다. 기존 가중치를 다시 쓰지 않는다. 첫 갱신의 대국 수는 GRP에서 가져오고 경과 시간은 파일 시간 차이로 추정한다. 손실과 상세 통계는 `metrics_incomplete`로 누락을 표시한다. 검증 실패 시 해당 파일을 덮어쓰지 않고 중단한다.
 
+### 시작 전 작은 학습 검사
+
+새 대규모 실행은 입력 검사를 통과한 뒤 본 학습을 시작하기 전에 E2E 검사를 자동으로 실행한다. 기존 실행 재개, `--until 0`, `--skip-checks`에서는 생략한다. 아래 명령으로 검사만 실행할 수도 있다. 실제 사용할 모델 옵션과 최적화 환경 변수를 그대로 준다.
+
+```bash
+WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh e2e --gpus 2 --critic-mode vrpo --ppo-microbatch 2048
+bash scripts/mahjong_wu.sh e2e --device cpu --critic-mode vrpo --ppo-microbatch 128
+```
+
+수집기마다 일반 1반장, 전체 역 연습 12국을 진행한다. 후반 PRISM 선별과 TEMPO를 첫 갱신부터 켜서 분기와 Q 기록도 검사한다. 일반·연습 각각의 실제 PPO 갱신과 JSONL 기록을 마친 뒤 체크포인트에서 모델과 Adam을 다시 읽고 유한성을 검사한다. 마지막으로 압축 분석 파일의 두 기록과 원본을 대조한다. 임시 폴더는 종료할 때 지운다. 15초마다 진행 단계를 표시한다. 검사 중에는 본 학습 데이터와 가중치를 사용하지 않는다. 큰 배치의 메모리 한계, 장기 GRP 전환, 전체 상대 대결은 이 검사 범위 밖이다.
+
 ### 아키텍처 비교
 
 ```bash
 bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-02 \
-  --actor-width 128 --actor-layers 4 --critic-width 128 --critic-layers 4 \
+  --actor-width 128 --actor-layers 6 --critic-width 128 --critic-layers 6 \
   --predictor-width 128 --predictor-layers 2 --reader-width 32 --reader-layers 2 \
   --draw-width 24 --draw-gate-layer 2
 ```
 
-이 예시는 기본값에서 다음 쯔모 게이트만 1층 뒤에서 2층 뒤로 옮긴다. `--critic-draw-gate-layer`는 Critic만 따로 지정한다. 각 게이트 뒤에는 최소 한 층이 남아야 한다. 폭은 4헤드에 맞게 4의 배수로 지정한다. Actor와 Critic은 각자 전체 Transformer 층수와 폭을 지정하고, 입출력 피처와 헤드는 128차원이다. 예측기는 공개 인코더의 폭과 깊이, 34패종과 손패를 함께 읽는 층의 폭(`--reader-width`)과 깊이(`--reader-layers`)를 바꿀 수 있다. 다음 쯔모별 내부 표현 폭(`--draw-width`)은 별도다.
+이 예시는 새 기본값인 6층과 2층 직후 게이트를 명시한다. `--critic-draw-gate-layer`는 Critic만 따로 지정한다. 각 게이트 뒤에는 최소 한 층이 남아야 한다. 폭은 4헤드에 맞게 4의 배수로 지정한다. Actor와 Critic은 각자 전체 Transformer 층수와 폭을 지정하고, 입출력 피처와 헤드는 128차원이다. 예측기는 공개 인코더의 폭과 깊이, 34패종과 손패를 함께 읽는 층의 폭(`--reader-width`)과 깊이(`--reader-layers`)를 바꿀 수 있다. 다음 쯔모별 내부 표현 폭(`--draw-width`)은 별도다.
 
 재개할 때 `--out`만 지정하면 기존 설정을 읽는다. 수집 분할 수는 고정하며 GPU가 적어져도 이어서 수집할 수 있다. 저장이 끝나지 않은 갱신은 다시 수집한다. 저장한 가중치, 옵티마이저, 리그, 리플레이, GRP, 난수 상태와 희귀 역 통계가 복구된다. 코드와 레시피를 실행 중에 변경하지 않는다. [여러 노드와 복구](mahjong-wt-fleet.md)
 
@@ -208,7 +219,7 @@ git pull --ff-only origin master
 bash scripts/mahjong_wu.sh prepare-arena
 ```
 
-WH와 WT는 Git에서 받은 파일을 사용한다. MahJax, Epsilon, Miai의 가중치와 CPU 의존성은 `runs/refs/players`와 `runs/mahjax-weights`에 준비한다. 다섯 모델이 각자 합법적인 첫 수를 실행하면 `runs/refs/players/.wu-ready`를 기록한다. 이후 WU 대결에서 파일이 누락되면 CPU 노드에서 다시 준비하라는 안내를 출력한다.
+WH와 WT는 Git에서 받은 파일을 사용한다. MahJax, Epsilon, Miai의 가중치와 CPU 의존성은 `runs/refs/players`와 `runs/mahjax-weights`에 준비한다. 여덟 상대가 각자 합법적인 첫 수를 실행하면 `runs/refs/players/.wu-ready`를 기록한다. 이후 WU 대결에서 파일이 누락되면 CPU 노드에서 다시 준비하라는 안내를 출력한다.
 
 GPU 노드에서는 다음 명령으로 설치나 다운로드 없이 같은 검사를 실행할 수 있다.
 
@@ -218,9 +229,42 @@ bash scripts/mahjong_wu.sh prepare-arena --check-only
 
 이미 학습 중이면 그대로 둔다. 학습 종료 후 대결을 CPU 노드에서 수행하려면 공유 볼륨에서 학습 출력 폴더도 보이고 노드 간 파일 잠금이 작동해야 한다. 아래의 `train-arena --wait-only`를 CPU 노드에서 한 번 실행한다. 이미 `train-arena`를 시작했다면 추가 대기 프로세스는 필요 없다.
 
+### 상대별 설치와 오프라인 확인
+
+[Miai v2613](https://github.com/nanomena/mikiri/releases/tag/v2613)의 A·B·C는 같은 파일로 서로 다른 순위 설정을 쓴다. H는 별도 51,487,700바이트 파일이다. `miai`는 B다. 원격에서 H를 준비하고 캐시된 파일까지 SHA-256으로 검증하려면 CPU 노드에서 다음 명령을 쓴다.
+
+```bash
+WU_ARENA_OFFLINE=0 bash scripts/mahjong_opponents.sh miai-h
+bash scripts/mahjong_wu.sh prepare-arena --with-mortal
+bash scripts/mahjong_wu.sh arena-test --with-mortal
+```
+
+`--with-mortal`은 선택이다. [Mortal-S42](https://huggingface.co/haor/Mortal-S42) 빌드에는 C/C++ 도구와 네트워크가 필요하다. 시스템 Rust가 없으면 고정한 Rust 1.90.0 도구를 임시 경로에 설치해서 쓴다. 체크섬을 확인한 다운로드 파일은 보관한다. Python 버전이 다르면 각 버전으로 준비한다. GPU 노드에서 `WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh arena-test --arena-gpus 2`로 학습 없이 WU·WH·WT의 4탁 추론과 전이, 필수 외부 모델들의 첫 행동을 검사할 수 있다.
+
+### 중간 아레나와 분석 파일
+
+`launch 2 --arena` 또는 `train-arena --gpus 2`에서 별도 CPU 작업이 저장 확정된 모델을 평가한다. 표는 기본 2,048탁 기준이며 첫 열은 연습 국을 제외한 누적 일반 반장 수다. 중간 대결은 같은 패산 시드 묶음을 쓴다. 직전 WU는 직전 **평가 시점**의 모델이다.
+
+| 일반 반장 | 상대 | 상대당 반장 |
+|---|---|---:|
+| 9,600 | WH | 32 |
+| 19,200 · 28,800 · 41,600 | WH, 직전 WU | 32 |
+| 54,400 · 102,400 | WH, 직전 WU, WT, Epsilon, Miai C | 64 |
+| 83,072 · 122,880 · 143,360 · 163,840 · 184,320 | WH, 직전 WU | 32 |
+| 204,800 | 최종 여덟 상대, 별도 시드 | 256 |
+
+중간 평가 실패는 `arena.jsonl`에 남기고 다음 상대와 학습을 계속한다. `--no-interim`으로 자동 평가를 끄고 별도 CPU 노드에서 `bash scripts/mahjong_wu.sh arena-watch --follow --out runs/wu-vrpo-6x128`로 대신할 수 있다. 종료 후 빠진 중간 대결은 같은 명령에서 `--follow`를 빼고 다시 수집한다. 최종 대결의 `--arena-gpus 2`는 상대 두 종류를 병렬 처리하고 종류마다 GPU 한 장을 쓴다. `--arena-tables` 기본값은 GPU 256탁, CPU 32탁이다. 외부 모델의 추론은 CPU에서 진행한다. `timing.json`에서 실제 소요 시간과 처리량을 확인한다.
+
+분석만 하려면 실행 폴더의 **`analysis.jsonl.gz` 한 파일**을 복사한다. 약 10회 갱신마다, 아레나 결과 기록 후, 학습 프로세스 종료 때 교체한다. 최신 확정 상태까지 다시 만들려면 `bash scripts/mahjong_wu.sh analysis --out runs/wu-vrpo-6x128`을 쓴다. 이 파일은 가중치와 전체 패보를 담지 않는다.
+
+- `run`에 모델·학습 설정, 일정과 누적 통계가 들어간다. `update`는 확정한 갱신별 손실, GRP, 학습 및 수집 시간, PRISM 분기·롤인 비중과 사례를 담는다.
+- `predictor_metrics`는 일반 대국 첫 에포크에 여덟 미니배치마다 최대 256행을 갱신 직전에 표집한다. 128구간 근사 AUC, Brier, 정답 수, 양성 수, 16구간 히스토그램과 화료 점수 오차를 담는다. 독립 검증셋 성적과 구분한다. 양성 또는 음성이 없으면 AUC는 null이다.
+- TEMPO 적용 중 `decision_q.*`는 정책과 Q의 최선 행동이 달랐는지 기록한다. 양쪽 행동 모두 분기 결과가 있을 때만 우열을 센다. `branch_reviews`는 갱신당 최대 12건으로 의견이 갈린 사례를 우선 보존한다.
+- `arena`에 상대별 1~4위율·평균 순위·화료율·방총률·점수, 시드 쌍과 신뢰구간, 리치·울기·안전패 선택 기회와 실제 행동이 들어간다. 현물과 안전 미확정 패를 모두 버릴 수 있었을 때의 선택을 분리한다. `arena_error`는 실패한 시점과 상대, 오류를 남긴다.
+
 ### 학습 완료 후 자동 대결
 
-새 실험은 아래 한 줄로 시작하거나 재개한다. `train-arena`는 먼저 `train`을 실행하고 정상 종료된 최종 저장본으로 `compare ... all`을 실행한다. 학습 프로세스가 끝난 후 CPU에서 대결한다. 두 단계가 끝날 때까지 터미널을 유지하거나 tmux에서 실행한다.
+새 실험은 아래 한 줄로 시작하거나 재개한다. `train-arena`는 먼저 `train`을 실행하고 정상 종료된 최종 저장본으로 `compare ... all`을 실행한다. 중간 대결은 CPU에서 실행하고 최종 대결은 학습이 끝난 뒤 지정한 GPU를 재사용한다. 두 단계가 끝날 때까지 터미널을 유지하거나 tmux에서 실행한다.
 
 ```bash
 bash scripts/mahjong_wu.sh train-arena --gpus 2 --out /workspace/runs/wu-01
@@ -234,7 +278,7 @@ bash scripts/mahjong_wu.sh train-arena --wait-only --out /workspace/runs/wu-01
 ```
 
 - 실행 중인 학습이 있으면 해당 실험의 잠금이 풀릴 때까지 기다린다. 중단, 오류 또는 `--until` 중간 저장만 확인되면 대결을 시작하지 않는다. 정상 종료한 실험에서는 대결만 진행한다.
-- 기본값은 WH, WT, MahJax, Epsilon, Miai 각각 128쌍이다. `--pairs`와 `--workers`는 대결에 적용한다. 외부 모델을 처음 사용하면 다운로드와 설치가 필요하다.
+- 기본값은 WH, WT, MahJax, Epsilon, Miai A/B/C/H 각각 128쌍이다. `--pairs`와 `--workers`는 대결에 적용한다. 외부 모델을 처음 사용하면 다운로드와 설치가 필요하다.
 - 각 상대의 진행 상황과 재개용 대국 기록은 `<out>/arena/<상대>/`에 남긴다. 대결 중단 시 같은 명령을 다시 실행하면 완료한 대국 기록을 재검증하고 남은 대국을 치른다.
 - 최종 전달용 폴더에는 학습 결과와 상대별 요약 `arena.json`을 함께 담는다. 기본 설정은 `/workspace/runs/wu-01/review/wu-01-arena128-1018`이다. 두 단계를 모두 검토하려면 대결이 끝난 뒤 마지막에 출력되는 `receive`와 `publish` 명령을 사용한다. 학습 직후 생성한 최초 폴더도 그대로 보존한다.
 
@@ -253,9 +297,9 @@ bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 all --stage latest --pa
 
 `wh` 또는 `best`는 이전 비교 기준인 WH 388회 최종 모델이고 `wt`는 WT 264회 중간 저장본이다. 두 모델을 A나 B 자리에 바로 지정할 수 있다. Git에 추론용 가중치와 설정만 포함하며 로드 전에 SHA-256을 검증한다. WU 학습은 계속 무작위 초기화로 시작한다. 웹 AI 파일은 필요 없다.
 
-`all`은 WH, WT, MahJax, Epsilon, Miai 차례로 동일한 A를 평가한다. 기본값은 상대당 128쌍 256반장, 다섯 상대 합계 1,280반장이다. 마지막 예시의 4쌍은 상대당 8반장이다. 한 상대씩 실행할 때도 학습 시점을 동일하게 유지하려면 A에 같은 파일을 지정한다.
+`all`은 WH, WT, MahJax, Epsilon, Miai A/B/C/H에 대해 동일한 A를 평가한다. 기본값은 상대당 128쌍 256반장, 여덟 상대 합계 2,048반장이다. 마지막 예시의 4쌍은 상대당 8반장이다. 한 상대씩 실행할 때도 학습 시점을 동일하게 유지하려면 A에 같은 파일을 지정한다.
 
-외부 AI는 Linux x86_64에서 첫 실행 시 [대결 환경](mahjong-arena.md)에 명시한 공개 모델과 의존성을 내려받아 캐시한다. 인터넷, curl, tar, Python 3.11 이상이 필요하다. Epsilon은 C++ 컴파일러가 필요하며 준비된 JDK 21이 없으면 내려받고 CPU용 JNI를 빌드한다. 대결은 CPU에서 수행하며 학습과 동시에 실행하면 CPU와 RAM을 공유한다. 추가로 `mortal`은 Rust와 Cargo가 있을 때 개별 실행할 수 있다. `--verify-only`는 외부 모델을 설치하지 않는다.
+외부 AI는 Linux x86_64에서 첫 실행 시 [대결 환경](mahjong-arena.md)에 명시한 공개 모델과 의존성을 내려받아 캐시한다. 인터넷, curl, tar, Python 3.11 이상이 필요하다. Epsilon은 C++ 컴파일러가 필요하며 준비된 JDK 21이 없으면 내려받고 CPU용 JNI를 빌드한다. 외부 상대는 CPU로 추론하며 학습과 동시에 실행하면 CPU와 RAM을 공유한다. `mortal`은 별도로 준비해 개별 실행할 수 있다. `--verify-only`는 외부 모델을 설치하지 않는다.
 
 ### 두 WU 설정 비교하기
 
@@ -264,7 +308,7 @@ bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02
 bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02 --stage 102400
 ```
 
-두 경로는 실험 폴더, 받은 검토 폴더 또는 개별 .pt 파일이다. `--stage curriculum`, `--stage 102400`, `--stage final` 중 기본은 final이다. CPU에서 각 모델의 설정을 읽고 최대 확률 행동으로 진행한다. 첫 모델 A 한 명 대 B 세 명, B 한 명 대 A 세 명을 같은 시드와 단독 좌석으로 묶는다. 기본 `--pairs 128`은 총 256반장이고 단독 좌석은 방향당 각 바람 32회다. `--workers` 기본값은 2다. 같은 명령을 다시 실행하면 끝난 대국의 행동 기록을 검증하고 이어서 진행한다. `--verify-only`는 재검증만 수행한다. 결과는 `runs/wu-arena/` 아래 또는 지정한 `--out`의 `comparison.json`에서 확인한다. 전체 좌석별 순위 비율과 국별 화료율·방총률을 집계하고, 평균 순위 차이의 신뢰구간은 시드 쌍 단위로 재표집한다.
+두 경로는 실험 폴더, 받은 검토 폴더 또는 개별 .pt 파일이다. `--stage curriculum`, `--stage 102400`, `--stage final` 중 기본은 final이다. 각 모델의 설정을 읽고 최대 확률 행동으로 진행한다. 첫 모델 A 한 명 대 B 세 명, B 한 명 대 A 세 명을 같은 시드와 단독 좌석으로 묶는다. 기본 `--pairs 128`은 총 256반장이고 단독 좌석은 방향당 각 바람 32회다. `--workers` 기본값은 2다. 같은 명령을 다시 실행하면 끝난 대국의 행동 기록을 검증하고 이어서 진행한다. `--verify-only`는 재검증만 수행한다. 결과는 `runs/wu-arena/` 아래 또는 지정한 `--out`의 `comparison.json`에서 확인한다. 전체 좌석별 순위 비율과 국별 화료율·방총률을 집계하고, 평균 순위 차이의 신뢰구간은 시드 쌍 단위로 재표집한다.
 
 ### 진행 확인
 
@@ -368,9 +412,9 @@ bash scripts/mahjong_wu.sh profile --out runs/wu-vrpo-01 --last 20
 
 | 변수 | 적용 범위 |
 |---|---|
-| `WU_BF16` | 수집과 학습에서 Actor·Critic Transformer와 공개 인코더의 행렬 연산에 BF16을 적용한다. 가중치 원본, 잔차, 정책·가치 출력, PPO 손실과 Adam은 FP32를 유지한다. |
+| `WU_BF16` | 수집과 학습에서 Actor·Critic, 상대 예측기의 공개 인코더와 패종·손패 통합층의 행렬 연산에 BF16을 적용한다. 가중치 원본, 잔차, 정책·가치 출력, PPO 손실과 Adam은 FP32를 유지한다. |
 | `WU_FLASH` | BF16에서 위 세 인코더와 패종 예측의 어텐션을 PyTorch SDPA Flash 백엔드로 실행한다. 좌석 정보 차단과 후보 연결, 토큰 그룹별 가중치를 Q와 K의 추가 좌표에 넣는다. 행동별 결과를 읽는 작은 별도 어텐션은 기존 경로다. |
-| `WU_COMPILE` | Flash 경로로 학습할 때 잔차, 정규화와 FFN을 가변 길이 그래프로 컴파일한다. 처음에는 그래프 준비 시간이 든다. 마작 CUDA 커널의 사전 컴파일과 별개다. |
+| `WU_COMPILE` | Flash 경로로 학습할 때 Actor·Critic과 상대 예측기의 공개 인코더 및 통합층에서 잔차, 정규화와 FFN을 가변 길이 그래프로 컴파일한다. 처음에는 그래프 준비 시간이 든다. 마작 CUDA 커널의 사전 컴파일과 별개다. |
 | `WU_BUCKETS` | 이력 포함 토큰 길이를 16개 단위로 묶는다. 묶음 내부와 미니배치 순서를 섞고 마지막 행까지 보존한다. PPO와 롤인에 적용한다. 데이터 순서와 반올림 차이로 학습 궤적이 달라질 수 있다. |
 | `WU_PERSIST_DDP` | 일반 갱신 사이에 DDP 프로세스, 모델 객체와 컴파일 캐시를 유지한다. 직전 연습의 변경 사항을 반영하기 위해 매번 모델과 Adam 상태를 다시 받는다. 수집 뱅크와 연산 그래프는 갱신 종료 시 해제한다. |
 

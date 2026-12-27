@@ -1,0 +1,206 @@
+"""Detached WU metrics. Reduce fixed-size statistics once per PPO update."""
+
+import torch
+
+from vlm_rl.envs.mahjong import discard_calls, hand_forecast, score_forecast
+from vlm_rl.envs.mahjong import opponents as op
+
+
+class Predictions:
+    BINS = 128
+
+    def __init__(self):
+        self.counts = {}
+        self.errors = {}
+        self.defense = None
+
+    @torch.no_grad()
+    def binary(self, key, p, y):
+        # A fixed length avoids synchronizing the device to count valid labels.
+        p = p.float().reshape(-1)
+        y = y.reshape(-1).float()
+        valid = (y == 0) | (y == 1)
+        bin_id = (p.nan_to_num() * self.BINS).long().clamp(0, self.BINS - 1)
+        index = bin_id + (y == 1).long() * self.BINS
+        if key not in self.counts:
+            self.counts[key] = p.new_zeros(self.BINS * 2)
+        self.counts[key].scatter_add_(0, index, valid.float())
+        errors = torch.stack([p, (p - y).square(), ((p >= 0.5) == (y == 1)).float()])
+        self.errors[key] = self.errors.get(key, 0) + errors.masked_fill(~valid, 0).sum(
+            1
+        )
+
+    @torch.no_grad()
+    def add(self, pred, linked, forecast, inputs, selected):
+        # One sample from every eighth shuffled microbatch, before that
+        # minibatch's gradient step. Never feed metrics back to either head.
+        y = linked[:256, :820].reshape(-1, 4, 205)
+        # Public safety against every current riichi. Count a choice only
+        # when at least one safe and one unconfirmed discard were legal.
+        state, tokens, choices = (v[:256] for v in inputs[:3])
+        faces = (tokens[:, :14, 1].long() - 1) % 34
+        declared = state[:, 5:8] > 0
+        safe = ((y[:, :3, op.SAFE] > 0) | ~declared[..., None]).all(1)
+        slots = (choices[..., 2].long() - 1).clamp(0, 13)
+        known = safe.gather(1, faces.gather(1, slots))
+        legal = choices[..., 0] == 1
+        under = declared.any(1) & legal.any(1) & (state[:, 4] == 0) & (y[:, 0, 0] >= 0)
+        available = (known & legal).any(1)
+        choice = under & available & (~known & legal).any(1)
+        took = known.gather(1, selected[:256, None]).squeeze(1)
+        counts = torch.stack(
+            [under, under & ~available, choice, choice & took, choice & ~took]
+        ).sum(1)
+        self.defense = counts if self.defense is None else self.defense + counts
+        z = pred[0][:256].float()
+        p = z.sigmoid()
+        self.binary("tenpai", p[..., 0], y[:, :3, 0])
+        sl = slice(1, 35)
+        waits = y[:, :3, sl]
+        unknown = y[:, :3, op.SAFE] == 0
+        self.binary("wait", p[..., sl], waits.masked_fill(~unknown, -1))
+        self.binary(
+            "wait_ready",
+            p[..., sl],
+            waits.masked_fill(~unknown | (y[:, :3, :1] != 1), -1),
+        )
+        sl = slice(35, op.SCORE_START)
+        self.binary("ron", p[..., sl], y[:, :3, sl])
+        self.binary(
+            "ron_ready", p[..., sl], y[:, :3, sl].masked_fill(y[:, :3, :1] != 1, -1)
+        )
+        self.binary(
+            "public_self_ready", pred[1][:256, 0, 0].float().sigmoid(), y[:, 3, 0]
+        )
+        self.binary(
+            "public_self_wait",
+            pred[1][:256, 0, 1:35].float().sigmoid(),
+            y[:, 3, 1:35].masked_fill(y[:, 3, op.SAFE] != 0, -1),
+        )
+        self.binary(
+            "held",
+            1 - pred[2][:256, 1:].float().softmax(-1)[..., 0],
+            y[:, :3, op.COUNT_START : op.ROUTE_START].clamp_max(1),
+        )
+        for j in range(3):
+            self.binary(
+                f"ready_in_{j + 1}",
+                p[..., op.CALL_START + 2 * j + 1],
+                y[:, :3, op.TURNS.start + j],
+            )
+        calls = discard_calls.probabilities(z[..., -discard_calls.SIZE :])
+        truth = discard_calls.joint_scores(y[:, :3, -discard_calls.SIZE :])[..., 1:]
+        self.binary("called", calls.sum(-1), truth.amax(-1))
+        if forecast is None:
+            return
+        rivals = forecast.players
+        observed = linked[:256, 1199].bool()
+        if rivals.yaku_logits is not None:
+            outcomes = (
+                linked[:256, 1112:1145]
+                .reshape(-1, 3, 11)
+                .masked_fill(~observed[:, None, None], -1)
+            )
+            probs = rivals.yaku_logits[:256].float().sigmoid()
+            for j, name in enumerate(("win", *hand_forecast.GOALS)[: probs.size(-1)]):
+                target = outcomes[..., j]
+                if j and rivals.yaku_mask is not None:
+                    target = target.masked_fill(~rivals.yaku_mask[:256, ..., j], -1)
+                self.binary("rival_" + name, probs[..., j], target)
+        if rivals.scores is not None:
+            prices = linked[:256, 1145:1196].reshape(-1, 3, 17).float()
+            amounts = prices[..., 2] * 100
+            logits = rivals.scores.points[:256].float()
+            expected = logits.softmax(-1) @ logits.new_tensor(score_forecast.POINTS)
+            valid = (amounts > 0) & observed[:, None]
+            self.errors["win_points"] = self.errors.get("win_points", 0) + torch.stack(
+                [
+                    valid.float().sum(),
+                    (expected - amounts).abs().masked_fill(~valid, 0).sum(),
+                    (expected - amounts).masked_fill(~valid, 0).sum(),
+                ]
+            )
+
+    def report(self, world=1):
+        if not self.counts:
+            return {}
+        joined = torch.cat([*self.counts.values(), *self.errors.values()])
+        if world > 1:
+            torch.distributed.all_reduce(joined)
+        x = joined.cpu().double()
+        bins = x[: len(self.counts) * 2 * self.BINS].reshape(-1, 2, self.BINS)
+        values = x[len(self.counts) * 2 * self.BINS :].reshape(-1, 3).tolist()
+        result = {}
+        for key, (neg, pos), (mass, error, correct) in zip(self.counts, bins, values):
+            yes, no = pos.sum().item(), neg.sum().item()
+            n = yes + no
+            auc = (
+                (pos * (neg.cumsum(0) - neg / 2)).sum().item() / (yes * no)
+                if yes and no
+                else None
+            )
+            result[key] = {
+                "n": int(n),
+                "positive": int(yes),
+                "auc": auc,
+                "mean_p": mass / n if n else None,
+                "brier": error / n if n else None,
+                "accuracy": correct / n if n else None,
+                "histogram": [
+                    v.reshape(16, -1).sum(1).int().tolist() for v in (neg, pos)
+                ],
+            }
+        if "win_points" in self.errors:
+            n, mae, bias = values[-1]
+            result["win_points"] = {
+                "n": int(n),
+                "mae": mae / n if n else None,
+                "bias": bias / n if n else None,
+            }
+        if self.defense is not None:
+            if world > 1:
+                torch.distributed.all_reduce(self.defense)
+            result["vs_riichi"] = dict(
+                zip(
+                    ("discards", "no_safe", "choice", "safe", "unconfirmed"),
+                    self.defense.tolist(),
+                    strict=True,
+                )
+            )
+        return result
+
+
+def review_sample(rows, seed):
+    from random import Random
+
+    rng = Random(seed)
+    chosen = []
+    for test in (lambda r: r.get("q_disagrees"), lambda r: r["review"], lambda r: True):
+        group = [r for r in rows if test(r) and id(r) not in chosen]
+        chosen.extend(id(r) for r in rng.sample(group, min(4, len(group))))
+    return [r for r in rows if id(r) in chosen]
+
+
+def q_outcomes(stats, record, pair):
+    """Compare actor and Q only on actions for which PRISM observed a return."""
+    if pair.audit is None:
+        return
+    record.update(pair.audit)
+    gaps = {pair.played: 0.0, **{c.alternative: float(c.gap) for c in pair.contrasts()}}
+    record["realized"] = list(gaps.items())
+    actor, q = record["before"], record["q_top"]
+    record["q_disagrees"] = actor != q
+    for prefix in ("decision_q.", f"decision_q.{pair.kind}."):
+        stats[prefix + "roots"] += 1
+        if actor == q:
+            continue
+        stats[prefix + "disagree"] += 1
+        if actor not in gaps or q not in gaps:
+            continue
+        margin = gaps[q] - gaps[actor]
+        stats[prefix + "measured"] += 1
+        stats[prefix + "margin_sum"] += margin
+        stats[
+            prefix
+            + ("q_better" if margin > 0 else "actor_better" if margin < 0 else "tie")
+        ] += 1

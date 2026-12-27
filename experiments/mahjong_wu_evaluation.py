@@ -1,0 +1,369 @@
+"""Committed checkpoint evaluation and a single portable WU diagnostics file."""
+
+import gzip
+import json
+import os
+import signal
+import subprocess
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import lru_cache
+from threading import Event, Thread
+
+from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_scale as scale
+from experiments.rollout_pool import lock
+from experiments.run_storage import atomic
+
+SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
+INTERIM_SEED = 1000670000
+
+
+@dataclass(frozen=True)
+class Stage:
+    step: int
+    matches: int
+    model: str
+    pairs: tuple
+
+
+@lru_cache(maxsize=16)
+def stages(tables, multiplier):
+    if not tables:
+        return ()
+    plan = scale.plan(tables, multiplier)
+    files = scale.milestones(tables, multiplier)
+    rows = []
+    matches = 0
+    threshold = 81920
+    for step, job in enumerate(plan, 1):
+        if job.task == "normal":
+            matches += job.size
+        end = step == len(plan) or plan[step].phase != job.phase
+        if not end and matches < threshold:
+            continue
+        if matches >= threshold:
+            threshold += 20480
+        pairs = {}
+        if step != len(plan):
+            large = step in files
+            pairs["wh"] = 32 if large else 16
+            if rows:
+                pairs["previous"] = 32 if large else 16
+            if large:
+                pairs.update(wt=32, epsilon=32, **{"miai-c": 32})
+        rows.append(
+            Stage(
+                step,
+                matches,
+                files.get(step, f"arena-{step:04}.pt"),
+                tuple(pairs.items()),
+            )
+        )
+    return tuple(rows)
+
+
+def checkpoint_name(tables, multiplier, step):
+    return next((s.model for s in stages(tables, multiplier) if s.step == step), None)
+
+
+def plan_for_run(run):
+    return stages(
+        (run.get("tables_per_gpu") or 0) * run.get("shards", 1),
+        run.get("drill_multiplier") or 1,
+    )
+
+
+def journal(out, row):
+    # A crash during append cannot invalidate preceding matches. Repair only a
+    # torn final line, and identify a rerun by both model hashes and seed block.
+    with lock(out / "arena-log.lock"), (out / "arena.jsonl").open("a+b") as stream:
+        stream.seek(0)
+        for line in stream:
+            if not line.endswith(b"\n"):
+                stream.truncate(stream.tell() - len(line))
+                break
+            if json.loads(line)["id"] == row["id"]:
+                return
+        stream.write(
+            json.dumps(
+                row | {"time": time.time()}, ensure_ascii=False, allow_nan=False
+            ).encode()
+            + b"\n"
+        )
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def record(out, folder, stage, name):
+    report = review.read(folder / "comparison.json")
+    for side in ("A", "B"):
+        report[side].pop("path", None)
+    data = {
+        k: review.read(folder / (k + ".json"))
+        for k in ("config", "timing", "paired", "summary", "behavior")
+        if (folder / (k + ".json")).exists()
+    }
+    key = [
+        stage.step,
+        name,
+        report["A"]["sha256"],
+        report["B"]["sha256"],
+        data["config"].get("start"),
+        report["pairs"],
+    ]
+    journal(
+        out,
+        dict(
+            type="arena",
+            id=key,
+            step=stage.step,
+            matches=stage.matches,
+            opponent=name,
+            result=report,
+            **data,
+        ),
+    )
+
+
+def failure(out, stage, name, reason):
+    print(f"아레나 {stage.step}회 {name} 실패  {reason}", flush=True)
+    journal(
+        out,
+        {
+            "type": "arena_error",
+            "id": [stage.step, name, "error", time.time_ns()],
+            "step": stage.step,
+            "matches": stage.matches,
+            "opponent": name,
+            "error": str(reason)[-1500:],
+        },
+    )
+
+
+def archive(out):
+    """Atomically replace an analysis-only snapshot. Never include network weights."""
+    target = out / "analysis.jsonl.gz"
+    with lock(out / "analysis.lock"):
+        run = review.read(out / "run.json")
+        pointer = review.latest(out)
+        mark = review.read(pointer) if pointer else {"step": 0}
+        rows = review.committed(out / "metrics.jsonl", mark["step"])
+        with (
+            atomic(target) as file,
+            gzip.GzipFile(fileobj=file, mode="wb", compresslevel=2) as stream,
+        ):
+
+            def emit(x):
+                stream.write(
+                    json.dumps(
+                        x, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                    ).encode()
+                    + b"\n"
+                )
+
+            cfg = (
+                review.read(out / "config.json")
+                if (out / "config.json").exists()
+                else {}
+            )
+            cfg.pop("out", None)
+            emit(
+                {
+                    "type": "run",
+                    "version": 1,
+                    "name": out.name,
+                    "run": run,
+                    "config": cfg,
+                    "commit": mark,
+                    "schedule": [vars(x) for x in plan_for_run(run)],
+                    "totals": review.summary(rows, len(run["schedule"])),
+                }
+            )
+            played = 0
+            for row in rows:
+                played += row.get("matches", 0)
+                emit(
+                    {
+                        "type": "update",
+                        "step": row["iteration"],
+                        "matches": played,
+                        "prism": review.prism_metrics([row]),
+                        "metrics": row,
+                    }
+                )
+            with lock(out / "arena-log.lock"):
+                path = out / "arena.jsonl"
+                if path.exists():
+                    with path.open("rb") as events:
+                        for line in events:
+                            if line.endswith(b"\n"):
+                                stream.write(line)
+    return target
+
+
+def refresh(out):
+    try:
+        return archive(out)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(
+            f"분석 파일 갱신 실패  {exc}  analysis 명령으로 다시 만들 수 있습니다.",
+            flush=True,
+        )
+
+
+def evaluate(out, stage, name, opponent, pairs, workers, tables, devices, stop):
+    folder = out / "arena-progress" / f"{stage.step:04}" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder / "match.log"
+    cmd = [
+        *SCRIPT,
+        "compare",
+        str(out / "models" / stage.model),
+        str(opponent),
+        "--pairs",
+        str(pairs),
+        "--start",
+        str(INTERIM_SEED),
+        "--workers",
+        str(workers),
+        "--arena-tables",
+        str(tables),
+        "--arena-gpus",
+        str(devices),
+        "--out",
+        str(folder),
+    ]
+    print(f"중간 아레나  {stage.step}회  {name}  {2 * pairs}반장  {log}", flush=True)
+    with (
+        log.open("ab") as f,
+        subprocess.Popen(
+            cmd,
+            env=dict(os.environ, WU_ARENA_OFFLINE="1"),
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as result,
+    ):
+        try:
+            while result.poll() is None:
+                if stop.wait(1):
+                    return
+        finally:
+            if result.poll() is None:
+                os.killpg(result.pid, signal.SIGTERM)
+                try:
+                    result.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    os.killpg(result.pid, signal.SIGKILL)
+                    result.wait()
+    if result.returncode:
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 1200))
+            raise RuntimeError(f.read().decode(errors="replace"))
+    record(out, folder, stage, name)
+
+
+def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
+    stop = stop or Event()
+    out.mkdir(exist_ok=True, parents=True)
+    tried = set()
+    failures = 0
+    with lock(out / "arena-progress.lock", wait=False):
+        while True:
+            pointer = review.latest(out)
+            if pointer and (out / "run.json").exists():
+                run = review.read(out / "run.json")
+                step = review.read(pointer)["step"]
+                previous = None
+                for stage in plan_for_run(run):
+                    if stage.step > step:
+                        break
+                    for name, pairs in stage.pairs:
+                        if stop.is_set():
+                            return failures
+                        key = stage.step, name
+                        if key in tried:
+                            continue
+                        tried.add(key)
+                        opp = previous if name == "previous" else name
+                        folder = out / "arena-progress" / f"{stage.step:04}" / name
+                        try:
+                            if (folder / "comparison.json").exists():
+                                record(out, folder, stage, name)
+                            elif (out / "models" / stage.model).exists():
+                                evaluate(
+                                    out,
+                                    stage,
+                                    name,
+                                    opp,
+                                    pairs,
+                                    workers,
+                                    tables,
+                                    devices,
+                                    stop,
+                                )
+                            else:
+                                raise FileNotFoundError(stage.model)
+                        except (
+                            OSError,
+                            RuntimeError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            subprocess.SubprocessError,
+                        ) as exc:
+                            failures += 1
+                            failure(out, stage, name, exc)
+                        refresh(out)
+                    previous = out / "models" / stage.model
+                if (
+                    step == len(run["schedule"])
+                    or stop.is_set()
+                    or (out / "failed.json").exists()
+                ):
+                    break
+            if not follow or stop.wait(10):
+                break
+    return failures
+
+
+@contextmanager
+def alongside(out, enabled, workers):
+    """Keep interim matches off learner GPUs and outside the commit transaction."""
+    if not enabled:
+        yield
+        return
+    stop = Event()
+
+    def runner():
+        try:
+            watch(out, workers=workers, follow=True, stop=stop)
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as exc:
+            print(
+                f"중간 아레나 중단  {exc}  arena-watch 명령으로 재개 가능합니다.",
+                flush=True,
+            )
+
+    thread = Thread(target=runner, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=12)

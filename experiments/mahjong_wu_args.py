@@ -14,10 +14,10 @@ DEFAULTS = {
     "critic_width": 128,
     "predictor_width": 128,
     "reader_width": 32,
-    "actor_layers": 4,
-    "critic_layers": 4,
+    "actor_layers": 6,
+    "critic_layers": 6,
     "predictor_layers": 2,
-    "draw_gate_layer": 1,
+    "draw_gate_layer": 2,
     "draw_width": 24,
 }
 
@@ -34,6 +34,11 @@ def policy_options(parser):
         "--legacy-reader",
         action="store_true",
         help="use the previous late hand correction",
+    )
+    parser.add_argument(
+        "--reader-ffn",
+        action=argparse.BooleanOptionalAction,
+        help="use pre-norm Transformer blocks after the 34-face join (default on for new runs)",
     )
     parser.add_argument("--oracle-forecast", action=argparse.BooleanOptionalAction)
     parser.add_argument("--oracle-risk", action=argparse.BooleanOptionalAction)
@@ -122,6 +127,13 @@ def architecture(data):
     return values
 
 
+# Early WU manifests omitted the architecture when it matched the built-in
+# policy. Keep this exact layout on resume, independently of new-run defaults.
+ORIGINAL_ARCH = architecture(
+    {"actor_layers": 4, "critic_layers": 4, "draw_gate_layer": 1}
+)
+
+
 def settings(args, count, saved=None):
     """Persist logical batches across restarts even when fewer workers return."""
     saved = saved or {}
@@ -130,7 +142,7 @@ def settings(args, count, saved=None):
             "This run used the optional MahJax validation engine. "
             "Resume with its original revision or choose a new WU output directory."
         )
-    arch = architecture(saved.get("arch", {}))
+    arch = architecture(saved.get("arch", ORIGINAL_ARCH if saved else {}))
     for key in arch:
         if (value := getattr(args, key)) is not None:
             arch[key] = value
@@ -172,6 +184,13 @@ def settings(args, count, saved=None):
         raise ValueError("reader layers must be positive")
     if saved and saved.get("reader_layers") != depth:
         raise ValueError("changing the seat-and-face reader depth requires a new run")
+    ffn = getattr(args, "reader_ffn", None)
+    if ffn is None:
+        ffn = depth is not None and saved.get("reader_ffn", not saved)
+    if ffn and depth is None:
+        raise ValueError("--reader-ffn requires a joint reader")
+    if saved and depth is not None and ffn != saved.get("reader_ffn", False):
+        raise ValueError("changing the seat-and-face FFN requires a new run")
     oracle = getattr(args, "oracle_forecast", None)
     if oracle is None:
         oracle = saved.get("oracle_forecast", mode == "vrpo" and not saved)
@@ -227,6 +246,7 @@ def settings(args, count, saved=None):
         "no_normal_prism": off,
         "critic_mode": mode,
         "reader_layers": depth,
+        "reader_ffn": ffn,
         "oracle_forecast": oracle,
         "oracle_risk": direct,
         "self_play_only": pure,
@@ -299,6 +319,8 @@ def policy_flags(config):
         result += ["--reader-layers", str(config["reader_layers"])]
     elif config.get("legacy_reader") or "profile" in config:
         result.append("--legacy-reader")
+    if config.get("reader_ffn") is not None:
+        result.append("--reader-ffn" if config["reader_ffn"] else "--no-reader-ffn")
     if config.get("oracle_forecast"):
         result.append("--oracle-forecast")
     if config.get("oracle_risk") is False:
@@ -333,6 +355,5 @@ def flags(config):
         ]
     if config.get("wu_lr"):
         result += ["--wu-lr", config["wu_lr"]]
-    if config["arch"] != architecture({}):
-        result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]
+    result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]
     return result
