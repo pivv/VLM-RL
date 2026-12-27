@@ -23,7 +23,12 @@ from experiments import mahjong_shard as shard
 from experiments import mahjong_wu_practice as practice
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
-from experiments.mahjong_wu_args import MICRO_BATCH, MICRO_BATCHES
+from experiments.mahjong_wu_args import (
+    MICRO_BATCH,
+    MICRO_BATCHES,
+    policy_flags,
+    policy_options,
+)
 from experiments.mahjong_wu_progress import Progress, background_reports
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
@@ -864,6 +869,7 @@ def train(args):
             cmd += ["--wu-lr", args.wu_lr]
         if args.wu_arch:
             cmd += ["--wu-arch", args.wu_arch]
+        cmd += policy_flags(vars(args))
         cmd[cmd.index("--out") + 1] = str(out)
         with local_workers(args) as poll, background_reports() as publish:
             ppo.main(cmd, runtime=Runtime(args, poll, publish=publish))
@@ -900,6 +906,8 @@ def main():
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")
     ap.add_argument("--wu-lr", choices=["matches", "updates"])
+    policy_options(ap)
+    ap.add_argument("--league-size", type=int)
     ap.add_argument("--features", choices=["cpu", "cuda"])
     args = ap.parse_args()
     if args.until is not None and args.until < 0:

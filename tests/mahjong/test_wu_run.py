@@ -126,13 +126,49 @@ def test_partial_run_and_missing_rows(tmp_path):
         review.name("../other")
 
 
+def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
+    import sys
+
+    from experiments import mahjong_mixed
+
+    out = tmp_path / "wu-skip"
+    monkeypatch.setattr(wu, "watch", lambda args, info: 0)
+    monkeypatch.setattr(
+        mahjong_mixed, "policy_from_config", lambda *_: pytest.fail("unexpected probe")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "wu",
+            "train",
+            "--device",
+            "cpu",
+            "--profile",
+            "large",
+            "--critic-mode",
+            "vrpo",
+            "--skip-checks",
+            "--out",
+            str(out),
+        ],
+    )
+    wu.main()
+    info = review.read(out / "run.json")
+    assert info["sessions"][-1]["skip_checks"] and info["prism_rollin"]
+    assert info["critic_mode"] == "vrpo" and info["goals"]["matches"] == 204800
+    with pytest.raises(ValueError, match="new run"):
+        monkeypatch.setattr(sys, "argv", [*sys.argv, "--critic-mode", "ppo"])
+        wu.main()
+
+
 def test_train_arena_chain(tmp_path, monkeypatch):
     import sys
 
     from experiments import mahjong_wu_pipeline as pipeline
 
     out = tmp_path / "wu-test"
-    flags = ["--gpus", "2", "--actor-width", "128"]
+    flags = ["--gpus", "2", "--actor-width", "128", "--skip-checks"]
     calls = []
 
     def process(cmd, check):

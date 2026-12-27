@@ -31,13 +31,6 @@ def preflight(args, mark=print):
 
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
-    from experiments.mahjong_call_drills import call_table
-    from experiments.mahjong_decision_drills import decision_table
-    from experiments.mahjong_mixed import policy_from_config
-    from experiments.mahjong_wu_compat import paired_turns, probe_tables
-    from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import wt_batch, wt_kernels, wu_resident, wu_table, wu_wall
-    from vlm_rl.envs.mahjong.wt_batch import feature_backend
 
     if not shutil.which(os.environ.get("CXX", "c++")):
         raise SystemExit("C++17 compiler required. Install g++ or set CXX.")
@@ -81,11 +74,13 @@ def preflight(args, mark=print):
 
     if device == "cuda":
         for index in range(count):
+            gpus.append(torch.cuda.get_device_name(index))
+            if args.skip_checks:
+                continue
             mark(f"GPU {index + 1}/{count}  cuda:{index}  행렬 연산 확인")
             x = torch.ones((64, 64), device=f"cuda:{index}")
             if (x @ x)[0, 0].item() != 64:
                 raise RuntimeError("GPU matrix test failed")
-            gpus.append(torch.cuda.get_device_name(index))
     print(
         f"Python {sys.version.split()[0]}  Torch {torch.__version__}  CUDA {torch.version.cuda}  {gpus or 'CPU'}"
     )
@@ -155,6 +150,32 @@ def preflight(args, mark=print):
     print(
         f"WU 자체 엔진  상주 탁·패산·화료 정산·관측·피처·즉시 정답·PRISM 후보 및 분기 {features}  샘플 관리·기록 CPU"
     )
+    info = dict(
+        revision=review.git("rev-parse", "HEAD"),
+        started=now(),
+        gpus=gpus,
+        device=device,
+        python=sys.version.split()[0],
+        torch=str(torch.__version__),
+        cuda=torch.version.cuda,
+        numpy=np.__version__,
+        workers=count,
+        **config,
+        schedule=schedule,
+        goals=goals,
+    )
+    if args.skip_checks:
+        mark("장치 행렬·입력 대조와 모델 순전파 검사 생략")
+        return info
+
+    from experiments.mahjong_call_drills import call_table
+    from experiments.mahjong_decision_drills import decision_table
+    from experiments.mahjong_mixed import policy_from_config
+    from experiments.mahjong_wu_compat import paired_turns, probe_tables
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong import wt_batch, wt_kernels, wu_resident, wu_table, wu_wall
+    from vlm_rl.envs.mahjong.wt_batch import feature_backend
+
     print("일반 타패와 울기 입력을 원본 계산과 대조하고 모델을 실행합니다.")
     torch.set_num_threads(1)
     mark("검사용 모델과 타패·울기 국면 생성")
@@ -230,20 +251,7 @@ def preflight(args, mark=print):
                         )
                     raise
     print(f"입력 검증 통과  {sum(p.numel() for p in model.parameters()):,} parameters")
-    return dict(
-        revision=review.git("rev-parse", "HEAD"),
-        started=now(),
-        gpus=gpus,
-        device=device,
-        python=sys.version.split()[0],
-        torch=str(torch.__version__),
-        cuda=torch.version.cuda,
-        numpy=np.__version__,
-        workers=count,
-        **config,
-        schedule=schedule,
-        goals=goals,
-    )
+    return info
 
 
 def gpu_line():
@@ -595,6 +603,7 @@ def train(args):
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
+                "skip_checks": args.skip_checks,
                 "revision": info["revision"],
                 "gpus": info["gpus"],
                 "ppo_microbatch": info.get("ppo_microbatch"),
@@ -675,6 +684,11 @@ def main():
             )
         if action == "train":
             options.options(cmd)
+            cmd.add_argument(
+                "--skip-checks",
+                action="store_true",
+                help="skip matrix, input and model probes, retaining device and run configuration checks",
+            )
             cmd.add_argument(
                 "--features",
                 choices=("cpu", "cuda"),

@@ -3,6 +3,8 @@
 import argparse
 import itertools
 import json
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +42,58 @@ def build(config):
         batch_features="cpu",
     )
     return ppo.parse_args(cmd[4:] + options.flags(config))[1]
+
+
+@pytest.mark.parametrize(
+    "switches",
+    [
+        ["--critic-mode", "vrpo", "--ppo-microbatch", "2048"],
+        ["--self-play-only", "--prism-step-share", "0.12", "--no-ron-distribution"],
+        ["--no-normal-prism"],
+    ],
+)
+def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switches):
+    config = options.settings(cli(*switches), 2)
+    expected = build(config)
+    received = []
+
+    def learner(cmd, runtime):
+        actual = ppo.parse_args(cmd)[1]
+        assert runtime.ppo_microbatch == config["ppo_microbatch"]
+        for key in (
+            "critic_mode",
+            "league_size",
+            "prism_step_share",
+            "prism_rollin",
+            "no_normal_prism",
+            "ron_distribution",
+            "wu_tables",
+            "aux_replay",
+        ):
+            assert getattr(actual, key) == getattr(expected, key)
+        received.append(actual.out)
+
+    monkeypatch.setattr(fleet, "local_workers", lambda args: nullcontext())
+    monkeypatch.setattr(ppo, "main", learner)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mahjong_fleet",
+            "train",
+            "--experiment",
+            "WU",
+            "--out",
+            str(tmp_path),
+            "--device",
+            "cpu",
+            "--ppo-microbatch",
+            str(config["ppo_microbatch"]),
+            *options.flags(config),
+        ],
+    )
+    fleet.main()
+    assert received == [tmp_path]
 
 
 @pytest.mark.parametrize(

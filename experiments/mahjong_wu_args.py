@@ -22,17 +22,22 @@ DEFAULTS = {
 }
 
 
-def options(parser):
+def policy_options(parser):
+    """Policy switches understood by both the WU launcher and the fleet."""
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"))
     parser.add_argument("--prism-rollin", action=argparse.BooleanOptionalAction)
     parser.add_argument("--no-normal-prism", action="store_true", default=None)
-    parser.add_argument("--self-play-only", action="store_true", default=None)
     parser.add_argument(
         "--prism-step-share",
         type=float,
         help="normal branch steps / total steps, 0 for unbounded (default)",
     )
     parser.add_argument("--ron-distribution", action=argparse.BooleanOptionalAction)
+
+
+def options(parser):
+    policy_options(parser)
+    parser.add_argument("--self-play-only", action="store_true", default=None)
     parser.add_argument(
         "--normal-ppo",
         choices=("mahjax", "original"),
@@ -246,18 +251,27 @@ def settings(args, count, saved=None):
     return config
 
 
-def flags(config):
-    result = [] if config.get("ron_distribution", False) else ["--no-ron-distribution"]
-    result += [
-        "--critic-mode",
-        config.get("critic_mode", "ppo"),
-        "--prism-step-share",
-        str(config.get("prism_step_share", 0.0)),
-    ]
+def policy_flags(config):
+    """Preserve recipe defaults when the fleet is invoked without overrides."""
+    result = []
+    for key in ("critic_mode", "prism_step_share", "league_size"):
+        if config.get(key) is not None:
+            result += ["--" + key.replace("_", "-"), str(config[key])]
+    if config.get("ron_distribution") is not None:
+        result.append(
+            "--ron-distribution"
+            if config["ron_distribution"]
+            else "--no-ron-distribution"
+        )
     if config.get("no_normal_prism"):
         result += ["--no-normal-prism"]
     if config.get("prism_rollin"):
         result += ["--prism-rollin"]
+    return result
+
+
+def flags(config):
+    result = policy_flags(config)
     if config.get("self_play_only"):
         result += ["--league-size", "0"]
     if config["profile"] == "large":

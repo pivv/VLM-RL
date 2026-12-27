@@ -17,13 +17,21 @@ if [[ "${1:-}" == launch ]]; then
         mode=train-arena
         shift
     fi
+    skip_checks=0
     for arg in "$@"; do
+        if [[ "$arg" == --skip-checks ]]; then
+            skip_checks=1
+        fi
         if [[ "$arg" == --gpus || "$arg" == --gpus=* ]]; then
             echo "Set the GPU count once, immediately after launch." >&2
             exit 2
         fi
     done
     export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-wide}"
+    if [[ "$skip_checks" == 1 ]]; then
+        echo "WU 호환성 검사 1~3 생략"
+        exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
+    fi
     echo "[1/4] CUDA 입력 및 대국 전이 검사"
     bash scripts/mahjong_wu.sh compat --tables 8 --steps 320
     echo "[2/4] GPU ${gpus}개 수집 및 라벨·정산·커리큘럼 전송 검사"

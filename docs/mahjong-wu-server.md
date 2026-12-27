@@ -50,6 +50,14 @@ bash scripts/mahjong_wu.sh launch 2 --out /workspace/runs/wu-01
 
 `launch 2`는 먼저 CUDA에서 8탁 320턴을 대조하고 GPU 2장으로 수집·보상·예측 정답과 연습 전송을 검사한다. 이어 두 반장으로 PRISM 순차 실행과 병행 실행을 대조한다. 세 검사를 모두 통과해야 같은 GPU 수로 학습을 시작하거나 재개한다. 검사에는 기본 WU 모델을 사용하며 학습 경로에서 지정한 모델 설정을 다시 검사한다. 8장을 쓸 때는 `launch 8`을 쓴다. 최종 대결도 원하면 상대를 미리 준비한 뒤 `launch 2 --arena --out /workspace/runs/wu-01`을 쓴다. 기존 `train`은 이 세 단계의 추가 검사 없이 기본 사전 검사부터 시작한다.
 
+이미 검사를 마친 환경에서 다시 시작할 때는 `--skip-checks`로 1~3단계와 학습 직전의 행렬 연산, 입력 대조, 모델 순전파 검사를 한 번 생략할 수 있다. GPU 수와 저장된 설정의 일치 여부는 계속 확인한다. `train`과 `train-arena`에서도 같은 옵션을 쓸 수 있다. 다음 실행에는 이 옵션을 다시 지정하지 않으면 기본 검사를 수행한다.
+
+```bash
+WU_CUBIN_REQUIRED=1 WU_DDP=1 WU_ROLLING_PREVIEW=1 \
+  bash scripts/mahjong_wu.sh launch 2 --arena --skip-checks \
+  --critic-mode vrpo --ppo-microbatch 2048 --out runs/wu-vrpo-01
+```
+
 초기 커밋 `a2710ab`에 머물러 있고 이미 채워진 로컬 파일 때문에 pull이 멈췄다면 로컬에서 `bash scripts/mahjong_wu_sync.sh`를 한 번 실행한다. 임시 Git 인덱스로 원격 버전의 모든 추적 파일이 일치하는지 검사한다. 일치할 때만 작업 파일은 그대로 두고 인덱스와 브랜치를 맞춘다. 다른 파일이 있으면 목록을 출력하고 중단한다.
 
 설치와 초기 저장만 먼저 확인하려면 위 학습 명령 끝에 `--until 0`을 추가한다. 이후 같은 명령에서 이 옵션을 빼면 계속된다. `--until 1`은 일반 대국 첫 묶음 전체를 수집하고 학습한다. 긴 실행은 tmux 안에서 시작하고 로그는 같은 폴더에서 확인한다.
