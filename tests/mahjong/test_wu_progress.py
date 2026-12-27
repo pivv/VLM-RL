@@ -193,6 +193,8 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(wu, "status", monitor)
     monkeypatch.setattr(evaluation, "refresh", Mock())
     assert wu.watch(args, info) == 2
+    env = wu.subprocess.Popen.call_args.kwargs["env"]
+    assert json.loads(env["WU_LEARNER_SESSION"]) == {"revision": "abc"}
     assert monitor.call_count == 3 and "상태 표시 실패" in capsys.readouterr().out
 
 

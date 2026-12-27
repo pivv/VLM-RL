@@ -819,6 +819,12 @@ def watch(args, info):
         log.write(f"\n[{now()}] {info['revision']}\n".encode())
         log.flush()
         session_offset = log.tell()
+        # A second launcher can write run.json without acquiring learner.lock.
+        # Carry the launch identity in the process that actually commits rows.
+        session = info["sessions"][-1]
+        fields = ("start_unix", "gpus", "collection", "ppo_microbatch")
+        stamp = {k: session[k] for k in fields if k in session}
+        stamp["revision"] = info["revision"]
         child = subprocess.Popen(
             cmd,
             stdout=log,
@@ -826,7 +832,8 @@ def watch(args, info):
             start_new_session=True,
             env={
                 **os.environ,
-                "WU_PRISM_ACTIONS": info["sessions"][-1]["prism_actions"],
+                "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_LEARNER_SESSION": json.dumps(stamp),
             },
         )
         try:

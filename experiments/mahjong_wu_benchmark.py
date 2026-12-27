@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory
 from experiments import mahjong_wu_bench_jax as reference
 from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
+from experiments import mahjong_wu_review as review
 from experiments.run_storage import atomic
 
 
@@ -69,6 +71,8 @@ def retry_probe(args, reference_path):
         "--probe-rows",
         str(args.probe_rows),
     ]
+    if args.through is not None:
+        cmd.extend(["--through", str(args.through)])
     if reference_path:
         cmd.extend(["--jax-result", str(reference_path)])
     else:
@@ -145,7 +149,58 @@ def probe(args, folder, manifest):
     return [json.loads((folder / f"{i}.json").read_text()) for i in range(args.gpus)]
 
 
-def wu_summary(rows, last, manifest):
+def rejected_launches(log, sessions):
+    """Legacy run.json recorded launches even when another learner held the lock."""
+    rejected = set()
+    if not log or not log.is_file() or not sessions:
+        return rejected
+    launch = None
+    lock_line = None
+    header = re.compile(rb"^\[(.{19} UTC)\] ([0-9a-f]{7,64})$")
+    with log.open("rb") as stream:
+        for i, line in enumerate(stream):
+            if match := header.match(line):
+                lock_line = None
+                try:
+                    stamp = (
+                        datetime.strptime(
+                            match[1].decode("ascii"), "%Y-%m-%d %H:%M:%S UTC"
+                        )
+                        .replace(tzinfo=UTC)
+                        .timestamp()
+                    )
+                except ValueError:
+                    launch = None
+                    continue
+                # The header is written just after the manifest, to whole seconds.
+                launch = next(
+                    (
+                        s["start_unix"]
+                        for s in reversed(sessions)
+                        if s.get("revision") == match[2].decode()
+                        and "start_unix" in s
+                        and -1 < stamp - s["start_unix"] < 30
+                    ),
+                    None,
+                )
+            elif launch is not None:
+                if b'with lock(out / "learner.lock", wait=False)' in line:
+                    lock_line = i
+                elif (
+                    lock_line is not None
+                    and i - lock_line <= 10
+                    and (
+                        line.startswith(b"BlockingIOError: [Errno 11]")
+                        or b"LockBusy:" in line
+                        and b"learner.lock" in line
+                    )
+                ):
+                    rejected.add(launch)
+                    launch = None
+    return rejected
+
+
+def wu_summary(rows, last, manifest, *, log=None):
     rows = [
         r
         for r in rows
@@ -179,28 +234,49 @@ def wu_summary(rows, last, manifest):
         else None
     )
 
-    def session(row):
-        return next(
-            (
-                s
-                for s in reversed(manifest.get("sessions", []))
-                if s.get("start_unix", 0) <= row.get("start_unix", 0)
-            ),
-            {},
-        )
-
+    sessions = manifest.get("sessions", [])
+    rejected = set()
+    if any(not r.get("learner_session") for r in rows):
+        rejected = rejected_launches(log, sessions)
     updates = []
     for r in rows:
-        info = session(r)
+        info = r.get("learner_session")
+        source = "learner"
+        if not info:
+            info = next(
+                (
+                    s
+                    for s in reversed(sessions)
+                    if s.get("start_unix") not in rejected
+                    and s.get("start_unix", float("inf")) <= r.get("start_unix", 0)
+                ),
+                {},
+            )
+            source = "estimated" if info.get("revision") else "unknown"
+        acceleration = profile.acceleration(
+            sample
+            for worker in r.get("collector_latency", [])
+            for sample in worker.values()
+        )
+        counts = review.totals([r])
         updates.append(
             {
                 "iteration": r["iteration"],
                 "seconds": r["update_seconds"],
                 "matches": r["matches"],
                 "revision": info.get("revision"),
+                "revision_source": source,
+                "session_start_unix": info.get("start_unix"),
                 "collection": info.get("collection"),
+                "collector_acceleration": acceleration,
+                "rounds": counts["rounds"],
+                "win_rate": counts["win_rate"],
+                "deal_in_rate": counts["deal_in_rate"],
+                "draw_tenpai_rate": counts["draw_tenpai_rate"],
                 "devices": info.get("gpus", manifest.get("gpus", [])),
-                "microbatch": info.get("ppo_microbatch"),
+                "microbatch": r.get("ppo_timing", {}).get(
+                    "microbatch", info.get("ppo_microbatch")
+                ),
                 "branch_steps": r.get("branch_steps", 0),
                 "main_steps": r["env_steps"],
                 "prism_after_play_seconds": r.get("prism_after_play_seconds"),
@@ -208,6 +284,11 @@ def wu_summary(rows, last, manifest):
         )
     return {
         "updates": updates,
+        "rejected_launches": [
+            {k: s.get(k) for k in ("start", "start_unix", "revision")}
+            for s in sessions
+            if s.get("start_unix") in rejected
+        ],
         "matches": total("matches"),
         "main_steps": steps,
         "branch_steps": branches,
@@ -269,6 +350,35 @@ def display(wu, ref, diff):
         [u["iteration"] for u in wu["updates"]],
         f"{wu['matches']:,}반장  {wu['matches_per_second']:.2f}반장/s",
     )
+    for s in wu["rejected_launches"]:
+        print(f"학습기 잠금 실패로 제외  {s['start']}  {s['revision'][:8]}")
+    versions = set()
+    for update in wu["updates"]:
+        version = update["revision"]
+        source = {
+            "learner": "학습기 기록",
+            "estimated": "실행 시각 추정",
+            "unknown": "미확인",
+        }[update["revision_source"]]
+        versions.add((version, update["session_start_unix"]))
+        stats = update["collector_acceleration"]
+        calls = stats.get("graph_calls", 0)
+        total = calls + stats.get("eager_calls", 0)
+        graph = f"그래프 {calls:,}/{total:,}회" if total else "그래프 사용 기록 없음"
+        print(
+            f"  {update['iteration']}회  {update['matches']:,}반장 / {update['seconds']:.1f}초"
+            f"  {update['matches'] / update['seconds']:.2f}반장/s  {(version or '-')[:8]} ({source})  {graph}"
+        )
+        if update["win_rate"] is not None:
+            ready = update["draw_tenpai_rate"]
+            print(
+                f"    {update['rounds']:,}국  화료 {update['win_rate']:.2%}  방총 {update['deal_in_rate']:.2%}"
+                + (f"  유국 텐파이 {ready:.2%}" if ready is not None else "")
+            )
+    if len(versions) > 1:
+        print(
+            "여러 실행이 섞인 구간입니다. --last 1로 마지막 일반 갱신만 비교할 수 있습니다."
+        )
     times = wu["wall_seconds"]
     print(
         f"전체 {times['total']:.1f}초  "
@@ -354,6 +464,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
     parser.add_argument(
+        "--through",
+        type=int,
+        help="End the WU timing window at this committed update (inclusive)",
+    )
+    parser.add_argument(
         "--report",
         type=Path,
         help="Output path. Existing reports are preserved using numbered filenames.",
@@ -426,7 +541,15 @@ def main():
     manifest = args.out / "run.json"
     info = json.loads(manifest.read_text()) if manifest.exists() else {}
     rows = profile.read(args.out)
-    wu = wu_summary(rows, args.last, info)
+    window = rows
+    if args.through is not None:
+        if not 1 <= args.through <= len(rows):
+            parser.error(f"--through must be a committed update (1..{len(rows)})")
+        window = rows[: args.through]
+    try:
+        wu = wu_summary(window, args.last, info, log=args.out / "train.log")
+    except ValueError as exc:
+        parser.error(str(exc))
     from experiments.mahjong_wu_evaluation import arena_lines, arena_status
 
     wu["arena"] = arena_status(args.out, info, rows[-1]["iteration"])

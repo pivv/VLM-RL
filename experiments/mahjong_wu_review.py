@@ -13,6 +13,7 @@ from experiments.run_storage import digest, write_json
 PREFIX = "results/wu/"
 REQUIRED = {"model.pt", "config.json", "metrics.jsonl", "summary.json", "run.json"}
 MANIFEST = "manifest.json"
+RECENT_NORMAL_UPDATES = 10
 
 
 def git(*args, cwd=None):
@@ -150,7 +151,7 @@ def summary(rows, updates):
         "seconds": rows[-1]["seconds"] if rows else 0,
         "all": totals(rows),
         "normal": totals(normal),
-        "recent_normal": totals(normal[-10:]),
+        "recent_normal": totals(normal[-RECENT_NORMAL_UPDATES:]),
         "practice": totals([r for r in rows if r["start"] != "normal"]),
         "last_grp": next(
             (r["grp_validation"] for r in reversed(rows) if r.get("grp_validation")),

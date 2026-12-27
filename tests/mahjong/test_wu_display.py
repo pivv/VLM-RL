@@ -429,3 +429,30 @@ def test_last_commit_shows_prism_wall_time_separately_from_step_share():
     assert "대국 중 진행 75%" in screen and "분기 스텝 67%" in screen
     assert "PRISM G0 6.1/G1 6.0" in screen and "PPO G0 13.2/G1 11.4" in screen
     assert max(map(display.cells, screen.splitlines())) < 80
+
+
+def test_saved_panel_identifies_normal_window_and_last_committed_drill():
+    rows = [
+        {
+            "start": "normal",
+            "rounds": 100,
+            "seat_rounds": 400,
+            "wins": 40,
+            "dealt_in": 20,
+        }
+        for _ in range(11)
+    ]
+    rows.append(
+        {
+            "start": "one_away",
+            "rounds": 20,
+            "seat_rounds": 20,
+            "lr": 0.0003,
+            "seconds": 10,
+        }
+    )
+    panel = display.Panel(90)
+    panel.saved(rows, {"schedule": ["normal"] * 13})
+    view = " ".join(str(panel).split())
+    assert "최근 일반 10회 1,000국" in view and "연습 누적 20국" in view
+    assert "직전 12회 1샨텐" in view

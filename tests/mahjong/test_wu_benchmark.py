@@ -328,3 +328,77 @@ def test_retry_partial_graph_without_overwriting_or_running_jax(
     assert completed["comparison"] == partial["comparison"]
     assert len(completed["graph_probe"]) == 2
     assert probe.read_text() == original and report.read_text() == "old measurement"
+
+
+def test_update_version_excludes_failed_lock_and_prefers_learner(
+    tmp_path, monkeypatch, capsys
+):
+    old, failed, actual = "a" * 40, "b" * 40, "c" * 40
+    sessions = [
+        {"revision": old, "start_unix": 1},
+        {"revision": failed, "start_unix": 10.2, "collection": {"graph": True}},
+    ]
+    (tmp_path / "run.json").write_text(json.dumps({"sessions": sessions}))
+    (tmp_path / "train.log").write_text(
+        f"[1970-01-01 00:00:01 UTC] {old}\n"
+        "BlockingIOError: [Errno 11] Resource temporarily unavailable\n"
+        f"[1970-01-01 00:00:10 UTC] {failed}\n"
+        '    with lock(out / "learner.lock", wait=False):\n'
+        "    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "BlockingIOError: [Errno 11] Resource temporarily unavailable\n"
+    )
+    base = {
+        "start": "normal",
+        "matches": 2048,
+        "env_steps": 10000,
+        "ppo_steps": 9000,
+        "update_seconds": 791.4,
+        "collect_seconds": 634.7,
+        "ppo_update_seconds": 146.8,
+        "rounds": 50,
+        "seat_rounds": 200,
+        "wins": 32,
+        "dealt_in": 21,
+    }
+    rows = [
+        dict(base, iteration=1, start_unix=13),
+        dict(base, iteration=2, start_unix=900, start="tenpai"),
+        dict(
+            base,
+            iteration=3,
+            start_unix=1100,
+            learner_session={"revision": actual, "start_unix": 1050},
+            collector_latency=[
+                {
+                    "normal": {
+                        "batches": 2,
+                        "wall": {},
+                        "native": {"graph_calls": 1, "eager_calls": 1},
+                    }
+                }
+            ],
+        ),
+    ]
+    (tmp_path / "commit-0003.json").write_text('{"step":3}')
+    (tmp_path / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    path = tmp_path / "speed.json"
+    cmd = ["compare-speed", "--out", str(tmp_path), "--wu-only", "--report", str(path)]
+    monkeypatch.setattr("sys.argv", cmd + ["--through", "2", "--last", "1"])
+    bench.main()
+    report = json.loads(path.read_text())["wu"]
+    assert [s["revision"] for s in report["rejected_launches"]] == [failed]
+    (update,) = report["updates"]
+    assert update["revision"] == old and update["revision_source"] == "estimated"
+    assert update["collection"] is None and update["win_rate"] == 0.16
+    screen = capsys.readouterr().out
+    assert "2.59반장/s" in screen and "그래프 사용 기록 없음" in screen
+    assert "실행 시각 추정" in screen and "화료 16.00%" in screen
+    monkeypatch.setattr("sys.argv", cmd)
+    bench.main()
+    update = json.loads((tmp_path / "speed-2.json").read_text())["wu"]["updates"][-1]
+    assert update["revision"] == actual and update["revision_source"] == "learner"
+    screen = capsys.readouterr().out
+    assert "여러 실행" in screen and "그래프 1/2회" in screen
+    monkeypatch.setattr("sys.argv", cmd + ["--through", "4"])
+    with pytest.raises(SystemExit):
+        bench.main()

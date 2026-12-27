@@ -355,11 +355,15 @@ class Panel:
         stats = review.summary(rows, len(info["schedule"]))
         if rows[0].get("metrics_incomplete"):
             self.add("참고", "첫 갱신 상세 통계 누락")
+        count = min(
+            review.RECENT_NORMAL_UPDATES, sum(r["start"] == "normal" for r in rows)
+        )
         for label, key in (("최근 일반", "recent_normal"), ("연습", "practice")):
             s = stats[key]
             if s["seat_rounds"]:
                 self.add(
                     label,
+                    f"{count}회" if key == "recent_normal" else "누적",
                     f"{s['rounds']:,}국",
                     f"화료 {s['win_rate']:.2%}",
                     f"방총 {s['deal_in_rate']:.2%}",
@@ -381,7 +385,9 @@ class Panel:
         if "prism_training_share" in r:
             fields.append(f"PRISM {r['prism_training_share']:.1%}")
         if fields:
-            self.add("직전", *fields)
+            self.add(
+                "직전", f"{len(rows)}회 {TASKS.get(r['start'], r['start'])}", *fields
+            )
         if peaks := peak_memory(r):
             self.add(
                 "할당 최대",
@@ -425,7 +431,7 @@ class Panel:
                 busy = 1 - r["prism_queue_idle"] / r["prism_queue_budget"]
                 self.add(
                     "분기 배정",
-                    f"대기열 있을 때 가동 {busy:.0%}",
+                    f"대기열 있을 때 슬롯 가동 {busy:.0%}",
                     f"대국 종료 시 미투입 {r['prism_unstarted_pairs']:,}지점",
                 )
 

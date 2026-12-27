@@ -4099,6 +4099,13 @@ def main(argv=None, *, runtime=None):
         if args.self_grp
         else None
     )
+    learner_session = None
+    if (
+        runtime is not None
+        and args.wu_tables
+        and (stamp := os.getenv("WU_LEARNER_SESSION"))
+    ):
+        learner_session = json.loads(stamp)
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):
@@ -4477,6 +4484,8 @@ def main(argv=None, *, runtime=None):
                         del rows
                 if job and runtime is not None:
                     pending_metrics = stats | losses
+                    if learner_session:
+                        pending_metrics["learner_session"] = learner_session
                 else:
                     log(i, "self_play", stats | losses)
                 del paths, supervision
