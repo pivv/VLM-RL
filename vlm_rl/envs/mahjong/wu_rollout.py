@@ -263,6 +263,15 @@ def _records(steps, device, field):
     return torch.cat(pieces) if len(pieces) > 1 else pieces[0]
 
 
+def decode_field(words, logical, stored, shape, count):
+    """Give each learner field its own dense, allocator-aligned storage."""
+    # A packed row is only 4-byte aligned. A same-dtype .to() would keep
+    # both its byte offset and the stride across unrelated fields. Even
+    # .contiguous() can return that view on a one-row replica.
+    values = words.view(stored)[:, :count].reshape(len(words), *shape)
+    return values.to(logical, copy=True, memory_format=torch.contiguous_format)
+
+
 def gather(batch, device):
     """Gather shuffled rows on their source GPUs, then repad on the learner."""
     by_bank = {}
@@ -315,8 +324,7 @@ def gather(batch, device):
         end = start + int(maximum[i])
         shape = ((int(need[WIDTH[i]]),) + tail) if i in WIDTH else tail
         count = int(np.prod(shape, dtype=np.int64))
-        x = values[:, start:end].view(stored)[:, :count].reshape(n, *shape)
-        result.append(x.to(logical))
+        result.append(decode_field(values[:, start:end], logical, stored, shape, count))
         start = end
     return tuple(result)
 

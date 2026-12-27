@@ -193,6 +193,18 @@ def test_signed_target_and_tied_scores(wq):
     torch.testing.assert_close(a[..., 1:], thresholds[..., 1:].asinh())
 
 
+@pytest.mark.parametrize("width", [4, 6])
+def test_decision_targets_preserve_thresholds_and_signed_gap(width):
+    state = torch.randn(7, 89)
+    thresholds = torch.rand(7, 3, width)
+    saved = thresholds.clone()
+    expected = torch.cat(
+        ((state[:, 1:4] - state[:, :1])[..., None], thresholds[..., 1:].asinh()), -1
+    )
+    torch.testing.assert_close(tc.decision_targets(state, thresholds), expected)
+    assert torch.equal(thresholds, saved)
+
+
 def test_board_self_read_respects_hidden_keys_and_stays_separate():
     p = policy_from_config(wk_config("WQ")).eval()
     assert p.actor_decoder.decoder.table_self is not p.critic_decoder.table_self

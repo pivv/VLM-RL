@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from . import hand_forecast
-from .wu_rollout import WIDTH
+from .wu_rollout import WIDTH, decode_field
 
 
 class LocalInputs(tuple):
@@ -168,13 +168,12 @@ class DeviceBatches:
         return torch.cat(tensors) if len(tensors) > 1 else tensors[0]
 
     def _decode(self, packed):
-        inputs = []
-        for field, (logical, stored, shape, count) in zip(
-            packed.split(self.words, dim=1), self.fields, strict=True
-        ):
-            values = field.view(stored)[:, :count].reshape(len(packed), *shape)
-            inputs.append(values.to(logical))
-        return tuple(inputs)
+        return tuple(
+            decode_field(field, *spec)
+            for field, spec in zip(
+                packed.split(self.words, dim=1), self.fields, strict=True
+            )
+        )
 
     def epoch(self, size, microbatch):
         orders = [

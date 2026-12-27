@@ -179,8 +179,11 @@ def detail_fields(state, events, reader, river):
 @torch.no_grad()
 def decision_targets(state, thresholds):
     """Signed opponent lead. Keep original point units for all rule comparisons."""
-    gap = state[:, 1:4] - state[:, :1]
-    return torch.cat((gap[..., None], thresholds[..., 1:].asinh()), -1)
+    # Run the unary kernel on the full allocation, not a strided view
+    # starting one float into each seat. The first column is the signed gap.
+    result = thresholds.asinh()
+    result[..., 0] = state[:, 1:4] - state[:, :1]
+    return result
 
 
 class Table(NamedTuple):

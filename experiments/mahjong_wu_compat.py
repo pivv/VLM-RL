@@ -817,6 +817,104 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
     return rows
 
 
+@torch.no_grad()
+def _check_learner_inputs(forward, inputs, expected, ids):
+    """Check the exact IPC inputs before launching either replica path."""
+    from vlm_rl.envs.mahjong.wu_minibatch import LocalInputs
+
+    local = isinstance(inputs, LocalInputs)
+    chunks = inputs if local else (inputs,)
+    reference = tuple(field.index_select(0, ids) for field in expected)
+    for j, (parts, ref) in enumerate(
+        zip(zip(*chunks, strict=True), reference, strict=True)
+    ):
+        for part in parts:
+            if part.numel() and (not part.is_contiguous() or part.data_ptr() % 16):
+                raise AssertionError(
+                    f"WU input {j} on {part.device} not dense and aligned"
+                )
+        actual = torch.cat([x.to(ref.device) for x in parts]) if local else parts[0]
+        torch.testing.assert_close(
+            actual, ref, rtol=0, atol=0, msg=lambda m, j=j: f"WU learner field {j} {m}"
+        )
+
+    def run(name, batch):
+        print(f"WU {name} 순전파  {len(ids)}행", flush=True)
+        result = forward(batch, action_values=True)
+        if ids.is_cuda:
+            for i in getattr(forward, "device_ids", (ids.device,)):
+                torch.cuda.synchronize(i)
+        return result
+
+    actual = run("GPU별 입력" if local else "묶음 입력", inputs)
+    ref = run("기준 입력", reference)
+    for head, x, y in zip(("actor", "value", "Q"), actual, ref, strict=True):
+        torch.testing.assert_close(
+            x,
+            y,
+            rtol=1e-5,
+            atol=1e-5,
+            msg=lambda m, head=head: f"WU learner {head} {m}",
+        )
+
+
+@torch.no_grad()
+def check_replicas(device, seed, workers):
+    """Replay a small WU bank on each device without waiting for a match."""
+    from vlm_rl.envs.mahjong import wu_rollout
+    from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalParallel
+
+    if workers < 1 or (device == "cuda" and workers > torch.cuda.device_count()):
+        raise ValueError("requested devices unavailable")
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)
+    policy = model_for(SimpleNamespace(experiment="WU", checkpoint=None))
+    # Prepare real observations once on the scalar path. No rollout worker
+    # or custom CUDA kernel is involved in the isolated learner test.
+    hands = [Table((), seed + i, 169).observation for i in range(4)]
+    batches = []
+    with wt_batch.feature_backend(None):
+        for views in (hands[:1], hands, [t.observation for t in fixtures()]):
+            rows = wt_batch.encode_batch(policy, views)
+            batches.append((rows, tuple(policy._inputs(rows, fused_upload=False))))
+    policy.to(device)
+    forward = (
+        LocalParallel(policy, device_ids=list(range(workers)))
+        if device == "cuda" and workers > 1
+        else policy
+    )
+    total = local = 0
+    for rows, tensors in batches:
+        steps = []
+        for i in range(workers):
+            target = (
+                torch.device("cuda", i) if device == "cuda" else torch.device("cpu")
+            )
+            capture = wu_rollout.Capture(check=True)
+            capture.append(
+                rows, tuple(x.to(target) for x in tensors), list(range(len(rows)))
+            )
+            path = SimpleNamespace(steps=[SimpleNamespace(obs=o) for o in rows])
+            bank = capture.finish([path])
+            steps.extend(
+                SimpleNamespace(obs=wu_rollout.Row(bank, j)) for j in range(len(rows))
+            )
+        plan = DeviceBatches(steps, device, labels=False, forward=forward)
+        expected = tuple(torch.cat([x] * workers).to(device) for x in tensors)
+        for ids, _, _, _, inputs, _ in plan.epoch(len(steps), 0):
+            _check_learner_inputs(forward, inputs, expected, ids)
+        total += len(steps)
+        local += plan.local_rows
+    return {
+        "result": "PASS",
+        "device": device,
+        "workers": workers,
+        "training": False,
+        "rows": total,
+        "local_forward_rows": local,
+    }
+
+
 def check_pipeline(device, seed, workers):
     """One real match per device and one prefetched drill. Never take an optimizer step."""
     from pathlib import Path
@@ -890,7 +988,7 @@ def check_pipeline(device, seed, workers):
                 start="normal",
                 **params,
             )
-            from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches, LocalInputs
+            from vlm_rl.envs.mahjong.wu_minibatch import DeviceBatches
 
             sample = [p.steps[0] for p in rows if p.steps]
             groups = [step.obs for step in sample]
@@ -904,26 +1002,7 @@ def check_pipeline(device, seed, workers):
             seen = []
             for ids, _, _, _, inputs, labels in device_batches.epoch(len(sample), 0):
                 seen.append(ids)
-                if isinstance(inputs, LocalInputs):
-                    # Materialize the reference on device 0 only in this audit.
-                    with torch.no_grad():
-                        local = runtime.forward(inputs, action_values=True)
-                        reference = (runtime.forward or policy)(
-                            tuple(field.index_select(0, ids) for field in expected),
-                            action_values=True,
-                        )
-                        for left, right in zip(local, reference, strict=True):
-                            torch.testing.assert_close(
-                                left, right, rtol=1e-5, atol=1e-5
-                            )
-                    inputs = tuple(
-                        torch.cat([x.to(device) for x in parts])
-                        for parts in zip(*inputs, strict=True)
-                    )
-                for actual, ref in zip(inputs, expected, strict=True):
-                    torch.testing.assert_close(
-                        actual, ref.index_select(0, ids), rtol=0, atol=0
-                    )
+                _check_learner_inputs(runtime.forward or policy, inputs, expected, ids)
                 torch.testing.assert_close(
                     labels, truth.index_select(0, ids), rtol=0, atol=0
                 )
@@ -981,6 +1060,7 @@ def check_pipeline(device, seed, workers):
             )
             runtime.queue_practice((drills, options, False))
             with torch.no_grad():
+                print("WU 연습 준비 중 학습기 순전파", flush=True)
                 logits, values = (runtime.forward or policy)(policy._inputs(groups))[:2]
                 if (
                     not torch.isfinite(values).all()
@@ -1112,7 +1192,17 @@ def main():
         metavar="DEVICES",
         help="check WU workers, delayed labels, IPC and practice prefetch",
     )
+    parser.add_argument(
+        "--replicas",
+        type=int,
+        metavar="DEVICES",
+        help="check learner minibatches and replicas without playing a match",
+    )
     args = parser.parse_args()
+    replicas = vars(args).pop("replicas")
+    if replicas is not None:
+        print(json.dumps(check_replicas(args.device, args.seed, replicas)))
+        return
     compare_prism = vars(args).pop("compare_prism")
     count = vars(args).pop("pipeline")
     if count is not None:

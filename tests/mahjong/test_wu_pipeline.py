@@ -106,6 +106,28 @@ def test_prepared_and_fresh_match():
     assert pao_table(220264, 169, winds=False, control=True)[0].turn == 0
 
 
+@pytest.mark.parametrize("rows", [1, 3])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_learner_unpack_separates_offset_fields(rows, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    # Odd row pitch, first float at byte 4. For one row the view reports
+    # contiguous despite starting inside the preceding packed allocation.
+    words = torch.arange(rows * 7, device=device, dtype=torch.float32).view(rows, 7)
+    source = words[:, 1:5]
+    assert source.data_ptr() % 16 == 4
+    assert source.is_contiguous() == (rows == 1)
+    out = w.decode_field(
+        source.view(torch.int32), torch.float32, torch.float32, (2, 2), 4
+    )
+    assert (
+        out.data_ptr() % 16 == 0 and out.storage_offset() == 0 and out.is_contiguous()
+    )
+    torch.testing.assert_close(out.flatten(1), source, rtol=0, atol=0)
+    source.zero_()
+    assert torch.all(out > 0)
+
+
 def test_bank_repad_and_sparse_shard_labels():
     m = policy("WU")
     a = m.encode(deal(READY, [33]).observation)
@@ -126,6 +148,7 @@ def test_bank_repad_and_sparse_shard_labels():
     assert labels["rank", id(obs[1])] == 2
     for x, y in zip(m._inputs([b, a]), m._inputs(obs), strict=True):
         assert torch.equal(x, y) and x.dtype == y.dtype
+        assert y.is_contiguous() and y.storage_offset() == 0
     with pytest.raises(ValueError, match="codec"):
         fleet.unpack(payload, "test", [1], {})
 
@@ -330,6 +353,7 @@ def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeyp
         assert torch.equal(truth[ix], linked)
         assert torch.equal(plan.reviews[ix, 1, 2], review[ix])
         for got, ref in zip(inputs, expected, strict=True):
+            assert got.is_contiguous() and got.storage_offset() == 0
             torch.testing.assert_close(got, ref[ix], atol=0, rtol=0)
     practice = DeviceBatches(steps, "cpu", labels=False)
     assert all(t is None for *_, t in practice.epoch(1, 0))
@@ -351,6 +375,9 @@ def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeyp
         None, (inputs,), {"predictions": True}, [None] * 3
     )
     assert all(f == {"predictions": True} for f in flags)
+    assert all(
+        t.is_contiguous() and t.storage_offset() == 0 for shard in inputs for t in shard
+    )
     for i, ref in enumerate(expected):
         torch.testing.assert_close(
             torch.cat([x[0][i] for x in chunks]), ref[ix], atol=0, rtol=0
