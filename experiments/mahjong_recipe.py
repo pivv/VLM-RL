@@ -335,7 +335,12 @@ def command(
         if experiment in ("WT", "WU"):
             options += ["--review-predictor-errors"]
         if experiment == "WU":
-            options += ["--decision-tokens", "--ron-distribution"]
+            options += [
+                "--decision-tokens",
+                "--ron-distribution",
+                "--reader-layers",
+                "2",
+            ]
         if experiment in PAYMENT_EXPERIMENTS:
             options += ["--action-payments"]
         if experiment in WHOLE_WAIT_EXPERIMENTS:

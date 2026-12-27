@@ -32,11 +32,19 @@ def example(
     rollin=False,
     stats_out=None,
     architecture=None,
+    reader_layers=2,
+    oracle_forecast=None,
+    oracle_risk=True,
 ):
     # A real East-only game, not a constructed drill. Keep the linked targets,
     # rewards and old log probabilities in the same order as the collector.
     cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
     _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", critic_mode])
+    args.oracle_forecast = (
+        critic_mode == "vrpo" if oracle_forecast is None else oracle_forecast
+    )
+    args.reader_layers = reader_layers
+    args.oracle_risk = oracle_risk
     if architecture is not None:
         args.wu_arch = wa.architecture(architecture)
     torch.manual_seed(seed)
@@ -331,6 +339,15 @@ def main():
     parser.add_argument("--microbatches", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--batch", type=int, default=8192)
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
+    reader = parser.add_mutually_exclusive_group()
+    reader.add_argument("--reader-layers", type=int, default=2)
+    reader.add_argument(
+        "--legacy-reader", dest="reader_layers", action="store_const", const=None
+    )
+    parser.add_argument("--oracle-forecast", action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--oracle-risk", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument("--steps", type=int, default=1)
     parser.add_argument("--skip-baseline", action="store_true")
     parser.add_argument(
@@ -385,10 +402,16 @@ def main():
         if vars(args)[k] is not None
     }
     sample = example(
-        args.seed, args.matches, args.critic_mode, architecture=arch or None
+        args.seed,
+        args.matches,
+        args.critic_mode,
+        architecture=arch or None,
+        reader_layers=args.reader_layers,
+        oracle_forecast=args.oracle_forecast,
+        oracle_risk=args.oracle_risk,
     )
     print(
-        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}",
+        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}  34패 합류 층수 {args.reader_layers or '기존 별도 보정'}",
         flush=True,
     )
     bank, targets = sample[-2:]

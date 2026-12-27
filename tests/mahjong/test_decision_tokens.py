@@ -413,14 +413,15 @@ def test_summary_per_seat_separate_face_counts_and_gradients(model):
     seen = []
     hooks = [
         m.register_forward_pre_hook(lambda m, a: seen.append(a[0].size(1)))
-        for m in (reader.read, reader.private_read)
+        for m in (reader.read, reader.more_reads[0][0])
     ]
     try:
         extra, public, counts, waits, _ = model(x, observer_only=True)
     finally:
         for hook in hooks:
             hook.remove()
-    assert seen == [4 * 35 + 5 + 1, 3 * 35]
+    assert seen == [4 * 35 + 5 + 1 + 14] * 2
+    assert reader.private_read is None
     assert counts.shape == (1, 4, 34, 5)
     assert waits.shape_logits.shape[1:3] == (4, 34)
     for scalar in (
@@ -767,6 +768,7 @@ def test_riichi_branch_checks_on_restore(model):
 @torch.no_grad()
 def test_post_call_risk_matches_engine_and_ippatsu_for_both_towers(model):
     from contextlib import ExitStack
+
     from vlm_rl.envs.mahjong import calculated_hand as calc
 
     tables = [decision_table(i, 169, "ippatsu_drill", 128)[0] for i in (128, 129)]

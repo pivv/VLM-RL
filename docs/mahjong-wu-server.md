@@ -91,11 +91,11 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-01 --features
 ```bash
 bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-02 \
   --actor-width 128 --actor-layers 4 --critic-width 128 --critic-layers 4 \
-  --predictor-width 128 --predictor-layers 2 --reader-width 32 \
+  --predictor-width 128 --predictor-layers 2 --reader-width 32 --reader-layers 2 \
   --draw-width 24 --draw-gate-layer 2
 ```
 
-이 예시는 기본값에서 다음 쯔모 게이트만 1층 뒤에서 2층 뒤로 옮긴다. `--critic-draw-gate-layer`는 Critic만 따로 지정한다. 각 게이트 뒤에는 최소 한 층이 남아야 한다. 폭은 4헤드에 맞게 4의 배수로 지정한다. Actor와 Critic은 각자 전체 Transformer 층수와 폭을 지정하고, 입출력 피처와 헤드는 128차원이다. 예측기는 공개 인코더의 폭과 깊이, 34패종 판독기의 폭(`--reader-width`)을 바꿀 수 있다. 다음 쯔모별 내부 표현 폭(`--draw-width`)은 별도다.
+이 예시는 기본값에서 다음 쯔모 게이트만 1층 뒤에서 2층 뒤로 옮긴다. `--critic-draw-gate-layer`는 Critic만 따로 지정한다. 각 게이트 뒤에는 최소 한 층이 남아야 한다. 폭은 4헤드에 맞게 4의 배수로 지정한다. Actor와 Critic은 각자 전체 Transformer 층수와 폭을 지정하고, 입출력 피처와 헤드는 128차원이다. 예측기는 공개 인코더의 폭과 깊이, 34패종과 손패를 함께 읽는 층의 폭(`--reader-width`)과 깊이(`--reader-layers`)를 바꿀 수 있다. 다음 쯔모별 내부 표현 폭(`--draw-width`)은 별도다.
 
 재개할 때 `--out`만 지정하면 기존 설정을 읽는다. 수집 분할 수는 고정하며 GPU가 적어져도 이어서 수집할 수 있다. 저장이 끝나지 않은 갱신은 다시 수집한다. 저장한 가중치, 옵티마이저, 리그, 리플레이, GRP, 난수 상태와 희귀 역 통계가 복구된다. 코드와 레시피를 실행 중에 변경하지 않는다. [여러 노드와 복구](mahjong-wt-fleet.md)
 
@@ -353,7 +353,7 @@ WU_FAST=1 bash scripts/mahjong_wu.sh ppo-speed --gpus 2 --ddp-only \
 ```
 
 - 한 반장의 원본 결정과 PRISM 비교 라벨을 반복하고 GPU별 30 GiB를 잡아 둔다. 실제 수집기의 메모리 변동, PRISM 롤인, 수집, 저장과 아레나는 이 측정에 포함되지 않는다. DDP는 각 시험에서 새로 시작하고 준비 실행 후 시간을 잰다.
-- 폭과 깊이를 비교할 때 학습과 같은 `--actor-width`, `--critic-width`, `--predictor-width`, `--reader-width`, `--actor-layers`, `--critic-layers`, `--predictor-layers` 등을 지정한다. 모델이 달라지면 같은 시드에서도 결정 수와 최대 입력 길이가 달라질 수 있다.
+- 폭과 깊이를 비교할 때 학습과 같은 `--actor-width`, `--critic-width`, `--predictor-width`, `--reader-width`, `--actor-layers`, `--critic-layers`, `--predictor-layers`, `--reader-layers` 등을 지정한다. 모델이 달라지면 같은 시드에서도 결정 수와 최대 입력 길이가 달라질 수 있다.
 - `4096`은 두 장의 합계다. 수집기마다 결정 수가 달라 GPU별 행 수는 정확히 같지 않을 수 있다. 실제 최대 메모리는 긴 이력과 선택지 수, 외부 프로세스에 따라 달라진다. 여유가 부족하면 `--ppo-microbatch 2048`로 재개한다. 일반 대국의 논리 배치 8192와 연습 일정은 그대로다.
 
 이미 호환성 검사를 마친 같은 모델과 장치에서 학습과 아레나를 이어가는 예시다. 새 장치나 새 구조에서는 `--skip-checks`를 생략한다.

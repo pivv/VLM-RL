@@ -25,6 +25,18 @@ DEFAULTS = {
 def policy_options(parser):
     """Policy switches understood by both the WU launcher and the fleet."""
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"))
+    parser.add_argument(
+        "--reader-layers",
+        type=int,
+        help="WU seat-and-face attention layers after public history (default 2)",
+    )
+    parser.add_argument(
+        "--legacy-reader",
+        action="store_true",
+        help="use the previous late hand correction",
+    )
+    parser.add_argument("--oracle-forecast", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--oracle-risk", action=argparse.BooleanOptionalAction)
     parser.add_argument("--prism-rollin", action=argparse.BooleanOptionalAction)
     parser.add_argument("--no-normal-prism", action="store_true", default=None)
     parser.add_argument(
@@ -150,6 +162,29 @@ def settings(args, count, saved=None):
     if saved and prices != saved.get("ron_distribution", False):
         raise ValueError("changing the ron head requires a new run")
     mode = getattr(args, "critic_mode", None) or saved.get("critic_mode", "ppo")
+    depth = getattr(args, "reader_layers", None)
+    if getattr(args, "legacy_reader", False):
+        if depth is not None:
+            raise ValueError("use --reader-layers or --legacy-reader separately")
+    elif depth is None:
+        depth = saved.get("reader_layers", None if saved else 2)
+    if depth is not None and depth < 1:
+        raise ValueError("reader layers must be positive")
+    if saved and saved.get("reader_layers") != depth:
+        raise ValueError("changing the seat-and-face reader depth requires a new run")
+    oracle = getattr(args, "oracle_forecast", None)
+    if oracle is None:
+        oracle = saved.get("oracle_forecast", mode == "vrpo" and not saved)
+    direct = getattr(args, "oracle_risk", None)
+    if direct is None:
+        direct = saved.get("oracle_risk", True)
+    if saved and (
+        oracle != saved.get("oracle_forecast", False)
+        or direct != saved.get("oracle_risk", True)
+    ):
+        raise ValueError("changing oracle inputs requires a new run")
+    if (oracle or not direct) and mode != "vrpo":
+        raise ValueError("oracle inputs require VRPO in a new run")
     pure = (
         mode == "vrpo"
         or getattr(args, "self_play_only", None)
@@ -191,6 +226,9 @@ def settings(args, count, saved=None):
         "prism_rollin": rollin,
         "no_normal_prism": off,
         "critic_mode": mode,
+        "reader_layers": depth,
+        "oracle_forecast": oracle,
+        "oracle_risk": direct,
         "self_play_only": pure,
         "prism_step_share": share,
         "ron_distribution": prices,
@@ -257,6 +295,14 @@ def policy_flags(config):
     for key in ("critic_mode", "prism_step_share", "league_size"):
         if config.get(key) is not None:
             result += ["--" + key.replace("_", "-"), str(config[key])]
+    if config.get("reader_layers") is not None:
+        result += ["--reader-layers", str(config["reader_layers"])]
+    elif config.get("legacy_reader") or "profile" in config:
+        result.append("--legacy-reader")
+    if config.get("oracle_forecast"):
+        result.append("--oracle-forecast")
+    if config.get("oracle_risk") is False:
+        result.append("--no-oracle-risk")
     if config.get("ron_distribution") is not None:
         result.append(
             "--ron-distribution"

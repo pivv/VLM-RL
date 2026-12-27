@@ -67,7 +67,7 @@ def main_group(requests):
     if central or practice:
         from vlm_rl.envs.mahjong import vrpo
 
-        other = vrpo.hands(active.dispatch)
+        other = vrpo.hands(active.dispatch, model.oracle_forecast)
         chunks[0] = (*chunks[0], other)
         # Other rows are actor-only PRISM and previews. No hidden data.
         batch = (*batch, pad(other, (0, 0, 0, 0, 0, len(batch[0]) - len(other))))

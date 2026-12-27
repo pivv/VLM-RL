@@ -123,6 +123,8 @@ class TileReader(nn.Module):
         self.local = nn.Linear(5 + 3 + 2, dim, bias=False)
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
+        self.more_reads = nn.ModuleList()
+        self.joint_hand = False
         self.face_mix = None
         self.register_parameter("seat_summary", None)
         self.private_read = None
@@ -166,8 +168,33 @@ class TileReader(nn.Module):
         update = self.face_mix(x, x, x, need_weights=False)[0]
         return self.mix_norm(x + update).reshape_as(queries)
 
+    def join_hand(self, depth):
+        if self.final_read != "unified" or self.private_read is None:
+            raise ValueError("Joint hand layers require a unified reader")
+        self.joint_hand = True
+        width = self.read.embed_dim
+        # Preserve the initialization budget. The second attention now acts
+        # on the whole sequence with the same isolation mask as layer one.
+        if depth > 1:
+            self.more_reads.append(
+                nn.ModuleList((self.private_read, self.private_norm))
+            )
+        self.private_read = None
+        self.private_norm = None
+        for _ in range(depth - 2):
+            self.more_reads.append(
+                nn.ModuleList(
+                    (
+                        nn.MultiheadAttention(
+                            width, self.read.num_heads, batch_first=True
+                        ),
+                        nn.LayerNorm(width),
+                    )
+                )
+            )
+
     def joint_faces(self, query, public, padding, events, hand, hand_padding):
-        """Self attention over faces and history, then read only rival rows.
+        """Self attention over faces, history and optionally the concealed hand.
 
         Public rows never read any 34-face block. Each face block can read
         itself and its own history. In particular, our public projection
@@ -176,16 +203,20 @@ class TileReader(nn.Module):
         heads = self.read.num_heads
         group = query.size(2)
         n = 4 * group
-        tokens = torch.cat((query.flatten(1, 2), public), 1)
+        hand_keys = hand.size(1) if self.joint_hand else 0
+        parts = (query.flatten(1, 2), public)
+        if self.joint_hand:
+            parts = (*parts, self.memory(hand))
+            padding = torch.cat((padding, hand_padding), 1)
+        tokens = torch.cat(parts, 1)
         if hasattr(self, "token_input"):
             tokens = self.token_input(tokens)
         flash = hasattr(self, "token_input") and wu_fast.fused(tokens)
         if flash:
-            factors = wu_fast.seat_factors(wu_fast.owners(events), faces=group)
-            with wu_fast.precision(tokens):
-                delta = wu_fast.attention(
-                    self.read, tokens, F.pad(padding, (n, 0)), tokens.size(1), factors
-                )
+            factors = wu_fast.seat_factors(
+                wu_fast.owners(events), faces=group, hand=hand_keys
+            )
+            prior = F.pad(padding, (n, 0))
         else:
             seat = torch.arange(4, device=tokens.device).repeat_interleave(group)
             different = seat[:, None] != seat[None, :]
@@ -200,17 +231,36 @@ class TileReader(nn.Module):
                 2,
             )
             mask = torch.cat((faces, F.pad(blocked, (n, 0), value=True)), 1)
+            if hand_keys:
+                # Hand rows can see the round/dora and other hand tiles.
+                # Public rows, including seat zero, cannot relay a hand
+                # tile or a rival estimate back to the public self reader.
+                mask = F.pad(mask, (0, hand_keys, 0, hand_keys))
+                mask[:, -hand_keys:, :n] = True
+                mask[:, -hand_keys:, n:-hand_keys] = blocked[:, :1]
+                mask[:, :group, -hand_keys:] = True
+                mask[:, n:-hand_keys, -hand_keys:] = True
             mask |= F.pad(padding, (n, 0))[:, None, :]
-            delta = self.read(
-                tokens,
-                tokens,
-                tokens,
-                attn_mask=mask.repeat_interleave(heads, 0),
-                need_weights=False,
-            )[0]
-        encoded = self.norm(tokens + delta)
+            mask = mask.repeat_interleave(heads, 0)
+        # Share the mask, never the weights. Reapply seat isolation on
+        # every layer, including public keys that could relay private facts.
+        encoded = tokens
+        for read, norm in ((self.read, self.norm), *self.more_reads):
+            previous = encoded
+            if flash:
+                with wu_fast.precision(encoded):
+                    delta = wu_fast.attention(
+                        read, encoded, prior, encoded.size(1), factors
+                    )
+            else:
+                delta = read(
+                    encoded, encoded, encoded, attn_mask=mask, need_weights=False
+                )[0]
+            encoded = norm(encoded + delta)
         own = encoded[:, :group, :].unsqueeze(1)
         local = encoded[:, group:n].unflatten(1, (3, group))
+        if self.joint_hand:
+            return own, previous[:, group:n].unflatten(1, (3, group)), local
         # Only the three rivals need outputs. Use the same rows for Q/K/V
         # on the prefix, with full public and private evidence in K/V.
         private = self.memory(hand)
@@ -364,7 +414,7 @@ class TileReader(nn.Module):
         # Public memory already contains the table CLS and all river/meld
         # events. Add private keys only after the public predictions.
         kv = self.memory(public)
-        prefix = 5 if self.private_read is not None else 1
+        prefix = 5 if self.joint_hand or self.private_read is not None else 1
         padding = F.pad(tokens[:, PAD_HAND:, 0] == 0, (prefix, 0))
         face = face_embedding.weight[1 : 1 + FACES]
         if roles is not None:
@@ -422,8 +472,7 @@ class TileReader(nn.Module):
             )[0]
             return self.norm(q + delta).reshape_as(query)
 
-        # Slice out the private keys entirely for self. Masking them only
-        # after the backbone would leak their content through attention.
+        # Isolate the public self prediction at every attention layer.
         if self.final_read == "unified":
             q = face_tokens(players, public_seen)
             if self.seat_summary is not None:
@@ -487,7 +536,7 @@ class TileReader(nn.Module):
         count = self.count(x) + prior
         expected = (count[:, 1:].detach().softmax(-1) * n).sum(-1)
         estimate = self.belief(expected / 4)
-        if self.private_read is not None:
+        if self.joint_hand or self.private_read is not None:
             pooled = summaries[:, 1:] if summaries is not None else other.mean(2)
             estimate = estimate + self.summary(pooled)
         result = count, self.adjust(other).squeeze(-1), estimate

@@ -62,6 +62,9 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
         assert runtime.ppo_microbatch == config["ppo_microbatch"]
         for key in (
             "critic_mode",
+            "reader_layers",
+            "oracle_forecast",
+            "oracle_risk",
             "league_size",
             "prism_step_share",
             "prism_rollin",

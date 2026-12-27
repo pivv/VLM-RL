@@ -97,8 +97,18 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    reader = (
+        f"자리별 34패·손패 합류 후 {plan.reader_layers}층"
+        if plan.reader_layers
+        else "기존 34패 1층 · 상대 손패 보정 1회"
+    )
+    print(f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}")
     if plan.critic_mode == "vrpo":
         from vlm_rl.envs.mahjong.vrpo import PRACTICE_LR_FACTOR
+
+        print(
+            f"오라클 네 자리 전망 {plan.oracle_forecast}  직접 대기·방총 예측 입력 {plan.oracle_risk}"
+        )
 
         print(
             f"공통 Q  일반 4명 · 연습 본인 1명  연습 Critic 학습률 ×{PRACTICE_LR_FACTOR:g}"
@@ -222,7 +232,7 @@ def preflight(args, mark=print):
                             from vlm_rl.envs.mahjong import vrpo
 
                             dispatch.central = True
-                            hidden = vrpo.hands(dispatch)
+                            hidden = vrpo.hands(dispatch, model.oracle_forecast)
                         samples = ppo.infer(
                             model,
                             encoded,
@@ -562,7 +572,14 @@ def watch(args, info):
         log.write(f"\n[{now()}] {info['revision']}\n".encode())
         log.flush()
         child = subprocess.Popen(
-            cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+            cmd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env={
+                **os.environ,
+                "WU_PRISM_ACTIONS": info["sessions"][-1]["prism_actions"],
+            },
         )
         try:
             last = None
@@ -596,7 +613,8 @@ def watch(args, info):
 def train(args):
     from experiments.rollout_pool import lock
 
-    if os.environ.setdefault("WU_PRISM_ACTIONS", "wide") not in ("wide", "pair"):
+    prism_actions = os.getenv("WU_PRISM_ACTIONS", "wide")
+    if prism_actions not in ("wide", "pair"):
         raise ValueError("WU_PRISM_ACTIONS must be wide or pair")
 
     out = args.out
@@ -604,7 +622,7 @@ def train(args):
     out.mkdir(parents=True, exist_ok=True)
     with lock(out / "wu.lock", wait=False):
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
-        print("PRISM 후보", os.environ["WU_PRISM_ACTIONS"])
+        print("PRISM 후보", prism_actions)
         with progress.preflight(out, args.interval) as mark:
             info = preflight(args, mark)
         meta = out / "run.json"
@@ -634,7 +652,7 @@ def train(args):
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "optimizations": info.get("optimizations"),
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
-                "prism_actions": os.environ["WU_PRISM_ACTIONS"],
+                "prism_actions": prism_actions,
             }
         )
         write_json(meta, info)

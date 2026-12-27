@@ -1,6 +1,7 @@
 """The three machines share only a result folder and an ordinary Git remote."""
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -131,6 +132,7 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
 
     from experiments import mahjong_mixed
 
+    monkeypatch.delenv("WU_PRISM_ACTIONS", raising=False)
     out = tmp_path / "wu-skip"
     monkeypatch.setattr(wu, "watch", lambda args, info: 0)
     monkeypatch.setattr(
@@ -155,6 +157,8 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
     )
     wu.main()
     info = review.read(out / "run.json")
+    assert "WU_PRISM_ACTIONS" not in os.environ
+    assert info["sessions"][-1]["prism_actions"] == "wide"
     assert info["sessions"][-1]["skip_checks"] and info["prism_rollin"]
     assert info["critic_mode"] == "vrpo" and info["goals"]["matches"] == 204800
     with pytest.raises(ValueError, match="new run"):

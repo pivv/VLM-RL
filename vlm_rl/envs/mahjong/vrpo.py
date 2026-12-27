@@ -7,12 +7,13 @@ the policy, observer or branch executor. Rows carry face codes, not wall IDs.
 import torch
 from torch import nn
 
+from . import oracle_forecast
 from . import table_context as tc
 from .constants import PAD_HAND
 
 
 @torch.no_grad()
-def hands(dispatch):
+def hands(dispatch, forecast=False):
     # See native/wu_table.hpp Output and Player. Read pre-step slots, including
     # when an ahead/rolling dispatch has newer routes than the host mirrors.
     states = torch.as_tensor(dispatch.pool.states)
@@ -21,8 +22,12 @@ def hands(dispatch):
         slots = torch.tensor([t.slot for t in dispatch.tables], device=states.device)
     else:
         slots = torch.as_tensor(routes)[:, 0].long()
-    rows = states[:, :152].index_select(0, slots)
-    return encode_hands(rows)
+    rows = states[:, : 258 if forecast else 152].index_select(0, slots)
+    codes = encode_hands(rows)
+    if not forecast:
+        return codes
+    dispatch.standing_source = (slots, rows)
+    return oracle_forecast.packet(rows, codes, dispatch.pool, slots, dispatch.targets)
 
 
 def encode_hands(rows):
@@ -54,7 +59,7 @@ def inventory(state, codes):
 
 
 class Central(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, forecast=False):
         super().__init__()
         # Mark the shorter reward horizon in the existing critic context token.
         # Same input sequence, transformer and Q readout for both objectives.
@@ -64,6 +69,7 @@ class Central(nn.Module):
         self.base = nn.Linear(width, 1)
         self.scale = width**-0.5
         self.stock = nn.Linear(4, width, bias=False)
+        self.forecast = oracle_forecast.Forecast(width) if forecast else None
 
     def board(self, table, events, tower, codes, embed, context):
         """Regroup public sets into each owner's hand, once per physical tile.

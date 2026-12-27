@@ -95,13 +95,16 @@ def owners(events):
     return torch.cat((fixed, ids), 1)
 
 
-def seat_factors(owner, *, faces=0):
+def seat_factors(owner, *, faces=0, hand=0):
     """Low-rank form of seat_history_mask, including the shared public keys.
 
     A reader blocks every owned key with a different owner. Public readers
     additionally block ALL face keys, including their own seat's queries.
     """
     seats = torch.arange(4, device=owner.device)
+    if hand:
+        # Hand rows may read each other and common unowned events only.
+        owner = F.pad(owner, (0, hand), value=-1)
     if faces:
         prefix = seats.repeat_interleave(faces).expand(len(owner), -1)
         owner = torch.cat((prefix, owner), 1)
@@ -112,6 +115,13 @@ def seat_factors(owner, *, faces=0):
         public = public[None, :, None].expand(len(owner), -1, -1)
         q = torch.cat((q, public), -1)
         k = torch.cat((k, ~public), -1)
+        if hand:
+            pos = torch.arange(owner.size(1), device=owner.device)[None, :, None]
+            concealed = (pos >= owner.size(1) - hand).expand(len(owner), -1, 1)
+            # Only rival face/summary blocks and the hand see private keys.
+            blocked = (pos < faces) | (public & ~concealed)
+            q = torch.cat((q, blocked), -1)
+            k = torch.cat((k, concealed), -1)
     return q[:, None], k[:, None]
 
 

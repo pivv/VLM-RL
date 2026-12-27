@@ -18,6 +18,7 @@ from vlm_rl.envs.mahjong import (
     hand_forecast,
     latency,
     opponents,
+    oracle_forecast,
     preview_reuse,
     vrpo,
     wu_review,
@@ -33,7 +34,7 @@ def policy_forward(model, obs, forecast, dispatch=None):
     central = getattr(dispatch, "central", False)
     practice = getattr(dispatch, "practice", False)
     if central or practice:
-        inputs = (*inputs, vrpo.hands(dispatch))
+        inputs = (*inputs, vrpo.hands(dispatch, model.oracle_forecast))
     output = model(
         inputs,
         **({"practice": True} if practice else {}),
@@ -156,6 +157,8 @@ def infer(
     if dispatch is not None:
         if getattr(dispatch, "preview", None) is not None and capture is not None:
             dispatch.preview.capture = capture[0]
+        if getattr(dispatch, "standing_source", None) is not None:
+            oracle_forecast.remember(dispatch, inputs, actions)
         dispatch.submit(
             actions,
             inputs[:21] if central or getattr(dispatch, "practice", False) else inputs,

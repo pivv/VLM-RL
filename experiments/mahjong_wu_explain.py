@@ -63,6 +63,13 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
         for j in range(3):
             hand = table.board.players[(view.seat + j + 1) % 4].hand
             hidden[0, j, : len(hand)] = hidden.new_tensor([codes[i] for i in hand])
+        if model.oracle_forecast:
+            from vlm_rl.envs.mahjong import oracle_forecast, wu_table
+
+            rows = torch.as_tensor(
+                wu_table.Lane.from_table(table)._snap, device=hidden.device
+            )[None]
+            hidden = oracle_forecast.packet(rows, hidden)
         inputs = (*inputs, hidden)
     # A VRPO value is defined on the full table. No oracle in public reports.
     use_q = oracle or model.central is None

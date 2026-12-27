@@ -2835,6 +2835,16 @@ def parse_args(argv=None):
     ap.add_argument("--hand-late-context", action="store_true")
     ap.add_argument("--token-roles", action="store_true")
     ap.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
+    ap.add_argument("--reader-layers", type=int)
+    ap.add_argument(
+        "--legacy-reader", dest="reader_layers", action="store_const", const=None
+    )
+    ap.add_argument(
+        "--oracle-forecast", action=argparse.BooleanOptionalAction, default=False
+    )
+    ap.add_argument(
+        "--oracle-risk", action=argparse.BooleanOptionalAction, default=True
+    )
     ap.add_argument("--prism-step-share", type=float, default=0.0)
     ap.add_argument("--prism-rollin", action="store_true")
     ap.add_argument("--no-normal-prism", action="store_true")
@@ -3541,6 +3551,9 @@ def training_config(args):
         "decision_tokens": False,
         "ron_distribution": False,
         "critic_mode": "ppo",
+        "reader_layers": None,
+        "oracle_forecast": False,
+        "oracle_risk": True,
         "prism_step_share": 0.0,
         "prism_rollin": False,
         "no_normal_prism": False,
@@ -3820,6 +3833,9 @@ def main(argv=None, *, runtime=None):
         decision_tokens=args.decision_tokens,
         ron_distribution=args.ron_distribution,
         critic_mode=args.critic_mode,
+        reader_layers=args.reader_layers,
+        oracle_forecast=args.oracle_forecast,
+        oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
         wu_arch=args.wu_arch,
         calculated_hand=args.calculated_hand,
