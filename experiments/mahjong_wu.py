@@ -884,6 +884,29 @@ def _record_failure(out, exc):
         print(f"중단 기록 저장 실패  {error}", file=sys.stderr, flush=True)
 
 
+def _await_previous_learner(out, timeout=15):
+    """The launcher may have exited while its separate learner is shutting down."""
+    from experiments.rollout_pool import LockBusy, lock
+
+    path = out / "learner.lock"
+    if not path.exists():
+        return
+    deadline = time.monotonic() + timeout
+    announced = False
+    while True:
+        try:
+            with lock(path, wait=False):
+                return
+        except LockBusy as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            if not announced:
+                print(f"이전 학습기 종료 대기  최대 {timeout}초  {exc}", flush=True)
+                announced = True
+            time.sleep(min(1, remaining))
+
+
 def train(args):
     from experiments.rollout_pool import lock
 
@@ -895,6 +918,9 @@ def train(args):
     review.name(out.name)
     out.mkdir(parents=True, exist_ok=True)
     with lock(out / "wu.lock", wait=False):
+        # Check before preflight and run.json/failed.json changes. The child
+        # still acquires the authoritative lock for its entire lifetime.
+        _await_previous_learner(out)
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
         print("PRISM 후보", prism_actions)
         with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
@@ -975,11 +1001,51 @@ def package(out):
     print(f"bash scripts/mahjong_wu.sh publish runs/incoming/{folder.name}")
 
 
+def show_locks(out):
+    from experiments.rollout_pool import RUN_LOCKS, lock_state
+
+    if not out.is_dir():
+        raise SystemExit(f"실행 폴더가 없습니다. {out.resolve()}")
+    print("WU 잠금 검사 ", out.resolve())
+    for name in RUN_LOCKS:
+        path = out / name
+        if name in ("compare.lock", "retry.lock") and not path.exists():
+            continue
+        print(f"{name:20} {lock_state(path)}")
+    for folder in ("arena-progress", "arena"):
+        for path in sorted((out / folder).rglob("*.lock")):
+            if path.name in ("compare.lock", "retry.lock"):
+                state = lock_state(path)
+                if state.startswith("사용 중"):
+                    print(path.relative_to(out), state)
+    print("잠금 파일은 삭제하지 마세요. 실행이 끝나면 잠금은 자동 해제됩니다.")
+
+
 def main():
+    try:
+        return _main()
+    except BlockingIOError as exc:
+        # Keep commands for retrieving reports usable without POSIX fcntl.
+        if os.name != "posix":
+            raise
+        from experiments.rollout_pool import LockBusy
+
+        if not isinstance(exc, LockBusy):
+            raise
+        raise SystemExit(
+            f"{exc}\n잠금 파일은 삭제하지 마세요. 실행 종료 후 같은 명령으로 재시도하세요."
+        ) from None
+
+
+def _main():
     p = argparse.ArgumentParser(description=__doc__)
     from experiments import mahjong_wu_compare as arena
 
     commands = p.add_subparsers(dest="action", required=True)
+    locks = commands.add_parser(
+        "locks", help="show shared run locks and owners without changing training"
+    )
+    locks.add_argument("--out", type=Path, default=DEFAULT)
     arena.options(commands.add_parser("compare"))
     setup = commands.add_parser(
         "prepare-arena", help="prepare and test WU opponents on CPU"
@@ -1134,7 +1200,9 @@ def main():
         args, train_flags = p.parse_known_args()
         return run(args, train_flags)
     args = p.parse_args()
-    if args.action == "profile":
+    if args.action == "locks":
+        show_locks(args.out)
+    elif args.action == "profile":
         from experiments.mahjong_wu_profile import show
 
         show(args.out, args.last, args.json)
@@ -1165,10 +1233,6 @@ def main():
                     tables=args.arena_tables,
                     devices=args.arena_gpus,
                 )
-            except BlockingIOError:
-                raise SystemExit(
-                    "이미 진행 중인 아레나입니다. match.log를 확인하세요."
-                ) from None
             except (OSError, ValueError, RuntimeError) as exc:
                 raise SystemExit(str(exc)) from None
         if watch(

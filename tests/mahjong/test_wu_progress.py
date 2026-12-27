@@ -269,3 +269,49 @@ def test_prism_mix_during_ddp_uses_the_full_collection_once():
     )
     assert "롤인 +10행 (9.09%)" in line
     assert "비교 포함 11.82%" in line
+
+
+def test_restart_checks_learner_before_replacing_progress(tmp_path, monkeypatch):
+    from experiments.rollout_pool import LockBusy, lock
+
+    out = tmp_path / "wu-test"
+    out.mkdir()
+    meta = out / "run.json"
+    meta.write_text('{"sessions": []}')
+    path = out / "learner.lock"
+    preflight = Mock()
+    monkeypatch.setattr(wu, "preflight", preflight)
+    monkeypatch.setattr(wu, "time", Mock())
+    wu.time.monotonic.side_effect = [0, 1, 16]
+    with lock(path), pytest.raises(LockBusy, match="learner.lock"):
+        wu.train(SimpleNamespace(out=out))
+    preflight.assert_not_called()
+    assert meta.read_text() == '{"sessions": []}'
+    assert not (out / "failed.json").exists()
+    wu.time.monotonic.side_effect = [17]
+    wu._await_previous_learner(out)
+
+
+def test_restart_waits_for_shutdown(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    from experiments.rollout_pool import lock
+
+    with ExitStack() as learner:
+        learner.enter_context(lock(tmp_path / "learner.lock"))
+        clock = Mock()
+        clock.monotonic.side_effect = [0, 1]
+        clock.sleep.side_effect = lambda _: learner.close()
+        monkeypatch.setattr(wu, "time", clock)
+        wu._await_previous_learner(tmp_path)
+        clock.sleep.assert_called_once()
+
+
+def test_eagain_message_carries_last_frame(tmp_path):
+    log = tmp_path / "train.log"
+    log.write_text(
+        '  File "/usr/lib/python3.12/subprocess.py", line 1880, in _execute_child\n'
+        "    self.pid = _fork_exec(\n"
+        "BlockingIOError: [Errno 11] Resource temporarily unavailable\n"
+    )
+    assert "(subprocess.py:1880 _execute_child)" in live.last_error(tmp_path)

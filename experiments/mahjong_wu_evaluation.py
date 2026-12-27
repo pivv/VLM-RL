@@ -407,6 +407,9 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
 
 
 def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
+    # train-arena starts its watcher before the resumed child clears the
+    # last run's failed.json. Its lifetime is controlled by alongside().
+    managed = stop is not None
     stop = stop or Event()
     out.mkdir(exist_ok=True, parents=True)
     tried = set()
@@ -462,7 +465,7 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
                 if (
                     step == len(run["schedule"])
                     or stop.is_set()
-                    or (out / "failed.json").exists()
+                    or (not managed and (out / "failed.json").exists())
                 ):
                     break
             if not follow or stop.wait(10):

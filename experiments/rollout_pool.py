@@ -9,8 +9,9 @@ import fcntl
 import json
 import os
 import shutil
+import socket
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -18,11 +19,77 @@ from uuid import uuid4
 from experiments.run_storage import atomic, digest, write_json
 
 
+class LockBusy(BlockingIOError):
+    """A conflicting flock, distinct from EAGAIN on a pipe or fork."""
+
+
+RUN_LOCKS = (
+    "train-arena.lock",
+    "wu.lock",
+    "learner.lock",
+    "arena-progress.lock",
+    "compare.lock",
+    "retry.lock",
+)
+
+
+def lock_owner(path):
+    """Best effort for shared volumes and older processes with empty files."""
+    with suppress(OSError, ValueError, KeyError, TypeError):
+        info = json.loads(path.read_bytes())
+        return f"{info['host']} PID {int(info['pid'])}  {info['since']}"
+    with suppress(OSError, ValueError):
+        st = path.stat()
+        key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+        for line in Path("/proc/locks").read_text().splitlines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[1] == "FLOCK" and fields[5] == key:
+                return f"{socket.gethostname()} PID {int(fields[4])}"
+    return "소유자 미확인 · 다른 노드에서도 실행 여부 확인"
+
+
+def lock_state(path):
+    """Probe a lock without creating a file or modifying the owner record."""
+    try:
+        with path.open("rb") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "사용 중  " + lock_owner(path)
+    except FileNotFoundError:
+        return "없음"
+    return "비어 있음"
+
+
 @contextmanager
 def lock(path, *, wait=True):
     with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        yield
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError as exc:
+            owner = lock_owner(path) if path.name in RUN_LOCKS else ""
+            raise LockBusy(exc.errno, f"잠금 사용 중  {owner}", str(path)) from None
+        # Only the long-lived run locks carry diagnostics. Never add writes
+        # to the per-shard lock or use the metadata to decide exclusivity.
+        if path.name not in RUN_LOCKS:
+            yield
+            return
+        with suppress(OSError):
+            f.truncate(0)
+            json.dump(
+                {
+                    "host": socket.gethostname(),
+                    "pid": os.getpid(),
+                    "since": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+                },
+                f,
+            )
+            f.flush()
+        try:
+            yield
+        finally:
+            with suppress(OSError):
+                f.truncate(0)
 
 
 class Pool:

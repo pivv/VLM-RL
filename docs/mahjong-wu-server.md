@@ -326,6 +326,14 @@ GPU 노드에서는 다음 명령으로 설치나 다운로드 없이 같은 검
 bash scripts/mahjong_wu.sh prepare-arena --check-only
 ```
 
+공유 폴더에서 재시작 시 `BlockingIOError`가 발생하면 학습 노드에서 아래 명령으로 실제 잠금을 확인한다. 새 실행은 노드 이름과 PID를 기록한다. 이전 버전은 같은 노드의 운영체제에서 보이는 PID만 확인할 수 있다.
+
+```bash
+bash scripts/mahjong_wu.sh locks --out runs/wu-vrpo-6x128
+```
+
+`train-arena.lock`은 전체 실행과 최종 대결, `wu.lock`은 학습 실행기, `learner.lock`은 학습기, `arena-progress.lock`은 중간 대결 관리를 나타낸다. `learner.lock`이 남아 있으면 실행기는 시작 전에 최대 15초 기다린다. 계속 `사용 중`이면 기존 프로세스가 종료되는지 확인한다. 파일을 지우면 두 프로세스가 같은 폴더에 쓰게 될 수 있다. `비어 있음`은 잠금이 해제된 상태다. 속도 비교는 이 잠금을 획득하지 않는다.
+
 이미 학습 중이면 그대로 둔다. 학습 종료 후 대결을 CPU 노드에서 수행하려면 공유 볼륨에서 학습 출력 폴더도 보이고 노드 간 파일 잠금이 작동해야 한다. 아래의 `train-arena --wait-only`를 CPU 노드에서 한 번 실행한다. 이미 `train-arena`를 시작했다면 추가 대기 프로세스는 필요 없다.
 
 ### 상대별 설치와 오프라인 확인

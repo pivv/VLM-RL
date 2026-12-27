@@ -326,3 +326,43 @@ def test_train_arena_wait_and_partial_stop(tmp_path, monkeypatch):
     args.wait_only = True
     with pytest.raises(SystemExit, match="최종 저장"):
         pipeline.run(args, [])
+
+
+def test_lock_diagnostics_do_not_claim_a_run(tmp_path, monkeypatch, capsys):
+    import fcntl
+    import socket
+
+    from experiments.rollout_pool import lock, lock_state
+
+    path = tmp_path / "train-arena.lock"
+    assert lock_state(path) == "없음"
+    assert not path.exists()
+    with lock(path, wait=False):
+        owner = path.read_bytes()
+        assert json.loads(owner)["host"] == socket.gethostname()
+        monkeypatch.setattr("sys.argv", ["wu", "locks", "--out", str(tmp_path)])
+        wu.main()
+        output = capsys.readouterr().out
+        assert "train-arena.lock" in output and f"PID {os.getpid()}" in output
+        assert list(tmp_path.iterdir()) == [path]
+        monkeypatch.setattr("sys.argv", ["wu", "train-arena", "--out", str(tmp_path)])
+        with pytest.raises(SystemExit, match=r"train-arena\.lock"):
+            wu.main()
+        assert path.read_bytes() == owner
+        assert not (tmp_path / "failed.json").exists()
+    assert lock_state(path) == "비어 있음"
+    # Empty lock files left by a pre-upgrade process.
+    with path.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert lock_state(path).startswith("사용 중")
+    path.write_bytes(owner)
+    assert lock_state(path) == "비어 있음"
+
+
+def test_launch_does_not_misclassify_process_limit(monkeypatch):
+    def fail():
+        raise BlockingIOError(11, "fork")
+
+    monkeypatch.setattr(wu, "_main", fail)
+    with pytest.raises(BlockingIOError, match="fork"):
+        wu.main()

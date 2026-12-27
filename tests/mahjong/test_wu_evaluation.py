@@ -172,3 +172,17 @@ def test_single_retry_while_watching(tmp_path, monkeypatch):
     status = ev.arena_status(tmp_path, run, 119)
     assert status["results"][0]["gap"] == -0.8
     assert status["results"][0]["error"] is None
+
+
+def test_pipeline_watcher_survives_previous_stop_during_restart(tmp_path):
+    from unittest.mock import Mock
+
+    write_json(tmp_path / "commit-0001.json", {"step": 1})
+    write_json(tmp_path / "run.json", {"schedule": ["normal", "normal"]})
+    write_json(tmp_path / "failed.json", {"reason": "previous SIGINT"})
+    stop = Mock()
+    stop.is_set.return_value = False
+    stop.wait.return_value = True
+    ev.watch(tmp_path, follow=True, stop=stop)
+    stop.wait.assert_called_once_with(10)
+    assert (tmp_path / "failed.json").is_file()

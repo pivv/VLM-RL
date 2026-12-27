@@ -31,8 +31,8 @@ def last_error(out, offset=0):
             lines = src.read().decode(errors="replace").splitlines()
     except OSError:
         return None
-    for line in reversed(lines):
-        line = line.strip()
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i].strip()
         if re.match(r"^\[\d{4}-\d\d-\d\d .+ UTC\] [0-9a-f]{7,64}$", line):
             break
         if re.match(
@@ -40,7 +40,18 @@ def last_error(out, offset=0):
             r"^(?:Fatal Python error|CUDA error|terminate called|Killed\b)",
             line,
         ):
-            return " ".join(line.split())[:240]
+            reason = " ".join(line.split())[:240]
+            if line.startswith("BlockingIOError:"):
+                # Include the actual syscall location for EAGAIN. It can come
+                # from process limits, a pipe or an advisory file lock.
+                for frame in reversed(lines[max(i - 8, 0) : i]):
+                    if frame.startswith(("Traceback ", "[")):
+                        break
+                    match = re.match(r'\s*File "([^"]+)", line (\d+), in (.+)', frame)
+                    if match:
+                        name, number, func = match.groups()
+                        return f"{reason}  ({os.path.basename(name)}:{number} {func})"
+            return reason
     return None
 
 
