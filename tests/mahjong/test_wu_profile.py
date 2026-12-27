@@ -28,6 +28,7 @@ def test_match_projection_weights_short_updates_and_excludes_practice():
         ]
     )
     projection = normal["normal_projection"]
+    assert projection["updates"] == 2 and projection["matches"] == 140
     assert projection["matches_per_second"] == 7
     assert projection["days_per_10m_matches"] == pytest.approx(10_000_000 / 7 / 86400)
     assert practice["normal_projection"] is None

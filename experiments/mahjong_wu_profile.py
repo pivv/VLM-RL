@@ -327,7 +327,7 @@ def summarize(rows):
         waits = defaultdict(Counter)
         batches = Counter()
         rates = defaultdict(list)
-        matches = normal_seconds = 0
+        matches = normal_seconds = normal_updates = 0
         prep = Counter()
         transfers = defaultdict(list)
         active = 0
@@ -352,6 +352,7 @@ def summarize(rows):
             if (duration := r.get("update_seconds", 0)) > 0:
                 units = "matches" if r["start"] == "normal" else "practice_rounds"
                 if units == "matches" and r.get("matches", 0) > 0:
+                    normal_updates += 1
                     matches += r["matches"]
                     normal_seconds += duration
                 for name in (units, "env_steps", "branch_steps"):
@@ -410,6 +411,7 @@ def summarize(rows):
                     None,
                 ),
                 "normal_projection": {
+                    "updates": normal_updates,
                     "matches": matches,
                     "seconds": normal_seconds,
                     "matches_per_second": matches / normal_seconds,
@@ -526,7 +528,7 @@ def show(out, last, as_json):
             print("  최근 " + ppo_text(latest))
         if proj := section["normal_projection"]:
             print(
-                f"  일반 {proj['matches']:,}반장 갱신 기준  초당 {proj['matches_per_second']:.2f}반장"
+                f"  일반 갱신 {proj['updates']:,}회 합계 {proj['matches']:,}반장  초당 {proj['matches_per_second']:.2f}반장"
                 f"  같은 속도에서 1,000만 반장 {proj['days_per_10m_matches']:.1f}일 (연습 제외)"
             )
         if rates := section["per_second"]:

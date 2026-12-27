@@ -548,6 +548,23 @@ def show_stats(rows, info):
         )
 
 
+def checkpoint_lines(out, info, step, modified, saved_cache):
+    """Keep only rendered lines, not the full training history, between polls."""
+    panel = display.Panel()
+    key = (step, modified, panel.width, len(info["schedule"]), info.get("wu_packing"))
+    if saved_cache is not None and key in saved_cache:
+        return saved_cache[key]
+    rows = review.committed(out / "metrics.jsonl", step)
+    panel.overall(rows, info)
+    split = len(panel.lines)
+    panel.saved(rows, info)
+    lines = panel.lines[:split], panel.lines[split:]
+    if saved_cache is not None:
+        saved_cache.clear()
+        saved_cache[key] = lines
+    return lines
+
+
 def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
     from experiments.mahjong_wu_sample import probe_folder, probe_snapshot
 
@@ -605,6 +622,8 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         )
         if not records and started is not None and phase == "수집 외 단계":
             phase = "이번 실행 보고 대기"
+    if not verbose or not detail:
+        overview, details = checkpoint_lines(out, info, step, modified, saved_cache)
     if verbose:
         print(
             f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
@@ -612,6 +631,9 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         )
         if failed:
             print("  중단", failure.get("time", ""), reason or "원인 미기록")
+        if not detail:
+            for line in overview:
+                print(line)
         for i, row in records:
             label = f"수집 {i + 1}  " if i is not None else ""
             print("  " + label + progress.describe(row))
@@ -619,6 +641,7 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
         panel = display.Panel()
         state = phase if phase != "수집 외 단계" else ("" if records else "준비 중")
         panel.header(now(), step, schedule, "중단됨" if failed else state)
+        panel.lines.extend(overview)
         if failed:
             panel.add("중단", failure.get("time", ""), reason or "원인 미기록")
             panel.add("오류", f"{out / 'train.log'} 확인")
@@ -656,19 +679,9 @@ def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
                 )
     if detail and verbose:
         show_stats(review.committed(out / "metrics.jsonl", step), info)
-    elif detail:
-        # Only the committed summary is stable. Keep polling live counters
-        # without rereading a growing metrics file on a shared volume.
-        key = (step, modified, panel.width)
-        if saved_cache is not None and key in saved_cache:
-            panel.lines.extend(saved_cache[key])
-        else:
-            start = len(panel.lines)
-            panel.saved(review.committed(out / "metrics.jsonl", step), info)
-            if saved_cache is not None:
-                saved_cache.clear()
-                saved_cache[key] = panel.lines[start:]
     if not verbose:
+        if detail:
+            panel.lines.extend(details)
         print(panel, flush=True)
     return step
 
@@ -764,6 +777,7 @@ def watch(args, info):
         try:
             last = None
             archived = -10
+            saved_cache = {}
             while True:
                 # A transient monitoring error on the shared volume must not
                 # tear down the running learner. Final commit checks stay strict.
@@ -775,6 +789,7 @@ def watch(args, info):
                         detail=for_status != last,
                         record=True,
                         verbose=args.verbose,
+                        saved_cache=saved_cache,
                     )
                     if for_status != last and for_status:
                         if args.verbose:

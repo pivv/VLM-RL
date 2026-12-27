@@ -323,17 +323,27 @@ class Panel:
         if entries:
             self.add("장치", *entries)
 
+    def overall(self, rows, info):
+        """Use the last committed update for both counters and the ETA."""
+        goals = info.get("goals", {})
+        fields = []
+        for key, label, unit in (
+            ("matches", "일반", "반장"),
+            ("practice_rounds", "연습", "국"),
+        ):
+            if goal := goals.get(key):
+                done = sum(r.get(key, 0) for r in rows)
+                fields.append(f"{label} {done:,}/{goal:,}{unit} ({done / goal:.1%})")
+        if fields:
+            self.add("누적", *fields)
+        eta = remaining(rows, info["schedule"], info.get("wu_packing"))
+        if eta is not None:
+            self.add("예상", f"학습 잔여 약 {duration(eta)}", "마지막 저장 기준")
+
     def saved(self, rows, info):
-        stats = review.summary(rows, len(info["schedule"]))
-        a = stats["all"]
-        goals = info["goals"]
-        self.add(
-            "누적",
-            f"일반 {a['matches']:,}/{goals['matches']:,}반장",
-            f"연습 {a['practice_rounds']:,}/{goals['practice_rounds']:,}국",
-        )
         if not rows:
             return
+        stats = review.summary(rows, len(info["schedule"]))
         if rows[0].get("metrics_incomplete"):
             self.add("참고", "첫 갱신 상세 통계 누락")
         for label, key in (("최근 일반", "recent_normal"), ("연습", "practice")):
@@ -409,10 +419,6 @@ class Panel:
                     f"대기열 있을 때 가동 {busy:.0%}",
                     f"대국 종료 시 미투입 {r['prism_unstarted_pairs']:,}지점",
                 )
-        if (
-            eta := remaining(rows, info["schedule"], info.get("wu_packing"))
-        ) is not None:
-            self.add("예상", f"전체 잔여 약 {duration(eta)}")
 
     def __str__(self):
         return "\n".join(self.lines)

@@ -122,6 +122,47 @@ def test_watch_exits_without_signalling_or_writing(out, monkeypatch, capsys):
     assert {f.name for f in out.iterdir()} == {"run.json"}
 
 
+@pytest.mark.parametrize("columns", [48, 80])
+def test_between_commits_keep_counts_and_eta_without_reloading(
+    out, monkeypatch, capsys, columns
+):
+    monkeypatch.setenv("COLUMNS", str(columns))
+    info = wu.review.read(out / "run.json")
+    info["schedule"] = ["normal", "yaku"] * 3
+    write_json(out / "run.json", info)
+    rows = [
+        {
+            "iteration": i,
+            "start": task,
+            "matches": 2048 if task == "normal" else 0,
+            "practice_rounds": 3840 if task == "yaku" else 0,
+            "seconds": 60 * i,
+            "actor": 0.1,
+        }
+        for i, task in enumerate(info["schedule"], 1)
+    ]
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    write_json(out / "commit-0004.json", {"step": 4})
+    committed = Mock(wraps=wu.review.committed)
+    monkeypatch.setattr(wu.review, "committed", committed)
+    cache = {}
+    for detail in (True, False, False):
+        wu.status(out, detail=detail, saved_cache=cache, record=True)
+        screen = capsys.readouterr().out
+        assert screen.count("일반 4,096/204,800반장 (2.0%)") == 1
+        assert screen.count("연습 7,680/912,000국 (0.8%)") == 1
+        assert "학습 잔여 약 2분 0초" in screen
+        assert ("직전" in screen) == detail
+        assert max(map(display.cells, screen.splitlines())) < columns
+    committed.assert_called_once()
+    write_json(out / "commit-0005.json", {"step": 5})
+    wu.status(out, detail=False, saved_cache=cache)
+    screen = capsys.readouterr().out
+    assert "일반 6,144/204,800반장 (3.0%)" in screen
+    assert "학습 잔여 약 1분 0초" in screen
+    assert committed.call_count == 2 and len(cache) == 1
+
+
 def test_resume_separates_session_elapsed_and_checkpoint_age(out, monkeypatch, capsys):
     info = json.loads((out / "run.json").read_bytes())
     info["sessions"] = [
