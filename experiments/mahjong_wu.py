@@ -11,9 +11,9 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
 
 from experiments import mahjong_wu_args as options
+from experiments import mahjong_wu_display as display
 from experiments import mahjong_wu_progress as progress
 from experiments import mahjong_wu_review as review
 from experiments.run_storage import write_json
@@ -84,7 +84,9 @@ def preflight(args, mark=print):
         pointer = review.latest(args.out)
         trained = pointer and review.read(pointer)["step"] > 0
         config["wu_lr"] = saved.get("wu_lr", "updates") if trained else "matches"
-    print(f"설정 {config}")
+    verbose = getattr(args, "verbose", True)
+    if verbose:
+        print(f"설정 {config}")
     gpus = []
 
     def memory(index):
@@ -105,9 +107,10 @@ def preflight(args, mark=print):
             x = torch.ones((64, 64), device=f"cuda:{index}")
             if (x @ x)[0, 0].item() != 64:
                 raise RuntimeError("GPU matrix test failed")
-    print(
-        f"Python {sys.version.split()[0]}  Torch {torch.__version__}  CUDA {torch.version.cuda}  {gpus or 'CPU'}"
-    )
+    if verbose:
+        print(
+            f"Python {sys.version.split()[0]}  Torch {torch.__version__}  CUDA {torch.version.cuda}  {gpus or 'CPU'}"
+        )
     command = recipe.command(
         "public_players_forecast_critic",
         "train",
@@ -153,10 +156,11 @@ def preflight(args, mark=print):
         from experiments import mahjong_wu_scale as scale
         from experiments.mahjong_wu_evaluation import suite_for
 
-        scale.describe(plan.wu_tables, plan.wu_drills, suite_for(args.out))
-        print(
-            f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
-        )
+        if verbose:
+            scale.describe(plan.wu_tables, plan.wu_drills, suite_for(args.out))
+            print(
+                f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
+            )
         if plan.wu_lr == "matches":
             print(
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
@@ -183,11 +187,20 @@ def preflight(args, mark=print):
     print(
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
     )
-    print(
-        f"WU 자체 엔진  상주 탁·패산·화료 정산·관측·피처·즉시 정답·PRISM 후보 및 분기 {features}  샘플 관리·기록 CPU"
-    )
     fast = wu_fast.settings()
-    print("WU 학습 최적화", fast)
+    if verbose:
+        print(
+            f"WU 자체 엔진  상주 탁·패산·화료 정산·관측·피처·즉시 정답·PRISM 후보 및 분기 {features}  샘플 관리·기록 CPU"
+        )
+        print("WU 학습 최적화", fast)
+    else:
+        arch = config["arch"]
+        print(
+            f"모델     Actor {arch['actor_layers']}×{arch['actor_width']}  Critic {arch['critic_layers']}×{arch['critic_width']}  예측기 폭 {arch['predictor_width']}"
+        )
+        print(
+            f"실행     {device} × {count}  BF16 {fast['bf16']}  Flash {fast['flash']}  FFN 컴파일 {fast['compile']}"
+        )
     if device == "cuda" and fast["bf16"]:
         for gpu in range(count):
             with torch.cuda.device(gpu):
@@ -470,21 +483,13 @@ def show_stats(rows, info):
         print(
             f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {g['candidate_rmse']:.1f}  채택 {g['accepted']}"
         )
-    # A normal update and a practice update have very different wall times.
-    samples = {True: [], False: []}
-    prev = 0
-    for row in rows:
-        samples[row["start"] == "normal"].append(row["seconds"] - prev)
-        prev = row["seconds"]
-    upcoming = [stage == "normal" for stage in schedule[n:]]
-    if upcoming and all(len(samples[k]) >= 2 for k in set(upcoming)):
-        eta = sum(median(samples[k][-8:]) for k in upcoming)
+    if (eta := display.remaining(rows, schedule)) is not None:
         print(
-            f"  누적 {prev / 3600:.2f}h  잔여 약 {eta / 3600:.2f}h (일반·연습별 최근 최대 8회 중앙값)"
+            f"  누적 {rows[-1]['seconds'] / 3600:.2f}h  잔여 약 {eta / 3600:.2f}h (일반·연습별 최근 최대 8회 중앙값)"
         )
 
 
-def status(out, *, detail=True, record=False):
+def status(out, *, detail=True, record=False, verbose=False, saved_cache=None):
     from experiments.mahjong_wu_sample import probe_folder, probe_snapshot
 
     if not record and (scratch := probe_folder(out)):
@@ -517,22 +522,39 @@ def status(out, *, detail=True, record=False):
         phase = "수집 외 단계"
     schedule = info["schedule"]
     next_stage = schedule[step] if step < len(schedule) else "완료"
-    age = f"{time.time() - pointer.stat().st_mtime:.0f}s" if pointer else "—"
-    if (out / "complete").is_file():
+    modified = pointer.stat().st_mtime if pointer else None
+    age = f"{time.time() - modified:.0f}s" if modified else "—"
+    complete = (out / "complete").is_file()
+    failed = (out / "failed.json").is_file()
+    if complete:
         phase = "중간 저장 후 정지" if step < len(schedule) else "학습 완료"
-    if (out / "failed.json").is_file():
+    if failed:
         phase = f"중단됨  {out / 'train.log'} 확인"
-    print(
-        f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
-        f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
-    )
     samples = []
-    if not (out / "failed.json").exists() and not (out / "complete").exists():
-        for message in progress.details(out, step, samples=samples):
-            print("  " + message)
+    records = []
+    if not failed and not complete:
+        records = progress.records(out, step, samples=samples if record else None)
+    if verbose:
+        print(
+            f"[{now()}] 저장 {step}/{len(schedule)}  마지막 저장 후 {age}  다음 {next_stage}  {phase}  "
+            f"여유 {shutil.disk_usage(out).free / 2**30:.1f} GiB"
+        )
+        for i, row in records:
+            label = f"수집 {i + 1}  " if i is not None else ""
+            print("  " + label + progress.describe(row))
+    else:
+        panel = display.Panel()
+        state = phase if phase != "수집 외 단계" else ("" if records else "준비 중")
+        panel.header(now(), step, schedule, "중단됨" if failed else state)
+        if failed:
+            panel.add("오류", f"{out / 'train.log'} 확인")
+        panel.live(records)
     if info["device"] == "cuda":
         gpu = gpu_line()
-        print(gpu)
+        if verbose:
+            print(gpu)
+        else:
+            panel.devices(gpu)
         if record:
             with (out / "devices.jsonl").open("a") as f:
                 usage = {
@@ -555,8 +577,22 @@ def status(out, *, detail=True, record=False):
                     ),
                     file=f,
                 )
-    if detail:
+    if detail and verbose:
         show_stats(review.committed(out / "metrics.jsonl", step), info)
+    elif detail:
+        # Only the committed summary is stable. Keep polling live counters
+        # without rereading a growing metrics file on a shared volume.
+        key = (step, modified, panel.width)
+        if saved_cache is not None and key in saved_cache:
+            panel.lines.extend(saved_cache[key])
+        else:
+            start = len(panel.lines)
+            panel.saved(review.committed(out / "metrics.jsonl", step), info)
+            if saved_cache is not None:
+                saved_cache.clear()
+                saved_cache[key] = panel.lines[start:]
+    if not verbose:
+        print(panel, flush=True)
     return step
 
 
@@ -647,12 +683,15 @@ def watch(args, info):
             while True:
                 for_status = review.latest(out)
                 if for_status != last and for_status:
-                    print(f"저장 완료  {for_status.name}")
+                    if args.verbose:
+                        print(f"저장 완료  {for_status.name}")
                     step = int(for_status.stem[7:])
                     if step >= archived + 10:
                         refresh(out)
                         archived = step
-                status(out, detail=for_status != last, record=True)
+                status(
+                    out, detail=for_status != last, record=True, verbose=args.verbose
+                )
                 last = for_status
                 try:
                     child.wait(timeout=args.interval)
@@ -673,7 +712,7 @@ def watch(args, info):
             raise SystemExit(
                 f"학습 중단 ({child.returncode}). 같은 명령으로 재개할 수 있습니다."
             )
-    return status(out, record=True)
+    return status(out, record=True, verbose=args.verbose)
 
 
 def train(args):
@@ -689,7 +728,7 @@ def train(args):
     with lock(out / "wu.lock", wait=False):
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
         print("PRISM 후보", prism_actions)
-        with progress.preflight(out, args.interval) as mark:
+        with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
             info = preflight(args, mark)
         meta = out / "run.json"
         if meta.exists():
@@ -839,8 +878,21 @@ def main():
     for action in ("train", "status", "pack"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--out", type=Path, default=DEFAULT)
-        if action == "status":
+        if action in ("status", "train"):
             cmd.add_argument(
+                "--verbose",
+                action="store_true",
+                help="show full WU stage timings and checkpoint diagnostics",
+            )
+        if action == "status":
+            mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--watch",
+                type=int,
+                metavar="SECONDS",
+                help="refresh the read-only display, Ctrl+C exits only this monitor",
+            )
+            mode.add_argument(
                 "--sample",
                 type=int,
                 metavar="SECONDS",
@@ -954,7 +1006,19 @@ def main():
             from experiments.mahjong_wu_sample import sample
 
             sample(args.out, args.sample)
-        status(args.out)
+        if args.watch is not None:
+            if args.watch < 1:
+                p.error("positive watch interval required")
+            saved_cache = {}
+            try:
+                while True:
+                    if sys.stdout.isatty() and os.getenv("TERM") != "dumb":
+                        print("\033[2J\033[H", end="")
+                    status(args.out, verbose=args.verbose, saved_cache=saved_cache)
+                    time.sleep(args.watch)
+            except KeyboardInterrupt:
+                return
+        status(args.out, verbose=args.verbose)
     elif args.action == "pack":
         package(args.out)
     elif args.action == "verify":

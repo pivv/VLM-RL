@@ -18,7 +18,7 @@ from experiments.run_storage import write_json
 
 
 @contextmanager
-def preflight(out, interval):
+def preflight(out, interval, *, verbose=True):
     """Print long-running native operations even before run.json exists."""
     path = out / "preflight.json"
     stop = Event()
@@ -27,11 +27,17 @@ def preflight(out, interval):
     with (out / "preflight.log").open("a") as log:
         print(time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), file=log)
 
-        def show():
+        def show(*, heartbeat=False):
             name, since = stage
             now = time.monotonic()
             line = f"[학습 전 검사 +{now - started:.0f}s] {name}  단계 경과 {now - since:.0f}s"
-            print(line, flush=True)
+            if verbose or heartbeat:
+                print(line, flush=True)
+            elif "검사 완료" in name or "생략" in name or name == "환경과 장치 확인":
+                print(
+                    f"[검사 +{now - started:.0f}s] {name.split('  GPU 전체')[0]}",
+                    flush=True,
+                )
             print(line, file=log, flush=True)
 
         def mark(name):
@@ -46,7 +52,7 @@ def preflight(out, interval):
         def beat():
             while not stop.wait(min(interval, 10)):
                 if time.monotonic() - stage[1] >= min(interval, 10) * 0.9:
-                    show()
+                    show(heartbeat=True)
 
         worker = Thread(target=beat, daemon=True)
         worker.start()
@@ -364,7 +370,7 @@ def describe(row):
     return detail
 
 
-def details(out, step, *, samples=None):
+def records(out, step, *, samples=None):
     root = out / "rollouts"
     try:
         active = read(root / "active.json")
@@ -377,9 +383,9 @@ def details(out, step, *, samples=None):
             return []
         if samples is not None:
             samples.append(row)
-        return [describe(row)]
+        return [(None, row)]
     job = root / active["job"]
-    lines = []
+    rows = []
     for i in range(active["count"]):
         try:
             if (job / f"{i}.ok").exists():
@@ -407,7 +413,14 @@ def details(out, step, *, samples=None):
                     if preview := preview_summary([stats]):
                         point["timing"]["preview"] = preview
                 samples.append(point)
-            lines.append(f"수집 {i + 1}  {describe(row)}")
+            rows.append((i, row))
         except FileNotFoundError:
             continue
-    return lines
+    return rows
+
+
+def details(out, step, *, samples=None):
+    return [
+        (f"수집 {i + 1}  " if i is not None else "") + describe(row)
+        for i, row in records(out, step, samples=samples)
+    ]

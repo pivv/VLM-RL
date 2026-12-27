@@ -350,7 +350,16 @@ bash scripts/mahjong_wu.sh compare /workspace/runs/wu-01 /workspace/runs/wu-02 -
 
 최근 20회 갱신의 병목은 `bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --last 20`으로 확인한다. 같은 명령을 내려받은 결과 폴더에서도 사용할 수 있다. [커리큘럼 준비, PRISM 잔여 시간과 GPU 표본 해석](mahjong-wu-pipeline.md#실제-실험에서-병목-찾기)을 참고한다.
 
-기본 30초마다 갱신 번호, 마지막 저장 후 경과 시간, 다음 단계, 완료된 수집 조각 수, 디스크 여유, GPU 사용률·메모리·전력을 표시한다. 새 갱신이 저장되면 다음 항목을 추가로 표시한다.
+기본 화면은 30초마다 구분선 아래에 한 번씩 출력한다. 수집 중에는 수집기별 한 줄과 같은 단계의 합산 속도, 배치 평균, 수집기별 p95 중 최대값, 시간이 가장 많이 든 항목 3개를 표시한다. GC 시간은 각 항목에 이미 포함된다. PPO 중에는 현재 진행률, 처리 속도, 해당 PPO의 남은 시간, 최적화 1회당 주요 시간과 PRISM 학습행 비중을 표시한다. 누적 반장과 연습 국수는 저장이 끝난 시점 기준이다. 최근 일반 대국 통계는 최대 10회 갱신 기준이다.
+
+진행 중인 학습은 새 터미널에서 같은 출력 폴더를 지정해 확인한다. `--watch 10`은 10초마다 화면을 갱신한다. 이 터미널에서 Ctrl+C를 누르면 조회만 끝난다. `--watch`를 생략하면 한 번만 표시한다.
+
+```bash
+bash scripts/mahjong_wu.sh status --out runs/wu-vrpo-6x128 --watch 10
+bash scripts/mahjong_wu.sh status --out runs/wu-vrpo-6x128 --verbose
+```
+
+`train`, `train-arena`, `status`에 `--verbose`를 붙이면 상세 시간과 저장 후 통계 전체를 출력한다. 화면 설정은 `devices.jsonl`, `metrics.jsonl`, `train.log`, `preflight.log`에 기록하는 내용을 바꾸지 않는다. 상세 화면에는 다음 내용이 포함된다.
 
 - 일반 대국 전체 및 최근 최대 10회 갱신, 연습 국면별 화료율·방총률·유국 텐파이율. 학습 좌석의 국 수로 나누며 유국 텐파이는 해당 유국 좌석 수로 나눈다. 같은 조건에서 외부 모델과 비교하려면 별도의 대국 평가가 필요하다.
 - PPO Actor·Critic 손실, Q 보조 손실, 엔트로피, KL, 기울기 크기, 예측기 손실 및 갱신 횟수, GRP 검증 RMSE와 채택 여부, PRISM 비교와 대안 우세 수.

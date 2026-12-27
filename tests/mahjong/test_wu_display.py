@@ -1,0 +1,140 @@
+"""Read the same fleet files as a live GPU run, without starting the learner."""
+
+import json
+import sys
+import time
+from unittest.mock import Mock
+
+import pytest
+
+from experiments import mahjong_wu as wu
+from experiments import mahjong_wu_display as display
+from experiments.rollout_pool import Pool
+from experiments.run_storage import write_json
+
+
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    write_json(
+        tmp_path / "run.json",
+        {
+            "device": "cuda",
+            "schedule": ["normal", "yaku"],
+            "goals": {"matches": 204800, "practice_rounds": 912000},
+        },
+    )
+    monkeypatch.setattr(
+        wu,
+        "gpu_line",
+        lambda: "GPU0 79% 52241/81559 MiB 356.56 W  GPU1 74% 52298/81559 MiB 353.05 W",
+    )
+    monkeypatch.setenv("COLUMNS", "80")
+    return tmp_path
+
+
+def test_collectors_fit_and_share_one_summary(out, capsys):
+    pool = Pool(out / "rollouts")
+    meta = pool.publish(lambda f: f.write(b"x"), 2, ttl=100)
+    for i in range(2):
+        lease = pool.claim(meta)
+        write_json(
+            lease.folder / f"{lease.token}.progress",
+            {
+                "time": time.time(),
+                "phase": "자기대국",
+                "tables": 1024,
+                "done": 0,
+                "unit": "반장",
+                "rounds": 5230,
+                "steps": 524605,
+                "latency": {
+                    "steps": 524605,
+                    "seconds": 100,
+                    "batches": 600,
+                    "p95_ms": 290 + i,
+                    "p50_ms": 139,
+                    "wall": {"inference": 55, "other": 15, "schedule": 10, "labels": 3},
+                    "towers": {"observer": 20},
+                    "gc_seconds": 14,
+                },
+            },
+        )
+    wu.status(out, record=True)
+    compact = capsys.readouterr().out
+    assert "10,492스텝/s" in compact and "p95 최대 291ms" in compact
+    assert compact.count("524,605스텝") == 2 and compact.count("추론 55%") == 1
+    assert "GC 포함 14%" in compact and "추론 내역" not in compact
+    assert len(compact.splitlines()) == 8
+    assert max(map(display.cells, compact.splitlines())) < 80
+    log = json.loads((out / "devices.jsonl").read_text())
+    assert log["progress"][1]["timing"]["wall"]["labels"] == 3
+    assert log["util_percent"] == {"0": 79, "1": 74}
+    wu.status(out, verbose=True)
+    full = capsys.readouterr().out
+    assert "추론 내역" in full and "라벨·후보" in full
+    assert len((out / "devices.jsonl").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("columns", [48, 64, 80, 120])
+def test_ddp_progress_on_narrow_displays(out, monkeypatch, capsys, columns):
+    monkeypatch.setenv("COLUMNS", str(columns))
+    write_json(
+        out / "learner-progress.json",
+        {
+            "time": time.time(),
+            "phase": "PPO 1/1 epoch DDP",
+            "update": 1,
+            "current": 523968,
+            "total": 2177703,
+            "prism_data": {"original": 2177703, "roots": 6327, "rollin": 225495},
+            "ppo": {
+                "rows_per_second": 10074,
+                "microbatch": 2048,
+                "backend": "ddp",
+                "ms_per_step": {"forward": 286.3, "backward": 404.0, "rollin": 72.8},
+            },
+        },
+    )
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "523,968/2,177,703행 (24.1%)" in text and "PPO 잔여 약 2분 44초" in text
+    assert "10,074행/s" in text and "학습행 비중 9.65%" in text
+    assert "역전파·DDP 404ms" in text
+    assert max(map(display.cells, text.splitlines())) < columns
+    assert "수집 외 단계" not in text and not (out / "devices.jsonl").exists()
+
+
+def test_watch_exits_without_signalling_or_writing(out, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["wu", "status", "--out", str(out), "--watch", "5"]
+    )
+    wait = Mock(side_effect=[None, KeyboardInterrupt()])
+    monkeypatch.setattr(wu.time, "sleep", wait)
+    committed = Mock(wraps=wu.review.committed)
+    monkeypatch.setattr(wu.review, "committed", committed)
+    wu.main()
+    committed.assert_called_once()
+    text = capsys.readouterr().out
+    assert text.count("저장 0/2") == 2 and "\x1b" not in text
+    assert {f.name for f in out.iterdir()} == {"run.json"}
+
+
+def test_prism_counts_and_failed_run(out, capsys):
+    write_json(
+        out / "learner-progress.json",
+        {
+            "time": time.time(),
+            "phase": "PRISM 정산",
+            "update": 1,
+            "current": 3178,
+            "total": 3178,
+            "prism_rollouts": 17888,
+        },
+    )
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "3,178/3,178지점" in text and "17,888분기" in text
+    write_json(out / "failed.json", {})
+    wu.status(out)
+    text = capsys.readouterr().out
+    assert "중단됨" in text and "train.log" in text and "분기" not in text
