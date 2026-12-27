@@ -122,9 +122,29 @@ def test_scheduled_pricing_uses_live_lanes_and_padded_offsets():
         scheduled.receive(report)
         assert torch.equal(front.input_sizes, packet.builder.summary)
         front.builder.bind(packet, front.input_sizes)
+        # Reproduce a phantom 1m in the opposite player's projected
+        # river. The 4m flag changes from no suji to half suji even though
+        # declining tsumo has not discarded anything yet. Poison only the
+        # redundant post rows, including the chi/pon candidates.
+        meta = front.meta[: layout.size]
+        post = meta[:, 1] >= 0
+        assert post.any() and (meta[post, 1] > 0).any()
+        assert (meta[post, 1] == 0).any()
+        forecast = front.builder.rows[: layout.size, 1382:1518].view(-1, 4, 34)
+        forecast[post, 2, 3] ^= (8 | 4) << 7
+        forecast[post, 2, 2] ^= 128 << 7
         got = model._inputs(front.builder.encode(model))
         for x, y in zip(got, expected, strict=True):
             torch.testing.assert_close(x, y, atol=0, rtol=0)
+        torch.testing.assert_close(
+            got.predictions.opponents[0][-2].river_codes,
+            expected.predictions.opponents[0][-2].river_codes,
+            atol=0,
+            rtol=0,
+        )
+        from experiments.mahjong_wu_compat import _compare_front_outputs
+
+        _compare_front_outputs(model, got, expected)
 
 
 @torch.inference_mode()

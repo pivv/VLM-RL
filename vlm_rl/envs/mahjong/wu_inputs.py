@@ -152,6 +152,7 @@ class Builder:
             (capacity, stride, size, int(fixed)),
         )
         self.preview = counts[:, 4].cumsum(0, dtype=torch.int32)
+        self.parent = meta[:, 0]
         self.tables = (
             meta,
             tensor(layout.views),
@@ -249,12 +250,18 @@ class Builder:
             (a, k, p, self.lanes, count, int(main)),
         )
         public = self.raw[self.size * ROW : self.offset].view(self.size, self.width, 12)
+        rivers = self.rows[: self.lanes, 1382:1518]
         if main:
             x = self.rows[:n]
             public = public[:n]
+            rivers = rivers.clone(memory_format=torch.contiguous_format)
         else:
             x = self.rows.index_select(0, ids)
             public = public.index_select(0, ids)
+            # The preview ends before the chosen discard. Chi/pon change
+            # the hand, meld and ippatsu, but all previews still see the
+            # parent's four rivers. Resolve compacted view IDs to lanes.
+            rivers = rivers.index_select(0, self.parent.index_select(0, ids))
         f = x[:, :374].view(torch.float32)
         choices = choices.long()
         outcomes = outcomes.long()
@@ -279,7 +286,7 @@ class Builder:
             standing,
             masks,
             current,
-            x[:, 1382:1518].view(n, 4, 34).clone(memory_format=torch.contiguous_format),
+            rivers.view(n, 4, 34),
             *extras,
         )
 

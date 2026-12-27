@@ -88,7 +88,7 @@ def _compare_front_outputs(model, resident, reference):
 
     def forward(inputs):
         capture = SimpleNamespace()
-        options = {"_capture": capture} if inputs[0].is_cuda else {}
+        options = {"_capture": capture} if len(inputs) == 21 else {}
         return model(inputs, action_values=True, **options), capture
 
     # Report both modes even on failure. A cache-only discrepancy needs a
@@ -98,6 +98,35 @@ def _compare_front_outputs(model, resident, reference):
         lhs, first = forward(left)
         rhs, second = forward(right)
         deltas = []
+        if mode == "reuse" and len(left) == 21:
+            # An unchanged current river is a precondition for reusing
+            # the preview's seat predictions, independent of logit drift.
+            for path, capture, batch in (
+                ("resident", first, left),
+                ("reference", second, right),
+            ):
+                profile = capture.opponents[0][-2]
+                wrong = (profile.river_codes != batch[14]).nonzero()
+                if len(wrong):
+                    idx = tuple(wrong[0].tolist())
+                    errors.append(
+                        f"WU {path} {len(wrong)} wrong preview river codes. "
+                        f"First (lane, seat, face)={idx} "
+                        f"preview={profile.river_codes[idx].item()} parent={batch[14][idx].item()}"
+                    )
+            try:
+                torch.testing.assert_close(
+                    first.opponents, second.opponents, rtol=1e-5, atol=1e-5
+                )
+                # The resident bank can have extra zero-padded quotes.
+                torch.testing.assert_close(
+                    first.visibility[:, : second.visibility.size(1)],
+                    second.visibility,
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+            except AssertionError as exc:
+                errors.append(f"WU {mode} predictions {exc}")
         for head, x, y in zip(("actor", "value", "Q"), lhs, rhs, strict=True):
             if x.shape == y.shape:
                 diff = torch.where(x == y, 0.0, (x - y).abs())
@@ -105,26 +134,12 @@ def _compare_front_outputs(model, resident, reference):
             try:
                 torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5)
             except AssertionError as exc:
-                message = f"WU {mode} {head} {exc}"
-                if head != "actor" or not x.is_cuda:
-                    errors.append(message)
-                    continue
-                try:
-                    audit = _actor_audit(x, y)
-                    deltas.append(audit)
-                    for name in ("opponents", "visibility"):
-                        torch.testing.assert_close(
-                            getattr(first, name),
-                            getattr(second, name),
-                            rtol=1e-5,
-                            atol=1e-5,
-                            msg=lambda m, name=name: f"{name} {m}",
-                        )
-                except AssertionError as detail:
-                    errors.append(f"{message}\n{detail}")
-                else:
-                    if os.getenv("WU_STRICT_LOGITS") == "1":
-                        errors.append(message)
+                errors.append(f"WU {mode} {head} {exc}")
+                if head == "actor" and x.ndim == 2:
+                    try:
+                        deltas.append(_actor_audit(x, y))
+                    except AssertionError as detail:
+                        errors.append(str(detail))
         reports.append(f"{mode} " + " ".join(deltas))
     if resident[0].is_cuda:
         risk = (resident[15] - reference[15]).abs().max().item()
