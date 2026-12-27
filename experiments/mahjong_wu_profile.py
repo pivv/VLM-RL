@@ -54,6 +54,43 @@ def distribution(samples):
     }
 
 
+def host_tail(profiles):
+    """Pool per-worker slow batches. GC overlaps the interrupted stage."""
+    stages = Counter()
+    n = total = 0
+    gc = slow_gc = 0.0
+    for row in profiles:
+        tail = row.get("slowest_5pct")
+        if not tail:
+            continue
+        total += row["batches"]
+        gc += row["gc_seconds"]
+        n += tail["batches"]
+        slow_gc += tail["gc_seconds"]
+        stages.update(tail["wall"])
+    if not n:
+        return {}
+    return {
+        "batches": n,
+        "ms_per_batch": {k: 1000 * v / n for k, v in stages.most_common()},
+        "gc_ms_per_batch": 1000 * gc / total,
+        "slow_gc_ms_per_batch": 1000 * slow_gc / n,
+    }
+
+
+def tail_text(tail, names=None):
+    names = names or {}
+    parts = "  ".join(
+        f"{names.get(k, k)} {v:.1f}ms"
+        for k, v in list(tail["ms_per_batch"].items())[:4]
+    )
+    return (
+        f"느린 5% ({tail['batches']:,}배치)  {parts}"
+        f"  GC 포함 시간 전체 {tail['gc_ms_per_batch']:.2f}ms"
+        f" / 느린 구간 {tail['slow_gc_ms_per_batch']:.2f}ms"
+    )
+
+
 def preview_summary(profiles):
     """Weight per-call means by completed calls, and time shares by worker time."""
     totals = Counter()
@@ -133,6 +170,39 @@ def preview_text(stats):
     return "  ".join(parts)
 
 
+def ppo_text(stats):
+    peaks = stats.get("peak_mib", [])
+    rows = stats["microbatch"]
+    parts = [
+        f"PPO 초당 {stats['rows_per_second']:,.0f}행",
+        f"순전파 전체 최대 {rows:,}행",
+    ]
+    if peaks:
+        parts += [
+            f"GPU당 평균 최대 {rows / len(peaks):,.1f}행",
+            "학습기 최대 할당 "
+            + "  ".join(f"GPU{i} {m:,} MiB" for i, m in enumerate(peaks)),
+        ]
+    if stats["measured_steps"]:
+        labels = {
+            "inputs": "입력",
+            "forward": "복제·순전파·출력 수집",
+            "loss": "손실",
+            "backward": "역전파",
+            "reduce": "기울기 통합",
+            "step": "클리핑·갱신",
+        }
+        parts.append(
+            "\n    optimizer 1회당 "
+            + "  ".join(
+                f"{label} {stats['ms_per_step'][k]:.1f}ms"
+                for k, label in labels.items()
+                if k in stats["ms_per_step"]
+            )
+        )
+    return "  ".join(parts)
+
+
 def summarize(rows):
     # Critical-path wall times are per update. Never add times from concurrent
     # workers, the background practice pool, or overlapping PRISM branches.
@@ -147,6 +217,7 @@ def summarize(rows):
         waits = defaultdict(Counter)
         batches = Counter()
         rates = defaultdict(list)
+        matches = normal_seconds = 0
         prep = Counter()
         active = 0
         usage = defaultdict(list)
@@ -159,6 +230,9 @@ def summarize(rows):
                     timings[k].append(v)
             if (duration := r.get("update_seconds", 0)) > 0:
                 units = "matches" if r["start"] == "normal" else "practice_rounds"
+                if units == "matches" and r.get("matches", 0) > 0:
+                    matches += r["matches"]
+                    normal_seconds += duration
                 for name in (units, "env_steps", "branch_steps"):
                     if name in r:
                         rates[name].append(r[name] / duration)
@@ -197,7 +271,25 @@ def summarize(rows):
                 "phase": phase,
                 "start": start,
                 "updates": len(group),
+                "latest_ppo": next(
+                    (r["ppo_timing"] for r in reversed(group) if r.get("ppo_timing")),
+                    None,
+                ),
+                "normal_projection": {
+                    "matches": matches,
+                    "seconds": normal_seconds,
+                    "matches_per_second": matches / normal_seconds,
+                    "days_per_10m_matches": 10_000_000
+                    * normal_seconds
+                    / matches
+                    / 86400,
+                }
+                if matches
+                else None,
                 "prep": dict(prep),
+                "slowest_5pct": {
+                    k: tail for k, v in previews.items() if (tail := host_tail(v))
+                },
                 "preview": {
                     k: cost for k, v in previews.items() if (cost := preview_summary(v))
                 },
@@ -249,6 +341,13 @@ def show(out, last, as_json):
             f"단계 {section['phase'] or '-'}  {section['start']}  {section['updates']}회"
         )
         times = section["seconds"]
+        if latest := section["latest_ppo"]:
+            print("  최근 " + ppo_text(latest))
+        if proj := section["normal_projection"]:
+            print(
+                f"  일반 {proj['matches']:,}반장 갱신 기준  초당 {proj['matches_per_second']:.2f}반장"
+                f"  같은 속도에서 1,000만 반장 {proj['days_per_10m_matches']:.1f}일 (연습 제외)"
+            )
         if rates := section["per_second"]:
             print(
                 "  갱신 전체 기준 초당 처리량 중앙값  "
@@ -309,6 +408,8 @@ def show(out, last, as_json):
         if (ratio := section["prism_tail_step_fraction"]) is not None:
             print(f"  본 대국 후에 처리한 PRISM 스텝 비율 {ratio:.1%}")
         for name, parts in section["host_ms_per_batch"].items():
+            if tail := section["slowest_5pct"].get(name):
+                print(f"  {name} {tail_text(tail)}")
             if preview := section["preview"].get(name):
                 print(f"  {name} {preview_text(preview)}")
             print(

@@ -46,6 +46,7 @@ from vlm_rl import ppo
 from vlm_rl.envs.mahjong import (
     discard_calls,
     hand_forecast,
+    latency,
     open_yaku,
     opponents,
     placement,
@@ -2000,10 +2001,23 @@ def minibatch_update(
             forward=forward,
         )
 
+    devices = getattr(forward, "device_ids", ()) or (device,)
+    timing = (
+        latency.LearnerTimer(old, microbatch, devices) if plan and progress else None
+    )
+    accumulate = (
+        plan
+        and hasattr(forward, "accumulation")
+        and os.getenv("WU_ACCUMULATE_REPLICAS", "1") != "0"
+    )
+    local = None
+    broadcasts = 0
     for epoch in range(epochs):
         metrics.clear()
         # Split into nearly equal batches so the tail isn't over-weighted.
         stream = plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
+        if timing:
+            timing.mark()
         for item in stream:
             review = ()
             if plan:
@@ -2027,7 +2041,12 @@ def minibatch_update(
                     inputs = policy._inputs(obs)
             auxiliary = {}
             if with_heads:
-                logits, v, *pred = (forward or policy)(
+                if timing:
+                    timing.mark("inputs")
+                if accumulate and first and not last:
+                    local = forward.accumulation()
+                    broadcasts += 1
+                logits, v, *pred = (local or forward or policy)(
                     inputs,
                     predictions=bool(aux_weight),
                     public_predictions=bool(aux_weight and policy.public_players),
@@ -2041,6 +2060,8 @@ def minibatch_update(
                     **({"value_logits": True} if histogram else {}),
                     **({"action_values": True} if q_weight else {}),
                 )
+                if timing:
+                    timing.mark("forward")
                 if histogram:
                     value_logits = pred.pop()
                 if q_weight:
@@ -2176,8 +2197,17 @@ def minibatch_update(
                         * term
                     )
                     metrics["aux_" + key] += len(ix) / n * term.detach()
+            if timing:
+                timing.mark("loss")
             (loss * (len(ix) / logical)).backward()
+            if timing:
+                timing.mark("backward")
             if last:
+                if local is not None:
+                    local.reduce()
+                    local = None
+                    if timing:
+                        timing.mark("reduce")
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.parameters(), 1.0, error_if_nonfinite=not asynchronous
                 )
@@ -2185,11 +2215,14 @@ def minibatch_update(
                     torch._assert_async(norm.isfinite(), "non-finite WU gradient norm")
                 optimizer.step()
                 processed += logical
+                if timing:
+                    timing.mark("step")
                 if progress:
                     progress(
                         f"PPO {epoch + 1}/{epochs} epoch",
                         current=processed,
                         total=n * epochs,
+                        **({"ppo": timing.report(processed)} if timing else {}),
                     )
             with torch.no_grad():
                 diff = logp - old[ix]
@@ -2198,6 +2231,8 @@ def minibatch_update(
                     metrics["grad_norm"] += logical / n * norm
                 for key in ("actor", "critic", "entropy"):
                     metrics[key] += len(ix) / n * getattr(terms, key)
+            if timing:
+                timing.mark()
     var = targets.var(unbiased=False)
     metrics["value_explained_variance"] = 1 - returns.var(
         unbiased=False
@@ -2210,6 +2245,9 @@ def minibatch_update(
     # inside the minibatch loop forces repeated synchronization on CUDA.
     values = torch.stack(list(metrics.values())).tolist()
     result = {"ppo_steps": n, **dict(zip(metrics, values, strict=True))}
+    if timing:
+        result["ppo_timing"] = timing.report(processed)
+        result["ppo_replica_groups"] = broadcasts
     if plan and old.is_cuda:
         result["ppo_device_rows"] = n * epochs
         result["ppo_local_forward_rows"] = plan.local_rows
@@ -3650,13 +3688,23 @@ def main(argv=None, *, runtime=None):
                 with stage_replay(
                     replay if staged else None, paths, supervision
                 ) as timing:
+                    epochs, minibatch = wu.optimizer_batch(
+                        getattr(runtime, "normal_ppo", "original")
+                        if job
+                        else "original",
+                        start_mode,
+                        args.epochs,
+                        args.minibatch,
+                    )
+                    if job:
+                        stats.update(ppo_epochs=epochs, ppo_minibatch=minibatch)
                     losses = (
                         minibatch_update(
                             policy,
                             opt,
                             paths,
-                            args.epochs,
-                            args.minibatch,
+                            epochs,
+                            minibatch,
                             args.gae_lambda,
                             supervision=supervision,
                             aux_weight=args.opponent_aux if train_predictors else 0.0,
@@ -3666,7 +3714,11 @@ def main(argv=None, *, runtime=None):
                             entropy_coef=entropy,
                             q_weight=args.q_weight,
                             rare_yaku_weight=args.rare_yaku_weight,
-                            microbatch=wu.MICRO_BATCH if job else 0,
+                            microbatch=getattr(
+                                runtime, "ppo_microbatch", wu.MICRO_BATCH
+                            )
+                            if job
+                            else 0,
                             progress=progress,
                             **(
                                 {"forward": runtime.forward}
@@ -3678,7 +3730,7 @@ def main(argv=None, *, runtime=None):
                             else 0.0,
                         )
                         if args.minibatch
-                        else update(policy, opt, paths, args.epochs)
+                        else update(policy, opt, paths, epochs)
                     )
                     optimized = perf_counter()
                 if timing is not None:

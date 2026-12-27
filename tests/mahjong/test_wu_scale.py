@@ -72,6 +72,23 @@ def test_scaled_schedule(n, cap, factor):
     assert options.settings(cli(), 1, config) == config
 
 
+def test_normal_ppo_is_independent_of_gpu_and_drill_count():
+    cfg = options.settings(cli(), 2)
+    assert cfg["normal_ppo"] == "mahjax" and cfg["ppo_microbatch"] == 256
+    assert scale.optimizer_batch(cfg["normal_ppo"], "normal", 2, 2048) == (1, 8192)
+    assert scale.optimizer_batch(cfg["normal_ppo"], "yaku", 2, 2048) == (2, 2048)
+    legacy = {k: v for k, v in cfg.items() if k not in ("normal_ppo", "ppo_microbatch")}
+    old = options.settings(cli(), 2, legacy)
+    assert scale.optimizer_batch(old["normal_ppo"], "normal", 2, 2048) == (2, 2048)
+    active = options.settings(
+        cli("--normal-ppo", "mahjax", "--ppo-microbatch", "512"), 2, legacy
+    )
+    assert active == dict(cfg, ppo_microbatch=512)
+    assert options.settings(cli(), 1, active) == active
+    assert options.flags(active) == options.flags(old)
+    assert len(list(ppo.batches(2172888, 8192, 512))) == 266 * 16
+
+
 def test_rules():
     assert options.flags(options.settings(cli(), 2)) == options.flags(
         options.settings(cli(), 8)

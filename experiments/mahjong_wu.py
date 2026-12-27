@@ -113,11 +113,17 @@ def preflight(args, mark=print):
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
             )
         print(
-            f"일반 최대 {plan.batch}탁  연습 최대 {plan.drill_batch}탁  PPO 누적 {plan.minibatch}  GAE {scale.WINDOW}스텝"
+            f"일반 최대 {plan.batch}탁  연습 최대 {plan.drill_batch}탁  순전파당 전체 최대 {config['ppo_microbatch']}행  GAE {scale.WINDOW}스텝"
+        )
+        epochs, batch = scale.optimizer_batch(
+            config["normal_ppo"], "normal", plan.epochs, plan.minibatch
+        )
+        print(
+            f"일반 PPO {epochs}회 × {batch:,}행  연습 PPO {plan.epochs}회 × {plan.minibatch:,}행"
         )
     print(
         f"WU  {plan.updates}회 갱신  연습 {goals['practice_rounds']}국  일반 {goals['matches']}반장  "
-        f"seed {plan.seed}  PPO {plan.epochs} epochs × minibatch {plan.minibatch}"
+        f"seed {plan.seed}"
     )
     print(
         f"수집 {count}개  학습 장치 {count}개  분할 {config['shards']}개  디스크 여유 {shutil.disk_usage(args.out).free / 2**30:.1f} GiB"
@@ -439,6 +445,15 @@ def watch(args, info):
         info["features"],
         *options.flags(info),
     ]
+    if "ppo_microbatch" in info:
+        cmd.extend(
+            [
+                "--ppo-microbatch",
+                str(info["ppo_microbatch"]),
+                "--normal-ppo",
+                info["normal_ppo"],
+            ]
+        )
     if args.until is not None:
         cmd.extend(["--until", str(args.until)])
     print(f"전체 로그  {out / 'train.log'}")
@@ -497,7 +512,13 @@ def train(args):
         elif (out / "config.json").exists():
             raise ValueError("choose a dedicated WU output folder")
         info.setdefault("sessions", []).append(
-            {"start": now(), "revision": info["revision"], "gpus": info["gpus"]}
+            {
+                "start": now(),
+                "revision": info["revision"],
+                "gpus": info["gpus"],
+                "ppo_microbatch": info.get("ppo_microbatch"),
+                "normal_ppo": info.get("normal_ppo"),
+            }
         )
         write_json(meta, info)
         failed = out / "failed.json"

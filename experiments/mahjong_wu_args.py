@@ -2,8 +2,11 @@
 
 import json
 
+from experiments.mahjong_wu_scale import MICRO_BATCH
+
 LEGACY_REPLAY = 32_768
 DEFAULT_REPLAY = 0
+MICRO_BATCHES = (128, 256, 512, 1024, 2048)
 
 DEFAULTS = {
     "actor_width": 128,
@@ -19,6 +22,17 @@ DEFAULTS = {
 
 
 def options(parser):
+    parser.add_argument(
+        "--normal-ppo",
+        choices=("mahjax", "original"),
+        help="normal self-play only: one pass at 8192 or two passes at 2048",
+    )
+    parser.add_argument(
+        "--ppo-microbatch",
+        type=int,
+        choices=MICRO_BATCHES,
+        help=f"total rows per forward/backward across all learner GPUs (default {MICRO_BATCH})",
+    )
     parser.add_argument(
         "--replay-capacity",
         type=int,
@@ -105,6 +119,8 @@ def settings(args, count, saved=None):
         )
     if not large and (
         args.tables_per_gpu
+        or getattr(args, "ppo_microbatch", None)
+        or getattr(args, "normal_ppo", None)
         or args.drill_multiplier
         or args.replay_capacity is not None
         or args.replay_half_life is not None
@@ -129,6 +145,18 @@ def settings(args, count, saved=None):
             "WU settings changed. Choose a new --out or resume without overrides"
         )
     if large:
+        config["normal_ppo"] = getattr(args, "normal_ppo", None) or saved.get(
+            "normal_ppo", "original" if saved else "mahjax"
+        )
+        if config["normal_ppo"] not in ("original", "mahjax"):
+            raise ValueError("invalid normal PPO schedule")
+        # This is a runtime limit. Keep the logical optimizer batch and
+        # rollout schedule unchanged, including across checkpoint resumes.
+        config["ppo_microbatch"] = getattr(args, "ppo_microbatch", None) or saved.get(
+            "ppo_microbatch", MICRO_BATCH
+        )
+        if config["ppo_microbatch"] not in MICRO_BATCHES:
+            raise ValueError("invalid PPO microbatch")
         previous = saved.get(
             "replay_capacity", LEGACY_REPLAY if saved else DEFAULT_REPLAY
         )

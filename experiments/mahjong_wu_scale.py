@@ -102,6 +102,13 @@ def learning_rate(args, i):
     return (1 - t) * args.lr + t * args.final_lr
 
 
+def optimizer_batch(mode, start, epochs, minibatch):
+    """Only adopt MahJax's PPO pass count and global batch for autonomous games."""
+    if mode == "mahjax" and start == "normal":
+        return 1, 8192
+    return epochs, minibatch
+
+
 def configure(args):
     if not (
         args.decision_tokens

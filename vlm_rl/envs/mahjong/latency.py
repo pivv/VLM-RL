@@ -1,11 +1,12 @@
 """Optional collector timings. No synchronization, model inputs or RNG changes."""
 
-from collections import Counter
+import gc
+from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from math import ceil
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
 
 _active = ContextVar("mahjong_latency", default=None)
 current = _active.get
@@ -15,9 +16,11 @@ current = _active.get
 def collect():
     timer = Timer()
     token = _active.set(timer)
+    gc.callbacks.append(timer.gc_event)
     try:
         yield timer
     finally:
+        gc.callbacks.remove(timer.gc_event)
         _active.reset(token)
 
 
@@ -76,6 +79,11 @@ class Timer:
         self.start_time = self.since = self.last = perf_counter()
         self.seconds = Counter()
         self.batches = []
+        self.batch_parts = []
+        self.last_parts = Counter()
+        self.gc_since = None
+        self.gc_ns = self.last_gc_ns = 0
+        self.gc_count = Counter()
         self.steps = 0
         self.spans = []
         self.preview_spans = []
@@ -83,6 +91,18 @@ class Timer:
         self.preview_times = []
         self.towers = Counter()
         self.native = Counter()
+
+    def gc_event(self, phase, info):
+        # GC can pause this process while another thread owns the GIL.
+        # Its wall time is already included in the interrupted stage.
+        if self.phase is None:
+            return
+        if phase == "start":
+            self.gc_since = perf_counter_ns()
+        elif self.gc_since is not None:
+            self.gc_ns += perf_counter_ns() - self.gc_since
+            self.gc_count[info["generation"]] += 1
+            self.gc_since = None
 
     def switch(self, stage):
         now = perf_counter()
@@ -93,8 +113,35 @@ class Timer:
     def batch(self, size):
         now = perf_counter()
         self.batches.append(now - self.last)
+        current = self.seconds.copy()
+        current[self.stage] += now - self.since
+        self.batch_parts.append(
+            (current - self.last_parts, self.gc_ns - self.last_gc_ns)
+        )
+        self.last_parts = current
+        self.last_gc_ns = self.gc_ns
         self.last = now
         self.steps += size
+
+    def tail(self):
+        """Attribute the slowest 5% of completed batches, including ties by index."""
+        n = ceil(len(self.batches) * 0.05)
+        if not n:
+            return {}
+        slow = sorted(
+            range(len(self.batches)), key=self.batches.__getitem__, reverse=True
+        )[:n]
+        total = Counter()
+        gc_ns = 0
+        for i in slow:
+            parts, paused = self.batch_parts[i]
+            total.update(parts)
+            gc_ns += paused
+        return {
+            "batches": n,
+            "wall": dict(total),
+            "gc_seconds": gc_ns / 1e9,
+        }
 
     @staticmethod
     def stamp(tensor):
@@ -172,6 +219,9 @@ class Timer:
             "p50_ms": ordered[ceil(len(ordered) * 0.50) - 1] * 1000 if ordered else 0,
             "p95_ms": ordered[ceil(len(ordered) * 0.95) - 1] * 1000 if ordered else 0,
             "wall": dict(self.seconds),
+            "slowest_5pct": self.tail(),
+            "gc_seconds": self.gc_ns / 1e9,
+            "gc_collections": dict(self.gc_count),
             "towers": dict(self.towers),
             "native": dict(self.native),
             **(
@@ -184,3 +234,63 @@ class Timer:
     def finish(self):
         self.completed[self.phase] = self.snapshot()
         self.phase = None
+
+
+class LearnerTimer:
+    """Time learner-device intervals without a host wait per microbatch.
+
+    The output device gathers all replica results and receives reduced
+    gradients. Its intervals include dependencies and host launch gaps.
+    """
+
+    def __init__(self, tensor, microbatch, devices=()):
+        self.devices = devices if tensor.is_cuda else ()
+        if self.devices:
+            import torch
+
+            for device in self.devices:
+                torch.cuda.reset_peak_memory_stats(device)
+        self.tensor = tensor
+        self.microbatch = microbatch
+        self.start = perf_counter()
+        self.events = deque()
+        self.active = []
+        self.totals = Counter()
+        self.completed = 0
+
+    def mark(self, stage=None):
+        now = Timer.stamp(self.tensor)
+        if stage:
+            self.active.append((stage, self.before, now))
+            if stage == "step":
+                self.events.append(self.active)
+                self.active = []
+        self.before = now
+
+    def report(self, rows):
+        while self.events:
+            if self.tensor.is_cuda and not self.events[0][-1][2].query():
+                break
+            for stage, begin, end in self.events.popleft():
+                self.totals[stage] += (
+                    begin.elapsed_time(end)
+                    if self.tensor.is_cuda
+                    else (end - begin) * 1000
+                )
+            self.completed += 1
+        peaks = []
+        if self.devices:
+            import torch
+
+            peaks = [
+                round(torch.cuda.max_memory_allocated(i) / 2**20) for i in self.devices
+            ]
+        return {
+            "peak_mib": peaks,
+            "microbatch": self.microbatch,
+            "rows_per_second": rows / max(1e-9, perf_counter() - self.start),
+            "measured_steps": self.completed,
+            "ms_per_step": {k: v / self.completed for k, v in self.totals.items()}
+            if self.completed
+            else {},
+        }

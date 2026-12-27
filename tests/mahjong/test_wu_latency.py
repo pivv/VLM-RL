@@ -16,6 +16,34 @@ from .test_grouped_responses import chi_table
 from .test_t_inputs import policy
 
 
+def test_logical_ppo_timer_and_live_progress(monkeypatch):
+    now = 0
+    monkeypatch.setattr(latency, "perf_counter", lambda: now)
+    t = latency.LearnerTimer(torch.zeros(1), 512)
+    t.mark()
+    for stage in ("inputs", "forward", "loss", "backward") * 2:
+        now += 0.1
+        t.mark(stage)
+    assert t.report(0)["measured_steps"] == 0
+    now = 1
+    t.mark("step")
+    s = t.report(1024)
+    assert s["measured_steps"] == 1 and s["ms_per_step"]["forward"] == pytest.approx(
+        200
+    )
+    assert s["rows_per_second"] == 1024
+    text = live.describe(
+        {
+            "phase": "PPO",
+            "time": time.time(),
+            "current": 1024,
+            "total": 2048,
+            "ppo": dict(s, peak_mib=[220, 230]),
+        }
+    )
+    assert "512행" in text and "200.0ms" in text and "GPU1 230 MiB" in text
+
+
 def test_nested_timing_is_exclusive_and_resets(monkeypatch):
     clock = iter([0, 1, 2, 5, 7, 8, 12, 12, 13, 14, 14])
     monkeypatch.setattr(latency, "perf_counter", lambda: next(clock))
@@ -44,6 +72,44 @@ def test_nested_timing_is_exclusive_and_resets(monkeypatch):
         timer.finish()
         assert timer.completed["prism"]["wall"] == {"other": 1}
     assert latency.current() is None
+
+
+def test_slow_batches_keep_interrupted_stage_and_gc_separate(monkeypatch):
+    import gc
+
+    now = 0
+    monkeypatch.setattr(latency, "perf_counter", lambda: now)
+    monkeypatch.setattr(latency, "perf_counter_ns", lambda: now * 10**9)
+    t = latency.Timer()
+    t.start("normal")
+    for _ in range(19):
+        now += 1
+        t.batch(3)
+    # A live progress report inside a batch must not reset its start time.
+    t.switch("legal_choices")
+    now += 2
+    t.snapshot()
+    t.gc_event("start", {"generation": 2})
+    now += 1
+    t.gc_event("stop", {"generation": 2})
+    t.switch("round_summary")
+    now += 4
+    t.batch(3)
+    t.finish()
+    row = t.completed["normal"]
+    assert row["slowest_5pct"] == {
+        "batches": 1,
+        "wall": {"legal_choices": 3, "round_summary": 4},
+        "gc_seconds": 1,
+    }
+    assert row["seconds"] == sum(row["wall"].values()) == 26
+    assert row["gc_collections"] == {2: 1}
+    text = live.timing(row)
+    assert "느린 5%" in text and "행동 목록 구성" in text and "GC" in text
+    with pytest.raises(ValueError), latency.collect() as timer:
+        assert timer.gc_event in gc.callbacks
+        raise ValueError("stop early")
+    assert timer.gc_event not in gc.callbacks
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

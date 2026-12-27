@@ -40,8 +40,53 @@ def _align_replica(replica):
     return len(copies)
 
 
+class Accumulation:
+    """One differentiable broadcast and gradient reduction per optimizer step.
+
+    Reuse the aligned views as leaves. Backprop through the small broadcast
+    graph only after all microbatches. Never retain a policy activation graph.
+    """
+
+    def __init__(self, parallel):
+        self.parallel = parallel
+        self.replicas = parallel.replicate(parallel.module, parallel.device_ids)
+        self.leaves = {}
+        for replica in self.replicas:
+            for layer in replica.modules():
+                for name, param in layer._former_parameters.items():
+                    if not param.requires_grad:
+                        continue
+                    if param not in self.leaves:
+                        self.leaves[param] = param.detach().requires_grad_()
+                    leaf = self.leaves[param]
+                    # A local replica can point to a Parameter on device 0.
+                    # Use a Tensor attribute, like nn.parallel.replicate.
+                    layer._parameters.pop(name, None)
+                    setattr(layer, name, leaf)
+                    layer._former_parameters[name] = leaf
+
+    def __call__(self, inputs, **kwargs):
+        p = self.parallel
+        args, options = p.scatter((inputs,), kwargs, p.device_ids)
+        results = p.parallel_apply(self.replicas[: len(args)], args, options)
+        return p.gather(results, p.output_device)
+
+    def reduce(self):
+        active = [
+            (src, leaf.grad)
+            for src, leaf in self.leaves.items()
+            if leaf.grad is not None
+        ]
+        if active:
+            tensors, grads = zip(*active, strict=True)
+            torch.autograd.backward(tensors, grads)
+
+
 class LocalParallel(torch.nn.DataParallel):
     """Let DataParallel gather predictions and reduce gradients normally."""
+
+    def accumulation(self):
+        return Accumulation(self)
 
     def replicate(self, module, device_ids):
         replicas = super().replicate(module, device_ids)

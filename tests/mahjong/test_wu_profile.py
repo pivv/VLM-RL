@@ -15,6 +15,24 @@ from vlm_rl.envs.mahjong import wu_rollout as wr
 from vlm_rl.rollout import PolicyStep, Rollout
 
 
+def test_match_projection_weights_short_updates_and_excludes_practice():
+    def update(task, count, seconds):
+        return {"start": task, "matches": count, "update_seconds": seconds}
+
+    normal, practice = profile.summarize(
+        [
+            update("normal", 100, 10),
+            update("normal", 40, 10),
+            update("normal", 100, 0),
+            update("tenpai", 990, 1000),
+        ]
+    )
+    projection = normal["normal_projection"]
+    assert projection["matches_per_second"] == 7
+    assert projection["days_per_10m_matches"] == pytest.approx(10_000_000 / 7 / 86400)
+    assert practice["normal_projection"] is None
+
+
 def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
     rows = [
         {

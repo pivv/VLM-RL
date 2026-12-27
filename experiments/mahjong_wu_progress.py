@@ -6,7 +6,13 @@ from contextlib import contextmanager
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 
-from experiments.mahjong_wu_profile import preview_summary, preview_text
+from experiments.mahjong_wu_profile import (
+    host_tail,
+    ppo_text,
+    preview_summary,
+    preview_text,
+    tail_text,
+)
 from experiments.mahjong_wu_review import read
 from experiments.run_storage import write_json
 
@@ -136,6 +142,11 @@ STAGES = {
     "credit": "보상·GRP",
     "fork": "PRISM 복제",
     "events": "관측·결과 구성",
+    "report_unpack": "전이 보고 해제",
+    "review_mirror": "검토 상태 복사",
+    "public_move": "공개 행동 기록",
+    "legal_choices": "행동 목록 구성",
+    "round_summary": "정산 내역 구성",
     "turn": "탁 전이·전송",
     "other": "정산·기타",
 }
@@ -148,7 +159,7 @@ def timing(row):
         return ""
     parts = sorted(row["wall"].items(), key=lambda x: -x[1])
     wall = "  ".join(
-        f"{STAGES[key]} {seconds * 1000 / n:.1f}ms({seconds / elapsed:.0%})"
+        f"{STAGES.get(key, key)} {seconds * 1000 / n:.1f}ms({seconds / elapsed:.0%})"
         for key, seconds in parts
     )
     text = (
@@ -156,6 +167,8 @@ def timing(row):
         f"p50 {row['p50_ms']:,.1f}ms  p95 {row['p95_ms']:,.1f}ms"
         f"\n    배치당  {wall}"
     )
+    if tail := host_tail([row]):
+        text += "\n    " + tail_text(tail, STAGES)
     native = row.get("native", {})
     if "schedule_wait_ns" in native:
         text += (
@@ -303,6 +316,12 @@ def describe(row):
     if "cuda_mib" in row:
         used, reserved = row["cuda_mib"]
         detail += f"  PyTorch 할당 {used:,} / 예약 {reserved:,} MiB"
+    if stats := row.get("ppo"):
+        if (speed := stats["rows_per_second"]) > 0:
+            detail += (
+                f"  PPO 잔여 약 {(row['total'] - row['current']) / speed / 60:.1f}분"
+            )
+        detail += "\n    " + ppo_text(stats)
     if "latency" in row and (line := timing(row["latency"])):
         detail += "\n    " + line
     return detail

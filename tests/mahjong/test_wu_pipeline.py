@@ -335,6 +335,27 @@ def test_parallel_broadcast_alignment_keeps_tied_weights_and_gradients(monkeypat
     ):
         torch.testing.assert_close(a, b)
 
+    # Accumulate disjoint microbatches on the two leaf replicas, then
+    # backpropagate through the saved broadcast graph exactly once.
+    parallel.module = model
+    parallel.device_ids = [0, 1]
+    for _ in range(2):
+        model.zero_grad(set_to_none=True)
+        acc = parallel.accumulation()
+        a, b = acc.replicas
+        assert b[1].weight is b[1].alias and b[1].weight.is_leaf
+        for data in (x, x * 2, x + 1):
+            (a(data[:1]).sum() + b(data[1:]).sum()).backward()
+        assert all(p.grad is None for p in params)
+        acc.reduce()
+        expected_grads = torch.autograd.grad(
+            sum(model(data).sum() for data in (x, x * 2, x + 1)), params
+        )
+        for param, expected_grad in zip(params, expected_grads, strict=True):
+            torch.testing.assert_close(param.grad, expected_grad)
+            with torch.no_grad():
+                param.sub_(param.grad * 0.01)
+
 
 def test_device_batches_preserve_shuffled_inputs_labels_reviews_and_tail(monkeypatch):
     from experiments.mahjong_wu_compat import fixtures

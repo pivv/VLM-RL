@@ -8,7 +8,7 @@ observation is reconstructed on demand for diagnostics and legacy callers.
 import ctypes
 from copy import copy
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -56,6 +56,25 @@ _FLAGS = (
 
 def _tiles(code, packed):
     return tuple((packed >> (8 * i)) & 255 for i in range(_LENGTHS[code & 15]))
+
+
+@lru_cache(maxsize=4096)
+def _choice(kind, packed):
+    # Only the immutable value is shared. The source and called offset stay
+    # on the originating table's row. Keep physical tile IDs, including reds.
+    return Choice(_KINDS[kind], _tiles(kind, packed))
+
+
+@latency.timed("legal_choices")
+def _choices(row):
+    return tuple(
+        _choice(row[i] & 15, row[i + 1]) for i in range(152, 152 + row[19] * 2, 2)
+    )
+
+
+@lru_cache(maxsize=4 * 2 * 136 * 2)
+def _discard_move(seat, kind, tiles, drawn):
+    return PublicMove(seat, kind, tiles, drawn)
 
 
 def _pack(kind, tiles, source=0, called=-1):
@@ -239,6 +258,7 @@ class Lane:
         self.phase = "play"
         self.result = None
 
+    @latency.timed("review_mirror")
     def for_review(self, snapshot=None):
         """Freeze metadata without issuing CUDA work from the CPU consumer."""
         t = object.__new__(Lane)
@@ -265,6 +285,7 @@ class Lane:
     def __deepcopy__(self, memo):
         return self.fork()
 
+    @latency.timed("public_move")
     def _record(self, action):
         c = self.choices[action]
         if c.kind == "pass":
@@ -273,9 +294,10 @@ class Lane:
         code = self._row[152 + 2 * action]
         event = {"seat": s, "kind": c.kind, "tiles": c.tiles}
         if c.kind in ("discard", "riichi"):
-            drawn = self.drawn and self.hand[-1] == c.tiles[0]
+            start = 40 + 28 * s
+            drawn = self.drawn and self._row[start + self._row[start]] == c.tiles[0]
             event["tsumogiri"] = drawn
-            self._state.history += (PublicMove(s, c.kind, c.tiles, drawn),)
+            self._state.history += (_discard_move(s, c.kind, c.tiles, drawn),)
         elif 5 <= code & 15 <= 9:
             source, called = (code >> 4) & 3, (code >> 6) - 1
             self._state.history += (
@@ -288,6 +310,7 @@ class Lane:
             self._wins += ((event, win),)
         self.log.append(event)
 
+    @latency.timed("round_summary")
     def _settle(self, r):
         self.turn = None
         self.phase = "end" if r[24] else "round"
@@ -370,10 +393,7 @@ class Lane:
             self._settle(r)
             return
         self.turn = r[17]
-        self.choices = tuple(
-            Choice(_KINDS[r[i] & 15], _tiles(r[i], r[i + 1]))
-            for i in range(152, 152 + r[19] * 2, 2)
-        )
+        self.choices = _choices(r)
 
     @property
     def drawn(self):
@@ -713,6 +733,7 @@ class Engine:
         launch("wu_tables", n, self.states, jobs, self.walls.data, report, n)
         return report
 
+    @latency.timed("report_unpack")
     def finish(self, tables, actions, rows, *, upload=0):
         n = len(tables)
         if np.any(rows[:, 39]):

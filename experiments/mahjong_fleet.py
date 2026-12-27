@@ -23,6 +23,7 @@ from experiments import mahjong_shard as shard
 from experiments import mahjong_wu_practice as practice
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
+from experiments.mahjong_wu_args import MICRO_BATCH, MICRO_BATCHES
 from experiments.mahjong_wu_progress import Progress, background_reports
 from experiments.rollout_pool import Pool, lock
 from experiments.run_storage import atomic, digest
@@ -162,6 +163,8 @@ class Runtime:
         self.poll = poll
         self.links = getattr(poll, "links", {})
         self.progress = Progress(options.out / "learner-progress.json", publish=publish)
+        self.ppo_microbatch = getattr(options, "ppo_microbatch", MICRO_BATCH)
+        self.normal_ppo = getattr(options, "normal_ppo", "original")
 
     def configure(self, policy, config, begin):
         self.config = config
@@ -853,6 +856,10 @@ def main():
     ap.add_argument("--aux-replay", type=int)
     ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
+    ap.add_argument("--normal-ppo", choices=("mahjax", "original"), default="original")
+    ap.add_argument(
+        "--ppo-microbatch", type=int, choices=MICRO_BATCHES, default=MICRO_BATCH
+    )
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")
     ap.add_argument("--wu-lr", choices=["matches", "updates"])
