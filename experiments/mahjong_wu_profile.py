@@ -60,6 +60,7 @@ def acceleration_text(stats):
         f"그래프 {calls:,}/{total:,}회  실제 {rows:,}/{slots:,}행  "
         f"캡처 {stats.get('graph_captures', 0)}회  컴파일 경로 {compiled:,}회  "
         f"기본 경로 전환 {stats.get('graph_fallback', 0) + stats.get('compile_fallback', 0)}회"
+        + (f"  패딩 제외 {n}회" if (n := stats.get("graph_padding_rejections")) else "")
     )
 
 

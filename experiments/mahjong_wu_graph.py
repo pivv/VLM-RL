@@ -15,7 +15,7 @@ from functools import cache
 import torch
 from torch.utils._pytree import tree_map
 
-from vlm_rl.envs.mahjong import latency, preview_reuse
+from vlm_rl.envs.mahjong import latency, preview_reuse, wu_fast
 from vlm_rl.envs.mahjong.wu_rollout import WIDTH
 
 _current = ContextVar("wu_collection", default=None)
@@ -93,11 +93,15 @@ WIDTHS = ((128, 160), (16, 24), (32, 64, 96, 160), (6, 12), (16, 24))
 ROWS = (32, 64, 128, 256, 384, 512, 768, 1024, 1280, 1536, 2048, 3072, 4096)
 
 
-def bucket(batch):
+def layout(batch):
     widths = [0] * len(WIDTHS)
     for i, k in WIDTH.items():
         widths[k] = max(widths[k], batch[i].size(1))
-    sizes = [len(batch[0]), *widths]
+    return (len(batch[0]), *widths)
+
+
+def bucket(batch):
+    sizes = layout(batch)
     result = []
     for actual, choices in zip(sizes, (ROWS, *WIDTHS), strict=True):
         width = next((n for n in choices if actual <= n), None)
@@ -165,6 +169,7 @@ def trim(output, n, width, flags):
 
 class Slot:
     def __init__(self, model, batch, vis, shape, flags):
+        self.shape = shape
         self.inputs = static_inputs(batch, shape)
         self.vis = vis.new_empty(shape[0], shape[3], vis.size(-1))
         fill((*self.inputs, self.vis), (*batch, vis))
@@ -187,6 +192,13 @@ class Slot:
         finally:
             main.wait_stream(stream)
 
+    def reference(self, model, batch, flags):
+        # Isolate graph replay from the shape-dependent arithmetic of BF16.
+        kwargs = dict(flags, return_discard_risks=True, _wu_visibility=self.vis)
+        return trim(
+            model(self.inputs, **kwargs), len(batch[0]), batch[2].size(1), flags
+        )
+
     def run(self, batch, vis, flags):
         fill((*self.inputs, self.vis), (*batch, vis))
         self.graph.replay()
@@ -196,6 +208,7 @@ class Slot:
 class Graphs:
     def __init__(self):
         self.slots = {}
+        self.padding_errors = {}
         self.freq = Counter()
         self.limit = int(os.getenv("WU_GRAPH_LIMIT", "4"))
         self.hits = int(os.getenv("WU_GRAPH_HOT", "4"))
@@ -216,6 +229,11 @@ class Graphs:
             ),
             tuple((k, v) for k, v in flags.items() if k != "return_discard_risks"),
         )
+        if key in self.padding_errors:
+            # This bucket changed a prediction. Never reuse it, even for
+            # nearby widths. Only hot, identical layouts may recapture.
+            shape = layout(batch)
+            key = (*key, shape)
         slot = self.slots.get(key)
         new = slot is None
         if new:
@@ -251,16 +269,12 @@ class Graphs:
                     flush=True,
                 )
                 return None
-            self.slots[key] = slot
             count("graph_captures")
             if timer:
                 timer.mark(batch[0], "graph_setup")
         result = slot.run(batch, vis, flags)
         if timer:
             timer.mark(batch[0], "graph")
-        count("graph_calls")
-        count("graph_rows", len(vis))
-        count("graph_slots", shape[0])
         if new:
             # One validation per admitted shape. Do not repeat a failed
             # capture or silently send its actions to PPO.
@@ -268,7 +282,28 @@ class Graphs:
                 expected = model(batch, **flags)
                 try:
                     torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
-                except AssertionError:
+                except AssertionError as exc:
+                    if wu_fast.mixed(batch[0]) and shape != layout(batch):
+                        # Never use a rejected output. In strict probes, a
+                        # replay defect on identical inputs must still fail.
+                        if enabled("STRICT"):
+                            torch.testing.assert_close(
+                                result,
+                                slot.reference(model, batch, flags),
+                                atol=1e-5,
+                                rtol=1e-5,
+                                msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
+                            )
+                        self.padding_errors[key] = str(exc)
+                        count("graph_padding_rejections")
+                        count("eager_calls")
+                        count("eager_rows", len(vis))
+                        print(
+                            f"WU BF16 패딩 결과 제외  {layout(batch)} → {shape}  "
+                            "해당 묶음은 원본 크기로만 캡처",
+                            flush=True,
+                        )
+                        return expected
                     if enabled("STRICT"):
                         raise
                     self.disabled = True
@@ -276,6 +311,10 @@ class Graphs:
                     count("graph_fallback")
                     print("WU CUDA Graph 출력 차이, 기본 추론 사용", flush=True)
                     return expected
+            self.slots[key] = slot
+        count("graph_calls")
+        count("graph_rows", len(vis))
+        count("graph_slots", shape[0])
         return result
 
 

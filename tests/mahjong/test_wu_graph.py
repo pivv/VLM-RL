@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from experiments import mahjong_wu_graph as graph
-from experiments.mahjong_wu_graph_probe import fixture, flags
+from experiments.mahjong_wu_graph_probe import capture, fixture, flags
 from experiments.mahjong_wu_rolling import preview_routes
 from experiments.mahjong_wu_schedule import branch_tick, live_tick
 
@@ -86,3 +86,70 @@ def test_compiled_routes():
             torch.compile(fn, backend="eager", dynamic=True, fullgraph=True)(*args),
             fn(*args),
         )
+
+
+@pytest.mark.parametrize("bad_replay", [False, True])
+def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
+    """Simulate layout-dependent BF16 Q drift and a broken replay separately."""
+    monkeypatch.setenv("WU_COLLECT_STRICT", "1")
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (10 << 30, 16 << 30))
+    monkeypatch.setattr(graph, "visibility", lambda m, b: b[7][..., None])
+
+    def model(batch, **kwargs):
+        x = batch[2]
+        q = x[..., None].expand(-1, -1, 4).clone()
+        if x.size(1) > 2:
+            q[:, 0, 1] += 0.004523
+        return x, x[:, 0], x, q
+
+    class SimulatedSlot(graph.Slot):
+        def __init__(self, model, batch, vis, shape, flags):
+            self.shape = shape
+            self.inputs = graph.static_inputs(batch, shape)
+            self.vis = vis.new_empty(shape[0], shape[3], vis.size(-1))
+
+        def run(self, batch, vis, flags):
+            graph.fill((*self.inputs, self.vis), (*batch, vis))
+            result = self.reference(model, batch, flags)
+            if bad_replay:
+                result[-1][:, 0, 1] += 0.01
+            return result
+
+    monkeypatch.setattr(graph, "Slot", SimulatedSlot)
+    kw = dict(flags("normal"), predictions=False, forecast_predictions=False)
+    batch = (torch.arange(6).view(3, 2).float() / 100,) * 22
+    if bad_replay:
+        with pytest.raises(AssertionError, match="동일 크기 그래프 재생 불일치"):
+            capture(model, batch, kw, "normal")
+        return
+    # A bad padded Q must never be returned, timed, or used by the learner.
+    cache = graph.Graphs()
+    cache.hits = 1
+    torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
+    assert not cache.slots and len(cache.padding_errors) == 1
+    cache = capture(model, batch, kw, "normal")
+    assert len(cache.padding_errors) == 1
+    assert not cache.disabled
+    for shift in (0, 1):
+        changed = tuple(x.roll(shift, 0) for x in batch)
+        torch.testing.assert_close(cache.infer(model, changed, kw), model(changed))
+    assert len(cache.slots) == 1
+    assert next(iter(cache.slots.values())).shape == graph.layout(batch)
+    # A new row count in the rejected bucket gets a separate exact graph.
+    shorter = tuple(x[:-1] for x in batch)
+    torch.testing.assert_close(cache.infer(model, shorter, kw), model(shorter))
+    assert len(cache.slots) == 2
+
+
+@torch.no_grad()
+def test_exact_bf16_layout_preserves_all_vrpo_heads(sample, monkeypatch):
+    model, batch = sample
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setenv("WU_FLASH", "1")
+    kw = flags("normal")
+    expected = model(batch, **kw)
+    static = graph.static_inputs(batch, graph.layout(batch))
+    graph.fill(static, batch)
+    result = model(static, _wu_visibility=graph.visibility(model, batch), **kw)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)

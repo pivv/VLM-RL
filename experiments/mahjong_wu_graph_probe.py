@@ -50,6 +50,22 @@ def flags(kind):
     }
 
 
+def capture(model, actual, kwargs, label):
+    """Benchmark only an accepted graph, including after a padding rejection."""
+    cache = graph.Graphs()
+    cache.hits = 1
+    cache.infer(model, actual, kwargs)
+    if cache.padding_errors:
+        print(
+            f"{label}  동일 크기 재생 일치  원본 크기로 재검사",
+            flush=True,
+        )
+        cache.infer(model, actual, kwargs)
+    if not cache.slots:
+        raise RuntimeError(f"{label}: No verified graph captured")
+    return cache
+
+
 @torch.no_grad()
 def worker(index, args):
     torch.cuda.set_device(index)
@@ -72,30 +88,43 @@ def worker(index, args):
         actual = batch[:-1] if kind == "branch" else batch
         kwargs = flags(kind)
 
-        cache = graph.Graphs()
-        cache.hits = 1
         model(actual, **kwargs)
         eager = measure(partial(model, actual, **kwargs))
         start = perf_counter()
-        result = cache.infer(model, actual, kwargs)
+        cache = capture(model, actual, kwargs, f"GPU{index} {kind}")
         torch.cuda.synchronize()
-        if result is None or not cache.slots:
-            raise RuntimeError("No graph captured")
+        shape = next(iter(cache.slots.values())).shape
+        mode = "exact" if shape == graph.layout(actual) else "padded"
         cold = perf_counter() - start
         # Reuse the same graph on different lane contents and a shifted batch.
         changed = tuple(x.roll(1, 0) for x in actual)
         expected = model(changed, **kwargs)
         replay = cache.infer(model, changed, kwargs)
         torch.testing.assert_close(replay, expected, atol=3e-3, rtol=1e-2)
+        precision = {}
+        if kind == "normal":
+            precision["q_max_abs_error"] = (
+                (replay[-1] - expected[-1]).abs().max().item()
+            )
+            print(
+                f"GPU{index} {kind}  VRPO Q 최대 절대 오차 {precision['q_max_abs_error']:.6g}",
+                flush=True,
+            )
+        del expected, replay
         fast = measure(partial(cache.infer, model, actual, kwargs))
         stats[kind] = {
+            "mode": mode,
+            "input_shape": graph.layout(actual),
+            "captured_shape": shape,
+            "padding_rejection": next(iter(cache.padding_errors.values()), None),
+            **precision,
             "eager_ms": eager,
             "graph_ms": fast,
             "first_seconds": cold,
             "speedup": eager / fast,
         }
         print(
-            f"GPU{index} {kind}  {eager:.2f} → {fast:.2f} ms  {eager / fast:.2f}배  캡처·대조 {cold:.2f}초",
+            f"GPU{index} {kind}  {mode}  {eager:.2f} → {fast:.2f} ms  {eager / fast:.2f}배  캡처·대조 {cold:.2f}초",
             flush=True,
         )
         del cache
