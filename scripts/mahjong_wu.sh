@@ -128,6 +128,7 @@ if [[ "${1:-}" == e2e && " $* " =~ [[:space:]]--device[=[:space:]]cpu ]]; then
 elif [[ "${1:-}" == e2e || "${1:-}" == train || "${1:-}" == ppo-speed || "${1:-}" == pack || "${1:-}" == compat ]]; then
     if [[ -z "${PYTHON_BIN:-}" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
         py=.venv-cuda/bin/python
+        if [[ "$1" == compat ]]; then echo "[WU +${SECONDS}s] Python 환경 확인  $py"; fi
         if [[ -d .venv-cuda ]] && ! "$py" -c 'import sys; assert sys.version_info >= (3,11)' 2>/dev/null; then
             # Never modify another node's virtual environment via a dangling link.
             if python3 -c 'import torch,numpy,cuda.bindings.nvrtc; from importlib.metadata import version; assert torch.version.cuda.startswith("13.") and version("nvidia-cuda-cccl")=="13.0.85" and version("nvidia-cuda-nvrtc").startswith("13.")' 2>/dev/null; then
@@ -141,10 +142,14 @@ elif [[ "${1:-}" == e2e || "${1:-}" == train || "${1:-}" == ppo-speed || "${1:-}
             python3 -c 'import sys; assert sys.version_info >= (3,11), "Python 3.11+ required"'
             python3 -m venv .venv-cuda
         fi
+        if [[ "$1" == compat ]]; then echo "[WU +${SECONDS}s] PyTorch 로드 및 CUDA 버전 확인  $py"; fi
         if ! "$py" -c 'import torch; assert torch.version.cuda and torch.version.cuda.startswith("13.")' 2>/dev/null; then
+            echo "[WU +${SECONDS}s] CUDA 13용 PyTorch 설치 중"
             "$py" -m pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu130
         fi
+        if [[ "$1" == compat ]]; then echo "[WU +${SECONDS}s] CUDA 바인딩 및 NVRTC 패키지 확인"; fi
         if ! "$py" -c 'import numpy, cuda.bindings.nvrtc; from importlib.metadata import version; assert version("nvidia-cuda-cccl")=="13.0.85" and version("nvidia-cuda-nvrtc").startswith("13.")' 2>/dev/null; then
+            echo "[WU +${SECONDS}s] CUDA 패키지 설치 중"
             "$py" -m pip install -e '.[wt-cuda]'
         fi
     fi
@@ -155,6 +160,7 @@ if [[ "${1:-}" == ppo-speed ]]; then
 fi
 if [[ "${1:-}" == compat ]]; then
     shift
+    echo "[WU +${SECONDS}s] 호환성 검사 모듈 로드  $py  $*"
     exec "$py" -u -m experiments.mahjong_wu_compat "$@"
 fi
 exec "$py" -u -m experiments.mahjong_wu "$@"

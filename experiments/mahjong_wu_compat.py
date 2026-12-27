@@ -1,6 +1,7 @@
 """Standalone WU equivalence check. No training, opponents, or checkpoint writes."""
 
 import argparse
+import faulthandler
 import hashlib
 import json
 import os
@@ -372,11 +373,23 @@ def check_joint(model, lanes):
 
 @torch.inference_mode()
 def run(device, seed, tables, steps, compare_reviews=False):
+    start = time.monotonic()
+
+    def progress(stage):
+        print(f"[WU 호환성 +{time.monotonic() - start:.0f}s] {stage}", flush=True)
+        # Native driver calls can hold the GIL, blocking Python heartbeats.
+        if __name__ == "__main__":
+            faulthandler.dump_traceback_later(90)
+
+    progress(f"{device} 장치 확인  PID {os.getpid()}")
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable. GPU compatibility has NOT been tested.")
     torch.manual_seed(seed)
     torch.set_num_threads(1)
-    model = model_for(SimpleNamespace(experiment="WU", checkpoint=None)).to(device)
+    progress("WU 모델 생성")
+    model = model_for(SimpleNamespace(experiment="WU", checkpoint=None))
+    progress(f"모델을 {device}에 배치")
+    model = model.to(device)
     print(
         f"WU {torch.cuda.get_device_name() if device == 'cuda' else 'CPU'}  seed {seed}, {tables} tables × {steps} turns",
         flush=True,
@@ -567,22 +580,24 @@ def run(device, seed, tables, steps, compare_reviews=False):
             _compare(a, b, f"{stage} lane={lane} action={i}")
 
     def report(name):
-        if "컴파일" in name:
-            print(name, flush=True)
+        if "컴파일" in name or name.startswith(("CUDA 피처", "CUDA 모듈")):
+            progress(name)
 
     with latency.collect() as timer, wt_kernels.trace(report):
         timer.start("compat")
+        progress("커널 준비 및 PRISM 패산·분기 대조")
         paired_turns(device, resident=True)
-        print("특수 행동과 후속 타패 대조", flush=True)
+        progress("특수 행동과 후속 타패 대조")
         pairs = [(a, wu_table.Lane.from_table(a)) for a in fixtures()]
         walls.reset([b for _, b in pairs], device)
         wu_table.Engine((b for _, b in pairs), walls)
         inputs([b.observation for _, b in pairs], [b for _, b in pairs])
         if os.environ.get("WU_JOINT_INFERENCE", "1") != "0":
+            progress("본 추론과 후속 타패 동시 처리 대조")
             with wt_batch.feature_backend(device, check=False):
                 check_joint(model, [b for _, b in pairs])
             counts["checked_joint_inputs"] += len(pairs)
-        print("실제 대국의 패스·중복 부로와 선택한 후속 타패 대조", flush=True)
+        progress("실제 대국의 패스·중복 부로와 선택한 후속 타패 대조")
         inputs(list(response_views()))
         if not timer.native["replies"]:
             raise RuntimeError("no native response input was exercised")
@@ -669,8 +684,8 @@ def run(device, seed, tables, steps, compare_reviews=False):
                 for a, _ in pairs
             ]
             advance(pairs, actions, step)
-            if step % 32 == 0:
-                print(f"대국 전이 {step + 1}/{steps}", flush=True)
+            if step % 32 == 0 or step + 1 == steps:
+                progress(f"대국 전이 {step + 1}/{steps}")
         if timer.native["resident_retry"]:
             raise RuntimeError("incomplete resident inputs")
         if device == "cuda":
@@ -1438,4 +1453,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
