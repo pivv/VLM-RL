@@ -32,6 +32,8 @@ class Front:
         self.pool = pool = schedule.pool
         sizes = schedule.sizes
         device = sizes.device
+        if not 0 < limit <= len(sizes):
+            raise ValueError("WU capacity must be within the physical table bank")
         cap = self.cap = capacity(limit)
         eligible = schedule.group == group
         # Compact physical lanes in the same stable order as the old planner.
@@ -230,10 +232,15 @@ class Front:
             self.extra[: len(layout.rows)],
         )
 
+        _, launch = wt_kernels._launcher()
+        ahead = os.getenv("WU_AHEAD_PRICES", "1") != "0"
+        if ahead:
+            packet.issue_prices(launch, safety, tokens, extra)
+
         def finish():
             handles()
-            _, launch = wt_kernels._launcher()
-            packet.pricing.cuda(launch, packet, layout.rows, safety, tokens, extra)
+            if not ahead:
+                packet.pricing.cuda(launch, packet, layout.rows, safety, tokens, extra)
             packet.finish_archive()
 
         return finish

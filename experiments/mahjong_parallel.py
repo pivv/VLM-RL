@@ -121,7 +121,17 @@ def infer(
     )
     if capture is not None:
         cache, lanes = capture
-        cache.append(obs, inputs, lanes)
+        decision = getattr(dispatch, "decisions", None)
+        if decision is None:
+            cache.append(obs, inputs, lanes)
+        else:
+            selected, tags = decision
+            records = torch.stack(
+                (actions.double(), log_probs.double(), values.double()), 1
+            )
+            cache.append(
+                obs, inputs, lanes, (selected, tags, records.index_select(0, selected))
+            )
     return result
 
 

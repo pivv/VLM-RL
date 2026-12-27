@@ -51,8 +51,29 @@ class Capture:
         self.schema = None
         self.layouts = []
         self.overflow = []
+        self.trajectory = []
+        self.records = []
+        self.device_order = None
 
-    def append(self, obs, inputs, lanes):
+    def order_paths(self, keys, paths):
+        # One small permutation per shard of *seats*. No observation ids or
+        # host index vector of length steps are needed for the actual targets.
+        ordinal = {key[0]: i for i, key in enumerate(keys)}
+        if len(ordinal) != len(keys):
+            raise ValueError("WU learner paths require distinct match seeds")
+        order = [
+            4 * ordinal[seed] + seat for (seed, seat), path in paths.items() if path
+        ]
+        tags = torch.cat(self.trajectory)
+        self.trajectory.clear()
+        rank = tags.new_full((len(keys) * 4,), len(keys) * 4)
+        positions = torch.tensor(order, dtype=torch.long).to(
+            tags.device, non_blocking=True
+        )
+        rank.index_copy_(0, positions, torch.arange(len(order), device=tags.device))
+        self.device_order = rank.index_select(0, tags).argsort(stable=True)
+
+    def append(self, obs, inputs, lanes, decision=None):
         if not lanes:
             return
         if len(inputs) != 21:
@@ -84,10 +105,16 @@ class Capture:
             raise ValueError("inconsistent WU input schema across collector batches")
         self.schema = schema
         packet = torch.cat(words, dim=1)
+        if decision is not None:
+            selected, tags, records = decision
+            if self.check:
+                torch.testing.assert_close(selected.cpu(), torch.tensor(lanes))
+            self.trajectory.append(tags)
+            self.records.append(records)
+        elif len(lanes) != batch:
+            selected = torch.as_tensor(lanes).to(packet.device, non_blocking=True)
         if len(lanes) != batch:
-            packet = packet.index_select(
-                0, torch.as_tensor(lanes).to(packet.device, non_blocking=True)
-            )
+            packet = packet.index_select(0, selected)
         stride = packet.size(1)
         layout = len(self.layouts)
         self.layouts.append([x.size(1) for x in words])
@@ -107,8 +134,12 @@ class Capture:
             if any(p.steps for p in paths):
                 raise ValueError("missing WU input capture")
             return None
-        if self.overflow and torch.stack(self.overflow).any().item():
-            raise OverflowError("WU indices exceed int16")
+        if self.overflow:
+            overflow = torch.stack(self.overflow).any()
+            if overflow.is_cuda and not self.check and hasattr(torch, "_assert_async"):
+                torch._assert_async(~overflow, "WU indices exceed int16")
+            elif overflow.item():
+                raise OverflowError("WU indices exceed int16")
         # The row order is the canonical training order, independent of the
         # physical interleaving of tables, seats, and 256-step GAE windows.
         rows = np.asarray(
@@ -124,20 +155,37 @@ class Capture:
         data = torch.cat(self.blocks)
         self.blocks.clear()
         self.overflow.clear()
-        rewards = None
+        rewards = frozen = truth = None
+        order = self.device_order
+        if order is not None:
+            if len(order) != len(rows):
+                raise ValueError("incomplete frozen decision capture")
+            frozen = torch.cat(self.records).index_select(0, order)
+            self.records.clear()
         if self.rewards is not None:
-            # Capture order is table-major within a tick. PPO order is by seat
-            # trajectory, possibly split into several bootstrap windows.
-            order = np.fromiter(
-                (self.lookup[id(s.obs)][2] for p in paths for s in p.steps),
-                dtype=np.int64,
-            )
-            rewards = self.rewards.index_select(
-                0, torch.from_numpy(order).to(data.device, non_blocking=True)
-            )
+            if order is None or self.check:
+                reference = torch.tensor(
+                    [self.lookup[id(s.obs)][2] for p in paths for s in p.steps],
+                    dtype=torch.long,
+                )
+                if order is None:
+                    order = reference.to(data.device, non_blocking=True)
+                else:
+                    torch.testing.assert_close(order.cpu(), reference)
+            rewards = self.rewards.index_select(0, order)
             self.rewards = None
         self.lookup.clear()
-        truth = self.timeline.finish(paths) if self.timeline is not None else None
+        if self.timeline is not None:
+            if self.device_order is not None:
+                ids = torch.cat(self.timeline.retained).index_select(
+                    0, self.device_order
+                )
+                truth = self.timeline.truth.index_select(0, ids)
+                if self.check:
+                    torch.testing.assert_close(truth, self.timeline.finish(paths))
+                self.timeline.index.clear()
+            else:
+                truth = self.timeline.finish(paths)
         self.timeline = None
         return Bank(
             data,
@@ -147,6 +195,7 @@ class Capture:
             truth,
             rewards,
             self.grp,
+            frozen,
         )
 
 
@@ -159,6 +208,7 @@ class Bank:
     truth: torch.Tensor | None = None
     rewards: torch.Tensor | None = None
     grp: torch.Tensor | None = None
+    frozen: torch.Tensor | None = None
 
 
 def placement_rows(paths, device):
@@ -178,11 +228,20 @@ def placement_rows(paths, device):
 
 
 def payments(steps, device):
+    return _records(steps, device, "rewards")
+
+
+def decisions(steps, device):
+    """Frozen action, old log probability and value in PPO path order."""
+    return _records(steps, device, "frozen")
+
+
+def _records(steps, device, field):
     """Read the current rollout once, before minibatch shuffling or GAE."""
     if (
         not steps
         or not isinstance(steps[0].obs, Row)
-        or steps[0].obs.bank.rewards is None
+        or getattr(steps[0].obs.bank, field) is None
     ):
         return None
     # Groups arrive in deterministic shard order. Also support slices/cuts.
@@ -190,9 +249,9 @@ def payments(steps, device):
 
     pieces = []
     for bank, group in groupby(steps, key=lambda s: s.obs.bank):
-        source = bank.rewards
+        source = getattr(bank, field)
         if source is None:
-            raise ValueError("mixed WU reward transports")
+            raise ValueError("mixed WU rollout transports")
         indices = np.fromiter((s.obs.index for s in group), dtype=np.int64)
         if not np.array_equal(indices, np.arange(len(source))):
             source = source.index_select(
@@ -270,6 +329,8 @@ def offer(link, job, index, bank):
             bank.rewards = bank.rewards.numpy()
         if bank.truth is not None:
             bank.truth = bank.truth.numpy()
+        if bank.frozen is not None:
+            bank.frozen = bank.frozen.numpy()
     link.send((job, index, bank))
     if link.recv() != (job, index):
         raise RuntimeError("stale WU device acknowledgement")
@@ -294,6 +355,8 @@ def accept(link, job, index, timeout):
                 bank.rewards = torch.from_numpy(bank.rewards)
             if bank.truth is not None:
                 bank.truth = torch.from_numpy(bank.truth)
+            if bank.frozen is not None:
+                bank.frozen = torch.from_numpy(bank.frozen)
         else:
             if bank.data.device.index != index:
                 raise RuntimeError("collector CUDA device mismatch")
@@ -305,6 +368,8 @@ def accept(link, job, index, timeout):
                     bank.rewards = bank.rewards.clone()
                 if bank.truth is not None:
                     bank.truth = bank.truth.clone()
+                if bank.frozen is not None:
+                    bank.frozen = bank.frozen.clone()
                 torch.cuda.current_stream().synchronize()
                 bank.data = owned
     if (
@@ -317,6 +382,16 @@ def accept(link, job, index, timeout):
         )
     ):
         raise ValueError("invalid WU device rewards")
+    if (
+        bank is not None
+        and bank.frozen is not None
+        and (
+            bank.frozen.shape != (len(bank.rows), 3)
+            or bank.frozen.device != bank.data.device
+            or bank.frozen.dtype != torch.float64
+        )
+    ):
+        raise ValueError("invalid WU device decisions")
     link.send((job, index))
     return bank
 

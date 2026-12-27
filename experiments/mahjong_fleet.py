@@ -583,6 +583,7 @@ def execute(ticket, device, models, native):
         stats["device_mib"] = (
             bank.data.nbytes
             + (bank.truth.nbytes if bank.truth is not None else 0)
+            + (bank.frozen.nbytes if bank.frozen is not None else 0)
             + (bank.rewards.nbytes if bank.rewards is not None else 0)
             + (bank.grp.nbytes if bank.grp is not None else 0)
         ) / 2**20

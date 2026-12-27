@@ -18,6 +18,7 @@ from vlm_rl.envs.mahjong import (
     latency,
     placement,
     wu_resident,
+    wu_review,
     wu_table,
     wu_turn,
     wu_wall,
@@ -651,10 +652,19 @@ def trial_batches(
 
     if not roots:
         return
+    means = None
     if schedule is not None:
-        totals, trials_by_root = schedule.outcomes(
-            grp, rank_only, rank_utility, repeats, counts
+        ready, metrics = schedule.outcomes(
+            grp, rank_only, rank_utility, repeats, counts, deferred=True
         )
+        if ready is not None:
+            # Permit another PRISM wave or a live tick to run while the small
+            # result archive travels to the accounting code on the copy stream.
+            yield 0
+            wu_review.wait_report(ready, "prism_outcomes_wait_ns")
+        totals = metrics[:, :2].long().tolist()
+        means = metrics[:, 2].tolist()
+        trials_by_root = metrics[:, 3:].tolist()
     else:
         device = backend_settings()[0] or "cpu"
         # Retain float64 subtraction for paired point gaps, including mixed
@@ -678,7 +688,7 @@ def trial_batches(
     for i, root in enumerate(roots):
         played, alt = totals[i]
         trials = tuple(trials_by_root[i])
-        gap = sum(trials) / repeats
+        gap = means[i] if means is not None else sum(trials) / repeats
         if grp is not None:
             # Both arms share their pre-action board, so its value cancels.
             old_gap = (alt - played) / repeats
@@ -874,8 +884,49 @@ def review_after(policy, review, *, batch_size=None):
     return dict(stats, branch_reviews=records)
 
 
+def comparison_bank(steps, supervision, device):
+    """Upload only tested pairs once per rollout, then shuffle with the PPO indices."""
+    rows = []
+    for i, step in enumerate(steps):
+        c = supervision.get(("branch", id(step.obs)))
+        if c is not None:
+            rows.append(
+                (
+                    i,
+                    c.played,
+                    c.alternative,
+                    c.gap,
+                    c.gap if c.q_target_gap is None else c.q_target_gap,
+                    1,
+                )
+            )
+    if not rows:
+        return None, 0
+    sparse = torch.tensor(rows, dtype=torch.float64).to(device, non_blocking=True)
+    table = sparse.new_zeros((len(steps), 5))
+    table.index_copy_(0, sparse[:, 0].long(), sparse[:, 1:])
+    return table, len(rows)
+
+
+def _pair_differences(values, comparisons, *, critic):
+    # Both indices of an absent row are zero. Clear their scores *before*
+    # subtraction, since padded action scores can be negative infinity.
+    selected = values.gather(1, comparisons[:, :2].long())
+    present = comparisons[:, 4].bool()
+    gap = comparisons[:, 3 if critic else 2].to(values.dtype)
+    if not critic:
+        present = present & comparisons[:, 2].ne(0)
+    left, right = selected.masked_fill(~present[:, None], 0).unbind(1)
+    return right - left, gap.masked_fill(~present, 0)
+
+
 def preference_sum(logits, comparisons):
     """Pairwise logistic loss. Each branch contributes once, regardless of M."""
+    if torch.is_tensor(comparisons):
+        margin, gap = _pair_differences(logits, comparisons, critic=False)
+        return (
+            (gap.abs() / 8000).clamp_max(1) * F.softplus(-gap.sign() * margin)
+        ).sum()
     rows = [(i, c) for i, c in enumerate(comparisons) if c is not None and c.gap]
     if not rows:
         # Padded logits include -inf. Do not multiply the entire tensor by zero.
@@ -895,6 +946,9 @@ def q_gap_sum(q, comparisons, *, scale):
     The two arms can both differ from the action taken in the PPO episode.
     Gaps are in raw points, whereas the critic uses normalized returns.
     """
+    if torch.is_tensor(comparisons):
+        margin, gap = _pair_differences(q, comparisons, critic=True)
+        return (margin - gap / scale).square().sum()
     rows = [(i, c) for i, c in enumerate(comparisons) if c is not None]
     if not rows:
         return q[:, :0].sum()

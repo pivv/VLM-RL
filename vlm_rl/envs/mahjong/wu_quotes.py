@@ -174,35 +174,50 @@ class QuoteBank:
         fn(*(x.ctypes.data for x in args), packet.stride, len(self.contexts))
 
     def cuda(self, launch, packet, hands, safety, tokens, extra):
-        import torch
-
         if not self.covered:
             return
-        self.device = torch.zeros(
-            (len(self.jobs), DETAIL), device=hands.device, dtype=torch.int16
+        self.device = self.issue(
+            launch, packet, hands, safety, tokens, extra, self.contexts, self.jobs
+        )
+        self.download()
+
+    @staticmethod
+    def issue(launch, packet, hands, safety, tokens, extra, contexts, jobs):
+        import torch
+
+        output = torch.zeros(
+            (len(jobs), DETAIL), device=hands.device, dtype=torch.int16
         )
         launch(
             "wu_quotes",
-            len(self.contexts),
+            len(contexts),
             packet.view_device,
             packet.event_device,
-            self.contexts
-            if isinstance(self.contexts, torch.Tensor)
-            else torch.from_numpy(self.contexts).to(hands.device, non_blocking=True),
-            self.jobs
-            if isinstance(self.jobs, torch.Tensor)
-            else torch.from_numpy(self.jobs).to(hands.device, non_blocking=True),
+            contexts
+            if isinstance(contexts, torch.Tensor)
+            else torch.from_numpy(contexts).to(hands.device, non_blocking=True),
+            jobs
+            if isinstance(jobs, torch.Tensor)
+            else torch.from_numpy(jobs).to(hands.device, non_blocking=True),
             hands,
             safety,
             tokens,
             extra,
-            self.device,
+            output,
             packet.stride,
-            len(self.contexts),
+            len(contexts),
         )
+        return output
+
+    def download(self):
+        import torch
+
         staging = torch.empty_like(self.device, device="cpu", pin_memory=True)
         staging.copy_(self.device, non_blocking=True)
-        self.transfer = staging, torch.cuda.current_stream(hands.device).record_event()
+        self.transfer = (
+            staging,
+            torch.cuda.current_stream(self.device.device).record_event(),
+        )
 
     def finish(self):
         if self.device is not None:

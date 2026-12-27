@@ -138,7 +138,9 @@ def segmented_gae(
     return delta
 
 
-def rollout_targets(paths, steps, cfg, value_lambda, *, device, rewards=None):
+def rollout_targets(
+    paths, steps, cfg, value_lambda, *, device, rewards=None, values=None
+):
     """Prepare both PPO traces on device. Paths are in flattened rollout order."""
     import torch
 
@@ -152,7 +154,17 @@ def rollout_targets(paths, steps, cfg, value_lambda, *, device, rewards=None):
         [len(r.steps) for r in active], device=device, dtype=torch.long
     )
     ends = lengths.cumsum(0)
-    if rewards is None:
+    if values is not None:
+        if (
+            values.shape != (len(steps),)
+            or rewards is None
+            or rewards.shape != values.shape
+            or rewards.device != values.device
+        ):
+            raise ValueError("incorrect on-device PPO records")
+        value = values.detach().double()
+        reward = rewards.detach().double()
+    elif rewards is None:
         rv = torch.tensor(
             [(s.reward, s.value) for s in steps], device=device, dtype=torch.float64
         ).reshape(-1, 2)

@@ -580,7 +580,6 @@ def play(
             focus_only=focus_only,
             record=record_grp and start == "normal",
         )
-        scheduled, _, _ = flow.read()
         audit_progress = (
             rollout_cache is not None and rollout_cache.check
         ) or os.getenv("WU_CHECK_PROGRESS") == "1"
@@ -1018,6 +1017,9 @@ def play(
     if ahead:
         flow.ahead = True
         flow.auto_deal = resident_deals and not single_round
+        flow.planned.enqueue(flow.group_ids, flow.limit, labels=True)
+    if flow is not None:
+        scheduled, _, _ = flow.read()
     prepared_groups = {}
 
     def setup(model, keys):
@@ -1056,6 +1058,16 @@ def play(
             flow.bind(dispatch, int(model is not policy))
         return targets, lanes_in, dispatch
 
+    def prepare_groups(groups):
+        for group, upcoming in groups:
+            next_model = (policy, rival)[group]
+            future = setup(next_model, upcoming)
+            prepared_groups[next_model] = future
+            prefetch_inputs(next_model, future[2])
+
+    if ahead:
+        prepare_groups(scheduled)
+
     def submit(model, keys):
         targets, lanes_in, dispatch = prepared_groups.pop(model, None) or setup(
             model, keys
@@ -1085,6 +1097,8 @@ def play(
                 and (not focus_only or tables[k].turn == drill_seats[k[0]])
             ]
             capture = (rollout_cache, keep)
+            if keep and flow is not None:
+                dispatch.decisions = flow.decisions(len(keep))
         if linked is not None:
             dispatch.timeline = linked
             dispatch.retain = (
@@ -1211,11 +1225,7 @@ def play(
                     commit_deal = engine.mirror_deals(
                         pending_deals, flow.slots[flow.deals], flow.walls[flow.deals]
                     )
-                for group, upcoming in scheduled:
-                    next_model = (policy, rival)[group]
-                    future = setup(next_model, upcoming)
-                    prepared_groups[next_model] = future
-                    prefetch_inputs(next_model, future[2])
+                prepare_groups(scheduled)
                 if timer and timer.phase:
                     timer.native["ahead_ticks"] += 1
             for model, keys, targets, dispatch, obs, snapshots, batch in pending:
@@ -1856,12 +1866,23 @@ def minibatch_update(
     if not n:
         raise ValueError("no decisions")
     device = next(policy.parameters()).device
-    old = torch.tensor([s.log_prob for s in steps]).to(device, non_blocking=True)
-    resident = old.is_cuda and isinstance(steps[0].obs, wu_rollout.Row)
+    frozen = wu_rollout.decisions(steps, device)
+    old = (
+        frozen[:, 1].float()
+        if frozen is not None
+        else torch.tensor([s.log_prob for s in steps]).to(device, non_blocking=True)
+    )
+    resident = isinstance(steps[0].obs, wu_rollout.Row) and (
+        old.is_cuda or frozen is not None
+    )
     asynchronous = resident and hasattr(torch, "_assert_async")
     if resident:
-        chosen_ids = torch.tensor([s.action for s in steps], dtype=torch.long).to(
-            device, non_blocking=True
+        chosen_ids = (
+            frozen[:, 0].long()
+            if frozen is not None
+            else torch.tensor([s.action for s in steps], dtype=torch.long).to(
+                device, non_blocking=True
+            )
         )
     if call_weight and (supervision is None or policy.open_hand is None):
         raise ValueError("missing open hand heads or targets")
@@ -1872,14 +1893,24 @@ def minibatch_update(
     if q_weight and getattr(policy, "critic_features", None) is None:
         raise ValueError("Q supervision requires the aligned critic")
     n_pairs = 0
+    pair_bank = None
     if branch_weight or (q_weight and supervision is not None):
         if supervision is None:
             raise ValueError("branch loss requires fresh comparisons")
-        n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
+        if resident:
+            pair_bank, n_pairs = cf.comparison_bank(steps, supervision, device)
+        else:
+            n_pairs = sum(("branch", id(s.obs)) in supervision for s in steps)
     payments = wu_rollout.payments(steps, device)
     if old.is_cuda or payments is not None:
         adv, returns, targets = ppo.rollout_targets(
-            paths, steps, cfg, value_lambda, device=device, rewards=payments
+            paths,
+            steps,
+            cfg,
+            value_lambda,
+            device=device,
+            rewards=payments,
+            values=frozen[:, 2] if frozen is not None else None,
         )
     else:
         adv = old.new_tensor([a for path in paths for a in ppo.gae(path, cfg)])
@@ -2038,7 +2069,11 @@ def minibatch_update(
                         len(batch) / n * (avg - v).square().mean()
                     )
             if n_pairs:
-                pairs = [supervision.get(("branch", id(o))) for o in obs]
+                pairs = (
+                    pair_bank.index_select(0, ix)
+                    if pair_bank is not None
+                    else [supervision.get(("branch", id(o))) for o in obs]
+                )
                 if q_weight:
                     # A branch observes only a conditional hand-end gap. Its
                     # unknown pre-hand GRP baseline cancels in the difference.

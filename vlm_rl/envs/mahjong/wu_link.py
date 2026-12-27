@@ -15,6 +15,7 @@ class Timeline:
         self.events = []
         self.truth = []
         self.index = {}
+        self.retained = []
         self.offset = 0
 
     def record(self, dispatch, actions, inputs, ids):
@@ -26,6 +27,8 @@ class Timeline:
             raise ValueError("missing native WU event data")
         if targets is not None:
             self.index.update((key, self.offset + i) for i, key in ids)
+            if getattr(dispatch, "decisions", None) is not None:
+                self.retained.append(dispatch.decisions[0] + self.offset)
         if pool.cuda:
             labels = targets.device if targets is not None else spec
             rows = inputs[7].long().contiguous()

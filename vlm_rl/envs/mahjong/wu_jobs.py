@@ -261,6 +261,44 @@ class Packet(Discards):
             else ()
         )
 
+    def issue_prices(self, launch, safety, tokens, extra):
+        # stage_layout sorts all exceptional views first. A direct view still
+        # owns space for its job metadata but never executes a price calculation.
+        # The length of the priced prefix only affects the eventual host copy.
+        layout = self.layout
+        pool = layout.pool
+        # Table::choices[53], plus at most 14 reply cuts for each follow-up
+        # and 14 more for its scoring view. A forced pass adds no extra cuts.
+        capacity = 53 * self.lanes + 28 * (self.size - self.lanes)
+        contexts = wr.zeros(pool, self.size, 26)
+        jobs = wr.zeros(pool, capacity, 13)
+        wr.run(
+            pool,
+            "wu_price_jobs",
+            self.size,
+            layout.view_specs,
+            layout.meta,
+            layout.form_specs,
+            layout.positions,
+            self.price_ids,
+            self.price_starts,
+            wr.upload(pool, np.asarray(self.utility, np.int32)),
+            contexts,
+            jobs,
+            self.lanes,
+        )
+        direct = self.device[: self.size * ROW].view(self.size, ROW)[:, 374].ne(0)
+        mask_direct(contexts, direct.index_select(0, self.price_ids))
+        self.issued = (
+            jobs,
+            QuoteBank.issue(
+                launch, self, layout.rows, safety, tokens, extra, contexts, jobs
+            ),
+        )
+        timer = latency.current()
+        if timer and timer.phase:
+            timer.native["ahead_price_views"] += self.size
+
     def price_bank(self, required):
         # Reconstruct just the Python object identities needed for preview
         # reuse and the rollout archive. No rules or action screening here.
@@ -326,6 +364,11 @@ class Packet(Discards):
         return valid[: self.lanes]
 
 
+def mask_direct(contexts, direct):
+    # Context columns 1 and 2 are the half-open interval read by wu_quotes.
+    contexts[:, 2].copy_(torch.where(direct, contexts[:, 1], contexts[:, 2]))
+
+
 class NativePrices(QuoteBank):
     def __init__(self, packet, required):
         layout = packet.layout
@@ -333,6 +376,8 @@ class NativePrices(QuoteBank):
         self.device = None
         self.mapping = {}
         self.covered = set(required.tolist())
+        issued = getattr(packet, "issued", None)
+        packet.issued = None
         if not len(required):
             return
         ids = required.astype(np.int32)
@@ -343,23 +388,30 @@ class NativePrices(QuoteBank):
             starts = np.zeros(len(ids) + 1, np.int32)
             starts[1:] = np.cumsum(packet.meta[ids, 24])
             routes, offsets = ids, starts
-        self.contexts = wr.zeros(pool, len(ids), 26)
-        self.jobs = wr.zeros(pool, int(starts[-1]), 13)
-        wr.run(
-            pool,
-            "wu_price_jobs",
-            len(ids),
-            layout.view_specs,
-            layout.meta,
-            layout.form_specs,
-            layout.positions,
-            routes,
-            offsets,
-            wr.upload(pool, np.asarray(packet.utility, np.int32)),
-            self.contexts,
-            self.jobs,
-            packet.lanes,
-        )
+        if issued is not None:
+            # Only copy the compact exception prefix. Release its padded
+            # storage as soon as download and index staging are enqueued.
+            count = int(starts[-1])
+            self.jobs = issued[0][:count]
+            self.device = issued[1][:count]
+        else:
+            self.contexts = wr.zeros(pool, len(ids), 26)
+            self.jobs = wr.zeros(pool, int(starts[-1]), 13)
+            wr.run(
+                pool,
+                "wu_price_jobs",
+                len(ids),
+                layout.view_specs,
+                layout.meta,
+                layout.form_specs,
+                layout.positions,
+                routes,
+                offsets,
+                wr.upload(pool, np.asarray(packet.utility, np.int32)),
+                self.contexts,
+                self.jobs,
+                packet.lanes,
+            )
         # Only action -> preview tile -> quote offsets are needed by the
         # archive. All prices and shape calculations use the native jobs.
         pairs = (
@@ -372,6 +424,11 @@ class NativePrices(QuoteBank):
             timer.native["planned_prices"] += len(self.jobs)
         if pool.cuda:
             self.pending = packet, ids, starts, stage(pairs)
+            if issued is not None:
+                # finish() must observe the pair handles and the prices under
+                # the same event. Record that event after staging both.
+                self.download()
+                del self.jobs
         else:
             self.bind(packet, ids, starts, pairs)
 

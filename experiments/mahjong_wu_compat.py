@@ -27,6 +27,8 @@ from vlm_rl.envs.mahjong import (
     latency,
     wt_batch,
     wt_kernels,
+    wu_front,
+    wu_jobs,
     wu_resident,
     wu_review,
     wu_table,
@@ -234,6 +236,53 @@ def run(device, seed, tables, steps, compare_reviews=False):
     selectors, reference_selectors = {}, {}
     active_pool = reservoir = archive = None
 
+    def check_front(lanes, expected, labels):
+        # Exercise the actual fixed-capacity CUDA path as well as the
+        # exact-sized reference, including sparse scores and private targets.
+        pool = lanes[0].pool
+        if not wu_front.enabled(pool):
+            return
+        slots = torch.tensor([t.slot for t in lanes], device=device)
+        walls = torch.tensor(
+            [pool.walls.slot[t._state.game] for t in lanes], device=device
+        )
+        # Model two retired lanes. Their table rows must never be projected.
+        groups = torch.zeros(len(lanes) + 2, device=device, dtype=torch.long)
+        groups[-2:] = 1
+        plan = wu_jobs.Scheduled(
+            pool,
+            torch.cat((slots, slots.new_zeros(2))),
+            torch.cat((walls, walls.new_zeros(2))),
+            groups,
+            1,
+            None,
+        )
+        plan.enqueue([0], len(lanes) + 2, labels=True)
+        plan.receive(plan.totals().cpu())
+        targets = wu_resident.Targets()
+        dispatch = wu_resident.Dispatch(lanes, targets)
+        dispatch.front = plan.fronts.pop(0)
+        dispatch.routes, dispatch.planned = plan.take(
+            0, torch.arange(len(lanes), device=device)
+        )
+        with wt_batch.feature_backend(device, check=False):
+            wt_batch.prefetch_inputs(model, dispatch)
+            encoded = wt_batch.encode_batch(
+                model, lanes, tables=lanes, targets=targets, dispatch=dispatch
+            )
+            got = model._inputs(encoded)
+        for i, (x, y) in enumerate(zip(got, expected, strict=True)):
+            torch.testing.assert_close(
+                x, y, rtol=0, atol=0, msg=lambda m, i=i: f"fixed WU input {i} {m}"
+            )
+        torch.testing.assert_close(
+            torch.as_tensor(targets.read()),
+            torch.as_tensor(labels.read()),
+            rtol=0,
+            atol=0,
+        )
+        counts["checked_fixed_inputs"] += len(lanes)
+
     def inputs(views, lanes=None):
         # check=True compares each encoded field, including the greedy follow-up
         # discards. Compare the assembled inputs and all three heads as well.
@@ -261,6 +310,7 @@ def run(device, seed, tables, steps, compare_reviews=False):
             )
             actual = model._inputs(encoded)
             if lanes:
+                check_front(lanes, actual, targets)
                 samples = infer(
                     model, encoded, [0.37] * len(lanes), "defense", dispatch=dispatch
                 )
@@ -712,6 +762,17 @@ def check_pipeline(device, seed, workers):
 
             def verify_payments(paths):
                 steps = [s for p in paths for s in p.steps]
+                decisions = wu_rollout.decisions(steps, device)
+                if decisions is None:
+                    raise ValueError("missing WU device decisions")
+                torch.testing.assert_close(
+                    decisions,
+                    decisions.new_tensor(
+                        [(s.action, s.log_prob, s.value) for s in steps]
+                    ),
+                    atol=1e-6,
+                    rtol=0,
+                )
                 actual = wu_rollout.payments(steps, device)
                 if actual is None:
                     raise ValueError("missing WU device payments")
@@ -794,9 +855,18 @@ def check_pipeline(device, seed, workers):
                     raise RuntimeError(
                         "the WU input or redeal pipeline was not exercised"
                     )
+                if (
+                    native["ahead_inputs"]
+                    and os.getenv("WU_FIXED_INPUTS", "1") != "0"
+                    and not native["fixed_inputs"]
+                ):
+                    raise RuntimeError("the fixed WU projection was not exercised")
             return {
                 "result": "PASS",
                 "device": device,
+                "ahead_price_views": native["ahead_price_views"],
+                "fixed_inputs": native["fixed_inputs"],
+                "capacity_reissues": native["capacity_reissues"],
                 "auto_deals": native["auto_deals"],
                 "scheduled_layouts": native["scheduled_layouts"],
                 "layout_size_download": native["layout_size_download"],

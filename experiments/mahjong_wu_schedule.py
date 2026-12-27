@@ -175,6 +175,17 @@ class Progress:
         ids = host[4 + self.n : 4 + self.n + c + f].tolist()
         return groups, [self.lanes[i] for i in ids[:c]], [self.keys[i] for i in ids[c:]]
 
+    def decisions(self, n):
+        """Select learner rows from pre-action states, before either bank advances."""
+        ids = self.batch_ids[0]
+        slots = self.slots.index_select(0, ids)
+        rows = self.states[:, :20].index_select(0, slots)
+        turn = rows[:, 17].long().clamp(0, 3)
+        keep = (rows[:, 19] > 1) & self.collect[ids, turn]
+        positions = (~keep).int().argsort(stable=True)[:n]
+        tags = (ids * 4 + turn).index_select(0, positions)
+        return positions, tags
+
     def routes(self, owner):
         # Re-read slots after redeal, using the previous device order.
         ids = self.batch_ids[owner]
@@ -281,10 +292,15 @@ class Progress:
         if self.payments:
             ids, values = zip(*self.payments, strict=True)
             rewards.index_add_(0, torch.cat(ids).flatten(), torch.cat(values).flatten())
-        if int(self.count) != n:
-            raise ValueError("WU decision schedule and captured steps differ")
+        mismatch = "WU decision schedule and captured steps differ"
+        if rewards.is_cuda and not audit and hasattr(torch, "_assert_async"):
+            torch._assert_async(self.count == n, mismatch)
+        elif int(self.count) != n:
+            raise ValueError(mismatch)
         if capture is not None:
             capture.rewards = rewards[1:]
+            if getattr(capture, "trajectory", None):
+                capture.order_paths(self.keys, paths)
             if rewards.is_cuda and not audit:
                 return
         positions = (
@@ -430,7 +446,7 @@ class TrialSchedule:
         return groups, moves, sum(counts) + forced
 
     @latency.timed("credit")
-    def outcomes(self, grp, rank_only, utility, repeats, counts):
+    def outcomes(self, grp, rank_only, utility, repeats, counts, *, deferred=False):
         """Evaluate full native settlement rows and transfer only paired metrics."""
         r = self.states[:, :38].index_select(0, self.slot)
         seats = self.seats
@@ -468,4 +484,14 @@ class TrialSchedule:
                 counts["branch_grp_terminal"] += self.terminal
         totals = raw.view(-1, repeats, 2).sum(1)
         pairs = pay.view(-1, repeats, 2)
-        return totals.tolist(), (pairs[:, :, 1] - pairs[:, :, 0]).tolist()
+        gaps = pairs[:, :, 1] - pairs[:, :, 0]
+        if not deferred:
+            return totals.tolist(), gaps.tolist()
+        # Keep additions in the same trial order as the scalar evaluator.
+        score = gaps[:, 0]
+        for other in gaps.unbind(1)[1:]:
+            score = score + other
+        report = torch.cat((totals.double(), (score / repeats)[:, None], gaps), 1)
+        if report.is_cuda:
+            return wu_review.stage_report(report)
+        return None, report
