@@ -62,8 +62,8 @@ if [[ "${1:-}" == precompile ]]; then
         export LD_LIBRARY_PATH="$libs/nvidia/cu13/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         if ! "$py" -c "$check_nvrtc" 2>/dev/null; then
             if [[ " $* " == *" --check-only "* || "${WU_CUBIN_REQUIRED:-0}" == 1 ]]; then
-                echo "NVRTC packages missing in $py. Run precompile --arch 90 on the CPU node first." >&2
-                exit 1
+                # A verified CPU-built binary can be checked without NVRTC.
+                exec "$py" -u "$compiler" "$@"
             fi
             echo "WU CPU 컴파일 패키지 설치  $py  $libs"
             (umask 077; "$py" -m pip install --target "$libs" --upgrade \

@@ -13,10 +13,13 @@ from pathlib import Path
 
 
 def cache_dir():
-    path = Path(
-        os.getenv("WU_CUBIN_CACHE")
-        or Path(tempfile.gettempdir()) / f"vlm-rl-wu-{os.getuid()}"
+    checkout = Path(__file__).resolve().parents[3]
+    default = (
+        checkout / ".cache" / f"wu-cubin-{os.getuid()}"
+        if (checkout / "scripts/mahjong_wu.sh").is_file()
+        else Path(tempfile.gettempdir()) / f"vlm-rl-wu-{os.getuid()}"
     )
+    path = Path(os.getenv("WU_CUBIN_CACHE") or default).absolute()
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     meta = path.lstat()
     if (
@@ -80,15 +83,42 @@ def _build(arch, source, options, folder, progress, timeout):
         return (work / "image").read_bytes()
 
 
-def cached(arch, source, options, version, report):
-    folder = cache_dir()
-    # The compiler and CCCL versions are in the key. Different mounts of
-    # exactly those packages on build and training nodes are interchangeable.
+# The original CPU bootstrap pins this toolchain. Look up its exact key
+# before importing any node-local compiler, including on offline GPU nodes.
+CPU_BUILD = ("13.0.85", "13.0.88", (13, 0))
+
+
+def _image_path(folder, arch, source, options, version):
     flags = [x for x in options if not x.startswith(b"-I")]
     key = hashlib.sha256(
         b"\0".join([source, str(arch).encode(), str(version).encode(), *flags])
     ).hexdigest()
-    path = folder / f"sm{arch}-{key}.cubin"
+    return folder / f"sm{arch}-{key}.cubin"
+
+
+def _missing(path, arch, version):
+    folder = path.parent
+    candidates = sorted(folder.glob("sm*.cubin"))
+    if path.exists():
+        reason = "file is truncated, damaged or not a verified WU binary"
+    elif any(p.name.startswith(f"sm{arch}-") for p in candidates):
+        reason = "different kernel source, build options or compiler key"
+    elif candidates:
+        reason = f"no image for sm_{arch} in this cache"
+    else:
+        reason = "empty cache on this node. Check the shared mount and WU_CUBIN_CACHE on both nodes"
+    names = ", ".join(p.name for p in candidates[:4]) or "(none)"
+    return RuntimeError(
+        f"No verified CUDA image at {path}. {reason}. "
+        f"Expected build {version}, visible files: {names}. "
+        f"Run bash scripts/mahjong_wu.sh precompile --arch {arch} in the shared checkout "
+        "or launch without WU_CUBIN_REQUIRED=1 to allow a local build."
+    )
+
+
+def cached(arch, source, options, version, report):
+    folder = cache_dir()
+    path = _image_path(folder, arch, source, options, version)
     timeout = int(os.environ.get("WU_NVRTC_TIMEOUT", "900"))
     started = time.monotonic()
 
@@ -114,9 +144,7 @@ def cached(arch, source, options, version, report):
             progress("캐시 재사용")
             return data
         if os.getenv("WU_CUBIN_REQUIRED") == "1":
-            raise RuntimeError(
-                f"No verified CUDA image at {path}. Run bash scripts/mahjong_wu.sh precompile --arch {arch} with matching sources, CCCL and NVRTC."
-            )
+            raise _missing(path, arch, version)
         progress("시작")
         data = _build(arch, source, options, folder, progress, timeout)
         if not data.startswith(b"\x7fELF"):
@@ -181,32 +209,40 @@ def _ok(result, operation="NVRTC"):
 
 def compile_cubin(arch, report=None):
     """Build native code for this GPU. Avoid a driver-side PTX JIT/version dependency."""
-    from importlib.metadata import distribution
+    from importlib.metadata import PackageNotFoundError, distribution
 
-    from cuda.bindings import nvrtc
-
-    cccl = distribution("nvidia-cuda-cccl")
-    include = Path(cccl.locate_file("nvidia/cu13/include"))
+    report = report or (lambda msg: print(msg, flush=True))
     options = [
         b"--std=c++17",
         b"--device-as-default-execution-space",
         f"--gpu-architecture=sm_{arch}".encode(),
-        f"-I{include}/cccl".encode(),
-        f"-I{include}".encode(),
     ]
     source = _source().encode()
+    pinned = _image_path(cache_dir(), arch, source, options, CPU_BUILD)
+    data = _read(pinned)
+    if data is not None:
+        report(f"CUDA 커널 컴파일  NVRTC sm_{arch}  CPU 빌드 캐시 재사용  {pinned}")
+        return data
+    try:
+        from cuda.bindings import nvrtc
+
+        cccl = distribution("nvidia-cuda-cccl")
+        nvrtc_package = distribution("nvidia-cuda-nvrtc")
+    except (ImportError, PackageNotFoundError) as exc:
+        if os.getenv("WU_CUBIN_REQUIRED") == "1":
+            raise _missing(pinned, arch, CPU_BUILD) from exc
+        raise
+    include = Path(cccl.locate_file("nvidia/cu13/include"))
+    options.extend([f"-I{include}/cccl".encode(), f"-I{include}".encode()])
     version = (
         cccl.version,
-        distribution("nvidia-cuda-nvrtc").version,
+        nvrtc_package.version,
         tuple(map(int, nvrtc.nvrtcVersion()[1:])),
     )
-    return cached(
-        arch,
-        source,
-        options,
-        version,
-        report or (lambda msg: print(msg, flush=True)),
+    report(
+        f"CUDA 커널 컴파일  NVRTC sm_{arch}  {version}  {_image_path(cache_dir(), arch, source, options, version)}"
     )
+    return cached(arch, source, options, version, report)
 
 
 def _compile(arch, source, options):
@@ -249,7 +285,10 @@ def main():
     if args.check_only:
         os.environ["WU_CUBIN_REQUIRED"] = "1"
 
-    print(f"WU sm_{args.arch}  cache {cache_dir()}", flush=True)
+    print(
+        f"WU sm_{args.arch}  uid={os.getuid()}  cache {cache_dir().resolve()}",
+        flush=True,
+    )
     start = time.monotonic()
     image = compile_cubin(args.arch)
     print(

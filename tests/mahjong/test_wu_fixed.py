@@ -1,3 +1,5 @@
+import hashlib
+import sys
 from random import Random
 
 import numpy as np
@@ -35,6 +37,36 @@ def test_shared_image_key_and_validation(tmp_path, monkeypatch):
     next(tmp_path.glob("*.cubin")).write_bytes(b"x" * 32 + image)
     with pytest.raises(RuntimeError, match="No verified"):
         read()
+
+
+def test_cpu_image_is_usable_without_local_nvrtc(tmp_path, monkeypatch):
+    monkeypatch.setenv("WU_CUBIN_CACHE", str(tmp_path))
+    monkeypatch.setenv("WU_CUBIN_REQUIRED", "1")
+    monkeypatch.setitem(sys.modules, "cuda.bindings", None)
+    monkeypatch.setattr(wu_cubin, "_build", lambda *a: pytest.fail("unexpected build"))
+    options = [
+        b"--std=c++17",
+        b"--device-as-default-execution-space",
+        b"--gpu-architecture=sm_90",
+        b"-Icpu-only",
+    ]
+    path = wu_cubin._image_path(
+        tmp_path,
+        90,
+        wu_cubin._source().encode(),
+        options,
+        ("13.0.85", "13.0.88", (13, 0)),
+    )
+    with pytest.raises(RuntimeError, match="empty cache"):
+        wu_cubin.compile_cubin(90)
+    image = b"\x7fELFtest"
+    path.write_bytes(hashlib.sha256(image).digest() + image)
+    assert wu_cubin.compile_cubin(90) == image
+    with pytest.raises(RuntimeError, match="no image for sm_86"):
+        wu_cubin.compile_cubin(86)
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(RuntimeError, match="damaged"):
+        wu_cubin.compile_cubin(90)
 
 
 def test_streams_match_python_across_rollover_and_inactive_turns():
