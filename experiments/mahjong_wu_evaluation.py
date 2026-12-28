@@ -3,6 +3,7 @@
 import gzip
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -93,6 +94,42 @@ def plan_for_run(run, out=None):
     )
 
 
+def match_progress(folder, games):
+    """Read the current attempt's last complete lines, including pre-finish ticks."""
+    from experiments.mahjong_wu_display import duration
+
+    try:
+        with (folder / "match.log").open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            stream.seek(max(0, stat.st_size - 8192))
+            lines = stream.read(8192).decode(errors="replace").split("\n")[:-1]
+    except FileNotFoundError:
+        return "시작 기록 없음"
+
+    active = lock_state(folder / "compare.lock").startswith("사용 중")
+    state = "대결 중" if active else "대결 잠금 없음 · 결과 대기"
+    fields = [state]
+    for line in reversed(lines):
+        # Retries append to the same file. Never reuse the previous attempt's tick.
+        if line.startswith("대결 "):
+            break
+        tick = re.search(r"완료 (\d+)/(\d+)반장 +진행 (\d+)탁 +정산 ([\d,]+)국", line)
+        if tick:
+            done, total, tables, hands = tick.groups()
+            scope = "이번 실행 " if int(total) != games else ""
+            fields.append(f"{scope}완료 {done}/{total}반장  정산 {hands}국")
+            if active:
+                fields.append(f"진행 {tables}탁")
+            break
+        if line.startswith(f"[{folder.name}] ") and (
+            count := re.search(r"(\d+/\d+반장)$", line)
+        ):
+            fields.append(f"완료 {count[1]}")
+            break
+    fields.append(f"로그 {duration(time.time() - stat.st_mtime)} 전")
+    return "  ".join(fields)
+
+
 def arena_status(out, manifest, step, *, details=False):
 
     journal = out / "arena.jsonl"
@@ -152,16 +189,14 @@ def arena_status(out, manifest, step, *, details=False):
     )
     state = None
     if pending:
-        stage, _, name, _ = pending
+        stage, _, name, games = pending
         folder = out / "arena-progress" / f"{stage:04}" / name
         if stage > step:
             state = "저장 전"
         elif (folder / "comparison.json").exists():
             state = "결과 기록 중"
-        elif (folder / "match.log").exists():
-            state = "대결 로그 있음 · 결과 대기"
         else:
-            state = "시작 기록 없음"
+            state = match_progress(folder, games)
     return {"results": list(matches.values()), "next": pending, "state": state}
 
 

@@ -52,6 +52,35 @@ def test_core_only_at_milestones(tmp_path):
     assert [s.model for s in jobs] == [s.model for s in ev.stages(2048, 1)]
 
 
+def test_pending_progress_tracks_live_tables_without_reusing_old_attempt(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "arena-progress/0300/wh"
+    folder.mkdir(parents=True)
+    log = folder / "match.log"
+    log.write_text(
+        "대결 1종  동시 1종\n"
+        "[past] cpu  완료 0/32반장  진행 32탁  정산 151국  123.4스텝/s\n"
+        "[past] cpu  완료 3/32반장  진행 29탁  정산 175국"
+    )
+    monkeypatch.setattr(ev.time, "time", lambda: log.stat().st_mtime + 12)
+    with ev.lock(folder / "compare.lock"):
+        text = ev.match_progress(folder, 32)
+        assert "대결 중" in text and "로그 12초 전" in text
+        assert "완료 0/32반장" in text and "정산 151국" in text and "진행 32탁" in text
+    text = ev.match_progress(folder, 32)
+    assert "대결 잠금 없음" in text and "진행 32탁" not in text
+    with log.open("a") as f:
+        f.write("\n대결 1종  동시 1종\n")
+    assert "정산" not in ev.match_progress(folder, 32)
+    with log.open("a") as f:
+        f.write("[wh] 1000670000 ppo 2  4/32반장\n")
+    assert "완료 4/32반장" in ev.match_progress(folder, 32)
+    with log.open("a") as f:
+        f.write("[past] cpu  완료 1/28반장  진행 27탁  정산 123국  30.2스텝/s\n")
+    assert "이번 실행 완료 1/28반장" in ev.match_progress(folder, 32)
+
+
 def test_committed_only_and_deduplication(tmp_path):
     out = tmp_path
     write_json(out / "run.json", {"schedule": ["normal", "yaku"]})
