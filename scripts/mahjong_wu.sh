@@ -128,18 +128,27 @@ if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audi
     if [[ "$1" == arena-defense ]]; then mode=defense; fi
     if [[ "$1" == arena-audit ]]; then mode=audit; fi
     shift
-    if [[ -z "${PYTHON_BIN:-}" ]]; then
-        for candidate in .venv/bin/python .venv-cuda/bin/python python3; do
-            if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
-                py="$candidate"
-                break
-            fi
-        done
+    if [[ "$mode" == audit && ${1:-} == record ]]; then
+        echo "패보 분석  Python 환경 확인  PID $$" >&2
     fi
-    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then
+    if [[ -z "${PYTHON_BIN:-}" ]]; then
+        cuda=0
         case " $* " in
-            *" --device cuda "*|*" --web-device cuda "*|*" --web-device=cuda "*) py=.venv-cuda/bin/python ;;
+            *" --device cuda "*|*" --device=cuda "*|*" --gpus "*|*" --gpus="*|*" --web-device cuda "*|*" --web-device=cuda "*) cuda=1 ;;
         esac
+        if [[ "$cuda" == 1 && -x .venv-cuda/bin/python ]]; then
+            py=.venv-cuda/bin/python
+        else
+            for candidate in .venv/bin/python .venv-cuda/bin/python python3; do
+                if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
+                    py="$candidate"
+                    break
+                fi
+            done
+        fi
+    fi
+    if [[ "$mode" == audit && ${1:-} == record ]]; then
+        echo "패보 분석  $py  모듈 로드" >&2
     fi
     exec "$py" -u -m "experiments.mahjong_wu_$mode" "$@"
 fi

@@ -590,12 +590,14 @@ bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit" \
 bash scripts/mahjong_wu.sh prepare-web
 out=runs/wu-ftt-events
 bash scripts/mahjong_wu.sh arena-audit record --arena "$out/arena-progress/0124" \
-  --out "$out/audit-0124" --device cuda --oracle --opponents mahjax epsilon
+  --out "$out/audit-0124" --gpus 8 --oracle --opponents mahjax epsilon
 bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit-0124" \
   --group no_safe --section diagnosis predictor --target rival --web-device cuda
 ```
 
-이 예시는 124회 중간 아레나에서 두 상대의 대결이 끝난 뒤 실행한다. 이미 같은 설정으로 기록했다면 `record`는 생략한다. CPU에서 웹 예측을 실행하려면 `--web-device cpu`를 쓴다. 웹 AI 입력을 재구성할 때 해당 국면까지 패보를 재생하고 손패와 종국 정산 점수를 대조한다.
+이 예시는 124회 중간 아레나에서 두 상대의 대결이 끝난 뒤 실행한다. `record --gpus 8`은 보이는 GPU마다 작업자를 하나씩 띄워 128반장을 나눠 처리한다. GPU 두 장에서는 `--gpus 2`, CPU 작업자 네 개로 실행할 때는 `--device cpu --workers 4`를 쓴다. 기존 `--device cuda`는 한 장을 쓴다. 한 반장씩 저장하고 같은 체크포인트·패보·오라클 설정을 검증해 재사용한다. 작업자 수를 바꿔 이어갈 때는 기존 `record`를 먼저 종료한다. 결과 집계는 양쪽 반장이 모두 저장된 시드만 사용한다.
+
+처음에는 Python 로드, 입력 확인, 첫 반장 재생과 CPU 피처 컴파일, 추론, 압축 단계를 출력한다. 이후에는 저장된 반장 수와 예상 잔여 시간을 표시한다. 첫 실행에는 준비 시간이 포함되므로 예상치는 여러 반장이 끝난 뒤 확인한다. 이미 같은 설정으로 기록했다면 `record`는 생략한다. CPU에서 웹 예측을 실행하려면 `--web-device cpu`를 쓴다. 웹 AI 입력을 재구성할 때 해당 국면까지 패보를 재생하고 손패와 종국 정산 점수를 대조한다.
 
 서버에서 다운로드가 막히면 릴리스의 `netThrown_epoch_25_single.pth`를 옮긴 뒤 `bash scripts/mahjong_wu.sh prepare-web /경로/netThrown_epoch_25_single.pth`로 설치한다. 기본 경로는 `model/thrown_model/0/netThrown_epoch_25_single.pth`다. 다른 위치를 쓸 때는 설치와 분석 모두 `MAHJONG_MODEL_DIR`을 `thrown_model`의 상위 디렉터리로 지정한다.
 

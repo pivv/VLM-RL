@@ -1,11 +1,13 @@
 """Offline WU arena audit. Keep raw prediction tensors separate from replay labels."""
 
 import argparse
+import faulthandler
 import hashlib
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic
 
 import numpy as np
 
@@ -64,7 +66,7 @@ def pad(batches, fill=0):
     return out
 
 
-def predict(model, views, batch, *, oracle=None):
+def predict(model, views, batch, *, oracle=None, progress=None):
     """Only the observation enters the predictor. Optional hidden inputs go to VRPO."""
     import torch
 
@@ -95,6 +97,8 @@ def predict(model, views, batch, *, oracle=None):
     with torch.inference_mode(), wt_batch.feature_backend("cpu"):
         for start in range(0, len(views), batch):
             part = views[start : start + batch]
+            if progress:
+                progress(f"입력 계산  {start:,}/{len(views):,}행")
             rows = wt_batch.encode_batch(model, part)
             inputs = model._inputs(rows)
             if oracle is not None:
@@ -122,6 +126,8 @@ def predict(model, views, batch, *, oracle=None):
             keys.append("forecast")
             if oracle is not None:
                 keys.append("q")
+            if progress:
+                progress(f"모델 추론  {start:,}/{len(views):,}행")
             out = model(
                 inputs,
                 actor_only=oracle is None,
@@ -188,7 +194,7 @@ def oracle_state(t, view, model):
     return hidden, wu_table.oracle_snapshot(t) if model.oracle_forecast else None
 
 
-def replay(data, name, side, model, batch, oracle=False):
+def replay(data, name, side, model, batch, oracle=False, progress=None):
     """Rebuild both lineups, including the rival's own public decision problem."""
     from experiments import mahjong_arena_discards as tiles
     from experiments.mahjong_pairs import play_match
@@ -217,6 +223,8 @@ def replay(data, name, side, model, batch, oracle=False):
         index = 0
 
         def deal(self):
+            if progress:
+                progress(f"패보 재생  {self.index:,}/{len(data['moves']):,}수")
             super().deal()
             self.follow = turn_forecast.Timeline()
             self.follow.start(self.board)
@@ -396,7 +404,7 @@ def replay(data, name, side, model, batch, oracle=False):
             if json.loads(json.dumps(hand[k])) != old[k]:
                 raise ValueError(f"replay mismatch in {k}")
     missing = np.full_like(next(y for y in labels if y is not None), -1)
-    results = predict(model, views, batch, oracle=privileged)
+    results = predict(model, views, batch, oracle=privileged, progress=progress)
     return dict(
         game=encoded(data),
         positions=encoded(positions),
@@ -408,13 +416,11 @@ def replay(data, name, side, model, batch, oracle=False):
     )
 
 
-def record(args):
+def _games(args):
     from experiments import mahjong_wu_review as review
-    from experiments.mahjong_mixed import load
 
-    model = None
     digest = None
-    for name in args.opponents or ["mahjax", "epsilon"]:
+    for name in dict.fromkeys(args.opponents or ["mahjax", "epsilon"]):
         folder = args.arena / name
         cfg = review.read(folder / "config.json")
         match = review.read(folder / "comparison.json")
@@ -441,12 +447,10 @@ def record(args):
         items = meta["seeds"][: args.pairs or None]
         if len({x["seed"] for x in items}) != len(items):
             raise ValueError("duplicate paired seed")
-        for i, item in enumerate(items, 1):
-            size = 0
+        for item in items:
             for side in ("ppo", bot):
                 seed = item["seed"]
                 src = folder / f"{seed}-{side}.json"
-                data = src.read_bytes()
                 identity = {
                     "version": VERSION,
                     "model": digest,
@@ -456,62 +460,196 @@ def record(args):
                     "seed": seed,
                     "focal": item["focal"],
                     "oracle": args.oracle,
-                    "game_sha256": hashlib.sha256(data).hexdigest(),
                 }
                 dest = args.out / name / f"{seed}-{side}.npz"
-                if dest.exists():
-                    with np.load(dest, allow_pickle=False) as a:
-                        if read(a, "meta") != identity:
-                            raise ValueError(
-                                f"기존 분석과 입력 불일치  {dest}  다른 --out을 지정하세요."
-                            )
-                else:
-                    if model is None:
-                        paths = (
-                            [args.model]
-                            if args.model
-                            else [Path(info["path"]), args.arena / "model.pt"]
-                        )
-                        for parent in (args.arena.parent, args.arena.parent.parent):
-                            if (parent / "run.json").exists():
-                                paths.extend(
-                                    [
-                                        parent / "models" / Path(info["path"]).name,
-                                        *sorted((parent / "review").glob("*/model.pt")),
-                                    ]
-                                )
-                        path = next(
-                            (
-                                p
-                                for p in paths
-                                if p.is_file() and review.digest(p) == digest
-                            ),
-                            None,
-                        )
-                        if path is None:
-                            raise ValueError(
-                                f"대결 당시 가중치 필요  --model model.pt  SHA256 {digest}"
-                            )
-                        model = load(path).to(args.device)
-                        if not model.decision_tokens or (
-                            args.oracle and model.central is None
-                        ):
-                            raise ValueError(
-                                "WU만 지원합니다. --oracle은 VRPO 전용입니다."
-                            )
-                    game = json.loads(data)
-                    if (
-                        game["match"]["seed"] != seed
-                        or game["match"]["focal"] != item["focal"]
-                    ):
-                        raise ValueError(f"paired seat mismatch in {src}")
-                    result = replay(game, name, side, model, args.batch, args.oracle)
-                    pack(dest, meta=encoded(identity), **result)
-                size += dest.stat().st_size
-            print(
-                f"{name}  {i}/{len(items)}쌍  시드 {seed}  두 반장 {size / 2**20:.1f} MiB",
-                flush=True,
-            )
+                yield src, dest, identity, info
+
+
+def _checkpoint(args, info):
+    from experiments import mahjong_wu_review as review
+
+    paths = (
+        [args.model] if args.model else [Path(info["path"]), args.arena / "model.pt"]
+    )
+    for parent in (args.arena.parent, args.arena.parent.parent):
+        if (parent / "run.json").exists():
+            if "path" in info:
+                paths.append(parent / "models" / Path(info["path"]).name)
+            paths.extend(sorted((parent / "review").glob("*/model.pt")))
+    for path in paths:
+        if path.is_file() and review.digest(path) == info["sha256"]:
+            return path
+    raise ValueError(
+        f"대결 당시 가중치 필요  --model model.pt  SHA256 {info['sha256']}"
+    )
+
+
+def _load_model(path, device, oracle):
+    from experiments.mahjong_mixed import load
+
+    model = load(path).to(device)
+    if not model.decision_tokens or (oracle and model.central is None):
+        raise ValueError("WU만 지원합니다. --oracle은 VRPO 전용입니다.")
+    return model
+
+
+def _record_game(job, model, batch, *, trace=False):
+    src, dest, identity = job
+    start = monotonic()
+    last = start
+    shown = set()
+
+    def progress(label):
+        nonlocal last
+        stage = label.split("  ")[0]
+        if trace and (stage not in shown or monotonic() - last >= 10):
+            last = monotonic()
+            shown.add(stage)
+            print(f"패보 분석  {dest.stem}  {label}  +{last - start:.0f}초", flush=True)
+
+    data = src.read_bytes()
+    game = json.loads(data)
+    if any(game["match"][k] != identity[k] for k in ("seed", "focal")):
+        raise ValueError(f"paired seat mismatch in {src}")
+    meta = {**identity, "game_sha256": hashlib.sha256(data).hexdigest()}
+    from vlm_rl.envs.mahjong import wt_kernels
+
+    with wt_kernels.trace(progress):
+        result = replay(
+            game, meta["opponent"], meta["side"], model, batch, meta["oracle"], progress
+        )
+    replayed = monotonic()
+    progress("압축 저장")
+    pack(dest, meta=encoded(meta), **result)
+    return replayed - start, monotonic() - replayed
+
+
+def _init_worker(devices, path, oracle):
+    # Each spawned process owns one model for its lifetime. No CUDA IPC.
+    global _worker_model
+    import torch
+
+    device = devices.get()
+    torch.set_num_threads(1)
+    if device.startswith("cuda"):
+        torch.cuda.set_device(device)
+    _worker_model = _load_model(path, device, oracle)
+
+
+def _worker_game(job, batch, trace):
+    faulthandler.dump_traceback_later(120)
+    try:
+        return _record_game(job, _worker_model, batch, trace=trace)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def _parallel(jobs, devices, path, args):
+    import multiprocessing
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+
+    ctx = multiprocessing.get_context("spawn")
+    available = ctx.SimpleQueue()
+    for device in devices:
+        available.put(device)
+    queue = iter(jobs)
+    active = {}
+    try:
+        with ProcessPoolExecutor(
+            len(devices),
+            mp_context=ctx,
+            initializer=_init_worker,
+            initargs=(available, path, args.oracle),
+        ) as pool:
+            # Bound the in-flight work so an interruption never drains the full audit.
+            while True:
+                while len(active) < len(devices):
+                    job = next(queue, None)
+                    if job is None:
+                        break
+                    active[
+                        pool.submit(_worker_game, job, args.batch, job is jobs[0])
+                    ] = job
+                if not active:
+                    break
+                done, _ = wait(active, timeout=10, return_when=FIRST_COMPLETED)
+                if not done:
+                    print(
+                        f"패보 분석 중  {len(active)}반장  {next(iter(active.values()))[0].name}",
+                        flush=True,
+                    )
+                for task in done:
+                    job = active.pop(task)
+                    yield job, task.result()
+    finally:
+        available.close()
+
+
+def record(args):
+    from experiments import mahjong_wu_review as review
+
+    print(f"패보 분석  원본·체크포인트·기존 기록 확인  {args.arena}", flush=True)
+    pending = []
+    reused = 0
+    path = None
+    for src, dest, identity, info in _games(args):
+        if dest.exists():
+            with np.load(dest, allow_pickle=False) as a:
+                if read(a, "meta") != {**identity, "game_sha256": review.digest(src)}:
+                    raise ValueError(
+                        f"기존 분석과 입력 불일치  {dest}  다른 --out을 지정하세요."
+                    )
+            reused += 1
+            continue
+        if path is None:
+            path = _checkpoint(args, info)
+        pending.append((src, dest, identity))
+    total = reused + len(pending)
+    print(
+        f"패보 분석  총 {total:,}반장  재사용 {reused:,}  남은 {len(pending):,}",
+        flush=True,
+    )
+    if not pending:
+        return
+
+    count = min(getattr(args, "workers", 1), len(pending))
+    if args.device == "cuda":
+        import torch
+
+        print("패보 분석  CUDA 장치 확인", flush=True)
+        visible = torch.cuda.device_count()
+        if visible < count:
+            raise ValueError(f"CUDA 장치 {visible}개가 보입니다. 요청 {count}개")
+        devices = [f"cuda:{i}" for i in range(count)]
+    else:
+        devices = ["cpu"] * count
+    print(
+        f"분석 시작  {args.device} × {count}  배치 {args.batch}  오라클 {args.oracle}  첫 실행에 CPU 피처 컴파일 포함",
+        flush=True,
+    )
+    start = last = monotonic()
+    if count == 1:
+        model = _load_model(path, devices[0], args.oracle)
+        completed = (
+            (job, _record_game(job, model, args.batch, trace=job is pending[0]))
+            for job in pending
+        )
+    else:
+        completed = _parallel(pending, devices, path, args)
+    for i, ((_, dest, info), (seconds, write)) in enumerate(completed, 1):
+        if __name__ == "__main__":
+            faulthandler.dump_traceback_later(120)
+        now = monotonic()
+        if i != 1 and i != len(pending) and now - last < 5:
+            continue
+        last = now
+        left = (now - start) * (len(pending) - i) / i
+        eta = f"  잔여 약 {left / 60:.1f}분" if count <= i < len(pending) else ""
+        print(
+            f"패보 분석  {reused + i:,}/{total:,}반장  경과 {now - start:.0f}초{eta}  "
+            f"{info['opponent']} {dest.stem}  재생·추론 {seconds:.1f}초  저장 {write:.1f}초",
+            flush=True,
+        )
 
 
 def parse_args():
@@ -524,7 +662,12 @@ def parse_args():
     rec.add_argument(
         "--model", type=Path, help="matching .pt if the original checkpoint moved"
     )
-    rec.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    rec.add_argument("--device", choices=("cpu", "cuda"))
+    parallel = rec.add_mutually_exclusive_group()
+    parallel.add_argument("--gpus", type=int, help="use CUDA with one process per GPU")
+    parallel.add_argument(
+        "--workers", type=int, default=1, help="processes (one per device on CUDA)"
+    )
     rec.add_argument("--batch", type=int, default=128)
     rec.add_argument(
         "--oracle",
@@ -589,6 +732,14 @@ def parse_args():
     )
     report.add_argument("--report", type=Path)
     args = p.parse_args()
+    if args.mode == "record":
+        if args.gpus is not None:
+            if args.device == "cpu":
+                p.error("--gpus requires CUDA")
+            args.device, args.workers = "cuda", args.gpus
+        args.device = args.device or "cpu"
+        if args.workers < 1:
+            p.error("worker or GPU count must be positive")
     if args.pairs < 0 or getattr(args, "batch", 1) < 1:
         p.error("invalid pair count or batch size")
     if args.opponents and any(
@@ -604,7 +755,11 @@ def parse_args():
 def main():
     args = parse_args()
     if args.mode == "record":
-        record(args)
+        faulthandler.dump_traceback_later(120)
+        try:
+            record(args)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
     else:
         from experiments.mahjong_wu_audit_report import summarize
 

@@ -195,9 +195,33 @@ def test_record_resumes_after_partial_pair(tmp_path, monkeypatch):
         audit.record(args)
     audit.record(args)
     assert len(calls) == 5 and calls[-2:] == [(101, "mahjax")] * 2
+    # Resuming with a different device count never imports a checkpoint
+    # or allocates GPUs for a completed archive.
+    args.workers = 8
+    args.device = "cuda"
+    args.model.unlink()
+    audit.record(args)
+    assert len(calls) == 5
     args.oracle = False
     with pytest.raises(ValueError, match="입력 불일치"):
         audit.record(args)
+
+
+def test_record_cuda_parallel_args(monkeypatch):
+    import sys
+
+    argv = ["audit", "record", "--arena", "games", "--out", "archive"]
+    monkeypatch.setattr(sys, "argv", argv + ["--gpus", "8"])
+    args = audit.parse_args()
+    assert (args.device, args.workers) == ("cuda", 8)
+    for flags in (
+        ["--gpus", "0"],
+        ["--device", "cpu", "--gpus", "2"],
+        ["--workers", "-1"],
+    ):
+        monkeypatch.setattr(sys, "argv", argv + flags)
+        with pytest.raises(SystemExit):
+            audit.parse_args()
 
 
 def test_declared_vs_optional_dama_distinguishes_other_discards():
