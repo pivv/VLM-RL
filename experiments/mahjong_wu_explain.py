@@ -166,7 +166,7 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
             from vlm_rl.envs.mahjong import oracle_forecast, wu_table
 
             rows = torch.as_tensor(
-                wu_table.Lane.from_table(table)._snap, device=hidden.device
+                wu_table.oracle_snapshot(table), device=hidden.device
             )[None]
             hidden = oracle_forecast.packet(rows, hidden)
         inputs = (*inputs, hidden)

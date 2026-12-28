@@ -506,6 +506,38 @@ class Lane:
         return lane
 
 
+def _write_players(x, b, o):
+    for i, p in enumerate(b.players):
+        pos = 40 + i * 28
+        x[pos] = len(p.hand)
+        x[pos + 1 : pos + 1 + len(p.hand)] = p.hand
+        x[pos + 15 : pos + 17] = _mask(p.waiting_type)
+        x[pos + 17] = sum((1 << j) for j, k in enumerate(_FLAGS) if getattr(p, k))
+        x[pos + 18] = p.pao_who
+        melds = o.seats[i].melds
+        upgraded = {tiles[0] // 4 for k, _, _, tiles in melds if k == "chakan"}
+        for k, source, called, tiles in melds:
+            if k == "pon" and tiles[0] // 4 in upgraded:
+                continue
+            j = pos + 20 + 2 * x[pos + 19]
+            x[j : j + 2] = _pack(k, tiles, source, called)
+            x[pos + 19] += 1
+
+
+def oracle_snapshot(t):
+    """Only the seat and player rows consumed by the offline oracle.
+
+    Another player may already have accepted ron. These read-only facts
+    remain valid through all responses, even when play cannot be resumed
+    from a fresh curriculum opening. Do not import the queue or the wall.
+    """
+    row = np.zeros(152, np.int32)
+    o = t.observation
+    row[17], row[25] = o.seat, o.game_type
+    _write_players(row, t.board, o)
+    return row
+
+
 def _import(x, t):
     b = t.board
     o = t.observation
@@ -549,21 +581,8 @@ def _import(x, t):
         x[267] = w.ends
         if w.payments:
             x[270:274] = w.payments
+    _write_players(x, b, o)
     for i, p in enumerate(b.players):
-        pos = 40 + i * 28
-        x[pos] = len(p.hand)
-        x[pos + 1 : pos + 1 + len(p.hand)] = p.hand
-        x[pos + 15 : pos + 17] = _mask(p.waiting_type)
-        x[pos + 17] = sum((1 << j) for j, k in enumerate(_FLAGS) if getattr(p, k))
-        x[pos + 18] = p.pao_who
-        melds = o.seats[i].melds
-        upgraded = {tiles[0] // 4 for k, _, _, tiles in melds if k == "chakan"}
-        for k, source, called, tiles in melds:
-            if k == "pon" and tiles[0] // 4 in upgraded:
-                continue
-            j = pos + 20 + 2 * x[pos + 19]
-            x[j : j + 2] = _pack(k, tiles, source, called)
-            x[pos + 19] += 1
         x[306 + 2 * i : 308 + 2 * i] = _mask(tile // 4 for tile in p.thrown)
         x[314 + i] = p.thrown[0] // 4 if p.thrown else -1
     for j, c in enumerate(o.choices):

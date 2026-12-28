@@ -183,9 +183,7 @@ def oracle_state(t, view, model):
     for j in range(3):
         hand = t.board.players[(view.seat + j + 1) % 4].hand
         hidden[j, : len(hand)] = [codes[i] for i in hand]
-    return hidden, np.copy(
-        wu_table.Lane.from_table(t)._snap
-    ) if model.oracle_forecast else None
+    return hidden, wu_table.oracle_snapshot(t) if model.oracle_forecast else None
 
 
 def replay(data, name, side, model, batch, oracle=False):

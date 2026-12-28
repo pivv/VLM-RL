@@ -90,3 +90,99 @@ def test_top_three_do_not_count_masked_exit_or_unranked_fourth_option():
     q = np.array([[4, 3, 2, 1, 8], [1, 2, 3, 4, 5]], float)
     assert report.shortlist(q, allowed, danger).tolist() == [False, False]
     assert report.shortlist(-q, allowed, danger).tolist() == [True, False]
+
+
+def test_oracle_can_read_the_second_and_third_ron_offer(monkeypatch):
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong import wu_table
+    from .test_riichi_kan import multiple_ron
+
+    model = policy_from_config(
+        ppo.training_config(build(options.settings(cli("--critic-mode", "vrpo"), 2)))
+    ).eval()
+    assert model.oracle_forecast
+    views, hidden = [], []
+    play = Table.play
+
+    def observe(table, index, **kwargs):
+        if len(table.choices) == 2 and table.choices[1].kind == "ron":
+            view = table.observation
+            views.append(view)
+            accepted = table._state.accepted_wins
+            assert len(accepted) == len(views) - 1
+            if accepted:
+                with pytest.raises(ValueError, match="partially settled"):
+                    wu_table.Lane.from_table(table)
+            hidden.append(audit.oracle_state(table, view, model))
+            assert table._state.accepted_wins == accepted
+            snap = hidden[-1][1]
+            assert snap[17] == view.seat
+            if not accepted:
+                np.testing.assert_array_equal(
+                    snap[40:152], wu_table.Lane.from_table(table)._snap[40:152]
+                )
+            else:
+                np.testing.assert_array_equal(snap[40:152], hidden[0][1][40:152])
+        return play(table, index, **kwargs)
+
+    monkeypatch.setattr(Table, "play", observe)
+    t = multiple_ron("tenhou", (1, 2))
+    assert len(views) == 3 and len(t.result["wins"]) == 2
+    scores = audit.predict(model, views, 2, oracle=hidden)
+    assert scores["q"].shape == (3, 2, 4)
+    assert np.isfinite(scores["q"]).all()
+    np.testing.assert_allclose(
+        scores["actor"], audit.predict(model, views, 2)["actor"], atol=1e-5
+    )
+
+
+def test_record_resumes_after_partial_pair(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from experiments import mahjong_mixed, mahjong_wu_review as review
+
+    args = SimpleNamespace(
+        arena=tmp_path / "arena",
+        out=tmp_path / "audit",
+        model=tmp_path / "model.pt",
+        device="cpu",
+        batch=4,
+        oracle=True,
+        pairs=2,
+        opponents=["mahjax"],
+    )
+    args.model.write_bytes(b"wu")
+    digest = review.digest(args.model)
+    folder = args.arena / "mahjax"
+    folder.mkdir(parents=True)
+
+    def save(name, data):
+        (folder / f"{name}.json").write_text(json.dumps(data))
+
+    save("config", {"checkpoint": digest, "opponent": "mahjax"})
+    save("comparison", {"A": {"sha256": digest}, "pairs": 2})
+    items = [dict(seed=i, focal=0) for i in (100, 101)]
+    save("paired", {"pairs": 2, "seeds": items})
+    for item in items:
+        for side in ("ppo", "mahjax"):
+            save(f"{item['seed']}-{side}", {"match": item})
+    model = SimpleNamespace(decision_tokens=True, central=object())
+    monkeypatch.setattr(
+        mahjong_mixed, "load", lambda p: SimpleNamespace(to=lambda device: model)
+    )
+    calls = []
+
+    def replay(game, name, side, *argv):
+        calls.append((game["match"]["seed"], side))
+        if len(calls) == 4:
+            raise RuntimeError("interrupted")
+        return {"example": np.array([1])}
+
+    monkeypatch.setattr(audit, "replay", replay)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        audit.record(args)
+    audit.record(args)
+    assert len(calls) == 5 and calls[-2:] == [(101, "mahjax")] * 2
+    args.oracle = False
+    with pytest.raises(ValueError, match="입력 불일치"):
+        audit.record(args)
