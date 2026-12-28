@@ -35,7 +35,9 @@ from experiments.mahjong_curriculum import (
     endgame_table,
     pao_table,
     practice_contexts,
+    practice_gap,
     practice_table,
+    shanten,
     training_stage,
     transform_wall,
 )
@@ -159,6 +161,7 @@ def play(
     drill_block=None,
     call_offset=None,
     coverage=None,
+    shape_pass=0,
     single_round=False,
     contexts=None,
     focus_only=False,
@@ -252,12 +255,13 @@ def play(
 
     rank_utility = policy.rank_utility
 
-    def transform(dealer, focus=None):
+    def transform(dealer, focus=None, gap=0):
         if start == "normal":
             return None
         return partial(
             deal_near_ready,
             one_away=start == "one_away",
+            gap=gap,
             mixed=start == "mixed",
             focus=focus,
             shuffle_from=dealer if shuffle_opening else None,
@@ -478,11 +482,13 @@ def play(
                     drill_seats[seed] = (tables[seed, focus].dealer + 1) % 4
                 counts["scenario.defense_" + name] += 1
                 continue
+            gap = practice_gap(seed, shape_pass) if contexts is not None else 0
             if contexts is not None:
                 learners = [s for s in range(4) if live(seed, s)]
                 seat = drill_seats[seed] = Random(f"learner:{seed}").choice(learners)
             if start == "yaku":
                 scenarios[seed, focus] = YakuStart(
+                    gap=gap,
                     swap=mirror(seed),
                     advanced=drill_block is not None,
                     learners=[seat]
@@ -496,7 +502,7 @@ def play(
                 )
             if contexts is not None:
                 make_hand = scenarios.get((seed, focus)) or transform(
-                    contexts[seed][0] % 4, seat
+                    contexts[seed][0] % 4, seat, gap
                 )
                 # Four equal turn bands per 32-table batch, independent of workers.
                 laps = 4 * (seed % 4) + Random(f"turn:{seed}").randrange(4)
@@ -509,6 +515,9 @@ def play(
                     laps,
                 )
                 counts[f"practice_start.turn_{len(t.log) // 4 + 1}"] += 1
+                if shape_pass:
+                    actual = shanten([int(tid) // 4 for tid in t.observation.hand[:-1]])
+                    counts[f"practice_start.shanten_{actual}"] += 1
                 counts["practice_start.discards"] += len(t.log)
                 counts["practice_start.tsumogiri"] += sum(m["tsumogiri"] for m in t.log)
                 counts[f"practice_start.round_{t.round}"] += 1
@@ -2232,6 +2241,8 @@ def minibatch_update(
     gate_balance=0.0,
     value_lambda=None,
     entropy_coef=0.01,
+    critic_lr=None,
+    clip=ppo.PPO.clip,
     branch_weight=0.0,
     q_weight=0.0,
     rare_yaku_weight=1.0,
@@ -2241,7 +2252,9 @@ def minibatch_update(
     ddp_config=None,
 ):
     """Compute GAE per seat before shuffling. Normalize actor advantages only."""
-    cfg = ppo.PPO(gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef)
+    cfg = ppo.PPO(
+        gamma=1.0, gae_lambda=gae_lambda, entropy_coef=entropy_coef, clip=clip
+    )
     steps = [s for path in paths for s in path.steps]
     n = len(steps)
     if not n:
@@ -2366,6 +2379,7 @@ def minibatch_update(
     options = {
         "rollin_rows": extra,
         "cfg": cfg,
+        "critic_lr": critic_lr,
         "n": n,
         "epochs": epochs,
         "size": size,
@@ -2460,6 +2474,7 @@ def _optimize(
     targets,
     chosen_ids,
     pair_bank,
+    critic_lr=None,
     vector_targets=None,
     rollin_scale=None,
     rollin_rows=0,
@@ -2483,8 +2498,8 @@ def _optimize(
 
     device = old.device
     practice = getattr(policy, "central", None) is not None and vector_targets is None
-    step_optimizer = (
-        vrpo.practice_step(policy, optimizer) if practice else optimizer.step
+    step_optimizer = vrpo.scheduled_step(
+        policy, optimizer, critic_lr=critic_lr, practice=practice
     )
     metrics = Counter()
     processed = 0
@@ -3172,7 +3187,7 @@ def parse_args(argv=None):
         action="store_true",
         help="seat-specific public tile counts, structural call readiness and delayed yaku labels",
     )
-    ap.add_argument("--wu-lr", choices=("matches", "updates"))
+    wu.schedule_options(ap)
     ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--wu-drills", type=int, default=1)
@@ -3191,10 +3206,10 @@ def parse_args(argv=None):
     if args.reader_ffn and args.reader_layers is None:
         ap.error("--reader-ffn requires --reader-layers")
     if args.wu_tables:
+        vars(args).update(wu.schedule_config(args, args.critic_mode))
         wu.configure(args)
-        args.wu_lr = args.wu_lr or "matches"
-    elif args.wu_lr:
-        ap.error("--wu-lr requires --wu-tables")
+    elif wu.schedule_flags(vars(args)):
+        ap.error("WU schedules require --wu-tables")
     elif args.wu_packing:
         ap.error("--wu-packing requires --wu-tables")
     elif args.wu_drills != 1:
@@ -3630,9 +3645,7 @@ def parse_args(argv=None):
     ):
         ap.error("practice requires a v3 extension with enough extra updates")
     seed_slots = (
-        len(wu.plan(args.wu_tables, args.wu_drills))
-        if args.wu_packing
-        else args.updates
+        wu.from_config(vars(args))[-1].clock if args.wu_packing else args.updates
     )
     train_end = args.seed + seed_slots * max(
         args.batch, args.drill_batch + args.yaku_extra
@@ -3734,6 +3747,9 @@ def training_config(args):
         "wu_arch": None,
         "wu_tables": 0,
         "wu_lr": None,
+        "wu_lr_horizon": None,
+        "wu_matches": None,
+        "wu_curriculum": None,
         "wu_drills": 1,
         "wu_packing": "",
         "calculated_hand": False,
@@ -3761,6 +3777,10 @@ def training_config(args):
             del config[k]
     if args.wu_lr == "updates":
         config.pop("wu_lr")
+    if args.wu_matches == wu.MATCHES:
+        config.pop("wu_matches")
+    if args.wu_curriculum == "phased":
+        config.pop("wu_curriculum")
     if not args.branches_per_match:
         for k in ("branches_per_match", "branch_weight", "branch_repeats"):
             del config[k]
@@ -3931,6 +3951,7 @@ def next_practice(args, index, games):
         {
             "game_type": 169 if args.long else 161,
             "start": job.task,
+            "shape_pass": wu.shape_pass(args, job),
             "round_rewards": args.round_rewards,
             "shuffle_opening": args.shuffle_opening,
             "suit_swap": args.suit_swap,
@@ -4124,8 +4145,17 @@ def main(argv=None, *, runtime=None):
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):
-        schedule_updates = len(wu.plan(args.wu_tables, args.wu_drills))
+        schedule_updates = wu.from_config(vars(args))[-1].clock
         tempo_start = wu.job_for(args, args.tempo_from).clock
+    # Extending the LR horizon must not delay PRISM risk reviews for millions of games.
+    risk_after = schedule_updates // 2
+    if args.wu_lr == "ftt":
+        risk_after = (
+            wu.plan(args.wu_tables, args.wu_drills, curriculum=args.wu_curriculum)[
+                -1
+            ].clock
+            // 2
+        )
     start = perf_counter()
     game_type = 169 if args.long else 161
 
@@ -4218,14 +4248,20 @@ def main(argv=None, *, runtime=None):
                     with torch.random.fork_rng(devices=[]):
                         rival = load(path).to(args.device)
                     previous = path
-                lr = (
-                    wu.learning_rate(args, i)
-                    if args.wu_lr == "matches"
-                    else schedule(args.lr, args.final_lr, clock, schedule_updates)
-                )
-                entropy = schedule(
-                    args.entropy_coef, args.final_entropy, clock, schedule_updates
-                )
+                if args.wu_lr == "ftt":
+                    rates = wu.ftt_update(args, i)
+                    lr, entropy = rates.actor, rates.entropy
+                    critic_lr, clip = rates.critic, rates.clip
+                else:
+                    lr = (
+                        wu.learning_rate(args, i)
+                        if args.wu_lr == "matches"
+                        else schedule(args.lr, args.final_lr, clock, schedule_updates)
+                    )
+                    entropy = schedule(
+                        args.entropy_coef, args.final_entropy, clock, schedule_updates
+                    )
+                    critic_lr, clip = lr, ppo.PPO.clip
                 for group in opt.param_groups:
                     group["lr"] = lr
                 if progress:
@@ -4272,6 +4308,7 @@ def main(argv=None, *, runtime=None):
                     drill_block=first if args.decision_drills else None,
                     call_offset=call_offset,
                     coverage=coverage,
+                    shape_pass=wu.shape_pass(args, job),
                     single_round=single_round,
                     focus_only=single_round and args.practice_from_matches,
                     contexts=practice_contexts(
@@ -4295,7 +4332,7 @@ def main(argv=None, *, runtime=None):
                     and 0 < args.defense_prism_from <= i
                     and start_mode == "normal",
                     risk_branches=args.decision_drills
-                    and clock > schedule_updates // 2
+                    and clock > risk_after
                     and start_mode == "normal",
                 )
                 collected_at = perf_counter()
@@ -4327,6 +4364,12 @@ def main(argv=None, *, runtime=None):
                     entropy_coef=entropy,
                     league_opponent=path.name if path else None,
                 )
+                if job:
+                    practice = single_round and args.critic_mode == "vrpo"
+                    stats["critic_lr"] = critic_lr * (
+                        vrpo.PRACTICE_LR_FACTOR if practice else 1
+                    )
+                    stats["ppo_clip"] = clip
                 collected = perf_counter()
                 stats["start"] = start_mode
                 if args.drill_batch:
@@ -4404,6 +4447,8 @@ def main(argv=None, *, runtime=None):
                             gate_balance=args.gate_balance,
                             value_lambda=args.value_lambda,
                             entropy_coef=entropy,
+                            critic_lr=critic_lr,
+                            clip=clip,
                             q_weight=args.q_weight,
                             rare_yaku_weight=args.rare_yaku_weight,
                             microbatch=getattr(

@@ -169,28 +169,35 @@ PRACTICE_LR_FACTOR = 0.1
 
 
 def practice_step(model, optimizer):
+    return scheduled_step(model, optimizer, practice=True)
+
+
+def scheduled_step(model, optimizer, *, critic_lr=None, practice=False):
     """Scale the actual Adam step, keeping the optimizer and saved group order.
 
     Scaling the loss alone largely cancels out in Adam. Build the split once
-    for a whole practice update, after the match-count LR schedule is set.
+    per collection, after loading Adam on each DDP rank.
     """
+    if not practice and (
+        critic_lr is None or all(g["lr"] == critic_lr for g in optimizer.param_groups)
+    ):
+        return optimizer.step
     critic = {
         p
         for name, p in model.named_parameters()
-        if name.startswith(("critic_", "central."))
+        if name.startswith(("critic_", "critic.", "central."))
     }
     original = optimizer.param_groups
     groups = []
     for group in original:
-        for slow in (False, True):
-            params = [p for p in group["params"] if (p in critic) == slow]
+        rate = group["lr"] if critic_lr is None else critic_lr
+        if practice:
+            rate *= PRACTICE_LR_FACTOR
+        for is_critic in (False, True):
+            params = [p for p in group["params"] if (p in critic) == is_critic]
             if params:
                 groups.append(
-                    dict(
-                        group,
-                        params=params,
-                        lr=group["lr"] * (PRACTICE_LR_FACTOR if slow else 1),
-                    )
+                    dict(group, params=params, lr=rate if is_critic else group["lr"])
                 )
 
     def step():

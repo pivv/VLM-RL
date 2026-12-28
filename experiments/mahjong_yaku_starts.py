@@ -114,12 +114,15 @@ def starting_faces(rng, shape):
 class YakuStart:
     """One instance per table. Seat and shape are available only for logging."""
 
-    def __init__(self, *, swap=False, advanced=False, learners=None, sample=None):
+    def __init__(
+        self, *, swap=False, advanced=False, learners=None, sample=None, gap=0
+    ):
         self.shapes = ADVANCED if advanced else SHAPES
         self.swap = swap
         self.focus = None
         self.learners = learners
         self.sample = sample
+        self.gap = gap
 
     def __call__(self, wall, rng):
         rand = Random(int(rng.randint(2**31)))
@@ -134,6 +137,20 @@ class YakuStart:
             Random(f"yaku:{seed}:{block}").shuffle(choices)
             self.shape = choices[i]
         faces = starting_faces(rand, self.shape)
+        # Move only complete tenpai templates back. Preserve call offers,
+        # already incomplete kokushi hands and the dedicated catalogue.
+        if self.gap and self.shape in (
+            "kokushi_13",
+            "suuankou_tanki",
+            "chuuren_9",
+            "chiitoitsu",
+            "honitsu",
+            "chinitsu",
+            "toitoi",
+        ):
+            from experiments.mahjong_curriculum import earlier_faces
+
+            faces = earlier_faces(rand, faces, self.gap)
         # The first two faces are the intended pair or incomplete sequence.
         # Wall transformation swaps man and pin after this initializer runs.
         self.focus = None

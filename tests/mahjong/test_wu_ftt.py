@@ -1,0 +1,306 @@
+"""Match-clock optimization, mixed drills and fixed evaluation points."""
+
+import ast
+import os
+import subprocess
+import sys
+from collections import Counter
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from experiments import mahjong_curriculum as drills
+from experiments import mahjong_fleet as fleet
+from experiments import mahjong_mixed as mixed
+from experiments import mahjong_ppo as ppo
+from experiments import mahjong_wu as wu
+from experiments import mahjong_wu_args as options
+from experiments import mahjong_wu_display as display
+from experiments import mahjong_wu_evaluation as arena
+from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_scale as scale
+from experiments.mahjong_yaku_starts import ADVANCED, YakuStart
+from experiments.run_storage import write_json
+from vlm_rl.envs.mahjong import vrpo
+
+from .test_wu_scale import build, cli
+
+
+def setup(*args):
+    return options.settings(
+        cli("--critic-mode", "vrpo", "--practice-pack", "4", *args), 2
+    )
+
+
+def test_ftt_server_preset_and_staged_resume():
+    plan = subprocess.check_output(
+        ["bash", "scripts/mahjong_wu.sh", "ftt", "plan"],
+        text=True,
+        env=dict(os.environ, PYTHON_BIN=sys.executable),
+    )
+    cfg = ast.literal_eval(plan.splitlines()[0])
+    model = mixed.policy_from_config(ppo.training_config(build(cfg)))
+    assert len(model.encoder.layers) + len(model.actor_decoder.decoder.layers) == 6
+    assert len(model.critic_encoder.layers) + len(model.critic_decoder.layers) == 4
+    assert model.actions.draw_encoder.layer == 2
+    assert model.critic_features.actions.draw_encoder.layer == 1
+    assert model.encoder.layers[0].self_attn.embed_dim == 192
+    assert model.critic_encoder.layers[0].self_attn.embed_dim == 128
+    assert model.public_encoder.layers[0].self_attn.embed_dim == 128
+    assert plan.count("mahjax 64반장") == 2
+    jobs = scale.from_config(vars(build(cfg)))
+    assert scale.stop_at(jobs, 102400) == (313, 102400)
+    assert jobs[313].offset == 102400 and jobs[313].task == "normal"
+    assert scale.stop_at(jobs, 204800) == (363, 204800)
+    assert scale.stop_at(jobs, 18000000) == (len(jobs), 18000000)
+    with pytest.raises(ValueError, match="exceeds"):
+        scale.stop_at(jobs, 18000001)
+    assert [
+        (s.step, s.matches)
+        for s in arena.plan_for_run(cfg)
+        if s.step <= 313 and "mahjax" in dict(s.pairs)
+    ] == [(289, 54400), (313, 102400)]
+
+
+def test_pause_target_is_session_only(tmp_path, monkeypatch):
+    out = tmp_path / "wu-ftt"
+    configs = []
+
+    def watch(args, info):
+        cmd = wu.fleet_command(args, info)
+        assert int(cmd[cmd.index("--until") + 1]) == args.until
+        assert info["sessions"][-1]["until"] == args.until
+        assert info["goals"]["matches"] == 18_000_000
+        assert len(display.session_schedule(info)) == args.until
+        assert info["pause_matches"] == args.until_matches
+        cfg = ppo.training_config(build(info))
+        configs.append(cfg)
+        assert (
+            scale.totals(scale.from_config(cfg)[: args.until])["matches"]
+            == args.until_matches
+        )
+        write_json(out / f"commit-{args.until:04}.json", {"step": args.until})
+        return args.until
+
+    monkeypatch.setattr(wu, "watch", watch)
+    argv = ["wu", "train", "--out", str(out), "--device", "cpu", "--skip-checks"]
+    initial = [
+        "--profile",
+        "large",
+        "--critic-mode",
+        "vrpo",
+        "--wu-matches",
+        "18000000",
+        "--practice-pack",
+        "4",
+    ]
+    for target, flags in (("102400", initial), ("204800", [])):
+        monkeypatch.setattr(sys, "argv", [*argv, *flags, "--until-matches", target])
+        wu.main()
+    assert len(configs) == 2 and configs[0] == configs[1]
+    assert len(review.read(out / "run.json")["sessions"]) == 2
+
+
+def test_arena_chain_pauses_after_last_interim_scan(tmp_path, monkeypatch):
+    out = tmp_path / "wu-ftt"
+    cfg = setup("--wu-matches", "18000000")
+    jobs = scale.from_config(vars(build(cfg)))
+    stages = arena.plan_for_run(cfg)
+
+    def train(cmd, check):
+        assert check and cmd[2] == "train" and "--until-matches" in cmd
+        write_json(
+            out / "run.json",
+            cfg | {"schedule": [j.task for j in jobs], "sessions": [{"until": 313}]},
+        )
+        (out / "models").mkdir()
+        for s in stages:
+            if s.step <= 313:
+                (out / "models" / s.model).touch()
+        write_json(out / "commit-0313.json", {"step": 313})
+        (out / "complete").touch()
+
+    matches = []
+
+    def evaluate(out, stage, name, opponent, pairs, *rest):
+        matches.append((stage.step, name, pairs))
+
+    monkeypatch.setattr(subprocess, "run", train)
+    monkeypatch.setattr(arena, "evaluate", evaluate)
+    monkeypatch.setattr(arena, "refresh", lambda *_: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["wu", "train-arena", "--out", str(out), "--until-matches", "102400"],
+    )
+    wu.main()
+    assert matches == [
+        (s.step, name, n) for s in stages if s.step <= 313 for name, n in s.pairs
+    ]
+
+
+def test_short_and_full_ftt_use_the_same_schedule():
+    short = build(setup())
+    full = build(setup("--wu-matches", "18000000"))
+    assert short.wu_lr == full.wu_lr == "ftt"
+    assert short.wu_lr_horizon == full.wu_lr_horizon == 18_000_000
+    assert short.lr == full.lr == 0.0002
+    assert short.wu_curriculum == full.wu_curriculum == "spiral"
+    jobs = scale.from_config(ppo.training_config(short))
+    extended = scale.from_config(ppo.training_config(full))
+    assert extended[: len(jobs)] == jobs
+    assert scale.totals(extended) == {"matches": 18_000_000, "practice_rounds": 912000}
+    assert extended[-1].size == 128
+    for i, job in enumerate(jobs, 1):
+        rates = scale.ftt_update(short, i)
+        assert rates == scale.ftt_update(full, i)
+        assert rates.actor == rates.critic == scale.learning_rate(short, i) == 2e-4
+        assert rates.clip == 0.2
+        if job.task != "normal":
+            assert rates == scale.ftt_update(short, i - 1)
+    assert rates.entropy == pytest.approx(0.03 - 0.025 * 204800 / 18_000_000)
+    assert scale.ftt_rates(4_500_000, full.wu_lr_horizon).actor == 2e-4
+    mid = scale.ftt_rates(9_000_000, full.wu_lr_horizon)
+    assert (
+        mid.actor == 1e-4
+        and mid.critic == pytest.approx(2e-4 / 2**0.5)
+        and mid.clip == 0.1
+    )
+    assert scale.ftt_update(full, full.updates) == scale.Rates(5e-5, 1e-4, 0.05, 0.005)
+    marks = arena.plan_for_run(setup("--wu-matches", "18000000"))
+    assert marks[-1].step == len(extended)
+    assert marks[-1].matches == 18_000_000 and len(marks) < 40
+    assert all(
+        arena.checkpoint_name(2048, 1, s.step, **scale.plan_options(vars(full)))
+        == s.model
+        for s in marks
+    )
+
+
+def test_resume_never_changes_an_existing_recipe():
+    cfg = setup("--wu-lr-horizon", "6000000", "--wu-matches", "307200")
+    assert options.settings(cli(), 2, cfg, completed=9) == cfg
+    assert build(cfg).wu_lr_horizon == 6_000_000
+    for flag, value in (
+        ("--wu-lr", "updates"),
+        ("--wu-lr-horizon", "5000000"),
+        ("--wu-matches", "204800"),
+        ("--wu-curriculum", "phased"),
+    ):
+        with pytest.raises(ValueError, match="new WU"):
+            options.settings(cli(flag, value), 2, cfg, completed=9)
+    old = {k: v for k, v in cfg.items() if k not in scale.SCHEDULE_KEYS}
+    for mode in ("updates", "matches"):
+        run = old | ({"wu_lr": mode} if mode == "matches" else {})
+        args = build(options.settings(cli(), 2, run, completed=395))
+        assert args.wu_lr == mode and args.wu_curriculum == "phased"
+        assert args.lr == 0.0003 and args.final_lr == 0.00003
+        assert "wu_curriculum" not in ppo.training_config(args)
+    with pytest.raises(ValueError, match="horizon"):
+        setup("--wu-lr-horizon", "0")
+
+
+def test_spiral_keeps_exercise_coverage_offsets_and_arena():
+    cfg = setup()
+    jobs = scale.from_config(vars(build(cfg)))
+    assert jobs[0].task == "normal" and jobs[1].task == "yaku"
+
+    def budget(rows):
+        counts = Counter()
+        for j in rows:
+            if j.task != "normal":
+                counts[j.task] += j.size
+                counts["catalogue"] += j.extra
+        return counts
+
+    original = budget(scale.plan())
+    assert original["catalogue"] == 80000
+    assert budget(jobs) == original
+    offsets = Counter()
+    for j in jobs:
+        assert j.offset == offsets[j.task]
+        offsets[j.task] += j.size
+    for phase in range(5):
+        assert budget(j for j in jobs if j.phase == phase) == {
+            k: v // 5 for k, v in original.items()
+        }
+    assert all(j.task == "normal" for j in jobs if j.phase >= 5)
+    marks = arena.plan_for_run(cfg)
+    assert [m.matches for m in marks] == [m.matches for m in arena.stages(2048, 1)]
+    for stages in (marks, arena.stages(2048, 1, packing="68x4")):
+        assert [m.matches for m in stages if dict(m.pairs).get("mahjax") == 32] == [
+            54400,
+            102400,
+        ]
+    assert [
+        m.step
+        for m in arena.stages(2048, 1, packing="68x4")
+        if "mahjax" in dict(m.pairs)
+    ] == [351, 375]
+
+
+def test_advanced_practice_reaches_scheduled_hand_and_prefetch_reproduces_it():
+    args = build(setup())
+    jobs = scale.from_config(vars(args))
+    i = next(i for i, j in enumerate(jobs, 1) if j.phase == 4 and j.task == "one_away")
+    seeds, kw, league = ppo.next_practice(args, i, [{"boundaries": []}])
+    assert kw["shape_pass"] == 5 and not league
+    group = seeds[:16]
+    opts = fleet.practice_options(kw, group)
+    policy = SimpleNamespace(rank_utility=(), decision_tokens=True)
+    tables, *_, counts = ppo.play(policy, group, prepare_only=True, **opts)
+    expected = Counter()
+    for (seed, _), table in tables.items():
+        actual = drills.shanten([int(t) // 4 for t in table.observation.hand[:-1]])
+        assert actual == 1 + drills.practice_gap(seed, 5)
+        expected[actual] += 1
+    assert set(expected) == {1, 2, 3}
+    assert all(counts[f"practice_start.shanten_{n}"] == c for n, c in expected.items())
+    assert all(drills.practice_gap(seed, 1) == 0 for seed in group)
+
+
+@pytest.mark.parametrize("gap", [1, 2])
+def test_yakuman_routes_survive_harder_closed_starts(gap):
+    seen = set()
+    for pos in range(len(ADVANCED)):
+        wall = list(range(136))
+        scenario = YakuStart(learners=[1], advanced=True, sample=(pos, 1222), gap=gap)
+        scenario(wall, np.random.RandomState(pos))
+        assert sorted(wall) == list(range(136))
+        original = list(range(136))
+        plain = YakuStart(learners=[1], advanced=True, sample=(pos, 1222))
+        plain(original, np.random.RandomState(pos))
+        if scenario.shape in ("kokushi_13", "suuankou_tanki", "chuuren_9"):
+            faces = [t // 4 for t in wall[14:27]]
+            missing = Counter(t // 4 for t in original[14:27]) - Counter(faces)
+            assert sum(missing.values()) == drills.shanten(faces) == gap
+            seen.add(scenario.shape)
+        elif scenario.shape.startswith(("pon_", "chi_")):
+            assert wall == original and plain.focus == scenario.focus
+    assert len(seen) == 3
+
+
+def test_critic_adam_step_preserves_single_checkpoint_group():
+    model = torch.nn.ModuleDict(
+        {
+            name: torch.nn.Linear(1, 1, bias=False)
+            for name in ("actor", "predictor", "central", "critic_encoder")
+        }
+    )
+    opt = torch.optim.Adam(model.parameters(), lr=5e-5)
+    for practice in (False, True):
+        before = [p.detach().clone() for p in model.parameters()]
+        for p in model.parameters():
+            p.grad = torch.ones_like(p)
+        vrpo.scheduled_step(model, opt, critic_lr=1e-4, practice=practice)()
+        rate = 1e-5 if practice else 1e-4
+        assert [
+            (a - b).item() for a, b in zip(before, model.parameters())
+        ] == pytest.approx([5e-5, 5e-5, rate, rate], abs=5e-8)
+        state = opt.state_dict()
+        assert (
+            len(state["param_groups"]) == 1 and state["param_groups"][0]["lr"] == 5e-5
+        )
+        opt.load_state_dict(state)

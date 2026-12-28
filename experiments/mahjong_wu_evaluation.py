@@ -31,11 +31,18 @@ class Stage:
 
 
 @lru_cache(maxsize=16)
-def stages(tables, multiplier, suite="all", packing=""):
+def stages(
+    tables,
+    multiplier,
+    suite="all",
+    packing="",
+    matches=scale.MATCHES,
+    curriculum="phased",
+):
     if not tables:
         return ()
-    plan = scale.plan(tables, multiplier, packing)
-    files = scale.milestones(tables, multiplier, packing)
+    plan = scale.plan(tables, multiplier, packing, matches, curriculum)
+    files = scale.milestones(tables, multiplier, packing, matches, curriculum)
     rows = []
     matches = 0
     threshold = 81920
@@ -46,18 +53,19 @@ def stages(tables, multiplier, suite="all", packing=""):
         if not end and matches < threshold:
             continue
         if matches >= threshold:
-            threshold += 20480
+            # Retain the short-run checkpoints, then sample long runs sparsely.
+            threshold += 20480 if threshold < scale.MATCHES else 1_024_000
         pairs = {}
         if suite == "core":
             if step in files and step != len(plan):
                 pairs = dict.fromkeys(CORE, 16)
         elif step != len(plan):
-            large = step in files
+            large = step in files or matches >= scale.MATCHES
             pairs["wh"] = 32 if large else 16
             if rows:
                 pairs["previous"] = 32 if large else 16
             if large:
-                pairs.update(wt=32, epsilon=32, **{"miai-c": 32})
+                pairs.update(wt=32, mahjax=32, epsilon=32, **{"miai-c": 32})
         rows.append(
             Stage(
                 step,
@@ -69,11 +77,19 @@ def stages(tables, multiplier, suite="all", packing=""):
     return tuple(rows)
 
 
-def checkpoint_name(tables, multiplier, step, packing=""):
+def checkpoint_name(
+    tables, multiplier, step, packing="", matches=scale.MATCHES, curriculum="phased"
+):
     return next(
         (
             s.model
-            for s in stages(tables, multiplier, packing=packing)
+            for s in stages(
+                tables,
+                multiplier,
+                packing=packing,
+                matches=matches,
+                curriculum=curriculum,
+            )
             if s.step == step
         ),
         None,
@@ -90,7 +106,7 @@ def plan_for_run(run, out=None):
         (run.get("tables_per_gpu") or 0) * run.get("shards", 1),
         run.get("drill_multiplier") or 1,
         suite_for(out) if out is not None else "all",
-        run.get("wu_packing", ""),
+        **scale.plan_options(run),
     )
 
 
@@ -501,7 +517,9 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
         print(result)
 
 
-def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
+def watch(
+    out, *, workers=2, tables=32, devices=0, follow=False, stop=None, finish=None
+):
     # train-arena starts its watcher before the resumed child clears the
     # last run's failed.json. Its lifetime is controlled by alongside().
     managed = stop is not None
@@ -511,6 +529,8 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
     failures = 0
     with lock(out / "arena-progress.lock", wait=False):
         while True:
+            # Read the final pointer *after* observing the pause signal.
+            last_scan = finish is not None and finish.is_set()
             pointer = review.latest(out)
             if pointer and (out / "run.json").exists():
                 run = review.read(out / "run.json")
@@ -567,7 +587,7 @@ def watch(out, *, workers=2, tables=32, devices=0, follow=False, stop=None):
                     )
                 ):
                     break
-            if not follow or stop.wait(10):
+            if last_scan or not follow or stop.wait(10):
                 break
     return failures
 
@@ -580,10 +600,11 @@ def alongside(out, enabled, workers, suite="all"):
         yield
         return
     stop = Event()
+    finish = Event()
 
     def runner():
         try:
-            watch(out, workers=workers, follow=True, stop=stop)
+            watch(out, workers=workers, follow=True, stop=stop, finish=finish)
         except (
             OSError,
             RuntimeError,
@@ -600,7 +621,9 @@ def alongside(out, enabled, workers, suite="all"):
     thread = Thread(target=runner, daemon=True)
     thread.start()
     try:
-        yield
+        yield finish
+        if finish.is_set():
+            thread.join()
     finally:
         stop.set()
         thread.join(timeout=12)

@@ -105,10 +105,6 @@ def preflight(args, mark=print):
     if device == "cpu" and features != "cpu":
         raise SystemExit("--features cuda requires CUDA training")
     config["features"] = features
-    if config["profile"] == "large":
-        # Preserve the schedule on a trained run. Step zero has no PPO data.
-        trained = completed > 0
-        config["wu_lr"] = saved.get("wu_lr", "updates") if trained else "matches"
     verbose = getattr(args, "verbose", True)
     if verbose:
         print(f"설정 {config}")
@@ -177,22 +173,40 @@ def preflight(args, mark=print):
     schedule = [ppo.scheduled_start(plan, i)[0] for i in range(1, plan.updates + 1)]
     matches, drills = recipe.planned_budget(ppo.training_config(plan), plan.updates, 0)
     goals = {"matches": matches, "practice_rounds": drills}
+    target = getattr(args, "until_matches", None)
+    if target is not None and not plan.wu_tables:
+        raise ValueError("--until-matches requires --profile large")
+    pause = None
     if plan.wu_tables:
         from experiments import mahjong_wu_scale as scale
         from experiments.mahjong_wu_evaluation import suite_for
 
         if verbose:
             scale.describe(
-                plan.wu_tables, plan.wu_drills, suite_for(args.out), plan.wu_packing
+                plan.wu_tables,
+                plan.wu_drills,
+                suite_for(args.out),
+                **scale.plan_options(config),
             )
             print(
                 f"일반 대국 예측기 리플레이 {plan.aux_replay:,}건  갱신당 최대 {min(plan.aux_replay, options.LEGACY_REPLAY):,}건 추가  {plan.replay_batch * plan.replay_steps if plan.aux_replay else 0:,}건 학습  미래 정답 반감기 {plan.replay_half_life}회(0은 감쇠 없음)"
             )
-        if plan.wu_lr == "matches":
+        if plan.wu_curriculum == "spiral":
+            print("커리큘럼  5회 순환  후반 조패와 역 연습에 높은 샨텐 포함")
+        if plan.wu_lr == "ftt":
+            scale.describe_ftt(matches, plan.wu_lr_horizon)
+        elif plan.wu_lr == "matches":
             print(
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
             )
         jobs = scale.from_config(vars(plan))
+        if target is not None:
+            args.until, pause = scale.stop_at(jobs, target)
+            if completed > args.until:
+                raise ValueError(
+                    "이미 지난 정지 지점입니다. --until-matches에 더 큰 누적 반장 수를 지정하세요."
+                )
+            print(f"이번 실행  일반 누적 {pause:,}반장  {args.until:,}회 저장 후 정지")
         peak = max(
             (j.size + j.extra for j in jobs[completed:] if j.task != "normal"),
             default=0,
@@ -251,6 +265,9 @@ def preflight(args, mark=print):
             f"모델     Actor {arch['actor_layers']}×{arch['actor_width']}  Critic {arch['critic_layers']}×{arch['critic_width']}  예측기 폭 {arch['predictor_width']}"
         )
         print(
+            f"게이트   Actor {arch['draw_gate_layer']}층 뒤  Critic {arch['critic_draw_gate_layer']}층 뒤"
+        )
+        print(
             f"실행     {device} × {count}  BF16 {fast['bf16']}  Flash {fast['flash']}  FFN 컴파일 {fast['compile']}"
         )
     from experiments.mahjong_wu_graph import enabled
@@ -290,6 +307,7 @@ def preflight(args, mark=print):
         **config,
         schedule=schedule,
         goals=goals,
+        pause_matches=pause,
     )
     if args.skip_checks:
         mark("장치 행렬·입력 대조와 모델 순전파 검사 생략")
@@ -506,7 +524,7 @@ def show_stats(rows, info):
     for label, fields in [
         (
             "PPO",
-            "lr actor critic q_loss entropy approx_kl grad_norm value_explained_variance",
+            "lr critic_lr ppo_clip entropy_coef actor critic q_loss entropy approx_kl grad_norm value_explained_variance",
         ),
         (
             "예측 손실",
@@ -561,7 +579,11 @@ def show_stats(rows, info):
         print(
             f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {g['candidate_rmse']:.1f}  채택 {g['accepted']}"
         )
-    if (eta := display.remaining(rows, schedule, info.get("wu_packing"))) is not None:
+    if (
+        eta := display.remaining(
+            rows, display.session_schedule(info), info.get("wu_packing")
+        )
+    ) is not None:
         print(
             f"  누적 {rows[-1]['seconds'] / 3600:.2f}h  잔여 약 {eta / 3600:.2f}h (일반·연습별 최근 최대 8회 중앙값)"
         )
@@ -570,7 +592,14 @@ def show_stats(rows, info):
 def checkpoint_lines(out, info, step, modified, saved_cache):
     """Keep only rendered lines, not the full training history, between polls."""
     panel = display.Panel()
-    key = (step, modified, panel.width, len(info["schedule"]), info.get("wu_packing"))
+    key = (
+        step,
+        modified,
+        panel.width,
+        len(info["schedule"]),
+        info.get("wu_packing"),
+        info.get("pause_matches"),
+    )
     if saved_cache is not None and key in saved_cache:
         return saved_cache[key]
     rows = review.committed(out / "metrics.jsonl", step)
@@ -1015,6 +1044,8 @@ def train(args):
                 "start_unix": time.time(),
                 "skip_checks": args.skip_checks,
                 "skip_e2e": skip_e2e,
+                "until": args.until,
+                "pause_matches": info.get("pause_matches"),
                 "revision": info["revision"],
                 "gpus": info["gpus"],
                 "ppo_microbatch": info.get("ppo_microbatch"),
@@ -1039,7 +1070,9 @@ def train(args):
         if step == len(info["schedule"]):
             package(out)
         else:
-            print("중간 저장 완료. --until 없이 같은 폴더에서 계속할 수 있습니다.")
+            print(
+                "중간 저장 완료. 같은 폴더에서 정지 옵션을 빼거나 다음 누적 반장 수를 지정해 재개할 수 있습니다."
+            )
 
 
 def package(out):
@@ -1168,6 +1201,7 @@ def _main():
     profile.add_argument("--json", action="store_true")
     plan = commands.add_parser("plan")
     options.options(plan)
+    plan.add_argument("--until-matches", type=int)
     for parser in (chain, plan, setup, test):
         parser.add_argument(
             "--arena-suite",
@@ -1243,10 +1277,16 @@ def _main():
                 "--interval", type=int, default=30, help="seconds between status checks"
             )
             cmd.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-            cmd.add_argument(
+            stop = cmd.add_mutually_exclusive_group()
+            stop.add_argument(
                 "--until",
                 type=int,
                 help="stop at a committed update (0 checks initialization)",
+            )
+            stop.add_argument(
+                "--until-matches",
+                type=int,
+                help="pause at the first normal batch reaching this cumulative hanchan count, keeping the full schedule",
             )
     for action in ("publish", "verify"):
         commands.add_parser(action).add_argument("folder", type=Path)
@@ -1316,11 +1356,14 @@ def _main():
         config = options.settings(args, args.gpus or 2)
         print(config)
         if config["profile"] == "large":
+            if config["wu_lr"] == "ftt":
+                scale.describe_ftt(config["wu_matches"], config["wu_lr_horizon"])
             scale.describe(
                 config["shards"] * config["tables_per_gpu"],
                 config["drill_multiplier"],
                 args.arena_suite,
-                config["wu_packing"],
+                until_matches=args.until_matches,
+                **scale.plan_options(config),
             )
             print(
                 f"수집기당 연습 동시 상한 {config['practice_tables_per_gpu'] or '전체'}  PRISM 연습 {config['practice_prism_batch']} · 일반 {config['prism_batch']}"

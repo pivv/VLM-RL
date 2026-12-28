@@ -4,6 +4,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export WU_CUBIN_CACHE="${WU_CUBIN_CACHE:-$PWD/.cache/wu-cubin-$UID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2
+# Two H100s. The stop count is cumulative and never rescales the learning rates.
+if [[ "${1:-}" == ftt ]]; then
+    shift
+    target="${1:-102400}"
+    if [[ "$target" == plan || "$target" =~ ^[1-9][0-9]*$ ]]; then
+        if [[ $# -gt 0 ]]; then shift; fi
+    elif [[ "$target" == --* ]]; then
+        target=102400
+    else
+        echo "Usage: bash scripts/mahjong_wu.sh ftt [plan|CUMULATIVE_MATCHES] [OPTIONS]" >&2
+        exit 2
+    fi
+    preset=(--gpus 2 --critic-mode vrpo --actor-width 192 --critic-width 128
+        --actor-layers 6 --draw-gate-layer 2 --critic-layers 4 --critic-draw-gate-layer 1
+        --predictor-width 128 --wu-lr ftt --wu-curriculum spiral --wu-matches 18000000
+        --practice-pack 4 --practice-tables-per-gpu 1024 --prism-batch 2048
+        --practice-prism-batch 4096 --ppo-microbatch 2048)
+    if [[ "$target" == plan ]]; then
+        exec bash scripts/mahjong_wu.sh plan "${preset[@]}" --until-matches 102400 "$@"
+    fi
+    export WU_FAST="${WU_FAST:-1}" WU_COMPILE="${WU_COMPILE:-0}"
+    export WU_COLLECT_FAST="${WU_COLLECT_FAST:-1}" WU_COLLECT_GRAPH="${WU_COLLECT_GRAPH:-0}"
+    exec bash scripts/mahjong_wu.sh train-arena --out runs/wu-vrpo-ftt-a192-c128 \
+        "${preset[@]}" --interval 10 --until-matches "$target" "$@"
+fi
 # Apply the preset only to actual training and the PPO benchmark. Keep
 # reference comparisons and arena inference in their original precision.
 if [[ ( "${1:-}" == train || "${1:-}" == e2e ) && "${WU_FAST:-0}" == 1 ]]; then

@@ -125,7 +125,9 @@ def run(args, train_flags):
     suite = getattr(args, "arena_suite", None) or evaluation.suite_for(out)
     with (
         lock(out / "train-arena.lock", wait=False),
-        evaluation.alongside(out, getattr(args, "interim", False), args.workers, suite),
+        evaluation.alongside(
+            out, getattr(args, "interim", False), args.workers, suite
+        ) as finish_interim,
     ):
         try:
             with lock(out / "wu.lock", wait=False):
@@ -158,6 +160,26 @@ def run(args, train_flags):
                     exc.returncode if exc.returncode > 0 else 128 - exc.returncode
                 ) from None
             folder = finished(out)
+            if (
+                not folder
+                and (out / "complete").is_file()
+                and (pointer := review.latest(out))
+            ):
+                run = review.read(out / "run.json")
+                step = review.read(pointer)["step"]
+                if (
+                    run.get("sessions")
+                    and step == run["sessions"][-1].get("until")
+                    and step < len(run["schedule"])
+                ):
+                    print(
+                        f"예약 정지  {step:,}회 저장 완료  최종 대결은 전체 학습 완료 후 실행",
+                        flush=True,
+                    )
+                    if finish_interim is not None:
+                        print("저장된 시점까지 중간 아레나를 마칩니다.", flush=True)
+                        finish_interim.set()
+                    return
         if not folder:
             raise SystemExit(
                 "최종 저장이 확인되지 않아 대결을 시작하지 않습니다. 학습 상태를 확인하세요."

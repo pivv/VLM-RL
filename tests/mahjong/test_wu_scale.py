@@ -89,6 +89,10 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "ron_distribution",
             "wu_tables",
             "wu_packing",
+            "wu_matches",
+            "wu_lr",
+            "wu_lr_horizon",
+            "wu_curriculum",
             "aux_replay",
         ):
             assert getattr(actual, key) == getattr(expected, key)
@@ -449,7 +453,7 @@ def test_arena_missing_files_never_download_offline(tmp_path, opponent):
 def test_pack_remaining_drills_only_and_restore_after_another_restart():
     from experiments.mahjong_wu_evaluation import plan_for_run
 
-    base = options.settings(cli("--critic-mode", "vrpo"), 2)
+    base = options.settings(cli("--critic-mode", "vrpo", "--wu-lr", "matches"), 2)
     jobs = scale.plan()
     base["schedule"] = [j.task for j in jobs]
     packed = options.settings(

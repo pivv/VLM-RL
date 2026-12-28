@@ -102,6 +102,46 @@ _first = WC_SCHEDULE.index("normal")
 WH_SCHEDULE = ("normal",) + WC_SCHEDULE[:_first] + WC_SCHEDULE[_first + 1 :]
 SHAPE_DRILLS = ("tenpai", "one_away", "yaku")
 
+# Additional shanten above the original start. Always retain some easy
+# examples. Sample independently of seat, turn band and collector count.
+SPIRAL_GAPS = (
+    (0, 0, 0, 0),
+    (0, 0, 0, 1),
+    (0, 0, 1, 1),
+    (0, 1, 1, 2),
+    (0, 1, 2, 2),
+)
+
+
+def practice_gap(seed, pass_number):
+    if not pass_number:
+        return 0
+    return Random(f"shanten:{seed}").choice(SPIRAL_GAPS[pass_number - 1])
+
+
+def shanten(faces):
+    from vlm_rl.envs.mahjong.shape import distance
+
+    return distance([faces.count(i) for i in range(34)])[0]
+
+
+def earlier_faces(rand, faces, steps):
+    """Back up a tenpai template by exactly steps exchanges, keeping its route.
+
+    Draw distinct replacements outside the template. Check the minimum across
+    regular hands, seven pairs and orphans, since a swap can open another wait.
+    """
+    unused = [f for f in range(34) if f not in faces]
+    for _ in range(32):
+        candidate = list(faces)
+        for i, face in zip(rand.sample(range(13), steps), rand.sample(unused, steps)):
+            candidate[i] = face
+        if shanten(candidate) == steps:
+            return candidate
+    # A highly connected template may have no such substitution. Keep the
+    # original legal start and report its actual distance.
+    return faces
+
 
 def training_stage(
     update,
@@ -308,7 +348,9 @@ def practice_table(seed, game_type, context, transform, seat, laps):
     return table
 
 
-def deal_near_ready(wall, rng, *, one_away, shuffle_from=None, mixed=False, focus=None):
+def deal_near_ready(
+    wall, rng, *, one_away, shuffle_from=None, mixed=False, focus=None, gap=0
+):
     """Mixed starts fix one ready seat and one one-away seat, rotating each hand."""
     rand = Random(int(rng.randint(2**31)))
     stock = [[] for _ in range(34)]
@@ -317,7 +359,22 @@ def deal_near_ready(wall, rng, *, one_away, shuffle_from=None, mixed=False, focu
     if focus is not None:
         # WH constrains only one learning seat. Draw all three other hands,
         # first draws and the dora indicator from the remaining physical tiles.
-        hand = _hand(rand, stock, one_away)
+        if gap:
+            # Make the template on a copy. Only the final 13 physical tiles
+            # may be removed from the shuffled stock.
+            target = gap + int(one_away)
+            for _ in range(16):
+                base = _hand(rand, [s.copy() for s in stock], False)
+                faces = [t // 4 for t in base]
+                earlier = earlier_faces(rand, faces, target)
+                if earlier != faces:
+                    hand = [stock[f].pop() for f in earlier]
+                    break
+            else:
+                # Keep the original difficulty if every harder sample failed.
+                hand = _hand(rand, stock, one_away)
+        else:
+            hand = _hand(rand, stock, one_away)
         rest = [tile for group in stock for tile in group]
         rand.shuffle(rest)
         offset = 1 + 13 * focus

@@ -219,11 +219,9 @@ def verify(folder):
 def snapshots(cfg):
     if not cfg.get("wu_tables"):
         return {}
-    from experiments.mahjong_wu_scale import milestones
+    from experiments.mahjong_wu_scale import milestones, plan_options
 
-    return milestones(
-        cfg["wu_tables"], cfg.get("wu_drills", 1), cfg.get("wu_packing", "")
-    )
+    return milestones(cfg["wu_tables"], cfg.get("wu_drills", 1), **plan_options(cfg))
 
 
 def pack(out):

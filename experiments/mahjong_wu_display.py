@@ -416,9 +416,20 @@ class Panel:
                 fields.append(f"{label} {done:,}/{goal:,}{unit} ({done / goal:.1%})")
         if fields:
             self.add("누적", *fields)
-        eta = remaining(rows, info["schedule"], info.get("wu_packing"))
+        if pause := info.get("pause_matches"):
+            seen = sum(r.get("matches", 0) for r in rows)
+            self.add(
+                "이번 목표",
+                f"일반 {seen:,}/{pause:,}반장 ({seen / pause:.1%})",
+                "저장 후 정지",
+            )
+        eta = remaining(rows, session_schedule(info), info.get("wu_packing"))
         if eta is not None:
-            self.add("예상", f"학습 잔여 약 {duration(eta)}", "마지막 저장 기준")
+            self.add(
+                "예상",
+                f"{'이번 목표까지' if pause else '학습 잔여'} 약 {duration(eta)}",
+                "마지막 저장 기준",
+            )
 
     def saved(self, rows, info):
         if not rows:
@@ -445,6 +456,24 @@ class Panel:
         if predictor := predictor_summary(rows):
             self.add("예측기", *predictor)
         r = rows[-1]
+        if info.get("wu_lr") == "ftt" and "critic_lr" in r:
+            self.add(
+                "FTT",
+                f"Actor LR {r['lr']:.4g}",
+                f"Critic LR {r['critic_lr']:.4g}",
+                f"클립 {r['ppo_clip']:.4g}",
+                f"엔트로피 계수 {r['entropy_coef']:.4g}",
+            )
+        if info.get("wu_curriculum") == "spiral" and r.get("wu_phase", 6) <= 5:
+            self.add(
+                "순환",
+                f"{r['wu_phase']}/5차",
+                *(
+                    f"{i}샨텐 {n:,}국"
+                    for i in range(7)
+                    if (n := r.get(f"practice_start.shanten_{i}"))
+                ),
+            )
         fields = [
             f"{name} {r[k]:.3g}"
             for k, name in (
@@ -454,6 +483,7 @@ class Panel:
                 ("approx_kl", "KL"),
             )
             if r.get(k) is not None
+            and not (k == "lr" and info.get("wu_lr") == "ftt" and "critic_lr" in r)
         ]
         if "prism_training_share" in r:
             fields.append(f"PRISM {r['prism_training_share']:.1%}")
@@ -512,6 +542,13 @@ class Panel:
         return "\n".join(self.lines)
 
 
+def session_schedule(info):
+    schedule = info["schedule"]
+    if info.get("pause_matches") and info.get("sessions"):
+        return schedule[: info["sessions"][-1].get("until")]
+    return schedule
+
+
 def remaining(rows, schedule, packing=None):
     # A normal update and a practice update have very different wall times.
     samples = {True: [], False: []}
@@ -522,6 +559,6 @@ def remaining(rows, schedule, packing=None):
         if normal or i >= packed_from:
             samples[normal].append(row["seconds"] - prev)
         prev = row["seconds"]
-    upcoming = [stage == "normal" for stage in schedule[len(rows) :]]
-    if upcoming and all(len(samples[k]) >= 2 for k in set(upcoming)):
-        return sum(median(samples[k][-8:]) for k in upcoming)
+    upcoming = Counter(stage == "normal" for stage in schedule[len(rows) :])
+    if upcoming and all(len(samples[k]) >= 2 for k in upcoming):
+        return sum(count * median(samples[k][-8:]) for k, count in upcoming.items())

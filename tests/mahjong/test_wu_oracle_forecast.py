@@ -174,12 +174,16 @@ def test_two_joint_reads_and_early_blockers_are_seat_private():
         inputs.append(data[0].detach().clone())
 
     hooks = [layer.register_forward_pre_hook(watch) for layer in (first, second)]
-    original = model(x, actor_only=True, predictions=True)
+    original = model(x, actor_only=True, predictions=True, public_predictions=True)
     # Change only the visibility of one private tile, holding every event
     # and public count fixed. No such count should reach our public row.
     modified = x[0].clone()
     modified[:, 54] = (modified[:, 54] + 0.25) % 1
-    model((modified, *x[1:]), actor_only=True, predictions=True)
+    changed = model(
+        (modified, *x[1:]), actor_only=True, predictions=True, public_predictions=True
+    )
+    # The public estimate of our tenpai and waits must not see this private count.
+    torch.testing.assert_close(original[3][:, 0], changed[3][:, 0], atol=0, rtol=0)
     for h in hooks:
         h.remove()
     assert len(inputs) == 4

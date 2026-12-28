@@ -3,6 +3,7 @@
 import argparse
 import json
 
+from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_scale import MICRO_BATCH, PRISM_BATCH, repack
 
 LEGACY_REPLAY = 32_768
@@ -78,6 +79,7 @@ def policy_options(parser):
 def options(parser):
     policy_options(parser)
     collection_options(parser)
+    scale.schedule_options(parser)
     parser.add_argument(
         "--practice-pack",
         type=int,
@@ -189,6 +191,7 @@ def settings(args, count, saved=None, *, completed=0):
         )
     if not large and (
         args.tables_per_gpu
+        or scale.schedule_flags(vars(args))
         or getattr(args, "practice_pack", None)
         or any(getattr(args, key, None) is not None for key in LIMITS)
         or getattr(args, "ppo_microbatch", None)
@@ -300,6 +303,7 @@ def settings(args, count, saved=None, *, completed=0):
             "WU settings changed. Choose a new --out or resume without overrides"
         )
     if large:
+        config.update(scale.schedule_config(args, mode, saved, completed))
         packing = saved.get("wu_packing", "")
         factor = getattr(args, "practice_pack", None)
         if factor is not None and (
@@ -403,7 +407,6 @@ def flags(config):
         ]
         if config.get("wu_packing"):
             result += ["--wu-packing", config["wu_packing"]]
-    if config.get("wu_lr"):
-        result += ["--wu-lr", config["wu_lr"]]
+    result += scale.schedule_flags(config)
     result += ["--wu-arch", json.dumps(config["arch"], sort_keys=True)]
     return result

@@ -22,6 +22,7 @@ from experiments import mahjong_recovery as recovery
 from experiments import mahjong_shard as shard
 from experiments import mahjong_wu_graph as graph
 from experiments import mahjong_wu_practice as practice
+from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
 from experiments.mahjong_wu_args import (
@@ -269,7 +270,7 @@ class Runtime:
                 cfg["wu_tables"],
                 cfg.get("wu_drills", 1),
                 state["iteration"],
-                cfg.get("wu_packing", ""),
+                **scale.plan_options(cfg),
             )
             if name:
                 # Only a committed manifest makes this file visible to pack.
@@ -457,6 +458,7 @@ def practice_options(options, group):
         "drill_block",
         "call_offset",
         "coverage",
+        "shape_pass",
         "single_round",
         "focus_only",
     )
@@ -908,8 +910,7 @@ def train(args):
             if args.aux_replay is not None:
                 cmd += ["--aux-replay", str(args.aux_replay)]
             cmd += ["--replay-half-life", str(args.replay_half_life)]
-        if args.wu_lr:
-            cmd += ["--wu-lr", args.wu_lr]
+        cmd += scale.schedule_flags(vars(args))
         if args.wu_arch:
             cmd += ["--wu-arch", args.wu_arch]
         cmd += policy_flags(vars(args))
@@ -954,7 +955,7 @@ def main():
     ap.add_argument("--wu-packing", default="")
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-arch")
-    ap.add_argument("--wu-lr", choices=["matches", "updates"])
+    scale.schedule_options(ap)
     policy_options(ap)
     ap.add_argument("--league-size", type=int)
     ap.add_argument("--features", choices=["cpu", "cuda"])

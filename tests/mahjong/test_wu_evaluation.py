@@ -31,6 +31,7 @@ def test_stable_schedule_and_previous():
         "wh": 32,
         "previous": 32,
         "wt": 32,
+        "mahjax": 32,
         "epsilon": 32,
         "miai-c": 32,
     }

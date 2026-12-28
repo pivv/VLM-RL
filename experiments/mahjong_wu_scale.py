@@ -7,6 +7,10 @@ from itertools import groupby
 from math import ceil
 
 MATCH_BATCH = 2048
+MATCHES = 204_800
+MAHJAX_MATCHES = 18_000_000
+FTT_LR = 2e-4
+FTT_CLIP = 0.2
 WINDOW = 256
 PPO_BATCH = 2048
 MICRO_BATCH = 256
@@ -20,6 +24,70 @@ PHASES = (
     "일반 전환",
     "추가 자기대국",
 )
+
+SCHEDULE_KEYS = ("wu_lr", "wu_lr_horizon", "wu_matches", "wu_curriculum")
+
+
+def schedule_options(parser):
+    parser.add_argument(
+        "--wu-lr",
+        choices=("ftt", "matches", "updates"),
+        help="new large VRPO runs default to FTT",
+    )
+    parser.add_argument(
+        "--wu-lr-horizon",
+        type=int,
+        help="FTT reference hanchans (default 18000000), independent of run length",
+    )
+    parser.add_argument(
+        "--wu-matches", type=int, help="actual hanchans (default 204800)"
+    )
+    parser.add_argument(
+        "--wu-curriculum",
+        choices=("spiral", "phased"),
+        help="five mixed passes or legacy themed phases",
+    )
+
+
+def schedule_flags(cfg):
+    return [
+        x
+        for key in SCHEDULE_KEYS
+        if cfg.get(key) is not None
+        for x in ("--" + key.replace("_", "-"), str(cfg[key]))
+    ]
+
+
+def schedule_config(args, mode, saved=None, completed=0):
+    """Existing runs keep even the pre-match-clock defaults on resume."""
+    previous = saved or {}
+    default_lr = (
+        ("updates" if completed else "matches")
+        if previous
+        else ("ftt" if mode == "vrpo" else "matches")
+    )
+
+    def setting(key, default):
+        original = previous.get(key, default)
+        value = getattr(args, key, None)
+        if previous and value is not None and value != original:
+            raise ValueError(f"changing {key} requires a new WU output directory")
+        return original if value is None else value
+
+    lr = setting("wu_lr", default_lr)
+    matches = setting("wu_matches", MATCHES)
+    curriculum = setting(
+        "wu_curriculum", "spiral" if lr == "ftt" and not previous else "phased"
+    )
+    horizon = setting("wu_lr_horizon", MAHJAX_MATCHES if lr == "ftt" else None)
+    if horizon is not None and (lr != "ftt" or horizon <= 0):
+        raise ValueError("--wu-lr-horizon requires FTT and a positive match count")
+    return {
+        "wu_lr": lr,
+        "wu_matches": matches,
+        "wu_curriculum": curriculum,
+        "wu_lr_horizon": horizon,
+    }
 
 
 @dataclass(frozen=True)
@@ -35,7 +103,9 @@ class Update:
 
 
 @lru_cache(maxsize=8)
-def plan(tables=MATCH_BATCH, multiplier=1, packing=""):
+def plan(
+    tables=MATCH_BATCH, multiplier=1, packing="", matches=MATCHES, curriculum="phased"
+):
     """Interleave drills in proportion to their old frequency within each phase.
 
     Preserve 8-case pairs, pressure blocks of 32 and the 2:1 yaku split.
@@ -45,18 +115,39 @@ def plan(tables=MATCH_BATCH, multiplier=1, packing=""):
 
     if tables % 256 or not 256 <= tables <= 8192 or multiplier not in (1, 10):
         raise ValueError("invalid WU table count or drill multiplier")
+    if matches < 102_400 or matches % 8:
+        raise ValueError("--wu-matches must be a multiple of 8, at least 102400")
+    if curriculum not in ("phased", "spiral"):
+        raise ValueError("unknown WU curriculum")
+    # Each spiral pass gets one fifth of every exercise. Keep the original
+    # normal budgets so checkpoints are comparable by actual matches played.
+    drills = Counter(t for tasks in WC_PHASES[:-1] for t in tasks if t != "normal")
+    passes = len(WC_PHASES) - 1
+    if any(n % passes for n in drills.values()):
+        raise ValueError("cannot evenly distribute WU drills")
     done = Counter()
     result = []
-    for phase, tasks in enumerate((*WC_PHASES, ("normal",) * 128)):
+    for phase, tasks in enumerate((*WC_PHASES, ("normal",))):
         jobs = []
-        for order, (task, freq) in enumerate(Counter(tasks).items()):
+        weights = Counter(tasks)
+        if curriculum == "spiral" and phase < passes:
+            weights = {
+                "normal": weights["normal"],
+                **{t: n // passes for t, n in drills.items()},
+            }
+        for order, (task, freq) in enumerate(weights.items()):
             total = freq * 100 * (8 if task == "normal" else 32 * multiplier)
+            if phase == len(WC_PHASES):
+                total = matches - done["normal"]
             batch = {"normal": tables, "yaku": tables * 5 // 16}.get(task, tables // 2)
             rounds = ceil(total / batch)
             for k in range(rounds):
                 # Start each block with a league sample. Keep the same network
                 # for an entire collection, including the paired comparisons.
                 pos = (k + (0 if task == "normal" else 0.5)) / rounds
+                if curriculum == "spiral" and task != "normal":
+                    # Keep up to four blocks together for practice packing.
+                    pos = (k // 4 + 0.5) / ceil(rounds / 4)
                 size = min(batch, total - k * batch)
                 jobs.append(
                     (
@@ -72,7 +163,7 @@ def plan(tables=MATCH_BATCH, multiplier=1, packing=""):
                     )
                 )
                 done[task] += size
-        result.extend(row for _, _, row in sorted(jobs))
+        result.extend(row for _, _, row in sorted(jobs, key=lambda x: x[:2]))
     changes = {}
     for entry in packing.split(",") if packing else ():
         after, factor = map(int, entry.split("x"))
@@ -121,14 +212,30 @@ def repack(packing, completed, factor):
     return ",".join(entries)
 
 
+def plan_options(cfg):
+    return {
+        "packing": cfg.get("wu_packing", ""),
+        "matches": cfg.get("wu_matches", MATCHES),
+        "curriculum": cfg.get("wu_curriculum", "phased"),
+    }
+
+
 def from_config(cfg):
-    return plan(cfg["wu_tables"], cfg.get("wu_drills", 1), cfg.get("wu_packing", ""))
+    return plan(cfg["wu_tables"], cfg.get("wu_drills", 1), **plan_options(cfg))
+
+
+def stop_at(jobs, target):
+    """Pause at a normal collection boundary, before any subsequent drills."""
+    if target <= 0:
+        raise ValueError("--until-matches requires a positive cumulative match count")
+    for step, job in enumerate(jobs, 1):
+        if job.task == "normal" and job.offset + job.size >= target:
+            return step, job.offset + job.size
+    raise ValueError("--until-matches exceeds the configured --wu-matches")
 
 
 def job_for(args, index):
-    job = plan(args.wu_tables, args.wu_drills, getattr(args, "wu_packing", ""))[
-        index - 1
-    ]
+    job = from_config(vars(args))[index - 1]
     count = getattr(args, "probe_shards", 0)
     if not count:
         return job
@@ -140,6 +247,15 @@ def job_for(args, index):
     raise ValueError("unexpected WU probe schedule")
 
 
+def shape_pass(args, job):
+    if job and getattr(args, "wu_curriculum", None) == "spiral":
+        from experiments.mahjong_curriculum import SHAPE_DRILLS
+
+        if job.task in SHAPE_DRILLS:
+            return job.phase + 1
+    return 0
+
+
 def totals(rows):
     return {
         "matches": sum(x.size for x in rows if x.task == "normal"),
@@ -148,25 +264,76 @@ def totals(rows):
 
 
 @lru_cache(maxsize=8)
-def match_progress(tables, multiplier, packing=""):
+def match_counts(tables, multiplier, packing="", matches=MATCHES, curriculum="phased"):
     """Cumulative real games at each update. Drills never advance the LR clock."""
-    jobs = plan(tables, multiplier, packing)
-    target = totals(jobs)["matches"]
+    jobs = plan(tables, multiplier, packing, matches, curriculum)
     seen = 0
     progress = []
     for job in jobs:
         if job.task == "normal":
             seen += job.size
-        # Start at the specified peak, then use the cumulative match count
-        # including the batch being optimized, through the final update.
-        progress.append(seen / target if seen > jobs[0].size else 0.0)
+        progress.append(seen)
     return tuple(progress)
 
 
+@lru_cache(maxsize=8)
+def match_progress(
+    tables, multiplier, packing="", matches=MATCHES, curriculum="phased"
+):
+    counts = match_counts(tables, multiplier, packing, matches, curriculum)
+    return tuple(n / matches if n > counts[0] else 0.0 for n in counts)
+
+
+@dataclass(frozen=True)
+class Rates:
+    actor: float
+    critic: float
+    clip: float
+    entropy: float
+
+
+def ftt_rates(seen, horizon, entropy=0.03, final_entropy=0.005):
+    """FTT Appendix C.3, using normal hanchans for the iteration clock.
+
+    WU keeps its own entropy bonus on the same long match horizon.
+    """
+    if horizon <= 0 or seen < 0:
+        raise ValueError("invalid FTT match clock")
+    f = min(1.0, horizon / (4 * seen)) if seen else 1.0
+    t = min(1.0, seen / horizon)
+    return Rates(
+        FTT_LR * f,
+        FTT_LR * f**0.5,
+        FTT_CLIP * f,
+        entropy if final_entropy is None else (1 - t) * entropy + t * final_entropy,
+    )
+
+
+def ftt_update(args, i):
+    seen = match_counts(args.wu_tables, args.wu_drills, **plan_options(vars(args)))[
+        i - 1
+    ]
+    if getattr(args, "probe_shards", 0):
+        seen = args.probe_shards
+    return ftt_rates(seen, args.wu_lr_horizon, args.entropy_coef, args.final_entropy)
+
+
+def describe_ftt(matches, horizon):
+    end = ftt_rates(matches, horizon)
+    print(
+        f"FTT  일반 {horizon:,}반장 기준  {horizon / 4:,.0f}반장까지 LR {FTT_LR:g}  클립 {FTT_CLIP:g}  연습 중 유지"
+    )
+    print(
+        f"실행 목표 {matches:,}반장 시점  Actor·예측기 LR {end.actor:.6g}  Critic LR {end.critic:.6g}  클립 {end.clip:.5g}  엔트로피 계수 {end.entropy:.6g}"
+    )
+
+
 def learning_rate(args, i):
+    if getattr(args, "wu_lr", None) == "ftt":
+        return ftt_update(args, i).actor
     if args.final_lr is None:
         return args.lr
-    t = match_progress(args.wu_tables, args.wu_drills, getattr(args, "wu_packing", ""))[
+    t = match_progress(args.wu_tables, args.wu_drills, **plan_options(vars(args)))[
         i - 1
     ]
     return (1 - t) * args.lr + t * args.final_lr
@@ -201,7 +368,9 @@ def configure(args):
         and not args.schedule_updates
     ):
         raise ValueError("--wu-tables requires the complete WU training recipe")
-    jobs = plan(args.wu_tables, args.wu_drills, getattr(args, "wu_packing", ""))
+    jobs = from_config(vars(args))
+    if getattr(args, "wu_lr", None) == "ftt":
+        args.lr, args.final_lr = FTT_LR, None
     vars(args).update(plan_fields(jobs))
     args.batch, args.drill_batch, args.yaku_extra = (
         args.wu_tables,
@@ -210,35 +379,49 @@ def configure(args):
     )
     args.minibatch = PPO_BATCH
     # Bound persistent league storage for extended practice.
-    args.save_every = max(
-        args.save_every, ceil(len(plan(args.wu_tables, args.wu_drills)) / 128)
-    )
+    args.save_every = max(args.save_every, ceil(jobs[-1].clock / 128))
 
 
-def describe(tables, multiplier, suite="all", packing=""):
+def describe(
+    tables,
+    multiplier,
+    suite="all",
+    packing="",
+    matches=MATCHES,
+    curriculum="phased",
+    until_matches=None,
+):
     from experiments.mahjong_wu_evaluation import stages
 
-    jobs = plan(tables, multiplier, packing)
+    jobs = plan(tables, multiplier, packing, matches, curriculum)
+    until = len(jobs)
+    if until_matches is not None:
+        until, pause = stop_at(jobs, until_matches)
+        print(f"이번 실행  일반 누적 {pause:,}반장  {until:,}회 저장 후 정지")
     for phase, name in enumerate(PHASES):
+        if curriculum == "spiral" and phase < 5:
+            name = f"순환 {phase + 1}차"
         rows = [x for x in jobs if x.phase == phase]
         budget = totals(rows)
         print(
             f"{phase + 1}. {name}  {len(rows)}회 갱신  연습 {budget['practice_rounds']:,}국  일반 {budget['matches']:,}반장"
         )
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
-    for stage in stages(tables, multiplier, suite, packing):
-        if stage.pairs:
+    for stage in stages(tables, multiplier, suite, packing, matches, curriculum):
+        if stage.pairs and stage.step <= until:
             print(
                 f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",
                 ", ".join(f"{n} {p * 2}반장" for n, p in stage.pairs),
             )
-    for step, filename in milestones(tables, multiplier, packing).items():
+    for step, filename in milestones(
+        tables, multiplier, packing, matches, curriculum
+    ).items():
         print(f"저장 {step}회  일반 {totals(jobs[:step])['matches']:,}반장  {filename}")
 
 
 @lru_cache(maxsize=8)
-def milestones(tables, multiplier=1, packing=""):
-    jobs = plan(tables, multiplier, packing)
+def milestones(tables, multiplier=1, packing="", matches=MATCHES, curriculum="phased"):
+    jobs = plan(tables, multiplier, packing, matches, curriculum)
     return {
         sum(x.phase <= end for x in jobs): name
         for end, name in (
