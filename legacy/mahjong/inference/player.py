@@ -243,7 +243,7 @@ class SimpleDeepAIPlayer(BaseMahjongPlayer):
 
         return x_meld_train, pos_meld_train, mask_meld_train, melds_train
 
-    def predict_thrown(self, iplayer, mahjong_board):
+    def thrown_inputs(self, iplayer, mahjong_board):
         device = self.device
 
         for j in range(NUM_PLAYER):
@@ -285,16 +285,19 @@ class SimpleDeepAIPlayer(BaseMahjongPlayer):
         x_remain_batch = torch.FloatTensor(x_remain_batch).to(device)
         x_safe_batch = torch.FloatTensor(x_safe_batch).to(device)
 
-        _, _, logit_tenpai_batch, logits_waiting_batch, \
-            ypred_score_batch, ypred_mean_score_batch, logit_win_batch = self.netThrown0(
-            x_round_batch, x_meld_batch, pos_meld_batch, mask_meld_batch,
+        inputs = (x_round_batch, x_meld_batch, pos_meld_batch, mask_meld_batch,
             x_thrown_batch, pos_thrown_batch, x_remain_batch, x_safe_batch)
+        return inputs, pos_mask_batch, thrown_tiles_batch, melds_batch
+
+    def predict_thrown(self, iplayer, mahjong_board):
+        inputs, pos_mask_batch, thrown_tiles_batch, melds_batch = self.thrown_inputs(iplayer, mahjong_board)
+        x_safe_batch = inputs[-1]
+        _, _, logit_tenpai_batch, logits_waiting_batch, \
+            ypred_score_batch, ypred_mean_score_batch, logit_win_batch = self.netThrown0(*inputs)
 
         _, _, ypred_my_hand_batch, logit_next_use_call_batch, \
             logits_next_call_type_batch, logits_next_thrown_batch, \
-            logit_win_tsumo_batch, logit_win_ron_batch, logit_lose_batch = self.netThrown1(
-            x_round_batch, x_meld_batch, pos_meld_batch, mask_meld_batch,
-            x_thrown_batch, pos_thrown_batch, x_remain_batch, x_safe_batch)
+            logit_win_tsumo_batch, logit_win_ron_batch, logit_lose_batch = self.netThrown1(*inputs)
 
         safe_tile_types_all = x_safe_batch
         logit_tenpai_all = logit_tenpai_batch[pos_mask_batch]

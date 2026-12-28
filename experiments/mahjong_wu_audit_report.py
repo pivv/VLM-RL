@@ -1,4 +1,4 @@
-"""Summaries use only the archived WU outputs and pre-action legality labels."""
+"""Summarize archived WU decisions and optionally replay the web observer."""
 
 import json
 from collections import Counter, defaultdict
@@ -6,6 +6,19 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from experiments import mahjong_arena_discards as tiles
+from experiments.mahjong_wu_audit_diagnosis import (
+    ForecastScores,
+    collect_scores,
+    diagnose,
+    load_web,
+    lowest,
+    matched_stats,
+    show_diagnosis,
+    show_matched,
+    show_scores,
+    snapshot,
+    web_predictions,
+)
 from vlm_rl.envs.mahjong import event_forecast as ef
 from vlm_rl.envs.mahjong import hand_forecast as hf
 from vlm_rl.envs.mahjong import opponents as op
@@ -18,13 +31,6 @@ def read(z, key):
 
 def sigmoid(x):
     return 1 / (1 + np.exp(-np.clip(x, -80, 80)))
-
-
-def lowest(score, allowed, picked):
-    """Retain the original discard on ties. No labels enter this rule."""
-    best = np.where(allowed, score, np.inf).argmin(1)
-    rows = np.arange(len(best))
-    return np.where(score[rows, picked] <= score[rows, best] + 1e-6, picked, best)
 
 
 def contrasts(risk, legal, allowed, shanten, picked, hit, cost, predicted_cost):
@@ -119,6 +125,7 @@ def exposure(z):
     picked = np.empty(n, int)
     allowed = np.zeros((n, 14), bool)
     faces = np.zeros((n, 14), int)
+    actions = np.zeros_like(faces)
     actor = z["actor"][ids]
     own = z["q"][ids, :, 0] if "q" in z else None
     # Preserve the highest score across physical variants, as in PRISM.
@@ -131,15 +138,16 @@ def exposure(z):
         choices[tile // 4] = tile
         # Duplicate non-red copies have one supervised slot.
         for f, t in choices.items():
-            slot = next(
-                p["hand"].index(c[1])
-                for c in p["choices"]
+            action, slot = next(
+                (k, p["hand"].index(c[1]))
+                for k, c in enumerate(p["choices"])
                 if c[0] == "discard"
                 and c[1] // 4 == f
                 and (c[1] in AKADORAS) == (t in AKADORAS)
             )
             allowed[i, slot] = True
             faces[i, slot] = f
+            actions[i, slot] = action
             if f == tile // 4:
                 picked[i] = slot
         by_face = {f: j for j, f in enumerate(faces[i]) if allowed[i, j]}
@@ -280,6 +288,7 @@ def exposure(z):
         "price": price,
         "payment": payment,
         "faces": faces,
+        "actions": actions,
         "seats": (np.array([m["seat"] for m in moves])[:, None] + np.arange(1, 4)) % 4,
     }
 
@@ -301,11 +310,11 @@ def observe(c, prob, actual, keep):
     c["absolute"] += float(np.abs(x - y).sum())
 
 
-def evaluate(z, x, selected, sections, target, out):
+def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
     ids = x["ids"][selected]
     if not len(ids):
         return
-    # Only WU decisions. Target filters never remove a threat from a combined risk.
+    # Target filters never remove a threat from a combined risk.
     reached = z["reached"][ids, :3]
     opened = z["open_hand"][ids, :3]
     own = z["owners"][x["seats"][selected]]
@@ -320,7 +329,36 @@ def evaluate(z, x, selected, sections, target, out):
     y = z["labels"][ids, :3]
     f = z["opponents"][ids]
     p = sigmoid(f)
-    safe = z["safe"][ids, :3] != 0
+    safety = z["safe"][ids, :3]
+    safe = safety != 0
+    if scores is not None:
+        collect_scores(
+            scores,
+            x,
+            selected,
+            own,
+            reached,
+            view,
+            p,
+            y,
+            safety,
+            web,
+            "diagnosis" in sections,
+        )
+    if "diagnosis" in sections:
+        diagnose(
+            out["diagnosis"],
+            x,
+            selected,
+            own,
+            reached,
+            view,
+            p,
+            y[..., :1] == 1,
+            safety,
+            z["discard_risks"][ids],
+            web,
+        )
     if "predictor" in sections:
         c = out["predictor"]
         observe(c["텐파이"], p[..., 0], y[..., 0], view)
@@ -673,7 +711,7 @@ def show_defense(rows, name, group, ci):
 
 def show_profiles(profiles):
     for section, c in profiles.items():
-        if section == "safety":
+        if section in ("safety", "diagnosis"):
             continue
         print(PROFILES[section] + "   표본 / 평균 예측 / 실제 / Brier 또는 실점 MAE")
         for label, row in c.items():
@@ -717,7 +755,11 @@ def summarize(args, version):
     )
     sections = set(args.section)
     if "all" in sections:
-        sections = set(PROFILES) | {"defense", "safety", "situations"}
+        sections = set(PROFILES) | {"defense", "safety", "situations", "diagnosis"}
+    web_bot = None
+    if getattr(args, "web_device", None):
+        sections.add("diagnosis")
+        web_bot = load_web(args.web_device)
     report = {}
     for name in names:
         files = list(complete(args.out / name, version))[: args.pairs or None]
@@ -733,8 +775,16 @@ def summarize(args, version):
         stats = {s: tiles.new_stats() for s in rows}
         counts = {s: Counter() for s in rows}
         profile = defaultdict(lambda: defaultdict(Counter))
+        rival_profile = defaultdict(lambda: defaultdict(Counter))
+        snapshots = {side: [] for side in rows}
+        scores = ForecastScores() if sections & {"diagnosis", "predictor"} else None
         comparisons = []
         for meta, a, b in files:
+            if web_bot is not None:
+                print(
+                    f"{name} 웹 AI 대조  시드 {meta['seed']}  {len(comparisons) + 1}/{len(files)}쌍",
+                    flush=True,
+                )
             pair, rival = Counter(), Counter()
             for path in (a, b):
                 with np.load(path, allow_pickle=False) as z:
@@ -766,7 +816,38 @@ def summarize(args, version):
                                 else:
                                     for label, values in entries.items():
                                         stats[side][field][label].update(values)
-                    evaluate(z, x, base & x["wu"], sections, args.target, profile)
+                    web = None
+                    if web_bot is not None and base.any():
+                        web = web_predictions(
+                            web_bot,
+                            read(z, "game"),
+                            read(z, "positions"),
+                            x["ids"][base],
+                        )
+                    wu = x["wu"][base]
+                    evaluate(
+                        z,
+                        x,
+                        base & x["wu"],
+                        sections,
+                        args.target,
+                        profile,
+                        None if web is None else web[wu],
+                        scores,
+                    )
+                    if "diagnosis" in sections:
+                        evaluate(
+                            z,
+                            x,
+                            base & ~x["wu"],
+                            {"diagnosis"},
+                            args.target,
+                            rival_profile,
+                            None if web is None else web[~wu],
+                        )
+            if "diagnosis" in sections:
+                snapshots["WU"].append(snapshot(profile["diagnosis"]))
+                snapshots[name].append(snapshot(rival_profile["diagnosis"]))
             comparisons.append(
                 [
                     pair["n"],
@@ -821,6 +902,10 @@ def summarize(args, version):
             print("양쪽 전체 자발적 타패 안전패 분석  필터 적용 전")
             for side, counters in stats.items():
                 tiles.show(side, counters)
+        if "diagnosis" in sections:
+            matched = {side: matched_stats(data) for side, data in snapshots.items()}
+            show_matched(matched)
+            show_diagnosis(profile["diagnosis"], name, args.target)
         if sections.intersection(PROFILES):
             print(
                 "WU 타패 시점마다 관측. 역·부로 관련성은 화료 좌석 기준. 반복 관측 포함."
@@ -832,6 +917,9 @@ def summarize(args, version):
                 and "meld" in sections
             ):
                 print("부로별 예측 미측정")
+        quality = scores.summarize() if scores is not None else {}
+        if quality:
+            show_scores(quality, name, args.target)
         report[name] = {
             "model": digest,
             "seeds": [m["seed"] for m, _, _ in files],
@@ -839,10 +927,14 @@ def summarize(args, version):
             "target": args.target,
             "defense": rows,
             "all_hand_counts": counts,
+            "forecast_scores": quality,
             "ci": ci,
             "profiles": profile,
             "safety": stats,
         }
+        if "diagnosis" in sections:
+            report[name]["matched"] = matched
+            report[name]["opponent_turn_diagnosis"] = rival_profile["diagnosis"]
     if not report:
         raise ValueError("no archived games")
     if args.report:

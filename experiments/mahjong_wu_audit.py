@@ -532,7 +532,7 @@ def parse_args():
         help="also save VRPO value and four-seat action Q",
     )
     report = modes.add_parser(
-        "summary", help="read complete pairs without re-running the networks"
+        "summary", help="read complete pairs without re-running WU"
     )
     for cmd in (rec, report):
         cmd.add_argument("--out", type=Path, required=True, help="archive directory")
@@ -549,6 +549,7 @@ def parse_args():
         choices=[
             "defense",
             "situations",
+            "diagnosis",
             "safety",
             "predictor",
             "river",
@@ -580,6 +581,11 @@ def parse_args():
         choices=["all", "rival", "wu", "riichi", "open", "closed"],
         default="all",
         help="seat filter for prediction summaries",
+    )
+    report.add_argument(
+        "--web-device",
+        choices=("cpu", "cuda"),
+        help="include diagnosis and replay web Thrown 0 on both players' turns (needs its local weights)",
     )
     report.add_argument("--report", type=Path)
     args = p.parse_args()

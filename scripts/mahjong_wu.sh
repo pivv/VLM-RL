@@ -94,7 +94,11 @@ if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audi
             fi
         done
     fi
-    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python && " $* " == *" --device cuda "* ]]; then py=.venv-cuda/bin/python; fi
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then
+        case " $* " in
+            *" --device cuda "*|*" --web-device cuda "*|*" --web-device=cuda "*) py=.venv-cuda/bin/python ;;
+        esac
+    fi
     exec "$py" -u -m "experiments.mahjong_wu_$mode" "$@"
 fi
 if [[ "${1:-}" == precompile ]]; then
