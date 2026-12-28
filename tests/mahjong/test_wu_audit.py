@@ -248,3 +248,35 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     assert c["삼원 중 대삼원"]["n"] == 1 and c["삼원 중 대삼원"]["actual"] == 0
     assert c["사희 계열"]["n"] == 3 and c["사희 중 대사희"]["n"] == 1
     assert c["사희 중 대사희"]["predicted"] == 0.5
+
+
+def test_same_shanten_exits_separate_ranking_errors_and_attack_cost():
+    # A safer exit exists but the predicted minimum is also dangerous,
+    # tied risk, inverted risk, slower exit only, faster exit only.
+    risk = np.array(
+        [
+            [0.3, 0.2, 0.1],
+            [0.3, 0.3, 0.4],
+            [0.3, 0.5, 0.4],
+            [0.3, 0.1, 0.2],
+            [0.3, 0.1, 0.2],
+        ]
+    )
+    legal = np.tile([True, False, True], (5, 1))
+    allowed = np.ones_like(legal)
+    shape = np.array([[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 2, 1], [1, 0, 1]])
+    score = report.contrasts(
+        risk,
+        legal,
+        allowed,
+        shape,
+        np.zeros(5, int),
+        np.ones(5, bool),
+        legal * 8000,
+        risk * 8000,
+    )
+    assert np.flatnonzero(score["same_exit"]).tolist() == [0, 1, 2]
+    assert np.flatnonzero(score["same_safer_exists"]).tolist() == [0]
+    assert np.flatnonzero(score["same_best_exit_tied"]).tolist() == [1]
+    assert not score["same_avoided"].any()
+    assert np.flatnonzero(score["only_slower_exit"]).tolist() == [3]

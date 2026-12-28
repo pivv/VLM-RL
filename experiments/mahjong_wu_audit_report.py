@@ -43,7 +43,14 @@ def contrasts(risk, legal, allowed, shanten, picked, hit, cost, predicted_cost):
     safer = lowest(risk, allowed, picked)
     same_best = lowest(risk, same, picked)
     cheaper = lowest(predicted_cost, allowed, picked)
-    alternative = (allowed & ~legal).any(1)
+    exits = allowed & ~legal
+    alternative = exits.any(1)
+    lower_risk = risk + 1e-6 < risk[rows, picked, None]
+    # Restrict both the oracle comparison and the predictor to the same
+    # alternatives as same_best. A slower exit is a different decision.
+    same_exit = same & exits
+    same_ranked = same_exit & lower_risk
+    same_tie = same_exit & (np.abs(risk - risk[rows, picked, None]) <= 1e-6)
     result = {
         "n": np.ones(len(picked), int),
         "hits": hit,
@@ -52,8 +59,13 @@ def contrasts(risk, legal, allowed, shanten, picked, hit, cost, predicted_cost):
         "unavoidable": hit & ~alternative,
         "picked_min": safer == picked,
         "can_compare": allowed.sum(1) > 1,
-        "safer_exists": hit
-        & ((risk < risk[rows, picked, None] - 1e-6) & allowed & ~legal).any(1),
+        "safer_exists": hit & (lower_risk & exits).any(1),
+        "same_exit": hit & same_exit.any(1),
+        "same_safer_exists": hit & same_ranked.any(1),
+        "same_best_exit_tied": hit & ~same_ranked.any(1) & same_tie.any(1),
+        "only_slower_exit": hit
+        & alternative
+        & ~(exits & (shanten <= shanten[rows, picked, None])).any(1),
         "points": cost[rows, picked],
     }
     for key, index in (("min", safer), ("same", same_best), ("price", cheaper)):
@@ -594,6 +606,22 @@ def show_defense(rows, name, group, ci):
                 for k in ("hits", "legal", "min_legal", "same_legal", "price_legal")
             )
             print(f"{side:<8} {GROUPS[key]:<10} {n:7,} {values}")
+    print("WU 실방총 중 동일 샨텐 회피 분석  세 상대 모두 즉시 론 불가 기준")
+    print(
+        "상황                    방총  회피패 있음  더 낮게 예측  동률  최저로 회피  신규 노출  샨텐 악화 필수"
+    )
+    for key in (
+        ["all", "no_safe", "bypass", "quiet", "declare"] if group == "all" else [group]
+    ):
+        c = rows["WU"][key]
+        if c["n"]:
+            print(
+                f"{GROUPS[key]:<14} {c['hits']:5,} {c['same_exit']:11,} {c['same_safer_exists']:12,} "
+                f"{c['same_best_exit_tied']:5,} {c['same_avoided']:10,} {c['same_new']:9,} {c['only_slower_exit']:14,}"
+            )
+    print(
+        "동률은 더 낮게 본 회피패가 없는 경우만 집계. 신규 노출은 원래 론 불가였던 타패에서 발생."
+    )
     c = rows["WU"][group]
     if not c["n"]:
         print("WU 표본 없음")
