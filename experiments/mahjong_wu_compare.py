@@ -27,7 +27,7 @@ EXTERNAL = ("mahjax", "epsilon", "miai")
 VARIANTS = ("miai-a", "miai-c", "miai-h")
 SUITE = (*REFERENCES, *EXTERNAL, *VARIANTS)
 CORE = ("mahjax", "epsilon")
-SUITES = {"all": SUITE, "core": CORE}
+SUITES = {"standard": (*REFERENCES, *CORE), "all": SUITE, "core": CORE}
 STAGES = {
     "curriculum": "curriculum.pt",
     "102400": "hanchan-102400.pt",
@@ -51,7 +51,7 @@ def options(p):
     p.add_argument(
         "b",
         type=Path,
-        help=f"same as A, mortal, core (mahjax, epsilon), all ({', '.join(SUITE)}) or any individual opponent",
+        help=f"same as A, mortal, standard (wh, wt, mahjax, epsilon), core (mahjax, epsilon), all ({', '.join(SUITE)}) or any individual opponent",
     )
     p.add_argument("--stage", choices=(*STAGES, "latest"), default="final")
     p.add_argument(
@@ -159,9 +159,7 @@ def compare(args):
     failed = []
     if args.arena_log:
         if not suite or args.out is None:
-            raise ValueError(
-                "final arena log needs all or core and an output directory"
-            )
+            raise ValueError("final arena log needs a suite and an output directory")
         meta = review.read(args.arena_log / "run.json")
         final = evaluation.Stage(
             len(meta["schedule"]), meta["goals"]["matches"], "model.pt", ()
@@ -233,7 +231,7 @@ def setup_opponent(opponent, env):
         )
 
 
-def prepare(check_only, mortal=False, suite="all"):
+def prepare(check_only, mortal=False, suite="standard"):
     """Prepare a shared checkout from a network-enabled CPU node."""
     import torch
 
@@ -435,7 +433,7 @@ def match(args, a, reference, out):
         print(f"비교 결과  {out.resolve()}")
 
 
-def smoke(devices, mortal=False, suite="all"):
+def smoke(devices, mortal=False, suite="standard"):
     """Offline inference through each adapter, collecting all failures at once."""
     import torch
 

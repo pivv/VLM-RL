@@ -7,6 +7,13 @@ from vlm_rl.envs.mahjong.safety import face_safety
 CALLS = {"chi", "pon", "daiminkan"}
 
 
+def ron_style(wins, declared, open_seats):
+    if len(wins) > 1:
+        return "multiple"
+    s = wins[0]["seat"]
+    return "riichi" if s in declared else "open" if s in open_seats else "dama"
+
+
 class Behavior:
     def __init__(self):
         self.seats = [Counter() for _ in range(4)]
@@ -82,6 +89,26 @@ class Behavior:
                 (a for a in reversed(r["actions"]) if a["kind"] not in ("pass", "ron")),
                 None,
             )
+            ron = [w for w in r["wins"] if "from" in w]
+            if ron:
+                ready = {s for d, s in self.declared if d == deal}
+                opened = {s for d, s in self.calls if d == deal}
+                src = ron[0]["from"]
+                style = ron_style(ron, ready, opened)
+                kind = recent["kind"] if recent else None
+                source = (
+                    "declare"
+                    if kind == "riichi"
+                    else "kan"
+                    if kind in ("chakan", "ankan")
+                    else "locked"
+                    if src in ready
+                    else "ordinary"
+                )
+                self.seats[src][f"deal_in.{style}.{source}"] += 1
+                self.seats[src][f"ron_paid.{style}"] += sum(
+                    w["payments"][src] for w in ron
+                )
             if recent and recent["kind"] in ("discard", "riichi") and deal in self.last:
                 src, safe = self.last[deal]
                 if any(w.get("from") == src for w in r["wins"]):

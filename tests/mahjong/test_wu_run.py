@@ -225,7 +225,7 @@ def test_train_arena_preserves_failure_code_without_second_traceback(
     assert "대결 생략" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("suite", ["all", "core"])
+@pytest.mark.parametrize("suite", ["standard", "all", "core"])
 def test_train_arena_chain(tmp_path, monkeypatch, suite):
     import sys
 
@@ -237,6 +237,10 @@ def test_train_arena_chain(tmp_path, monkeypatch, suite):
         "2",
         "--actor-width",
         "128",
+        "--prism-keep",
+        "discard=0.5,pressure=0",
+        "--prediction-prism-rate",
+        "0.75",
         "--skip-e2e" if suite == "core" else "--skip-checks",
     ]
     calls = []
@@ -275,11 +279,11 @@ def test_train_arena_chain(tmp_path, monkeypatch, suite):
 
     monkeypatch.setattr(pipeline.subprocess, "run", process)
     args = ["wu", "train-arena", *flags, "--out", str(out), "--workers", "3"]
-    extra = ["--arena-suite", suite] if suite == "core" else []
+    extra = ["--arena-suite", suite] if suite != "standard" else []
     monkeypatch.setattr(sys, "argv", [*args, *extra])
     wu.main()
     assert [c[2] for c in calls] == ["train", "compare"]
-    suffix = "-core" if suite == "core" else ""
+    suffix = "" if suite == "all" else f"-{suite}"
     combined = out / f"review/wu-test-arena128{suffix}-0002"
     assert set(review.read(combined / "arena.json")) == set(
         pipeline.arena.SUITES[suite]

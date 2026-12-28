@@ -484,11 +484,15 @@ class Dispatch:
                         if policy_best is None
                         else array(torch.stack((policy_best, q_best), 1), torch.int64)
                     )
+                    prediction = getattr(self, "prediction_reviews", None)
                     details = (
                         outcome_rows,
                         shape_rows,
                         truth if labels else None,
                         best,
+                        array(prediction, torch.float32)
+                        if prediction is not None
+                        else None,
                     )
                 self.review = self.reservoir.advance(
                     self.specs,

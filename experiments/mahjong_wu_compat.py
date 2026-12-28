@@ -826,6 +826,9 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
                 timer=timer,
                 async_review=background,
                 native_prism=native,
+                # Serial Python has no device-only prediction reservoir.
+                # Compare its historical families separately from native scheduling.
+                prediction_prism=branches_only,
                 prism_pipeline=name == "interleaved",
                 prism_batch=width,
             )

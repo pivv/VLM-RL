@@ -96,6 +96,8 @@ def test_joined_prism_preserves_settlements_and_rollins(monkeypatch, device):
             else:
                 pytest.fail("joined PRISM did not drain")
             assert queue.completed == len(roots) and queue.pending_steps == 0
+            assert counts["prism_kind.discard.steps"] == counts["branch_steps"]
+            assert counts["prism_kind.discard.trials"] == counts["branch_rollouts"]
             if joined:
                 assert timer.native["prism_device_steps"] == counts["branch_steps"]
                 assert (

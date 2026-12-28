@@ -450,7 +450,7 @@ def configure(args):
 def describe(
     tables,
     multiplier,
-    suite="all",
+    suite="standard",
     packing="",
     matches=MATCHES,
     curriculum="phased",

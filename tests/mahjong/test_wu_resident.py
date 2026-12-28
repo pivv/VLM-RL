@@ -232,3 +232,75 @@ def test_scheduled_layouts_skip_inactive_and_refresh_only_dealt_lanes():
         expected = Layout(subset, "cpu")
         for field in ("rows", "view_specs", "form_specs", "meta", "positions"):
             np.testing.assert_array_equal(getattr(got, field), getattr(expected, field))
+
+
+def test_prediction_reservoir_uses_hidden_labels_only_to_nominate(monkeypatch):
+    """Identical public choices with an inverted risk rank, a control and no slot."""
+    from random import Random
+    from types import SimpleNamespace
+
+    from experiments.mahjong_wu_special import NAMES, Specialty
+    from play.mahjong.table import Table
+
+    for key in ("WU_NATIVE_PRISM", "WU_SPECIAL_PRISM", "WU_PREDICTION_PRISM"):
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setenv("WU_PREDICTION_PRISM_RATE", "0.5")
+    seeds = (1227, 1239, 1226)
+    n = len(seeds)
+    with wt_batch.feature_backend("cpu"):
+        tables = imported([Table((), 710, 169) for _ in seeds])
+        pool = tables[0].pool
+        pool.states[::2, 38] = 17
+        flow = SimpleNamespace(
+            keys=[(seed, 0) for seed in seeds],
+            slots=torch.arange(n) * 2,
+            edges=torch.arange(n),
+        )
+        defense = {seed: SimpleNamespace(rng=Random(seed)) for seed in seeds}
+        sample = Specialty(
+            SimpleNamespace(pool=pool, budget=2),
+            flow,
+            defense,
+            {},
+            {},
+            {},
+            False,
+            {},
+            (),
+        )
+        specs = np.zeros((n, 21), np.int32)
+        specs[:, 0] = flow.slots.numpy()
+        choices = np.zeros((n, len(tables[0].choices), 11), np.int64)
+        for i, c in enumerate(tables[0].choices):
+            if c.kind == "discard":
+                choices[:, i, 0] = 1
+                choices[:, i, 2] = tables[0].observation.hand.index(c.tiles[0]) + 1
+        a = next(i for i, c in enumerate(tables[0].choices) if c.kind == "discard")
+        pos = choices[0, a, 2] - 1
+        truth = np.zeros((n, 926), np.int16)
+        truth[:, 0] = truth[:, 35 + pos] = 1
+        risk = np.full((n, 14), 0.1, np.float32)
+        risk[:, pos] = [0.01, 0.2, 0.01]
+        predictions = np.full((n, 80), 0.5, np.float32)
+        predictions[:, 3:17] = 0.2
+        sample.step(
+            specs,
+            np.full((n, 32), -1, np.int32),
+            np.zeros((n, 8), np.int32),
+            choices,
+            np.zeros((n, 1, 232), np.int64),
+            np.zeros((n, 14, 6), np.float32),
+            truth,
+            np.full((n, 2), a, np.int64),
+            predictions,
+            risk=risk,
+            actions=np.full(n, a, np.int64),
+        )
+        _, report = sample.close(flow, None, [], tables)
+        assert report[:, 105].tolist() == [1, 1, 0]
+        assert report[:, 99].tolist() == [17, 17, 0]
+        assert [NAMES[k] for k in report[:2, 100]] == [
+            "prediction_ron_low",
+            "control_ron_low",
+        ]
+        assert report[0, 101:103].tolist() == report[1, 101:103].tolist()

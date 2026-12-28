@@ -12,7 +12,7 @@ enum Type {
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
     Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
 };
-enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32 };
+enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64 };
 struct Root {
     int version,kind,a,b;
     unsigned lo,hi;
@@ -20,7 +20,125 @@ struct Root {
 };
 struct Threat { int version,played,safer,push,attack,rank; };
 struct Declaration { Root root; Bits waits; int start,rank; };
+// Sample independently of all existing reservoirs and policy/wall RNGs.
+// Ten percent of admitted seeds request
+// a correct-reading control of the same kind instead of a surprise.
+enum Reading {ReadyLow, ReadyHigh, RonLow, RonHigh, CallLow, CallHigh, Cheap, MissedYaku, Readings};
+inline unsigned mix_review(unsigned v) {
+    v^=v>>16; v*=0x7feb352du; v^=v>>15; v*=0x846ca68bu; return v^(v>>16);
+}
+struct Prediction {
+    float ready[3],calls[14],prices[3][14],yaku[3][7];
+};
+static_assert(sizeof(Prediction)==80*sizeof(float));
+struct Delayed {
+    Root root;
+    int seat,history;
+    float call,yaku[3][7];
+};
+struct ReadingsBank {
+    // Two independent candidates per kind so an existing nomination can
+    // take precedence. Delay call and winner labels until hand settlement.
+    struct Candidate {Root root; float priority;};
+    Candidate top[Readings][2];
+    Delayed pending[8];
+    int n;
+    unsigned key;
+    bool admitted;
+    bool control() const {return (key>>1)%10==0;}
+    bool add(int kind,Root root,float score) {
+        Candidate* p=top[kind];
+        if(score<=0 || p[0].root.version==root.version || p[1].root.version==root.version) return false;
+        root.kind=Types+1+kind+Readings*int(control());
+        unsigned id=mix_review(key^unsigned(root.version));
+        root.lo=id; root.hi=mix_review(id+kind);
+        score*=.85f+.15f*float(id&65535u)/65535.f;
+        if(score<=p[1].priority) return false;
+        int j=score>p[0].priority?0:1;
+        if(!j) p[1]=p[0];
+        p[j]={root,score};
+        return true;
+    }
+    void observe(const Table& t,int v,int a,const long long* x,const float* shape,
+                 const float* risk,const wu_resident::Labels& labels,const Prediction& pred,int& keep) {
+        const auto& o=t.o;
+        if(v<=0 || !x[11*a] || (o.choices[a].kind()!=Cut && o.choices[a].kind()!=Reach)) return;
+        int pos=int(x[11*a+2])-1;
+        if(pos<0 || pos>=14) return;
+        wu_resident::Pick safe,attack;
+        for(int i=0;i<o.n;++i) if(x[11*i] && o.choices[i].kind()==Cut &&
+                o.choices[i].tile()/4!=o.choices[a].tile()/4) {
+            int b=int(x[11*i+2])-1;
+            if(b<0 || b>=14) continue;
+            safe.consider(i,risk[b],shape[6*b],-shape[6*b+4]);
+            attack.consider(i,shape[6*b],-shape[6*b+4],risk[b]);
+        }
+        if(safe.index<0) return;
+        // Both actions come from public facts, before any hidden label is read.
+        int alt=safe.a<risk[pos]?safe.index:attack.index;
+        int b=int(x[11*alt+2])-1;
+        Root r={v,0,a,alt};
+        bool test=control(),hit=false,other=false,known=true;
+        float gap=risk[b]-risk[pos];
+        for(int j=0;j<3;++j) {
+            auto row=labels.players[j];
+            if(row[0]<0) return;
+            float p=pred.ready[j];
+            if(gap>.005f || gap<-.005f) {
+                if(row[0]) keep|=add(ReadyLow,r,test?p-.7f:.3f-p);
+                else keep|=add(ReadyHigh,r,test?.3f-p:p-.7f);
+            }
+            if(!row[0]) continue;
+            known&=row[35+pos]>=0 && row[35+b]>=0;
+            hit|=row[35+pos]==1;
+            other|=row[35+b]==1;
+            if(row[35+pos]==1 && row[49+pos]>=80) {
+                float ratio=pred.prices[j][pos]/(100.f*row[49+pos]);
+                keep|=add(Cheap,r,test?.2f-fabsf(1.f-ratio):.6f-ratio);
+            }
+        }
+        // Inversions require a real ron opportunity on just one of the
+        // two tiles. Unknown labels are never interpreted as safe.
+        if(known && hit!=other)
+            keep|=add(hit?RonLow:RonHigh,r,(hit!=test?gap:-gap)-.002f);
+        int k=++n;
+        int slot=k<=8?k-1:int(mix_review(key+v)%unsigned(k));
+        if(slot>=8) return;
+        Delayed& d=pending[slot];
+        d.root=r; d.seat=o.turn; d.history=t.length;
+        d.call=pred.calls[pos];
+        for(int j=0;j<3;++j) for(int f=0;f<7;++f) d.yaku[j][f]=pred.yaku[j][f];
+        keep=1;
+    }
+    void settle(const Table& t,int wins) {
+        bool test=control();
+        for(int i=0;i<n && i<8;++i) {
+            auto& d=pending[i];
+            int next=d.history+1;
+            bool called=false;
+            if(next<t.length) {
+                auto move=t.history[next];
+                called=move.kind()>=Chi && move.kind()<=Open && move.source()==d.seat;
+            }
+            if(called) add(CallLow,d.root,test?d.call-.3f:.15f-d.call);
+            else add(CallHigh,d.root,test?.1f-d.call:d.call-.3f);
+            for(int j=0;j<wins;++j) {
+                auto& w=t.o.wins[j];
+                if(w.seat==d.seat) continue;
+                auto p=d.yaku[(w.seat+3-d.seat)%4];
+                Bits m=w.mask();
+                // Same seven natural families as hand_forecast.goals.
+                Bits mask[]={one<<8,Bits(2047)<<10,one<<28,one<<22,
+                             Bits(3)<<47,one<<34,one<<35};
+                for(int k=0;k<7;++k) if((m&mask[k]) && p[k]>=0)
+                    add(MissedYaku,d.root,test?p[k]-.6f:.2f-p[k]);
+            }
+        }
+        n=0;
+    }
+};
 struct State {
+    ReadingsBank readings;
     Threat recent[4][3];
     Declaration pending[4];
     Root ron[4],source;
@@ -32,9 +150,11 @@ struct State {
 struct Result {
     Root threat,sacrifice,width,declaration,rare;
     int seen[Types],hands[Types-Abort],doubles,failed;
+    Root forecast;
+    int admitted,control;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=4096 && sizeof(Result)<=512);
-struct Page { alignas(8) int row[1024]; };
+static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)<=512);
+struct Page { alignas(8) int row[2048]; };
 struct Report { int row[128]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
@@ -115,13 +235,19 @@ struct Sampler {
     void observe(const Table& t,const Review& r,const wu_select::Pick& pick,
                  int a,int actor,int critic,const long long* x,const long long* outcomes,
                  int count,const float* shape,const float* risk,const wu_resident::Labels* labels,
-                 const int* config,int& keep) {
+                 const int* config,const Prediction* prediction,int& keep) {
         const Output& o=t.o;
         int s=o.turn,v=pick.tag==8?-o.version:o.version;
         reserve(pick,v);
         bool cut=o.kind==Cut;
         if((flags&Defense) && cut) defense(s,o,v,a,r,actor,critic,x,risk,keep);
         if(o.n<2) return;
+        if((flags&Predict) && cut && prediction && labels && risk) {
+            st.readings.key=mix_review(unsigned(config[8+lanes+lane]));
+            unsigned draw=mix_review(st.readings.key^0x73656564u)>>8;
+            st.readings.admitted=draw < unsigned(config[8+2*lanes]);
+            if(st.readings.admitted) st.readings.observe(t,v,a,x,shape,risk,*labels,*prediction,keep);
+        }
         int pos=int(x[11*a+2])-1;
         if((flags&Tactics) && x[a*11]==1) {
             if(x[a*11+1]) {
@@ -196,6 +322,7 @@ struct Sampler {
             auto& w=o.wins[j];won|=1<<w.seat;
             if(w.source!=w.seat) from|=1<<w.source;
         }
+        if(flags&Predict) st.readings.settle(t,wins);
         const int first=(o.dealer+16-o.round)%4;
         for(int j=0;j<st.nseat;++j) {
             int s=st.seats[j];
@@ -354,6 +481,18 @@ struct Sampler {
         for(int k=0;k<Types;++k) out.seen[k]=st.seen[k];
         for(int k=Abort;k<Types;++k) out.hands[k-Abort]=st.hands[k-Abort];
         out.doubles=st.doubles;out.failed=st.failed;
+        if((flags&Predict) && st.readings.admitted) {
+            auto& reads=st.readings;
+            out.admitted=1; out.control=reads.control();
+            unsigned best=0;
+            for(int k=0;k<Readings;++k) for(int j=0;j<2;++j) {
+                Root r=reads.top[k][j].root;
+                if(blocked(r.version) || r.version==out.width.version) continue;
+                unsigned priority=mix_review(reads.key+unsigned(k)*0x9e3779b9u);
+                if(!out.forecast.version || priority>best) {out.forecast=r;best=priority;}
+                break;
+            }
+        }
     }
 };
 } // namespace wu_special
@@ -366,7 +505,7 @@ extern "C" void wu_special_step(
     const wu_table::Table* tables,const wu_resident::Spec* specs,
     const wu_resident::Review* reviews,const wu_select::Pick* picks,
     const long long* choices,const long long* outcomes,const float* shape,const float* risk,
-    const wu_resident::Labels* labels,const long long* actions,const long long* best,
+    const wu_resident::Labels* labels,const long long* actions,const long long* best,const wu_special::Prediction* prediction,
     wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
     wu_wall::Wall* rng,const int* config,int* keep,
     int lanes,int budget,int cap,int width,int rows,int fields,int count) {
@@ -382,7 +521,7 @@ extern "C" void wu_special_step(
     b.observe(tables[slot],reviews[i],picks[i],int(actions[i]),
         (fields&1)?int(best[2*i]):-1,(fields&1)?int(best[2*i+1]):-1,
         choices+i*11*width,outcomes+i*232*rows,rows,shape+84*i,
-        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,keep[i]);
+        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,keep[i]);
 #ifndef __CUDACC_RTC__
     }
 #endif

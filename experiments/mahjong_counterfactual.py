@@ -629,6 +629,7 @@ def trial_batches(
         if schedule is not None:
             schedule.advance()
     initial.clear()
+    root_steps = [len(r.actions) * repeats for r in roots]
     width = max((len(r.actions) for r in roots), default=2)
     totals = [[0] * width for _ in roots]
     scores = (
@@ -678,6 +679,7 @@ def trial_batches(
                             pending.append((index, trial, arm, seat, board))
                     continue
                 next_active.append(row)
+                root_steps[index] += 1
                 steps += 1
                 if len(t.choices) == 1:
                     moves.append((t, 0))
@@ -820,7 +822,7 @@ def trial_batches(
     means = None
     if schedule is not None:
         ready, metrics = schedule.outcomes(
-            grp, rank_only, rank_utility, repeats, counts, deferred=True
+            grp, rank_only, rank_utility, repeats, counts, deferred=True, with_cost=True
         )
         if ready is not None:
             # Permit another PRISM wave or a live tick to run while the small
@@ -829,7 +831,8 @@ def trial_batches(
             wu_review.wait_report(ready, "prism_outcomes_wait_ns")
         totals = metrics[:, :2].long().tolist()
         means = metrics[:, 2].tolist()
-        trials_by_root = metrics[:, 3:].tolist()
+        trials_by_root = metrics[:, 3 : 3 + repeats].tolist()
+        costs = metrics[:, -2:].long().tolist()
     else:
         device = backend_settings()[0] or "cpu"
         # Retain float64 subtraction for paired point gaps, including mixed
@@ -857,7 +860,12 @@ def trial_batches(
     cursor = 0
     for i, root in enumerate(roots):
         comparisons = []
+        if schedule is not None:
+            # The first arm is shared by every alternative of this root.
+            root_steps[i] = costs[cursor][0]
         for other in root.actions[1:]:
+            if schedule is not None:
+                root_steps[i] += costs[cursor][1]
             played, alt = totals[cursor]
             trials = tuple(trials_by_root[cursor])
             if len(trials) > 1:
@@ -894,6 +902,25 @@ def trial_batches(
             counts["branch_wall_trials"] += len(trials)
             counts["branch_wall_reversals"] += int(min(trials) < 0 < max(trials))
         counts["branch_kind." + root.kind] += 1
+        prefix = "prism_kind." + root.kind + "."
+        counts[prefix + "steps"] += root_steps[i]
+        counts[prefix + "trials"] += len(root.actions) * repeats
+        counts[prefix + "changed"] += int(any(c.gap != 0 for c in comparisons))
+        counts[prefix + "alt_better"] += int(any(c.gap > 0 for c in comparisons))
+        if repeats > 1:
+            counts[prefix + "repeated"] += 1
+            counts[prefix + "consistent"] += int(
+                any(min(c.trial_gaps) > 0 for c in comparisons)
+            )
+            counts[prefix + "reversed"] += int(
+                any(min(c.trial_gaps) < 0 < max(c.trial_gaps) for c in comparisons)
+            )
+        if root.kind.startswith(("prediction_", "control_")):
+            cohort = "prediction_prism." + root.kind.split("_", 1)[0]
+            counts[cohort + ".roots"] += 1
+            counts[cohort + ".trials"] += len(root.actions) * repeats
+            counts[cohort + ".changed"] += int(any(c.gap != 0 for c in comparisons))
+            counts[cohort + ".alt_better"] += int(any(c.gap > 0 for c in comparisons))
         counts["branch_alt_better"] += int(gap > 0)
         counts["branch_ties"] += int(gap == 0)
         counts["branch_abs_gap"] += abs(gap)

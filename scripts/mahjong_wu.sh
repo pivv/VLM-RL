@@ -20,7 +20,7 @@ if [[ "${1:-}" == ftt ]]; then
         --actor-layers 6 --draw-gate-layer 2 --critic-layers 4 --critic-draw-gate-layer 1
         --predictor-width 128 --wu-lr ftt --wu-curriculum spiral --wu-matches 18000000
         --practice-pack 4 --practice-tables-per-gpu 1024 --prism-batch 2048
-        --practice-prism-batch 4096)
+        --practice-prism-batch 4096 --arena-suite standard)
     if [[ ! " $* " =~ [[:space:]]--gpus[=[:space:]] ]]; then
         preset+=(--gpus 8)
     fi
@@ -81,7 +81,9 @@ if [[ "${1:-}" == compare-speed ]]; then
     shift
     exec "$py" -u -m experiments.mahjong_wu_benchmark "$@"
 fi
-if [[ "${1:-}" == explain ]]; then
+if [[ "${1:-}" == explain || "${1:-}" == arena-defense ]]; then
+    mode=explain
+    if [[ "$1" == arena-defense ]]; then mode=defense; fi
     shift
     if [[ -z "${PYTHON_BIN:-}" ]]; then
         for candidate in .venv/bin/python .venv-cuda/bin/python python3; do
@@ -91,7 +93,8 @@ if [[ "${1:-}" == explain ]]; then
             fi
         done
     fi
-    exec "$py" -u -m experiments.mahjong_wu_explain "$@"
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python && " $* " == *" --device cuda "* ]]; then py=.venv-cuda/bin/python; fi
+    exec "$py" -u -m "experiments.mahjong_wu_$mode" "$@"
 fi
 if [[ "${1:-}" == precompile ]]; then
     shift

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from experiments import mahjong_wu_args as options
 from experiments import mahjong_wu_display as display
+from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_progress as progress
 from experiments import mahjong_wu_review as review
 from experiments.run_storage import write_json
@@ -869,7 +870,15 @@ def watch(args, info):
         # A second launcher can write run.json without acquiring learner.lock.
         # Carry the launch identity in the process that actually commits rows.
         session = info["sessions"][-1]
-        fields = ("start_unix", "gpus", "collection", "ppo_microbatch")
+        fields = (
+            "start_unix",
+            "gpus",
+            "collection",
+            "ppo_microbatch",
+            "prism_actions",
+            "prism_keep",
+            "prediction_prism_rate",
+        )
         stamp = {k: session[k] for k in fields if k in session}
         stamp["revision"] = info["revision"]
         child = subprocess.Popen(
@@ -880,6 +889,13 @@ def watch(args, info):
             env={
                 **os.environ,
                 "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
+                "WU_PREDICTION_PRISM": str(
+                    int(session.get("prediction_prism_rate", 0.5) > 0)
+                ),
+                "WU_PREDICTION_PRISM_RATE": str(
+                    session.get("prediction_prism_rate", 0.5)
+                ),
                 "WU_LEARNER_SESSION": json.dumps(stamp),
             },
         )
@@ -1008,12 +1024,28 @@ def train(args):
         # still acquires the authoritative lock for its entire lifetime.
         _await_previous_learner(out)
         print(f"WU  {out.resolve()}  코드 {review.git('rev-parse', 'HEAD')}")
-        print("PRISM 후보", prism_actions)
+        meta = out / "run.json"
+        old = review.read(meta) if meta.exists() else {}
+        previous = (old.get("sessions") or [{}])[-1]
+        try:
+            sampling = prism.settings(args, previous)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        print(
+            "PRISM 후보",
+            prism_actions,
+            " 일반 유지율",
+            prism.describe(sampling["prism_keep"]),
+        )
+        if sampling["prediction_prism_rate"]:
+            print(
+                f"일반 대국 GPU 방어 PRISM 시작 후 오판 검토  반장당 최대 1지점 · {sampling['prediction_prism_rate']:.1%} 추첨 · 그중 대조군 10%"
+            )
+        else:
+            print("일반 대국 PRISM 오판 검토 꺼짐")
         with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
             info = preflight(args, mark)
-        meta = out / "run.json"
         if meta.exists():
-            old = review.read(meta)
             pointer = review.latest(out)
             done = review.read(pointer)["step"] if pointer else 0
             repacked = old.get("wu_packing", "") != info.get("wu_packing", "")
@@ -1065,6 +1097,7 @@ def train(args):
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
+                **sampling,
             }
         )
         write_json(meta, info)
@@ -1214,8 +1247,8 @@ def _main():
         parser.add_argument(
             "--arena-suite",
             choices=arena.SUITES,
-            default=None if parser is chain else "all",
-            help="core uses only MahJax and Epsilon. Defaults to all on new runs.",
+            default=None if parser is chain else "standard",
+            help="standard includes WH, WT, MahJax and Epsilon. all adds Miai. core uses MahJax and Epsilon.",
         )
     plan.set_defaults(device="cuda")
     probe = commands.add_parser(
@@ -1241,7 +1274,21 @@ def _main():
                 help="show full WU stage timings and checkpoint diagnostics",
             )
         if action == "status":
+            cmd.add_argument(
+                "--through",
+                type=int,
+                metavar="STEP",
+                help="end the PRISM comparison window at this saved update",
+            )
             mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--prism",
+                type=int,
+                nargs="?",
+                const=10,
+                metavar="N",
+                help="compare PRISM costs and outcomes for up to N recent normal updates with the same settings",
+            )
             mode.add_argument(
                 "--watch",
                 type=int,
@@ -1261,6 +1308,15 @@ def _main():
             )
         if action == "train":
             options.options(cmd)
+            cmd.add_argument(
+                "--prism-keep",
+                help="replace normal PRISM keep rates, e.g. discard=0.5,pressure=0 or default",
+            )
+            cmd.add_argument(
+                "--prediction-prism-rate",
+                type=float,
+                help="fraction of normal defense matches eligible for one predictor review (0..1, initially 0.5)",
+            )
             cmd.add_argument(
                 "--recover-unlogged",
                 action="store_true",
@@ -1396,6 +1452,20 @@ def _main():
         signal.signal(signal.SIGHUP, stop)
         train(args)
     elif args.action == "status":
+        if args.through is not None and args.prism is None:
+            p.error("--through requires --prism")
+        if args.prism is not None:
+            if args.prism < 1:
+                p.error("positive PRISM window required")
+            pointer = review.latest(args.out)
+            step = review.read(pointer)["step"] if pointer else 0
+            if args.through is not None:
+                if not 1 <= args.through <= step:
+                    p.error("--through requires a saved update")
+                step = args.through
+            return prism.show(
+                review.committed(args.out / "metrics.jsonl", step), args.prism
+            )
         if args.predictor:
             pointer = review.latest(args.out)
             step = review.read(pointer)["step"] if pointer else 0

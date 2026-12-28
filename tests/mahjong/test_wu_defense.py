@@ -1,0 +1,141 @@
+import json
+from collections import Counter, defaultdict
+from types import SimpleNamespace
+
+import pytest
+
+from experiments import mahjong_wu_defense as defense
+from experiments import mahjong_wu_prism as prism
+
+
+def game():
+    moves, rounds = [], []
+    for i, (before, kind, winners) in enumerate(
+        [
+            ([(1, "riichi")], "discard", [2]),
+            ([(1, "pon"), (0, "riichi")], "discard", [1]),
+            ([(1, "riichi")], "riichi", [1]),
+            ([(0, "pon")], "chakan", [1, 2]),
+        ]
+    ):
+        rounds.append(
+            {
+                "wins": [
+                    {"from": 0, "seat": w, "payments": [2000, 0, 0, 0]} for w in winners
+                ]
+            }
+        )
+        for seat, action in [*before, (0, kind), *((s, "ron") for s in winners)]:
+            moves.append(
+                {"deal": i, "seat": seat, "action": [action, 1], "forced": False}
+            )
+    return {"moves": moves, "match": {"focal": 0, "seed": 10, "rounds": rounds}}
+
+
+def test_ron_threat_is_not_necessarily_the_winner(tmp_path):
+    c = defaultdict(Counter)
+    selected = defense.scan(game(), lambda seat: "other" if seat else "WU", c)
+    assert c["WU"]["dama.choice"] == c["WU"]["other_winner"] == 1
+    assert c["WU"]["open.locked"] == c["WU"]["riichi.declare"] == 1
+    assert c["WU"]["multiple.kan"] == 1
+    assert c["WU"]["paid.multiple"] == 4000
+    assert {v[1] for v in selected.values()} == {"dama", "riichi", None}
+    raw = {
+        "config": {"opponent": "past"},
+        "paired": {"pairs": 1, "seeds": [{"focal": 0, "seed": 10}]},
+        "10-ppo": game(),
+        "10-past": game(),
+        "comparison": {k: {"hands": 16, "deal_in": 4} for k in "AB"},
+    }
+    for name, data in raw.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(data))
+    report = defense.analyze(tmp_path, "wh")
+    assert report["counts"]["WU"]["paid"] == 10000
+    json.dumps(report, allow_nan=False)
+
+
+def test_wrong_minimum_is_measured_even_if_policy_avoids_it():
+    c = Counter()
+    danger = {1: 0.02, 2: 0.1, 3: 0.3}
+    legal = {1: True, 2: True, 3: False}
+    distance = {1: 2, 2: 3, 3: 2}
+    defense.record_rank(c, danger, legal, distance, 1, True)
+    defense.record_rank(c, danger, legal, distance, 3, False)
+    assert c["wrong_n"] == c["same_wrong_n"] == 2
+    assert c["wrong_picked_min"] == c["wrong_hit_min"] == c["same_avoidable_hits"] == 1
+    assert c["same_wrong_uniform_ron_sum"] == 1
+    defense.record_rank(c, {1: 0.01, 2: 0.12, 3: 0.01}, legal, distance, 1, False)
+    assert c["mixed_n"] == 1 and c["wrong_n"] == 2
+    defense.record_rank(c, {1: 0.11, 2: 0.12, 3: 0.01}, legal, distance, 3, False)
+    assert c["right_n"] == c["same_right_n"] == 1
+
+
+def test_retention_persists_and_protects_final_wins(monkeypatch):
+    for name in ("WU_PRISM_KEEP", "WU_PREDICTION_PRISM", "WU_PREDICTION_PRISM_RATE"):
+        monkeypatch.delenv(name, raising=False)
+    args = SimpleNamespace()
+    default = prism.settings(args, {})
+    assert default == {"prism_keep": {}, "prediction_prism_rate": 0.5}
+    for rate in (-1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            prism.settings(SimpleNamespace(prediction_prism_rate=rate), default)
+    rates = "discard=0.5,prediction_ron_low=0"
+    saved = prism.settings(
+        SimpleNamespace(prism_keep=rates, prediction_prism_rate=0), default
+    )
+    assert prism.settings(args, saved) == saved
+    assert (
+        prism.settings(
+            SimpleNamespace(prism_keep="default", prediction_prism_rate=0.5), saved
+        )
+        == default
+    )
+    groups = [
+        [
+            SimpleNamespace(kind=kind, seed=17, nonce=i)
+            for i, kind in enumerate(
+                ["final_ron", "prediction_ron_low", "control_ron_low", "chi"]
+                + ["discard"] * 100
+            )
+        ]
+    ]
+    c = Counter()
+    kept = prism.retain(groups, saved["prism_keep"], c)
+    assert kept == prism.retain(groups, saved["prism_keep"], Counter())
+    assert 30 < c["prism_filtered.discard"] < 70
+    assert [r.kind for r in kept[0][:2]] == ["final_ron", "chi"]
+    for value in (
+        "nope=1",
+        "discard=-1",
+        "discard=nan",
+        "discard=0,discard=1",
+        "final_ron=0",
+        "discard=1.1",
+    ):
+        with pytest.raises(ValueError):
+            prism.parse_keep(value)
+
+
+def test_status_groups_by_prism_settings(capsys):
+    def metric(i, keep, kind="chi", start="normal"):
+        return {
+            "iteration": i,
+            "start": start,
+            "learner_session": {"prism_keep": keep},
+            "branch_steps": 52,
+            "branch_kind." + kind: 4,
+            "prism_kind." + kind + ".steps": 52,
+        }
+
+    prism.show(
+        [
+            metric(1, {}, "discard"),
+            metric(2, {"discard": 0}),
+            metric(3, {}, "test", "yaku"),
+            metric(4, {"discard": 0}),
+        ],
+        10,
+    )
+    text = capsys.readouterr().out
+    assert "2~4회 중 2회" in text and "104" in text
+    assert "test" not in text

@@ -157,6 +157,11 @@ def infer(
             q = output[-1].masked_fill(~logits.isfinite(), -torch.inf)
             policy_best = logits.argmax(-1)
             q_best = q.argmax(-1)
+            special = getattr(getattr(dispatch, "reservoir", None), "special", None)
+            if special is not None and special.prediction:
+                from experiments.mahjong_wu_special import readings
+
+                dispatch.prediction_reviews = readings(p, output[-2].players)
         risk = danger.sum(1)
     if dispatch is not None:
         if getattr(dispatch, "preview", None) is not None and capture is not None:

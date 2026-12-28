@@ -33,8 +33,8 @@ def test_stable_schedule_and_previous():
         "wt": 32,
         "mahjax": 32,
         "epsilon": 32,
-        "miai-c": 32,
     }
+    assert dict(ev.stages(2048, 1, "all")[4].pairs)["miai-c"] == 32
     assert [s.model for s in jobs if s.step in (944, 968, 1018)] == [
         "curriculum.pt",
         "hanchan-102400.pt",

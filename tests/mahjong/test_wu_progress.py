@@ -183,7 +183,12 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     from experiments import mahjong_wu_evaluation as evaluation
 
     args = SimpleNamespace(out=tmp_path, interval=10, verbose=False)
-    info = {"revision": "abc", "sessions": [{"prism_actions": "wide"}]}
+    session = {
+        "prism_actions": "wide",
+        "prism_keep": {"discard": 0.25},
+        "prediction_prism_rate": 0.5,
+    }
+    info = {"revision": "abc", "sessions": [session]}
     monkeypatch.setattr(wu, "fleet_command", lambda *_: ["learner"])
     child = Mock(returncode=0)
     child.wait.side_effect = [wu.subprocess.TimeoutExpired("learner", 10), 0]
@@ -194,7 +199,10 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(evaluation, "refresh", Mock())
     assert wu.watch(args, info) == 2
     env = wu.subprocess.Popen.call_args.kwargs["env"]
-    assert json.loads(env["WU_LEARNER_SESSION"]) == {"revision": "abc"}
+    assert json.loads(env["WU_LEARNER_SESSION"]) == {"revision": "abc", **session}
+    assert env["WU_PRISM_KEEP"] == "discard=0.25"
+    assert env["WU_PREDICTION_PRISM_RATE"] == "0.5"
+    assert env["WU_PREDICTION_PRISM"] == "1"
     assert monitor.call_count == 3 and "상태 표시 실패" in capsys.readouterr().out
 
 

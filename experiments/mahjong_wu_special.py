@@ -6,6 +6,7 @@ selection all live alongside the resident tables. CPU runs the same kernels
 for verification against the original samplers.
 """
 
+import os
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -38,9 +39,64 @@ NAMES = (
 assert len(NAMES) == 44 and len(GOALS) == 7 and len(RARE) == 24
 
 
+READINGS = (
+    "ready_low",
+    "ready_high",
+    "ron_low",
+    "ron_high",
+    "call_low",
+    "call_high",
+    "price_low",
+    "yaku_low",
+)
+NAMES += tuple(
+    prefix + kind for prefix in ("prediction_", "control_") for kind in READINGS
+)
+
+
+def enabled():
+    return all(
+        os.getenv(name, "1") != "0"
+        for name in ("WU_PREDICTION_PRISM", "WU_SPECIAL_PRISM", "WU_NATIVE_PRISM")
+    )
+
+
+def readings(p, players):
+    """Detached seat forecasts for the GPU sampler only, prior to the response."""
+    import torch
+
+    from vlm_rl.envs.mahjong import discard_calls
+
+    calls = discard_calls.probabilities(p[..., -discard_calls.SIZE :].float()).sum(-1)
+    prices = torch.nn.functional.softplus(p[..., 49:63].float()) * 8000
+    yaku = players.conditional()[..., 1:8]
+    if players.yaku_mask is not None:
+        yaku = yaku.masked_fill(~players.yaku_mask[..., 1:8], -1)
+    return torch.cat(
+        (
+            p[..., 0].float().sigmoid(),
+            calls,
+            prices.flatten(1),
+            yaku.float().flatten(1),
+        ),
+        1,
+    ).detach()
+
+
 class Specialty:
     def __init__(
-        self, reservoir, flow, defense, tactics, changes, rare, split, focus, utility
+        self,
+        reservoir,
+        flow,
+        defense,
+        tactics,
+        changes,
+        rare,
+        split,
+        focus,
+        utility,
+        *,
+        prediction=True,
     ):
         self.pool = pool = reservoir.pool
         self.n = len(flow.keys)
@@ -51,7 +107,13 @@ class Specialty:
             bool, (defense, tactics, changes, rare)
         )
         rng = np.zeros((self.n, 4, 766), np.uint32)
-        config = np.zeros(8 + self.n, np.int32)
+        rate = float(os.getenv("WU_PREDICTION_PRISM_RATE", "0.5"))
+        self.prediction = bool(
+            rate > 0 and prediction and self.defense and focus is not None and enabled()
+        )
+        self.nominations = {}
+        config = np.zeros(9 + 2 * self.n, np.int32)
+        config[-1] = round(rate * (1 << 24))
         config[0] = sum(
             1 << i
             for i, x in enumerate(
@@ -59,10 +121,12 @@ class Specialty:
             )
             if x
         )
+        config[0] |= 64 * int(self.prediction)
         for j, name in enumerate(GOALS):
             if focus and name in focus:
                 config[1 + j] = 29 if focus[name] == "weak" else 36
         for i, (seed, _) in enumerate(flow.keys):
+            config[8 + self.n + i] = (seed ^ (seed >> 32)) & 0x7FFFFFFF
             for j, samplers in enumerate((defense, tactics, changes, rare)):
                 if samplers:
                     rng[i, j, 136:761] = samplers[seed].rng.getstate()[1]
@@ -70,7 +134,7 @@ class Specialty:
                 config[8 + i] = changes[seed].mix_common
         self.streams = upload(pool, rng.view(np.int32))
         self.config = upload(pool, config)
-        self.state = zeros(pool, self.n, 1024)
+        self.state = zeros(pool, self.n, 2048)
         self.bank = zeros(pool, self.n, 20, self.budget + 6, 6)
         self.capacity = 16
         self.pools = zeros(pool, self.capacity, self.n, 24, self.budget + 6, 6)
@@ -87,10 +151,13 @@ class Specialty:
         shape,
         labels,
         best,
+        prediction=None,
         *,
         risk,
         actions,
     ):
+        if prediction is not None and prediction.shape != (len(specs), 80):
+            raise ValueError("invalid PRISM prediction layout")
         pool = self.pool
         keep = zeros(pool, len(specs), 1)
         run(
@@ -107,6 +174,7 @@ class Specialty:
             labels if labels is not None else specs,
             actions,
             best if best is not None else specs,
+            prediction if prediction is not None else specs,
             self.state,
             self.bank,
             self.pools,
@@ -118,7 +186,9 @@ class Specialty:
             self.capacity,
             choices.shape[1],
             outcomes.shape[1],
-            int(best is not None and risk is not None) + 2 * int(labels is not None),
+            int(best is not None and risk is not None)
+            + 2 * int(labels is not None)
+            + 4 * int(prediction is not None),
         )
         timer = latency.current()
         if timer and timer.phase:
@@ -188,6 +258,13 @@ class Specialty:
             return [cf.Root(seed, oid, NAMES[k], (a, b), table, nonce)]
 
         threats, folds, width, declaration, rare = map(roots, report[:30].reshape(5, 6))
+        if self.prediction:
+            counts["prediction_prism.matches"] += 1
+            counts["prediction_prism.admitted"] += int(report[105])
+            counts["prediction_prism.controls_requested"] += int(report[106])
+            if candidate := roots(report[99:105]):
+                counts["prediction_prism.nominated"] += 1
+                self.nominations[seed] = candidate[0]
         seen = report[30:73]
         if self.defense:
             counts["defense.matches"] += 1

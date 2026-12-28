@@ -610,6 +610,9 @@ class TrialSchedule:
             [r.table.start_scores[r.table.turn] for r in roots]
         ).index_select(0, index)
         self.slot = self.rows * 2
+        # One increment per transition, including the initial forced arm.
+        # Joining waves can replace states, so retain only the initial counters.
+        self.version_at_fork = self.states[::2, 38].clone()
         self.ended = torch.zeros_like(self.rows)
         self.rolling = mahjong_wu_rolling.Rolling(self.rows) if rotate else None
         self.tick = self.ended.new_zeros(())
@@ -770,9 +773,19 @@ class TrialSchedule:
         return groups, moves, sum(counts[: len(self.models)]) + forced
 
     @latency.timed("credit")
-    def outcomes(self, grp, rank_only, utility, repeats, counts, *, deferred=False):
+    def outcomes(
+        self,
+        grp,
+        rank_only,
+        utility,
+        repeats,
+        counts,
+        *,
+        deferred=False,
+        with_cost=False,
+    ):
         """Evaluate full native settlement rows and transfer only paired metrics."""
-        r = self.states[:, :38].index_select(0, self.slot)
+        r = self.states[:, :39].index_select(0, self.slot)
         seats = self.seats
         scores = r[:, 4:8].long() * 100
         raw = scores[self.rows, seats] - self.initial
@@ -836,6 +849,10 @@ class TrialSchedule:
         for other in gaps.unbind(1)[1:]:
             score = score + other
         report = torch.cat((totals.double(), (score / repeats)[:, None], gaps), 1)
+        if with_cost:
+            moved = r[:, 38] - self.version_at_fork
+            cost = moved.view(-1, repeats, 2) if max(self.arms) == 2 else moved[indices]
+            report = torch.cat((report, cost.sum(1).double()), 1)
         if report.is_cuda:
             return wu_review.stage_report(report)
         return None, report

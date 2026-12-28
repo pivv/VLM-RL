@@ -186,6 +186,7 @@ def play(
     normal_limit=0,
     async_review=None,
     native_prism=None,
+    prediction_prism=True,
     prism_pipeline=None,
     progress=None,
     timer=None,
@@ -714,6 +715,11 @@ def play(
         eligible and bool(selectors) and os.getenv("WU_PRISM_ACTIONS", "pair") == "wide"
     )
     hints = defaultdict(dict)
+    keep_rates = {}
+    if start == "normal" and selectors and os.getenv("WU_PRISM_KEEP"):
+        from experiments import mahjong_wu_prism
+
+        keep_rates = mahjong_wu_prism.parse_keep(os.environ["WU_PRISM_KEEP"])
     reservoir = None
     if native_prism is None:
         native_prism = (
@@ -741,6 +747,7 @@ def play(
             review_contrasts,
             yaku_focus,
             rank_utility,
+            prediction=prediction_prism,
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -1112,6 +1119,23 @@ def play(
                         selected[seed][0].append(picks[kind][1])
                         review_counts["vrpo_nominated." + kind] += 1
                         break
+            if special is not None and (
+                candidate := special.nominations.pop(seed, None)
+            ):
+                if any(
+                    r.obs_id == candidate.obs_id
+                    for group in selected[seed]
+                    for r in group
+                ):
+                    review_counts["prediction_prism.collision"] += 1
+                else:
+                    if wide:
+                        wu_contrasts.expand(candidate, options.get(candidate.obs_id))
+                    selected[seed][0].append(candidate)
+            if keep_rates:
+                selected[seed] = mahjong_wu_prism.retain(
+                    selected[seed], keep_rates, review_counts
+                )
             if start == "normal" and prism_budget is not None:
                 review_counts["prism_nominated"] += sum(map(len, selected[seed]))
                 selected[seed] = cf.budgeted(

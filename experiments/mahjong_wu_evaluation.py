@@ -34,7 +34,7 @@ class Stage:
 def stages(
     tables,
     multiplier,
-    suite="all",
+    suite="standard",
     packing="",
     matches=scale.MATCHES,
     curriculum="phased",
@@ -65,7 +65,9 @@ def stages(
             if rows:
                 pairs["previous"] = 32 if large else 16
             if large:
-                pairs.update(wt=32, mahjax=32, epsilon=32, **{"miai-c": 32})
+                pairs.update(wt=32, mahjax=32, epsilon=32)
+                if suite == "all":
+                    pairs["miai-c"] = 32
         rows.append(
             Stage(
                 step,
@@ -98,14 +100,14 @@ def checkpoint_name(
 
 def suite_for(out):
     path = out / "arena-options.json"
-    return review.read(path)["suite"] if path.is_file() else "all"
+    return review.read(path)["suite"] if path.is_file() else "standard"
 
 
 def plan_for_run(run, out=None):
     return stages(
         scale.schedule_tables(run),
         run.get("drill_multiplier") or 1,
-        suite_for(out) if out is not None else "all",
+        suite_for(out) if out is not None else "standard",
         **scale.plan_options(run),
     )
 
@@ -593,7 +595,7 @@ def watch(
 
 
 @contextmanager
-def alongside(out, enabled, workers, suite="all"):
+def alongside(out, enabled, workers, suite="standard"):
     """Keep interim matches off learner GPUs and outside the commit transaction."""
     write_json(out / "arena-options.json", {"suite": suite})
     if not enabled:
