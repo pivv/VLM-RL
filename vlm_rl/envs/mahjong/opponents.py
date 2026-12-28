@@ -184,6 +184,9 @@ def losses(
     profiles=None,
     safe_faces=None,
     ron_safety=None,
+    ron_pair_weight=0.2,
+    declared=None,
+    defense_weight=1.0,
     linked=None,
 ):
     """Each task has its own denominator. Only legal ron offers supervise points."""
@@ -218,20 +221,35 @@ def losses(
     if future_weights is None:
         future_weights = weights
 
-    def reduce(name, costs, labels, *, sample_weights=weights):
+    def reduce(name, costs, labels, *, sample_weights=weights, focus=None):
         mask = labels >= 0
+        if focus is not None:
+            # Reweight examples within a task without scaling the whole head.
+            mask = mask * (1.0 + (defense_weight - 1.0) * focus)
         if sample_weights is not None:
             mask = mask * logits.new_tensor(sample_weights)[:, None, None]
         mass = mask.sum()
         parts[name] = (costs * mask).sum() / torch.where(mass > 0, mass, 1)
 
     if ron_safety is not None:
+        # WU supplies the resident [batch, hand, rival] tensor directly.
+        safety = (
+            ron_safety
+            if torch.is_tensor(ron_safety)
+            else torch.as_tensor(np.stack(ron_safety), device=logits.device)
+        )
+        unknown_slots = safety.transpose(1, 2) == 0
+    focused = {}
+    if defense_weight != 1:
+        if declared is None or safe_faces is None or ron_safety is None:
+            raise ValueError("defense weighting requires declaration and safety masks")
+        focused["wait"] = (~declared[..., None]) & (safe_faces[:, :3] == 0)
+        focused["ron"] = unknown_slots
+    if ron_safety is not None and ron_pair_weight:
         # Same opponent and decision, only legal and still-uncertain discards.
-        # Keep the conditional BCE for calibration. Do not count unseen labels.
         sl = slice(1 + FACES, SCORE_START)
-        safety = torch.as_tensor(np.stack(ron_safety), device=logits.device)
         targets = y[:, :3, sl]
-        eligible = (safety.transpose(1, 2) == 0) & (y[:, :3, :1] == 1)
+        eligible = unknown_slots & (y[:, :3, :1] == 1)
         yes = eligible & (targets == 1)
         no = eligible & (targets == 0)
         pairs = yes[..., :, None] & no[..., None, :]
@@ -239,7 +257,7 @@ def losses(
         margin = scores[..., :, None] - scores[..., None, :]
         count = pairs.sum((-2, -1))
         average = (F.softplus(-margin) * pairs).sum((-2, -1)) / count.clamp_min(1)
-        reduce("ron_pair", 0.2 * average[..., None], (count - 1)[..., None])
+        reduce("ron_pair", ron_pair_weight * average[..., None], (count - 1)[..., None])
     if local_labels is not None:
         costs = F.binary_cross_entropy_with_logits(
             profiles.local_ready_wait, local_labels.clamp_min(0), reduction="none"
@@ -370,7 +388,7 @@ def losses(
         )
         reduce("discard_call", ce, labels, sample_weights=future_weights)
     for name, sl in tasks:
-        reduce(name, costs[..., sl], y[..., sl])
+        reduce(name, costs[..., sl], y[..., sl], focus=focused.get(name))
     return parts
 
 
@@ -626,8 +644,9 @@ class OpponentHeads(nn.Module):
         throw = moves & ((role[:, None] == discard) | (role[:, None] == riichi))
         face = (face - 1) % FACES
         idx_all = face[:, None, :].expand(-1, 3, -1)
-        river = h.new_zeros((len(t), 3, FACES)).scatter_add_(
-            2, idx_all, throw.to(h.dtype)
+        ref = state if h is None else h
+        river = ref.new_zeros((len(t), 3, FACES)).scatter_add_(
+            2, idx_all, throw.to(ref.dtype)
         )
         if self.structured:
             tiles = t[..., 1:5]
@@ -635,7 +654,7 @@ class OpponentHeads(nn.Module):
             meld = torch.zeros_like(river).scatter_add_(
                 2,
                 ((tiles - 1) % FACES).flatten(1)[:, None].expand(-1, 3, -1),
-                meld_mask.flatten(2).to(h.dtype),
+                meld_mask.flatten(2).to(ref.dtype),
             )
         if public is not None:
             public_logits = self.ready_wait(public)
@@ -662,7 +681,7 @@ class OpponentHeads(nn.Module):
             player = self.player(
                 torch.cat((h[:, :1].expand(-1, 3, -1), history, counts), -1)
             )
-        count_logits = None
+        count_logits = ron_delta = None
         if self.tiles is not None:
             count_logits, adjustment, estimate, *queries = self.tiles(
                 torch.cat((public[:, :1], player), 1),
@@ -670,15 +689,24 @@ class OpponentHeads(nn.Module):
                 t,
                 *tile_inputs,
                 passage=passage,
-                return_queries=self.wait_head is not None,
+                return_queries=self.wait_head is not None
+                or self.tiles.face_key is not None,
             )
+            if self.tiles.hand_ron is not None:
+                ron_delta = queries.pop(0)
             player = player + estimate
         pred = self.ready_wait(player)
         if self.structured:
             visible = state[:, None, 54:88].expand_as(river)
-            own = state[:, None, 20:54].expand_as(river)
-            honor = (torch.arange(FACES, device=h.device) >= 27).expand_as(river)
-            local = torch.stack((river, meld / 4, visible, own, honor), -1)
+            # For counts-only readers derive the blocker flag solely from
+            # the number visible. Do not expose a separate private histogram.
+            blocker = (
+                visible == 1
+                if self.tiles is not None and self.tiles.face_key is not None
+                else state[:, None, 20:54].expand_as(river)
+            )
+            honor = (torch.arange(FACES, device=t.device) >= 27).expand_as(river)
+            local = torch.stack((river, meld / 4, visible, blocker, honor), -1)
             evidence = self.wait_evidence(local).squeeze(-1)
             if count_logits is not None:
                 evidence = evidence + adjustment
@@ -701,16 +729,27 @@ class OpponentHeads(nn.Module):
         wait = pred[:, :, 1:].gather(2, idx).sigmoid()
         if self.tiles is not None and self.tiles.turn_forecasts:
             wait = wait.masked_fill(safe, 0)
+        if self.tiles is not None and self.tiles.face_key is not None:
+            # Slot order is used only to look up a face. Red and plain fives
+            # share a risk key; the separate price head still sees red codes.
+            faces = queries[0][:, 1:]
+            candidate = self.tiles.face_key(
+                faces.gather(2, idx[..., None].expand(-1, -1, -1, faces.size(-1)))
+            )
+        else:
+            candidate = h[:, None, 1 : 1 + PAD_HAND].expand(-1, 3, -1, -1)
         pair = torch.cat(
             (
                 player[:, :, None].expand(-1, -1, PAD_HAND, -1),
-                h[:, None, 1 : 1 + PAD_HAND].expand(-1, 3, -1, -1),
+                candidate,
                 wait.unsqueeze(-1),
                 safe.unsqueeze(-1),
             ),
             dim=-1,
         )
         ron = self.ron(pair).squeeze(-1)
+        if ron_delta is not None:
+            ron = ron + ron_delta
         ready = pred[:, :, :1].sigmoid()
         risk = ready * ron.sigmoid().masked_fill(safe, 0)
         features = torch.cat((ready.expand_as(wait), ready * wait, risk), 1).transpose(

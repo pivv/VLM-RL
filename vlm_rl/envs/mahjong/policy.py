@@ -78,6 +78,7 @@ from .safety import (
     PASSAGE_FIELDS,
     RIVER_CONTEXT,
     SAFETY_WIDTH,
+    SOURCE_FIELDS,
     WAIT_SAFETY,
     durable_reads,
     passage_fields,
@@ -557,7 +558,10 @@ class MahjongPolicy(DiscreteActorCritic):
         reader_layers=None,
         reader_ffn=False,
         reader_passage=False,
+        reader_discard_sources=False,
         reader_all_rivers=False,
+        hand_ron=False,
+        reader_counts_only=False,
         actor_seat_latent=True,
         actor_later_calls=False,
         oracle_predictor=True,
@@ -621,6 +625,8 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("later call evidence requires WU per-face forecasts")
         if (
             reader_all_rivers
+            or hand_ron
+            or reader_counts_only
             or reader_passage
             or river_risk
             or meld_yaku
@@ -1460,8 +1466,14 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("central critic requires WU")
         if reader_ffn and reader_layers is None:
             raise ValueError("reader FFN requires joint reader layers")
+        if reader_counts_only and (reader_layers is None or hand_ron):
+            raise ValueError("counts only requires a joint reader without hand ron")
+        if hand_ron and (not reader_ffn or (reader_layers or 0) < 2):
+            raise ValueError("hand ron requires at least two joint FFN layers")
         if reader_all_rivers and (not reader_ffn or (reader_layers or 0) < 2):
             raise ValueError("all rivers requires at least two joint FFN layers")
+        if reader_discard_sources and not reader_passage:
+            raise ValueError("discard sources require passage evidence")
         if reader_passage and reader_layers is None:
             raise ValueError("passage evidence requires joint reader layers")
         if reader_layers is not None:
@@ -1479,16 +1491,33 @@ class MahjongPolicy(DiscreteActorCritic):
                 reader.join_hand(reader_layers, encoder=encoder)
                 reader.all_rivers = reader_all_rivers
                 if reader_passage:
+                    reader.discard_sources = reader_discard_sources
+                    fields = PASSAGE_FIELDS + (
+                        SOURCE_FIELDS if reader_discard_sources else 0
+                    )
                     reader.passage = nn.Linear(
-                        PASSAGE_FIELDS, reader.local.out_features, bias=False
+                        fields, reader.local.out_features, bias=False
                     )
                     nn.init.zeros_(reader.passage.weight)
                     # Separate policy weights. Only the public facts are shared.
                     draw_dim = self.actions.draw_encoder.face.size(-1)
                     self.actor_passage = nn.Linear(
-                        3 * PASSAGE_FIELDS, width + draw_dim, bias=False
+                        3 * fields, width + draw_dim, bias=False
                     )
                     nn.init.zeros_(self.actor_passage.weight)
+                if reader_counts_only:
+                    reader.face_key = nn.Linear(
+                        reader.local.out_features, width, bias=False
+                    )
+                if hand_ron:
+                    # Start at the original logit, preserving every shared weight.
+                    dim = reader.local.out_features
+                    reader.hand_ron = nn.Sequential(
+                        nn.Linear(2 * dim, dim),
+                        nn.GELU(),
+                        nn.Linear(dim, 1, bias=False),
+                    )
+                    nn.init.zeros_(reader.hand_ron[-1].weight)
         if (
             oracle_forecast or not oracle_risk or not oracle_predictor
         ) and critic_mode != "vrpo":
@@ -2123,7 +2152,7 @@ class MahjongPolicy(DiscreteActorCritic):
         output = self.opponents(
             state,
             t,
-            h if self.public_inputs is None else h.detach(),
+            h if self.public_inputs is None or h is None else h.detach(),
             KINDS.index("discard"),
             KINDS.index("riichi"),
             previous,
@@ -2169,7 +2198,11 @@ class MahjongPolicy(DiscreteActorCritic):
         ):
             raise ValueError("requires WN public seats, tile counts and wait profiles")
         hand = tokens[:, :PAD_HAND]
-        h = tc.summarize(_tile_embeddings(self.public_inputs, hand), hand[..., 0] == 0)
+        h = None
+        if self.opponents.tiles.face_key is None:
+            h = tc.summarize(
+                _tile_embeddings(self.public_inputs, hand), hand[..., 0] == 0
+            )
         output, *_ = self._opponent_outputs(
             state,
             tokens,
@@ -2369,6 +2402,9 @@ class MahjongPolicy(DiscreteActorCritic):
                 getattr(self, "actor_situation", None),
                 getattr(self, "actor_safety", None),
             )
+        elif self.opponent_tiles and self.opponents.tiles.face_key is not None:
+            # Candidate keys come directly from rival face queries.
+            h = None
         else:
             # Ron and call predictors need a tile key before the policy runs.
             # Use the observer's embeddings, with no offer in the private hand.
@@ -2379,11 +2415,17 @@ class MahjongPolicy(DiscreteActorCritic):
                 else tc.summarize(hand, mask[:, 1:])
             )
         public_ready = river_fields = meld = None
-        passage = (
-            passage_fields(t[:, PAD_HAND:], self.opponents.tiles)
-            if self.reader_passage
-            else None
-        )
+        passage = None
+        if self.reader_passage:
+            reader = self.opponents.tiles
+            # A public discard is still pending during the response window.
+            # Never pass the type of private offer to the predictor.
+            pending = None
+            if reader.discard_sources:
+                pending = ((offer >= reader.chi) & (offer <= reader.daiminkan)) | (
+                    offer == KINDS.index("ron")
+                )
+            passage = passage_fields(t[:, PAD_HAND:], reader, pending=pending)
         current_safe = ()
         river_scale, yaku_scale, river_swap, call_scale = event_forecast.scales(
             self, state, t[:, PAD_HAND:]

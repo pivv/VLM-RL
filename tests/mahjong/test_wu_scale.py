@@ -49,6 +49,7 @@ def build(config):
     [
         ["--critic-mode", "vrpo", "--ppo-microbatch", "2048"],
         ["--critic-mode", "vrpo", "--ppo-microbatch", "4096"],
+        ["--critic-mode", "vrpo", "--ftt-model", "--wu-predictor-lr-factor", "0.5"],
         [
             "--critic-mode",
             "vrpo",
@@ -93,6 +94,9 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "wu_lr",
             "wu_lr_horizon",
             "wu_curriculum",
+            "wu_predictor_lr_factor",
+            "wu_ron_pair_weight",
+            "wu_defense_weight",
             *options.LEGACY_EVIDENCE,
             *options.EVENT_RATES,
             "aux_replay",

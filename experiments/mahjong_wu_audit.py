@@ -709,6 +709,8 @@ def parse_args():
             "riichi",
             "unconfirmed",
             "no_safe",
+            "fold",
+            "no_safe_fold",
             "bypass",
             "confirmed",
             "quiet",

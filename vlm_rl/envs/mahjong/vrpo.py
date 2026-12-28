@@ -172,33 +172,77 @@ def practice_step(model, optimizer):
     return scheduled_step(model, optimizer, practice=True)
 
 
-def scheduled_step(model, optimizer, *, critic_lr=None, practice=False):
+def _opponent_predictor(name):
+    # Projections that consume detached predictions belong to the Actor.
+    if name.startswith("opponents."):
+        return not name.startswith(
+            (
+                "opponents.advice.",
+                "opponents.calls.project.",
+                "opponents.actor.",
+                "opponents.value.",
+            )
+        )
+    return name.startswith(
+        (
+            "public_state.",
+            "public_inputs.",
+            "public_encoder.",
+            "public_in.",
+            "public_out.",
+            "player_forecast.discard.",
+            "player_forecast.future.",
+            "player_forecast.yaku.",
+            "player_forecast.tsumo.",
+            "opponent_scores.",
+        )
+    )
+
+
+def scheduled_step(
+    model, optimizer, *, critic_lr=None, predictor_lr=None, practice=False
+):
     """Scale the actual Adam step, keeping the optimizer and saved group order.
 
     Scaling the loss alone largely cancels out in Adam. Build the split once
     per collection, after loading Adam on each DDP rank.
     """
-    if not practice and (
-        critic_lr is None or all(g["lr"] == critic_lr for g in optimizer.param_groups)
+    if (
+        not practice
+        and predictor_lr is None
+        and (
+            critic_lr is None
+            or all(g["lr"] == critic_lr for g in optimizer.param_groups)
+        )
     ):
         return optimizer.step
-    critic = {
-        p
-        for name, p in model.named_parameters()
-        if name.startswith(("critic_", "critic.", "central."))
-    }
+    critic, predictor = set(), set()
+    for name, p in model.named_parameters():
+        if name.startswith(("critic_", "critic.", "central.")):
+            critic.add(p)
+        elif predictor_lr is not None and _opponent_predictor(name):
+            predictor.add(p)
     original = optimizer.param_groups
     groups = []
     for group in original:
         rate = group["lr"] if critic_lr is None else critic_lr
         if practice:
             rate *= PRACTICE_LR_FACTOR
-        for is_critic in (False, True):
-            params = [p for p in group["params"] if (p in critic) == is_critic]
+        actor_params, critic_params, predictor_params = [], [], []
+        for p in group["params"]:
+            if p in critic:
+                critic_params.append(p)
+            elif p in predictor:
+                predictor_params.append(p)
+            else:
+                actor_params.append(p)
+        for params, lr in (
+            (actor_params, group["lr"]),
+            (critic_params, rate),
+            (predictor_params, predictor_lr),
+        ):
             if params:
-                groups.append(
-                    dict(group, params=params, lr=rate if is_critic else group["lr"])
-                )
+                groups.append(dict(group, params=params, lr=lr))
 
     def step():
         optimizer.param_groups = groups

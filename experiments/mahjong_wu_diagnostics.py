@@ -12,6 +12,26 @@ from vlm_rl.envs.mahjong import opponents as op
 from vlm_rl.envs.mahjong.constants import PAD_HAND
 
 
+def hand_ranking(wait, ron, labels, no_safe):
+    """One vote per decision/rival. Both heads are judged on legal ron labels."""
+    yes, no = labels == 1, labels == 0
+    valid = yes | no
+    pairs = yes.unsqueeze(-1) & no.unsqueeze(-2)
+    count = pairs.sum((-1, -2))
+    compare = valid.sum(-1) >= 2
+    measures = [count > 0, compare]
+    for score in (wait, ron):
+        gap = score.unsqueeze(-1) - score.unsqueeze(-2)
+        correct = ((gap > 0) + (gap == 0) * 0.5) * pairs
+        auc = correct.sum((-1, -2)) / count.clamp_min(1)
+        best = score.masked_fill(~valid, torch.inf).amin(-1, keepdim=True)
+        chosen = (score <= best + 1e-6) & valid
+        exposure = (chosen & yes).sum(-1) / chosen.sum(-1).clamp_min(1)
+        measures.extend((auc, exposure * compare))
+    values = torch.stack(measures, -1)
+    return torch.stack((values.sum((0, 1)), (values * no_safe[..., None]).sum((0, 1))))
+
+
 class Predictions:
     BINS = 1024
 
@@ -19,6 +39,7 @@ class Predictions:
         self.counts = {}
         self.errors = {}
         self.defense = None
+        self.ranking = None
 
     @torch.no_grad()
     def binary(self, key, p, y):
@@ -65,6 +86,7 @@ class Predictions:
         z = pred[0][:256].float()
         p = z.sigmoid()
         self.binary("tenpai", p[..., 0], y[:, :3, 0])
+        self.binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
         sl = slice(1, 35)
         waits = y[:, :3, sl]
         unknown = y[:, :3, op.SAFE] == 0
@@ -73,6 +95,11 @@ class Predictions:
             "wait_ready",
             p[..., sl],
             waits.masked_fill(~unknown | (y[:, :3, :1] != 1), -1),
+        )
+        self.binary(
+            "wait_quiet",
+            p[..., sl],
+            waits.masked_fill(~unknown | declared[..., None] | (y[:, :3, :1] != 1), -1),
         )
         if river_reader is not None:
             keys = event_forecast.neighbors(tokens[:, PAD_HAND:].long(), river_reader)
@@ -85,7 +112,22 @@ class Predictions:
                     f"river_near_{distance}", p[..., sl], waits.masked_fill(~valid, -1)
                 )
         sl = slice(35, op.SCORE_START)
+        slots = faces[:, None].expand(-1, 3, -1)
+        eligible = unknown.gather(2, slots) & (y[:, :3, :1] == 1)
+        ranked = hand_ranking(
+            p[..., 1:35].gather(2, slots),
+            p[..., sl],
+            y[:, :3, sl].masked_fill(~eligible, -1),
+            (under & ~available)[:, None] & declared,
+        )
+        self.ranking = ranked if self.ranking is None else self.ranking + ranked
         self.binary("ron", p[..., sl], y[:, :3, sl])
+        for key, selected_seat in (("ron_quiet", ~declared), ("ron_riichi", declared)):
+            self.binary(
+                key,
+                p[..., sl],
+                y[:, :3, sl].masked_fill(~eligible | ~selected_seat[..., None], -1),
+            )
         self.binary(
             "ron_ready", p[..., sl], y[:, :3, sl].masked_fill(y[:, :3, :1] != 1, -1)
         )
@@ -252,13 +294,31 @@ class Predictions:
     def report(self, world=1):
         if not self.counts:
             return {}
-        joined = torch.cat([*self.counts.values(), *self.errors.values()])
+        fields = [*self.counts.values(), *self.errors.values()]
+        if self.ranking is not None:
+            fields.append(self.ranking.flatten())
+        joined = torch.cat(fields)
         if world > 1:
             torch.distributed.all_reduce(joined)
         x = joined.cpu().double()
+        result = {}
+        if self.ranking is not None:
+            n_stats = self.ranking.numel()
+            totals = x[-n_stats:].view_as(self.ranking).tolist()
+            x = x[:-n_stats]
+            for key, (n, m, wait, wait_min, ron, ron_min) in zip(
+                ("hand_ron", "no_safe_riichi"), totals, strict=True
+            ):
+                result[key] = {
+                    "n": int(n),
+                    "decisions": int(m),
+                    "wait_auc": wait / n if n else None,
+                    "ron_auc": ron / n if n else None,
+                    "wait_min": wait_min / m if m else None,
+                    "ron_min": ron_min / m if m else None,
+                }
         bins = x[: len(self.counts) * 2 * self.BINS].reshape(-1, 2, self.BINS)
         values = x[len(self.counts) * 2 * self.BINS :].reshape(-1, 3).tolist()
-        result = {}
         for key, (neg, pos), (mass, error, correct) in zip(self.counts, bins, values):
             yes, no = pos.sum().item(), neg.sum().item()
             n = yes + no

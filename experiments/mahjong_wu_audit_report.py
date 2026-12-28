@@ -113,6 +113,12 @@ def declaration_groups(positions, moves, threats):
     }
 
 
+def fold_groups(reached, option, chosen, best):
+    """Observable retreat against riichi, independent of outcome and predicted risk."""
+    fold = reached & (chosen > best)
+    return {"fold": fold, "no_safe_fold": fold & ~option}
+
+
 def exposure(z):
     game = read(z, "game")
     views = read(z, "positions")
@@ -252,6 +258,7 @@ def exposure(z):
         "riichi": ready,
         "unconfirmed": ready & ~known,
         "no_safe": ready & ~option,
+        **fold_groups(ready, option, np.rint(3 * shape[rows, picked]), posture),
         "bypass": ready & ~known & option,
         "confirmed": ready & known,
         "quiet": ~ready,
@@ -283,6 +290,7 @@ def exposure(z):
         "groups": groups,
         "allowed": allowed,
         "picked": picked,
+        "shanten": shape,
         "legal": legal,
         "risk": risk,
         "price": price,
@@ -344,6 +352,11 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
             safety,
             web,
             "diagnosis" in sections,
+            strata=(
+                2 * z["discard_count"][ids, :3].astype(np.int32) + opened
+                if "discard_count" in z and "diagnosis" in sections
+                else None
+            ),
         )
     if "diagnosis" in sections:
         diagnose(
@@ -549,6 +562,8 @@ GROUPS = {
     "riichi": "리치 중",
     "unconfirmed": "미확인패 선택",
     "no_safe": "안전패 없음",
+    "fold": "내림 추정",
+    "no_safe_fold": "안전패 없이 내림 추정",
     "bypass": "안전패 보유 후 미사용",
     "confirmed": "안전패 선택",
     "quiet": "리치 없음",
@@ -771,6 +786,10 @@ def summarize(args, version):
         print(
             f"{name}  WU {digest[:10]}  {len(files):,}쌍  타패 {args.group}  예측 대상 {args.target}"
         )
+        if args.group in ("fold", "no_safe_fold"):
+            print(
+                "내림 추정은 상대 리치 중 실제 선택이 최선 샨텐보다 후퇴한 타패. 수비 의도는 미확인."
+            )
         rows = {s: defaultdict(Counter) for s in ("WU", name)}
         stats = {s: tiles.new_stats() for s in rows}
         counts = {s: Counter() for s in rows}

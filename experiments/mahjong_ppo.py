@@ -2283,6 +2283,9 @@ def minibatch_update(
     value_lambda=None,
     entropy_coef=0.01,
     critic_lr=None,
+    predictor_lr=None,
+    ron_pair_weight=0.0,
+    defense_weight=1.0,
     clip=ppo.PPO.clip,
     branch_weight=0.0,
     q_weight=0.0,
@@ -2421,6 +2424,9 @@ def minibatch_update(
         "rollin_rows": extra,
         "cfg": cfg,
         "critic_lr": critic_lr,
+        "predictor_lr": predictor_lr,
+        "ron_pair_weight": ron_pair_weight,
+        "defense_weight": defense_weight,
         "n": n,
         "epochs": epochs,
         "size": size,
@@ -2516,6 +2522,9 @@ def _optimize(
     chosen_ids,
     pair_bank,
     critic_lr=None,
+    predictor_lr=None,
+    ron_pair_weight=0.0,
+    defense_weight=1.0,
     vector_targets=None,
     rollin_scale=None,
     rollin_rows=0,
@@ -2540,7 +2549,11 @@ def _optimize(
     device = old.device
     practice = getattr(policy, "central", None) is not None and vector_targets is None
     step_optimizer = vrpo.scheduled_step(
-        policy, optimizer, critic_lr=critic_lr, practice=practice
+        policy,
+        optimizer,
+        critic_lr=critic_lr,
+        predictor_lr=predictor_lr,
+        practice=practice,
     )
     metrics = Counter()
     processed = 0
@@ -2693,6 +2706,14 @@ def _optimize(
                         if linked is None
                         else None,
                         linked=linked,
+                        # WU field 8 is the pre-discard safety of each hand slot
+                        # against each rival, aligned with the legal ron labels.
+                        ron_safety=inputs[8]
+                        if ron_pair_weight or defense_weight != 1
+                        else None,
+                        declared=inputs[0][:, 5:8] > 0 if defense_weight != 1 else None,
+                        defense_weight=defense_weight,
+                        ron_pair_weight=ron_pair_weight,
                         public_logits=pred[1] if policy.public_players else None,
                         count_logits=pred[2] if policy.opponent_tiles else None,
                         profiles=pred[3]
@@ -3262,8 +3283,14 @@ def parse_args(argv=None):
         )
     if args.reader_ffn and args.reader_layers is None:
         ap.error("--reader-ffn requires --reader-layers")
+    if args.reader_discard_sources and not args.reader_passage:
+        ap.error("--reader-discard-sources requires --reader-passage")
     if args.reader_passage and args.reader_layers is None:
         ap.error("--reader-passage requires --reader-layers")
+    if args.reader_counts_only and (args.reader_layers is None or args.hand_ron):
+        ap.error("--reader-counts-only requires a joint reader without --hand-ron")
+    if args.hand_ron and (not args.reader_ffn or (args.reader_layers or 0) < 2):
+        ap.error("--hand-ron requires at least two joint FFN layers")
     if args.reader_all_rivers and (
         not args.reader_ffn or (args.reader_layers or 0) < 2
     ):
@@ -3813,6 +3840,9 @@ def training_config(args):
         "wu_tables": 0,
         "wu_lr": None,
         "wu_lr_horizon": None,
+        "wu_predictor_lr_factor": None,
+        "wu_ron_pair_weight": None,
+        "wu_defense_weight": None,
         "wu_matches": None,
         "wu_curriculum": None,
         "wu_drills": 1,
@@ -3840,6 +3870,13 @@ def training_config(args):
     }.items():
         if config[k] == default:
             del config[k]
+    # Keep legacy checkpoint configs byte-for-byte equivalent at baseline.
+    if args.wu_predictor_lr_factor == 1:
+        config.pop("wu_predictor_lr_factor")
+    if args.wu_defense_weight == 1:
+        config.pop("wu_defense_weight")
+    if args.wu_ron_pair_weight == 0:
+        config.pop("wu_ron_pair_weight")
     if args.wu_lr == "updates":
         config.pop("wu_lr")
     if args.wu_matches == wu.MATCHES:
@@ -4130,7 +4167,10 @@ def main(argv=None, *, runtime=None):
         reader_layers=args.reader_layers,
         reader_ffn=args.reader_ffn,
         reader_passage=args.reader_passage,
+        reader_discard_sources=args.reader_discard_sources,
         reader_all_rivers=args.reader_all_rivers,
+        hand_ron=args.hand_ron,
+        reader_counts_only=args.reader_counts_only,
         actor_seat_latent=args.actor_seat_latent,
         actor_later_calls=args.actor_later_calls,
         oracle_predictor=args.oracle_predictor,
@@ -4503,6 +4543,11 @@ def main(argv=None, *, runtime=None):
                 train_predictors = (
                     not args.normal_only_predictors or start_mode == "normal"
                 )
+                predictor_lr = None
+                if job and train_predictors:
+                    stats["predictor_lr"] = lr * args.wu_predictor_lr_factor
+                    if args.wu_predictor_lr_factor != 1:
+                        predictor_lr = stats["predictor_lr"]
                 if args.normal_only_predictors:
                     stats["predictor_update"] = int(train_predictors)
                 staged = (
@@ -4539,6 +4584,13 @@ def main(argv=None, *, runtime=None):
                             value_lambda=args.value_lambda,
                             entropy_coef=entropy,
                             critic_lr=critic_lr,
+                            predictor_lr=predictor_lr,
+                            defense_weight=args.wu_defense_weight
+                            if job and train_predictors
+                            else 1.0,
+                            ron_pair_weight=args.wu_ron_pair_weight
+                            if job and train_predictors
+                            else 0.0,
                             clip=clip,
                             q_weight=args.q_weight,
                             rare_yaku_weight=args.rare_yaku_weight,

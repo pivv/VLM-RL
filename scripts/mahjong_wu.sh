@@ -58,9 +58,8 @@ if [[ "${1:-}" == ftt ]]; then
         echo "Usage: bash scripts/mahjong_wu.sh ftt [plan|CUMULATIVE_MATCHES] [OPTIONS]" >&2
         exit 2
     fi
-    preset=(--elastic-gpus --tables-per-gpu 1024 --critic-mode vrpo --actor-width 192 --critic-width 128
-        --actor-layers 6 --draw-gate-layer 2 --critic-layers 4 --critic-draw-gate-layer 1
-        --predictor-width 128 --wu-lr ftt --wu-curriculum spiral --wu-matches 18000000
+    preset=(--elastic-gpus --tables-per-gpu 1024 --critic-mode vrpo --ftt-model
+        --wu-lr ftt --wu-curriculum spiral --wu-matches 18000000
         --practice-pack 4 --practice-tables-per-gpu 1024 --prism-batch 2048
         --practice-prism-batch 4096 --arena-suite standard)
     if [[ ! " $* " =~ [[:space:]]--gpus[=[:space:]] ]]; then
@@ -71,7 +70,7 @@ if [[ "${1:-}" == ftt ]]; then
     fi
     export WU_FAST="${WU_FAST:-1}" WU_COMPILE="${WU_COMPILE:-0}"
     export WU_COLLECT_FAST="${WU_COLLECT_FAST:-1}" WU_COLLECT_GRAPH="${WU_COLLECT_GRAPH:-0}"
-    exec bash scripts/mahjong_wu.sh train-arena --out runs/wu-vrpo-ftt-a192-c128 \
+    exec bash scripts/mahjong_wu.sh train-arena --out runs/wu-ftt-192-ron \
         "${preset[@]}" --interval 10 --until-matches "$target" "$@"
 fi
 # Apply the preset only to actual training and the PPO benchmark. Keep

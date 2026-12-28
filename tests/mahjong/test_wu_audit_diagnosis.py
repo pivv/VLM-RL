@@ -53,6 +53,7 @@ def test_discard_diagnosis_owners_costs_and_web_comparison(capsys):
     x = {
         "allowed": np.arange(14)[None] < 3,
         "picked": np.array([0]),
+        "shanten": np.array([[1, 2, 1] + [0] * 11]),
         "legal": legal,
         "risk": risk,
         "price": price,
@@ -82,6 +83,7 @@ def test_discard_diagnosis_owners_costs_and_web_comparison(capsys):
     assert out["inputs"]["risk"] == out["inputs"]["expected"] == 0
     assert out["played"]["both"] == out["min"]["exposed"] == 1
     assert out["played_offers"]["actual"] == 2
+    assert out["web_preserve"]["exposed"] == out["min_preserve"]["exposed"] == 1
     assert out["public"]["exposed"] == out["web"]["exposed"] == 0
     assert out["price_switch"]["avoided"] == 1
     assert out["cost"]["n"] == out["8000+"]["n"] == 1
@@ -146,6 +148,30 @@ def test_pooled_auc_filters_missing_includes_ties_and_omits_one_class(capsys):
     show_scores(result, "mahjax", "wu")
     assert "0.875" in capsys.readouterr().out
     json.dumps(result, allow_nan=False)
+
+
+def test_quiet_auc_compares_only_same_discard_count_and_open_status(capsys):
+    from experiments.mahjong_wu_audit_diagnosis import ForecastScores, show_scores
+
+    scores = ForecastScores()
+    for y, p in [([1, 0, 1], [0.9, 0.8, 0.4]), ([0, -1, 1], [0.5, 0.9, 0.8])]:
+        scores.add(
+            "rival_other",
+            "tenpai",
+            np.ones(3, bool),
+            np.array(y),
+            np.array(p),
+            strata=np.array([12, 13, 14]),
+        )
+    result = scores.summarize()
+    c = result["rival_other"]["tenpai"]
+    # Only the two rows at code 12 have both classes.
+    assert c["matched_pairs"] == 1
+    assert c["wu"]["matched_auc"] == 1
+    assert c["wu"]["auc"] < 1
+    assert (c["wu"]["hits"], c["wu"]["predicted"]) == (2, 4)
+    show_scores(result, "epsilon", "rival")
+    assert "적중 2  오탐 2  놓침 1" in capsys.readouterr().out
 
 
 def test_auc_conditions_separate_known_safety_from_unseen_ron_and_wait():

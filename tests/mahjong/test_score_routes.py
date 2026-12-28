@@ -738,3 +738,41 @@ def test_shared_face_evidence_single_read_and_private_gradients(wq):
         assert grads[idx].abs().sum() > 0 and grads[1 - idx] is None
     with torch.no_grad():
         torch.testing.assert_close(logits, wq(x, actor_only=True)[0])
+
+
+def test_wu_targeted_bce_and_pairwise_ron_on_linked_targets():
+    from vlm_rl.envs.mahjong import opponents as op
+
+    linked = torch.full((1, 820), -1, dtype=torch.int16)
+    y = linked.view(1, 4, 205)
+    y[0, :2, 0] = 1
+    y[0, :2, 1:4] = 0
+    y[0, :2, op.SAFE] = 0
+    y[0, :2, op.SAFE.start + 2] = 1
+    y[0, :2, 35:38] = torch.tensor([1, 0, 0])
+    safety = torch.zeros(1, PAD_HAND, 3)
+    safety[:, 2] = 1
+    z = torch.zeros((1, 3, op.SCORE_START), requires_grad=True)
+    costs = op.losses(
+        z,
+        None,
+        linked=linked,
+        ron_safety=safety,
+        defense_weight=1.5,
+        declared=torch.tensor([[False, True, False]]),
+        ron_pair_weight=0.2,
+    )
+    for key in ("tenpai", "wait", "ron"):
+        assert costs[key].item() == pytest.approx(0.693147, abs=1e-6)
+    (costs["tenpai"] + costs["wait"] + costs["ron"]).backward(retain_graph=True)
+    grad = z.grad[0]
+    assert grad[0, 0] == grad[1, 0]
+    assert grad[0, 1].item() == pytest.approx(grad[1, 1].item() * 1.5)
+    assert grad[0, 3] == grad[1, 3]
+    assert grad[0, 36].item() == pytest.approx(grad[0, 37].item() * 1.5)
+    assert grad[0, 36] == grad[1, 36]
+    assert grad[2].count_nonzero() == 0
+    z.grad = None
+    costs["ron_pair"].backward()
+    assert z.grad.count_nonzero() == 4
+    assert z.grad[0, 0, 35] < 0 < z.grad[0, 0, 36]

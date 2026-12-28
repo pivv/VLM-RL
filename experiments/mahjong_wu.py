@@ -145,15 +145,25 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    source = (
+        "자리별 34패·잔여 장수"
+        if plan.reader_counts_only
+        else "자리별 34패·손패 합류 후"
+    )
     reader = (
-        f"자리별 34패·손패 합류 후 {plan.reader_layers}층"
+        f"{source} {plan.reader_layers}층"
         + (" (Transformer · FFN)" if plan.reader_ffn else " (Attention)")
         if plan.reader_layers
         else "기존 34패 1층 · 상대 손패 보정 1회"
     )
     print(
-        f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}  34패 통과·울기 이력 {plan.reader_passage}  마지막 층 전체 버림패 {plan.reader_all_rivers}"
+        f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}  34패 통과·울기 이력 {plan.reader_passage}  상가·타가 타패 {plan.reader_discard_sources}  마지막 층 전체 버림패 {plan.reader_all_rivers}"
     )
+    if plan.wu_tables:
+        print(
+            f"상대 예측기 LR ×{plan.wu_predictor_lr_factor or 1:g}  비리치 대기·미확인 론 ×{plan.wu_defense_weight or 1:g}  "
+            f"손패 내 미확인패 론 순위 손실 ×{plan.wu_ron_pair_weight:g}  손패 토큰 보정 {plan.hand_ron}"
+        )
     print(
         f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
         f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  일색·삼원·사희 계층 예측 {plan.flush_profiles}  "
@@ -207,7 +217,7 @@ def preflight(args, mark=print):
         if plan.wu_curriculum == "spiral":
             print("커리큘럼  5회 순환  후반 조패와 역 연습에 높은 샨텐 포함")
         if plan.wu_lr == "ftt":
-            scale.describe_ftt(matches, plan.wu_lr_horizon)
+            scale.describe_ftt(matches, plan.wu_lr_horizon, plan.wu_predictor_lr_factor)
         elif plan.wu_lr == "matches":
             print(
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
@@ -535,7 +545,7 @@ def show_stats(rows, info):
     for label, fields in [
         (
             "PPO",
-            "lr critic_lr ppo_clip entropy_coef actor critic q_loss entropy approx_kl grad_norm value_explained_variance",
+            "lr critic_lr predictor_lr aux_ron_pair ppo_clip entropy_coef actor critic q_loss entropy approx_kl grad_norm value_explained_variance",
         ),
         (
             "예측 손실",
@@ -1428,7 +1438,11 @@ def _main():
         print(config)
         if config["profile"] == "large":
             if config["wu_lr"] == "ftt":
-                scale.describe_ftt(config["wu_matches"], config["wu_lr_horizon"])
+                scale.describe_ftt(
+                    config["wu_matches"],
+                    config["wu_lr_horizon"],
+                    config["wu_predictor_lr_factor"],
+                )
             scale.describe(
                 scale.schedule_tables(config),
                 config["drill_multiplier"],

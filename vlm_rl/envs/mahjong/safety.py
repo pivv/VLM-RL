@@ -10,6 +10,7 @@ RIVER, AFTER_RIICHI, SAME_CYCLE = 1, 2, 3
 SAFETY_WIDTH = 3 * 3
 WAIT_SAFETY = 3 * 2  # river and post-riichi passage, per rival
 NEAR_SAFETY = 4 * (1 + WAIT_SAFETY)  # own river as well, offsets -2,-1,+1,+2
+SOURCE_FIELDS = 4  # upstream, other two, unclaimed upstream, unclaimed other two
 PASSAGE_FIELDS = 8  # river, post-riichi, cycle, one/many tsumogiri, chi/pon/daiminkan
 
 
@@ -33,7 +34,7 @@ def _last_turn(seat, age):
     return latest
 
 
-def passage_fields(events, reader):
+def passage_fields(events, reader, *, pending=None):
     """Public [batch, seat, face, evidence] for the 34 queries of each seat.
 
     No private pass decisions or hidden waits. A tsumogiri renews the turn
@@ -64,7 +65,37 @@ def passage_fields(events, reader):
     claims = age.new_zeros((len(age), 4 * 34 * 3 + 1))
     claims.scatter_(1, key.masked_fill(~taken, 4 * 34 * 3), 1)
     facts = torch.stack((river, after, cycle, unchanged & once, unchanged & ~once), -1)
-    return torch.cat((facts, claims[:, :-1].view(-1, 4, 34, 3).bool()), -1)
+    fields = (facts, claims[:, :-1].view(-1, 4, 34, 3).bool())
+    if reader.discard_sources:
+        from .response_decoder import GROUP
+
+        # A claimed tile stays in the river. A separate record distinguishes
+        # copies that passed everyone before this target declared riichi.
+        # Neither flag implies the target held a legal combination.
+        unclaimed = ((role == reader.discard) | (role == reader.riichi)) & (
+            events[..., GROUP] == 0
+        )
+        if pending is not None:
+            unclaimed &= (age != 1) | ~pending[:, None]
+        # The oldest such discard suffices, including when the face was
+        # repeated after declaration. Ages increase into the past.
+        first = age.new_zeros(len(age), 4 * 34)
+        first.scatter_reduce_(
+            1, seat * 34 + face, age.masked_fill(~unclaimed, 0), reduce="amax"
+        )
+        first = first.view(-1, 4, 34)
+        before = declared[..., None]
+        sources = torch.stack(
+            (
+                river.roll(1, 1),
+                river.roll(2, 1) | river.roll(3, 1),
+                first.roll(1, 1) > before,
+                torch.maximum(first.roll(2, 1), first.roll(3, 1)) > before,
+            ),
+            -1,
+        )
+        fields = (*fields, sources)
+    return torch.cat(fields, -1)
 
 
 def durable_reads(

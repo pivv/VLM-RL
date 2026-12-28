@@ -47,13 +47,26 @@ def test_ftt_server_preset_and_staged_resume():
     assert model.actions.draw_encoder.layer == 2
     assert model.critic_features.actions.draw_encoder.layer == 1
     assert model.encoder.layers[0].self_attn.embed_dim == 192
-    assert model.critic_encoder.layers[0].self_attn.embed_dim == 128
-    assert model.public_encoder.layers[0].self_attn.embed_dim == 128
+    assert model.critic_encoder.layers[0].self_attn.embed_dim == 192
+    assert model.public_encoder.layers[0].self_attn.embed_dim == 192
+    assert len(model.public_encoder.layers) == 1
+    reader = model.opponents.tiles
+    assert reader.joint_hand and len(reader.joint_encoder.layers) == 3
+    assert reader.passage is not None and reader.passage.in_features == 12
+    assert model.actor_passage.in_features == 36
+    assert reader.face_key is not None and reader.hand_ron is None
+    assert cfg["wu_defense_weight"] == 1.5
+    assert cfg["wu_ron_pair_weight"] == 0.2
+    assert cfg["wu_predictor_lr_factor"] == 1
     assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
     assert cfg["ppo_microbatch"] == 8192
     assert plan.count("mahjax 64반장") == 3
     assert "204,800반장  124회 저장 후 정지" in plan
     jobs = scale.from_config(vars(build(cfg)))
+    defense_at = scale.plan_fields(jobs)["defense_prism_from"]
+    assert defense_at == 43
+    assert jobs[defense_at - 1].task == "normal"
+    assert jobs[defense_at - 1].offset == 19200
     assert scale.stop_at(jobs, 102400) == (111, 102400)
     assert jobs[111].offset == 102400 and jobs[111].task == "normal"
     assert scale.stop_at(jobs, 204800) == (124, 204800)
@@ -65,6 +78,19 @@ def test_ftt_server_preset_and_staged_resume():
         for s in arena.plan_for_run(cfg)
         if s.step <= 124 and "mahjax" in dict(s.pairs)
     ] == [(105, 54400), (111, 102400), (124, 204800)]
+
+
+def test_arena_load_drops_collection_perturbations(tmp_path):
+    from vlm_rl.envs.mahjong import event_forecast
+
+    cfg = ppo.training_config(build(setup("--ftt-model")))
+    policy = mixed.policy_from_config(cfg)
+    event_forecast.configure(policy, (0.01, 0.05, 0.02, 1222))
+    path = tmp_path / "snapshot.pt"
+    torch.save({"config": cfg, "policy": policy.state_dict()}, path)
+    arena_policy = mixed.load(path)
+    assert not arena_policy.training and arena_policy.event_training is None
+    assert event_forecast.scales(arena_policy, None, None) == (None,) * 4
 
 
 def test_ftt_change_device_count_from_checkpoint(tmp_path, monkeypatch):
@@ -416,3 +442,112 @@ def test_critic_adam_step_preserves_single_checkpoint_group():
             len(state["param_groups"]) == 1 and state["param_groups"][0]["lr"] == 5e-5
         )
         opt.load_state_dict(state)
+
+
+def test_ftt_predictor_switches_do_not_change_saved_runs():
+    old = setup(
+        "--actor-width", "192", "--critic-layers", "4", "--critic-draw-gate-layer", "1"
+    )
+    prior = ppo.training_config(build(old))
+    for field in (
+        "wu_predictor_lr_factor",
+        "wu_ron_pair_weight",
+        "wu_defense_weight",
+        "hand_ron",
+        "reader_counts_only",
+    ):
+        old.pop(field)
+        assert field not in prior
+    resumed = options.settings(cli("--ftt-model"), 2, old, completed=124)
+    assert ppo.training_config(build(resumed)) == prior
+    assert resumed["arch"]["critic_width"] == resumed["arch"]["predictor_width"] == 128
+    assert resumed["arch"]["predictor_layers"] == resumed["reader_layers"] == 2
+    assert not resumed["reader_passage"] and resumed["wu_ron_pair_weight"] == 0
+    new = setup("--ftt-model", "--wu-predictor-lr-factor", "0.5", "--hand-ron")
+    args = build(options.settings(cli("--ftt-model"), 2, new))
+    assert args.hand_ron and args.wu_ron_pair_weight == 0.2
+    assert args.wu_predictor_lr_factor * args.lr == 1e-4
+    for key, value in (
+        ("--wu-predictor-lr-factor", "0"),
+        ("--wu-ron-pair-weight", "nan"),
+        ("--reader-layers", "1"),
+    ):
+        with pytest.raises(ValueError):
+            setup("--ftt-model", "--hand-ron", key, value)
+    with pytest.raises(ValueError, match="new WU"):
+        options.settings(cli("--wu-ron-pair-weight", "0"), 2, new)
+
+
+def test_separate_predictor_lr_only_changes_supervised_modules():
+    cfg = setup("--ftt-model", "--hand-ron")
+    model = mixed.policy_from_config(ppo.training_config(build(cfg)))
+    head = model.opponents
+    tracked = (
+        model.encoder.layers[0].linear1.weight,
+        model.critic_encoder.layers[0].linear1.weight,
+        model.public_in.weight,
+        head.tiles.hand_ron[-1].weight,
+        head.ron[0].weight,
+        head.calls.predict[0].weight,
+        head.calls.project.weight,
+        model.actor_passage.weight,
+        model.player_forecast.project.weight,
+        model.player_forecast.discard.weight,
+    )
+    opt = torch.optim.Adam(model.parameters(), lr=2e-4)
+    before = [p.detach().clone() for p in tracked]
+    for p in tracked:
+        p.grad = torch.ones_like(p)
+    vrpo.scheduled_step(model, opt, critic_lr=1.5e-4, predictor_lr=1e-4)()
+    rates = [(a - p).mean().item() * 1e4 for a, p in zip(before, tracked, strict=True)]
+    assert rates == pytest.approx([2, 1.5, 1, 1, 1, 1, 2, 2, 2, 1], abs=0.001)
+    assert len(opt.state_dict()["param_groups"]) == 1
+
+
+def test_same_hand_ron_ranking_and_display(capsys):
+    from experiments.mahjong_wu_diagnostics import Predictions
+
+    n = 4
+    state = torch.zeros(n, 89)
+    state[:, 5] = 1
+    tokens = torch.zeros(n, 14, 12, dtype=torch.long)
+    tokens[:, :3, 1] = torch.tensor([3, 1, 2])
+    choices = torch.zeros(n, 3, 4, dtype=torch.long)
+    choices[..., 0] = 1
+    choices[..., 2] = torch.tensor([1, 2, 3])
+    linked = torch.full((n, 1204), -1, dtype=torch.int16)
+    y = linked[:, :820].view(n, 4, 205)
+    from vlm_rl.envs.mahjong import opponents
+
+    y[:, 0, 0] = 1
+    y[:, 0, opponents.SAFE] = 0
+    y[:, 0, 35:38] = torch.tensor([1, 0, -1])
+    y[2, 0, opponents.SAFE.start] = 1
+    y[3, 0, 35] = 0
+    z = torch.zeros(n, 3, 139)
+    z[:, 0, 1] = 1
+    z[:, 0, 35] = 1
+    z[1, 0, 35] = 0
+    meters = Predictions()
+    meters.add(
+        (z, torch.zeros(n, 4, 35), torch.zeros(n, 4, 34, 5)),
+        linked,
+        None,
+        (state, tokens, choices),
+        torch.zeros(n, dtype=torch.long),
+    )
+    report = meters.report()
+    assert report["no_safe_riichi"] == pytest.approx(
+        {
+            "n": 2,
+            "decisions": 3,
+            "wait_auc": 0,
+            "ron_auc": 0.75,
+            "wait_min": 2 / 3,
+            "ron_min": 0.5 / 3,
+        }
+    )
+    display.show_predictor(
+        [{"iteration": 1, "start": "normal", "predictor_metrics": report}]
+    )
+    assert "대기 0.000  론 0.750" in capsys.readouterr().out

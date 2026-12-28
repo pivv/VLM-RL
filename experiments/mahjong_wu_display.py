@@ -116,6 +116,10 @@ def show_predictor(rows):
         ("tenpai", "텐파이"),
         ("wait_ready", "텐파이 대기"),
         ("ron_ready", "텐파이 론"),
+        ("tenpai_quiet", "비리치 텐파이"),
+        ("wait_quiet", "비리치 미확인 대기"),
+        ("ron_quiet", "비리치 미확인 론"),
+        ("ron_riichi", "리치 미확인 론"),
         ("ready_in_1", "1타 후 텐파이"),
         ("ready_in_2", "2타 후 텐파이"),
         ("ready_in_3", "3타 후 텐파이"),
@@ -172,6 +176,21 @@ def show_predictor(rows):
         print(
             f"{name}{' ' * (13 - cells(name))}{values}  {now['positive']:>9,}/{now['n']:,}"
         )
+    for key, label in (
+        ("hand_ron", "텐파이 상대"),
+        ("no_safe_riichi", "공통 안전패 없음 · 리치자"),
+    ):
+        if (s := metrics.get(key)) and s["decisions"]:
+            auc = (
+                f"대기 {s['wait_auc']:.3f}  론 {s['ron_auc']:.3f}"
+                if s["n"]
+                else "표본 없음"
+            )
+            print(f"손패 내 {label}  론 가능 구분 AUC  {auc}  {s['n']:,}건")
+            print(
+                f"  미확인 후보 2개 이상  최저 선택 시 해당 상대 론 가능률  "
+                f"대기 {s['wait_min']:.2%}  론 {s['ron_min']:.2%}  {s['decisions']:,}건"
+            )
     points = metrics.get("win_points", {})
     if points.get("mae") is not None:
         prev = previous.get("win_points", {}).get("mae")
@@ -511,6 +530,9 @@ class Panel:
                 "FTT",
                 f"Actor LR {r['lr']:.4g}",
                 f"Critic LR {r['critic_lr']:.4g}",
+                f"상대 예측기 LR {r['predictor_lr']:.4g}"
+                if "predictor_lr" in r
+                else "",
                 f"클립 {r['ppo_clip']:.4g}",
                 f"엔트로피 계수 {r['entropy_coef']:.4g}",
             )

@@ -36,7 +36,10 @@ MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 # Defaults for checkpoints that predate the explicit Actor inputs.
 LEGACY_EVIDENCE = {
     "reader_passage": False,
+    "reader_discard_sources": False,
     "reader_all_rivers": False,
+    "hand_ron": False,
+    "reader_counts_only": False,
     "actor_seat_latent": True,
     "river_risk": False,
     "meld_yaku": False,
@@ -48,7 +51,10 @@ LEGACY_EVIDENCE = {
 
 VRPO_EVIDENCE = {
     "reader_passage": False,
+    "reader_discard_sources": False,
     "reader_all_rivers": False,
+    "hand_ron": False,
+    "reader_counts_only": False,
     "actor_seat_latent": False,
     "river_risk": True,
     "meld_yaku": True,
@@ -123,8 +129,20 @@ def evidence_options(parser):
             "add per-seat public safety, tsumogiri and claim evidence to 34 face queries",
         ),
         (
+            "reader_discard_sources",
+            "mark upstream and other public discards and unclaimed copies per seat",
+        ),
+        (
             "reader_all_rivers",
             "allow all public discards as keys in the final joint reader layer",
+        ),
+        (
+            "reader_counts_only",
+            "use remaining counts and 34 face keys without private hand tokens",
+        ),
+        (
+            "hand_ron",
+            "refine ron logits with contextual hand and matching opponent face tokens",
         ),
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
@@ -187,8 +205,33 @@ def policy_options(parser):
     parser.add_argument("--ron-distribution", action=argparse.BooleanOptionalAction)
 
 
+# Only the launcher selects this preset. Old runs retain their own model and
+# training targets even when resumed via the same shell shortcut.
+FTT_MODEL = {
+    "actor_width": 192,
+    "actor_layers": 6,
+    "draw_gate_layer": 2,
+    "critic_width": 192,
+    "critic_layers": 4,
+    "critic_draw_gate_layer": 1,
+    "predictor_width": 192,
+    "predictor_layers": 1,
+    "reader_layers": 3,
+    "reader_passage": True,
+    "reader_discard_sources": True,
+    "wu_ron_pair_weight": 0.2,
+    "wu_defense_weight": 1.5,
+    "reader_counts_only": True,
+}
+
+
 def options(parser):
     policy_options(parser)
+    parser.add_argument(
+        "--ftt-model",
+        action="store_true",
+        help="new FTT model defaults on first launch only",
+    )
     collection_options(parser)
     scale.schedule_options(parser)
     parser.add_argument(
@@ -285,6 +328,13 @@ ORIGINAL_ARCH = architecture(
 def settings(args, count, saved=None, *, completed=0):
     """Persist logical batches across restarts even when fewer workers return."""
     saved = saved or {}
+    if not saved and getattr(args, "ftt_model", False):
+        defaults = {k: v for k, v in FTT_MODEL.items() if getattr(args, k) is None}
+        if args.reader_passage is False:
+            defaults.pop("reader_discard_sources", None)
+        if args.hand_ron:
+            defaults.pop("reader_counts_only", None)
+        args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
             "This run used the optional MahJax validation engine. "
@@ -343,6 +393,8 @@ def settings(args, count, saved=None, *, completed=0):
         depth = saved.get("reader_layers", None if saved else 2)
     if depth is not None and depth < 1:
         raise ValueError("reader layers must be positive")
+    if evidence["reader_discard_sources"] and not evidence["reader_passage"]:
+        raise ValueError("--reader-discard-sources requires --reader-passage")
     if evidence["reader_passage"] and depth is None:
         raise ValueError("--reader-passage requires a joint reader")
     if saved and saved.get("reader_layers") != depth:
@@ -354,6 +406,12 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--reader-ffn requires a joint reader")
     if evidence["reader_all_rivers"] and (not ffn or (depth or 0) < 2):
         raise ValueError("--reader-all-rivers requires at least two joint FFN layers")
+    if evidence["reader_counts_only"] and (depth is None or evidence["hand_ron"]):
+        raise ValueError(
+            "--reader-counts-only requires a joint reader without --hand-ron"
+        )
+    if evidence["hand_ron"] and (not ffn or (depth or 0) < 2):
+        raise ValueError("--hand-ron requires at least two joint FFN layers")
     if saved and depth is not None and ffn != saved.get("reader_ffn", False):
         raise ValueError("changing the seat-and-face FFN requires a new run")
     oracle = getattr(args, "oracle_forecast", None)

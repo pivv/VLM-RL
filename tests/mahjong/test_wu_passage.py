@@ -288,3 +288,111 @@ def test_legal_risk_scored_within_target_not_pooled_across_opponents():
     assert counter["decisions"] == 4
     assert counter["uniform_sum"] == 1
     assert counter["minimum_sum"] == counter["suji_sum"] == 1.5
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_counts_only_separates_public_self_and_rival_counts(fast, monkeypatch):
+    from vlm_rl.envs.mahjong import wu_fast
+
+    config = options.settings(cli("--critic-mode", "vrpo", "--ftt-model"), 2)
+    model = policy_from_config(ppo.training_config(build(config))).eval()
+    reader = model.opponents.tiles
+    assert reader.face_key is not None and model.opponents.correction is None
+    table = chi_table(last=28)
+    table.play(1)
+    inputs = model._inputs([table.observation])
+    state, tokens = inputs[:2]
+    monkeypatch.setattr(wu_fast, "fused", lambda _: fast)
+
+    def predict(s, t):
+        return model(
+            (s, t, *inputs[2:]),
+            actor_only=True,
+            predictions=True,
+            public_predictions=True,
+            count_predictions=True,
+        )[2:]
+
+    # Alter private ordering and drawn flags only. Risk keys track tile type.
+    slots = torch.arange(PAD_HAND)
+    slots[0], slots[1] = 1, 0
+    changed = tokens.clone()
+    changed[:, :PAD_HAND] = tokens[:, slots]
+    changed[:, :2, 7] = 1
+    # Keep aligned candidate safety for the reordered slots.
+    inputs[8][:, :2] = 0
+    original, public, counts = predict(state, tokens)
+    permuted, shown, held = predict(state, changed)
+    torch.testing.assert_close(permuted[..., :35], original[..., :35])
+    torch.testing.assert_close(permuted[..., 35:49], original[..., 35:49][..., slots])
+    torch.testing.assert_close((shown, held), (public, counts))
+    original[..., 35].sum().backward()
+    assert reader.face_key.weight.grad.abs().sum() > 0
+
+    # A different private copy count changes only the rival projection.
+    extra = state.clone()
+    extra[:, 54] += 0.25
+    _, reported, revised = predict(extra, tokens)
+    torch.testing.assert_close(public[:, 0], reported[:, 0])
+    torch.testing.assert_close(counts[:, 0], revised[:, 0])
+    assert not torch.allclose(counts[:, 1:], revised[:, 1:])
+    # There is no additional direct path via the private histogram.
+    extra = state.clone()
+    extra[:, 20:54] = 0
+    torch.testing.assert_close(predict(extra, tokens)[0][..., :49], original[..., :49])
+
+
+def test_optional_hand_ron_is_a_zero_initialized_residual():
+    with pytest.raises(ValueError, match="without --hand-ron"):
+        options.settings(
+            cli(
+                "--critic-mode",
+                "vrpo",
+                "--ftt-model",
+                "--hand-ron",
+                "--reader-counts-only",
+            ),
+            2,
+        )
+    cfg = options.settings(cli("--critic-mode", "vrpo", "--ftt-model", "--hand-ron"), 2)
+    assert not cfg["reader_counts_only"]
+    model = policy_from_config(ppo.training_config(build(cfg))).eval()
+    table = chi_table(last=28)
+    table.play(1)
+    inputs = model._inputs([table.observation])
+    head = model.opponents.tiles.hand_ron
+    assert head[-1].weight.count_nonzero() == 0
+    out = model(inputs, actor_only=True, predictions=True)[2]
+    out[..., 35].sum().backward()
+    assert head[-1].weight.grad.abs().sum() > 0
+    model.opponents.tiles.hand_ron = None
+    torch.testing.assert_close(model(inputs, actor_only=True, predictions=True)[2], out)
+
+
+@pytest.mark.parametrize("observer", range(4))
+def test_public_discard_sources_and_completed_passes(observer):
+    moves = (
+        PublicMove(3, "discard", (16,)),
+        PublicMove(0, "chi", (8, 12, 16), called=2, source=3),
+        PublicMove(0, "discard", (108,)),
+        PublicMove(1, "riichi", (32,)),
+        PublicMove(2, "discard", (44,)),
+        PublicMove(3, "discard", (60,)),
+    )
+    obs = view(moves, observer)
+    events = torch.tensor(expand_events(encode(obs).tokens, obs.history)[PAD_HAND:])[
+        None
+    ]
+    reader = TileReader(32, KINDS)
+    reader.discard_sources = True
+    for pending in (True, False):
+        facts = safety.passage_fields(events, reader, pending=torch.tensor([pending]))[
+            0
+        ].roll(observer, 0)
+        assert facts.shape == (4, 34, 12)
+        assert facts[0, 4, 8:].tolist() == [1, 0, 0, 0]  # claimed
+        assert facts[1, 27, 8:].tolist() == [1, 0, 1, 0]  # honor
+        assert facts[0, 27, 8:].tolist() == [0, 0, 0, 0]  # own discard
+        assert facts[1, 11, 8:].tolist() == [0, 1, 0, 0]  # after declaration
+        assert facts[0, 11, 8:].tolist() == [0, 1, 0, 1]
+        assert facts[0, 15, 8:].tolist() == [1, 0, not pending, 0]

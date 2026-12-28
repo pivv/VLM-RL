@@ -4,7 +4,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import groupby
-from math import ceil
+from math import ceil, isfinite
 
 MATCH_BATCH = 2048
 MATCHES = 204_800
@@ -25,10 +25,33 @@ PHASES = (
     "추가 자기대국",
 )
 
-SCHEDULE_KEYS = ("wu_lr", "wu_lr_horizon", "wu_matches", "wu_curriculum")
+SCHEDULE_KEYS = (
+    "wu_lr",
+    "wu_lr_horizon",
+    "wu_matches",
+    "wu_curriculum",
+    "wu_predictor_lr_factor",
+    "wu_ron_pair_weight",
+    "wu_defense_weight",
+)
 
 
 def schedule_options(parser):
+    parser.add_argument(
+        "--wu-predictor-lr-factor",
+        type=float,
+        help="multiply the Actor LR for the opponent predictor only (default 1)",
+    )
+    parser.add_argument(
+        "--wu-defense-weight",
+        type=float,
+        help="relative BCE weight for unknown non-riichi waits and unknown ron candidates",
+    )
+    parser.add_argument(
+        "--wu-ron-pair-weight",
+        type=float,
+        help="auxiliary within-hand pairwise ron loss (FTT preset 0.2, otherwise 0)",
+    )
     parser.add_argument(
         "--wu-lr",
         choices=("ftt", "matches", "updates"),
@@ -74,6 +97,17 @@ def schedule_config(args, mode, saved=None, completed=0):
             raise ValueError(f"changing {key} requires a new WU output directory")
         return original if value is None else value
 
+    factor = setting("wu_predictor_lr_factor", 1.0)
+    pairs = setting("wu_ron_pair_weight", 0.0)
+    if not isfinite(factor) or factor <= 0:
+        raise ValueError("--wu-predictor-lr-factor must be finite and positive")
+    if not isfinite(pairs) or pairs < 0:
+        raise ValueError("--wu-ron-pair-weight must be finite and nonnegative")
+    defense = setting("wu_defense_weight", 1.0)
+    if not isfinite(defense) or defense < 1:
+        raise ValueError("--wu-defense-weight must be finite and at least 1")
+    if (factor != 1 or pairs or defense != 1) and mode != "vrpo":
+        raise ValueError("WU predictor training overrides require VRPO")
     lr = setting("wu_lr", default_lr)
     matches = setting("wu_matches", MATCHES)
     curriculum = setting(
@@ -83,6 +117,9 @@ def schedule_config(args, mode, saved=None, completed=0):
     if horizon is not None and (lr != "ftt" or horizon <= 0):
         raise ValueError("--wu-lr-horizon requires FTT and a positive match count")
     return {
+        "wu_predictor_lr_factor": factor,
+        "wu_ron_pair_weight": pairs,
+        "wu_defense_weight": defense,
         "wu_lr": lr,
         "wu_matches": matches,
         "wu_curriculum": curriculum,
@@ -383,13 +420,13 @@ def ftt_update(args, i):
     return ftt_rates(seen, args.wu_lr_horizon, args.entropy_coef, args.final_entropy)
 
 
-def describe_ftt(matches, horizon):
+def describe_ftt(matches, horizon, predictor_factor=1.0):
     end = ftt_rates(matches, horizon)
     print(
         f"FTT  일반 {horizon:,}반장 기준  {horizon / 4:,.0f}반장까지 LR {FTT_LR:g}  클립 {FTT_CLIP:g}  연습 중 유지"
     )
     print(
-        f"실행 목표 {matches:,}반장 시점  Actor·예측기 LR {end.actor:.6g}  Critic LR {end.critic:.6g}  클립 {end.clip:.5g}  엔트로피 계수 {end.entropy:.6g}"
+        f"실행 목표 {matches:,}반장 시점  Actor LR {end.actor:.6g}  상대 예측기 LR {end.actor * predictor_factor:.6g}  Critic LR {end.critic:.6g}  클립 {end.clip:.5g}  엔트로피 계수 {end.entropy:.6g}"
     )
 
 

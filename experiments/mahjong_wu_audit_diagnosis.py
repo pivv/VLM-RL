@@ -165,6 +165,8 @@ def diagnose(
     # Keep ties at the observed action. Substituting true readiness is diagnostic
     # only. No alternative is selected using the actual waits, offers or points.
     total = risk.sum(1)
+    shape = x["shanten"][selected]
+    preserve = allowed & (shape <= shape[rows, picked, None])
     minimum = lowest(total, allowed, picked)
     cheapest = lowest((risk * price).sum(1), allowed, picked)
     offers = legal.any(1)
@@ -175,6 +177,7 @@ def diagnose(
         ("wait", lowest((p[..., :1] * wait * unknown).sum(1), allowed, picked)),
         ("flat", lowest((conditional * unknown).sum(1), allowed, picked)),
         ("min", minimum),
+        ("min_preserve", lowest(total, preserve, picked)),
         (
             "public",
             lowest(
@@ -200,7 +203,10 @@ def diagnose(
             ("web_public", np.where(reached[..., None], 1, web[..., :1])),
             ("web_wu", np.where(reached[..., None], 1, p[..., :1])),
         ):
-            choices.append((key, lowest((ready * web_wait).sum(1), allowed, picked)))
+            web_risk = (ready * web_wait).sum(1)
+            choices.append((key, lowest(web_risk, allowed, picked)))
+            if key == "web":
+                choices.append(("web_preserve", lowest(web_risk, preserve, picked)))
     for key, slot in choices:
         active = reached.any(1) if key == "riichi" else np.ones_like(actual)
         hit = legal[rows, :, slot] & active[:, None]
@@ -346,9 +352,11 @@ MATCHED = {
     "played": "실제 타패",
     "wait": "WU 대기",
     "min": "WU 론",
+    "min_preserve": "WU 론·제한",
     "public": "WU 리치 확정",
     "price": "WU 실점",
     "web": "웹 대기",
+    "web_preserve": "웹 대기·제한",
     "web_public": "웹 리치 확정",
     "web_wu": "웹 대기+WU",
 }
@@ -414,7 +422,8 @@ def show_matched(matched):
                 f"    {title:<10} {totals[key]:6,} ({totals[key] / n:6.2%})  {diff:+.2f}%p{interval}"
             )
     print(
-        "예측 최저 동률은 실제 선택 우선. 즉시 론 가능만 비교하며 공격 손실·최종 순위는 미반영."
+        "제한은 실제 타패보다 샨텐을 악화시키지 않는 후보만 비교. 동률은 실제 선택 우선.\n"
+        "즉시 론 가능만 비교하며 타점·유효패 손실과 최종 순위는 미반영."
     )
 
 
@@ -423,10 +432,13 @@ class ForecastScores:
 
     def __init__(self):
         self.rows = {}
+        self.strata = {}
 
-    def add(self, group, task, keep, truth, wu, web=None):
+    def add(self, group, task, keep, truth, wu, web=None, *, strata=None):
         valid = keep & ((truth == 0) | (truth == 1))
         if valid.any():
+            if strata is not None:
+                self.strata.setdefault((group, task), []).append(strata[valid])
             columns = [truth[valid], wu[valid]]
             if web is not None:
                 columns.append(web[valid])
@@ -442,6 +454,17 @@ class ForecastScores:
             y, *scores = np.concatenate(parts, axis=1)
             positive = int(y.sum())
             item = {"n": len(y), "positive": positive}
+            strata = self.strata.get((group, task))
+            comparisons = []
+            if strata and len(strata) == len(parts):
+                codes = np.concatenate(strata)
+                for code in np.unique(codes):
+                    within = codes == code
+                    n = int(y[within].sum())
+                    pairs = n * (int(within.sum()) - n)
+                    if pairs:
+                        comparisons.append((within, pairs))
+                item["matched_pairs"] = sum(k for _, k in comparisons)
             for key, score in zip(("wu", "web"), scores):
                 if not np.isfinite(score).all():
                     raise ValueError(f"nonfinite {group} {task} {key} forecast")
@@ -453,12 +476,23 @@ class ForecastScores:
                     "skill": 1 - brier / base if base else None,
                     "mean": float(score.mean(dtype=float)),
                 }
+                if task == "tenpai" and group.endswith("_other"):
+                    predicted = score >= 0.5
+                    item[key]["predicted"] = int(predicted.sum())
+                    item[key]["hits"] = int(y[predicted].sum())
+                    if comparisons:
+                        item[key]["matched_auc"] = (
+                            sum(
+                                k * auc(y[take], score[take]) for take, k in comparisons
+                            )
+                            / item["matched_pairs"]
+                        )
             result.setdefault(group, {})[task] = item
         return result
 
 
 def collect_scores(
-    scores, x, selected, own, reached, view, p, y, safety, web, detailed
+    scores, x, selected, own, reached, view, p, y, safety, web, detailed, *, strata=None
 ):
     """Same public inputs and labels for both predictors at WU decisions only."""
     allowed = x["allowed"][selected, None]
@@ -488,6 +522,7 @@ def collect_scores(
             y[..., 0],
             p[..., 0],
             None if web is None else web[..., 0],
+            strata=strata if group.endswith("_other") else None,
         )
         scores.add(
             group,
@@ -548,3 +583,19 @@ def show_scores(summary, name, target):
                         f"{title_model} {c[k]['mean']:.2%} · {order} / {c[k]['brier']:.4f} / {skill}"
                     )
             print(f"    {title}  {c['positive']:,}/{c['n']:,}  " + "  ".join(parts))
+            if key == "tenpai" and group.endswith("_other"):
+                for k, model in (("wu", "WU"), ("web", "웹")):
+                    stats = c.get(k, {})
+                    if "hits" not in stats:
+                        continue
+                    print(
+                        f"      {model} 50% 이상  적중 {stats['hits']:,}  "
+                        f"오탐 {stats['predicted'] - stats['hits']:,}  "
+                        f"놓침 {c['positive'] - stats['hits']:,}"
+                    )
+                    if "matched_auc" in stats:
+                        print(
+                            f"      {model} 타패 수·부로 여부 동일  "
+                            f"AUC {stats['matched_auc']:.3f}  "
+                            f"양성·음성 비교 {c['matched_pairs']:,}회"
+                        )

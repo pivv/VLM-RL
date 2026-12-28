@@ -64,7 +64,23 @@ def test_shares_are_balanced_without_loss():
 @pytest.mark.parametrize("mode", ["ppo", "vrpo"])
 def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     monkeypatch.setenv("WU_DEVICE_MINIBATCH", "1")
-    policy, args, paths, bank, _ = speed.example(1222, critic_mode=mode)
+    overrides = {}
+    if mode == "vrpo":
+        from experiments import mahjong_wu_args as options
+
+        preset = options.FTT_MODEL
+        overrides = {
+            "architecture": {
+                k: preset[k] for k in options.ORIGINAL_ARCH if k in preset
+            },
+            "reader_layers": preset["reader_layers"],
+            "evidence": SimpleNamespace(
+                reader_passage=True,
+                reader_counts_only=True,
+                reader_discard_sources=True,
+            ),
+        }
+    policy, args, paths, bank, _ = speed.example(1222, critic_mode=mode, **overrides)
     if mode == "vrpo":
         assert bank.frozen.shape[1] == 8 and len(bank.schema) == 22
         assert torch.isfinite(bank.frozen).all()
@@ -108,6 +124,9 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             branch_weight=args.branch_weight,
             q_weight=args.q_weight,
             microbatch=8,
+            predictor_lr=opt.param_groups[0]["lr"] / 2 if mode == "vrpo" else None,
+            ron_pair_weight=0.2 if mode == "vrpo" else 0.0,
+            defense_weight=1.5 if mode == "vrpo" else 1.0,
             ddp_config=config,
             progress=lambda *_a, **_kw: None,
         )
@@ -134,6 +153,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     assert result["ppo_steps"] == 30 and result["ppo_prism_pairs"] == 1
     if mode == "vrpo":
         assert result["vrpo_other_mse"] > 0
+        assert result["aux_ron_pair"] >= 0
         assert result["prism_rollin_rows"] == 6
         assert result["rollin_nonzero_rows"] == 5
         assert result["prism_training_share"] == pytest.approx(7 / 36)

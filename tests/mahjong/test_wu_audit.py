@@ -304,3 +304,14 @@ def test_same_shanten_exits_separate_ranking_errors_and_attack_cost():
     assert np.flatnonzero(score["same_best_exit_tied"]).tolist() == [1]
     assert not score["same_avoided"].any()
     assert np.flatnonzero(score["only_slower_exit"]).tolist() == [3]
+
+
+def test_fold_proxy_requires_riichi_and_observed_shanten_loss():
+    groups = report.fold_groups(
+        np.array([False, True, True, True]),
+        np.array([False, True, False, False]),
+        np.array([2, 1, 2, 2]),
+        np.array([1, 0, 2, 1]),
+    )
+    assert np.flatnonzero(groups["fold"]).tolist() == [1, 3]
+    assert np.flatnonzero(groups["no_safe_fold"]).tolist() == [3]

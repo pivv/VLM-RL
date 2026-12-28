@@ -122,12 +122,15 @@ class TileReader(nn.Module):
         self.player = nn.Linear(width, dim)
         self.local = nn.Linear(5 + 3 + 2, dim, bias=False)
         self.passage = None
+        self.discard_sources = False
         self.all_rivers = False
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
         self.more_reads = nn.ModuleList()
         self.joint_encoder = None
         self.joint_hand = False
+        self.hand_ron = None
+        self.face_key = None
         self.face_mix = None
         self.register_parameter("seat_summary", None)
         self.private_read = None
@@ -219,9 +222,9 @@ class TileReader(nn.Module):
         ).num_heads
         group = query.size(2)
         n = 4 * group
-        hand_keys = hand.size(1) if self.joint_hand else 0
+        hand_keys = hand.size(1) if self.joint_hand and self.face_key is None else 0
         parts = (query.flatten(1, 2), public)
-        if self.joint_hand:
+        if hand_keys:
             parts = (*parts, self.memory(hand))
             padding = torch.cat((padding, hand_padding), 1)
         tokens = torch.cat(parts, 1)
@@ -291,11 +294,17 @@ class TileReader(nn.Module):
             encoded = encoder.norm(encoded)
             # The auxiliary heads see the penultimate representation only.
             intermediate = F.layer_norm(previous[:, group:n], (tokens.size(-1),))
-            return (
+            result = (
                 encoded[:, :group].unsqueeze(1),
                 intermediate.unflatten(1, (3, group)),
                 encoded[:, group:n].unflatten(1, (3, group)),
             )
+            if self.hand_ron is not None:
+                # The final layer updates only face queries. Reuse its hand K/V
+                # inputs after the preceding joint layers; no extra attention.
+                held = F.layer_norm(previous[:, -hand_keys:], (tokens.size(-1),))
+                return (*result, held)
+            return result
         for read, norm in ((self.read, self.norm), *self.more_reads):
             previous = encoded
             if flash:
@@ -460,9 +469,11 @@ class TileReader(nn.Module):
         dora, public_seen = facts
         seen = state[:, 54:88]
         ids = tokens[:, :PAD_HAND, 1]
-        hand = face_embedding(ids) + self.annotate(
-            F.pad(self.facts(ids, seen, dora), (0, 2))
-        )
+        hand = None
+        if self.face_key is None:
+            hand = face_embedding(ids) + self.annotate(
+                F.pad(self.facts(ids, seen, dora), (0, 2))
+            )
         # Public memory already contains the table CLS and all river/meld
         # events. Add private keys only after the public predictions.
         kv = self.memory(public)
@@ -472,7 +483,8 @@ class TileReader(nn.Module):
         if roles is not None:
             face_tag, hand_tag = roles
             face = face + face_tag
-            hand = hand + hand_tag
+            if hand is not None:
+                hand = hand + hand_tag
         face = self.face(face)
 
         def face_tokens(seats, visible):
@@ -536,7 +548,7 @@ class TileReader(nn.Module):
                 # the speaker. The last row has no face ID or tile count prior.
                 summary = self.player(players)[:, :, None] + self.seat_summary
                 q = torch.cat((q, summary), 2)
-            own, local, other = self.joint_faces(
+            own, local, other, *context = self.joint_faces(
                 q,
                 kv,
                 padding,
@@ -596,6 +608,14 @@ class TileReader(nn.Module):
             pooled = summaries[:, 1:] if summaries is not None else other.mean(2)
             estimate = estimate + self.summary(pooled)
         result = count, self.adjust(other).squeeze(-1), estimate
+        if self.hand_ron is not None:
+            # Pair each physical hand tile with the same face of each rival.
+            # Private hand context never enters public self predictions.
+            held = context[0][:, None].expand(-1, 3, -1, -1)
+            index = (ids - 1) % FACES
+            matched = other.gather(2, index[:, None, :, None].expand_as(held))
+            delta = self.hand_ron(torch.cat((held, matched), -1)).squeeze(-1)
+            result = (*result, delta.masked_fill(ids[:, None] == 0, 0))
         if self.local_supervision and return_queries:
             # The prior already enforces visible copy limits. Only the local
             # representation can receive gradients from this intermediate loss.
