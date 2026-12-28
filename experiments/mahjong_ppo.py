@@ -3836,6 +3836,10 @@ def compatible_resume(previous, config, *, completed=None):
     """Allow a longer run only when every previously scheduled update is unchanged."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
     if old.get("wu_packing", "") != config.get("wu_packing", ""):
+        if bool(wu.elastic_workers(old.get("wu_packing", ""))) != bool(
+            wu.elastic_workers(config.get("wu_packing", ""))
+        ):
+            return False
         if completed is None or not old.get("wu_tables") or not config.get("wu_tables"):
             return False
         earlier, later = wu.from_config(old), wu.from_config(config)
@@ -3960,14 +3964,21 @@ def history_checkpoint(args, i):
     return args.out / f"step-{rng.choice(pool):04}.pt"
 
 
+def collection_seed(args, job, index):
+    """Use the same reserved wall range in prefetch and live collection."""
+    clock = job.clock if job and job.clock else index
+    start = args.seed + (clock - 1) * max(
+        args.batch, args.drill_batch + args.yaku_extra
+    )
+    return start + (job.seed_offset if job else 0)
+
+
 def next_practice(args, index, games):
     """Describe a deterministic CPU-only deal. No policy or device data required."""
     job = wu.job_for(args, index)
     if job.task == "normal" or not args.practice_from_matches:
         return None
-    first = args.seed + ((job.clock or index) - 1) * max(
-        args.batch, args.drill_batch + args.yaku_extra
-    )
+    first = collection_seed(args, job, index)
     context = (
         practice_contexts(games, first, job.size) if job.task in SHAPE_DRILLS else None
     )
@@ -4248,9 +4259,7 @@ def main(argv=None, *, runtime=None):
                     if single_round
                     else args.batch
                 )
-                first = args.seed + (clock - 1) * max(
-                    args.batch, args.drill_batch + args.yaku_extra
-                )
+                first = collection_seed(args, job, i)
                 coverage = None
                 if job and job.extra:
                     coverage = (first + size, job.offset // 2, args.seed)

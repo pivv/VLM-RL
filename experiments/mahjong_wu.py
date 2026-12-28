@@ -234,11 +234,9 @@ def preflight(args, mark=print):
             f"연습 수집기당 동시 최대 {min(cap, (peak + config['shards'] - 1) // config['shards']):,}탁  PRISM 분기 상한 연습 {config['practice_prism_batch']:,} · 일반 {config['prism_batch']:,}"
         )
         if plan.wu_packing:
-            print(
-                f"연습 묶음 변경 이력 {plan.wu_packing}  총 연습 국수 유지 · 수집 후 정책 갱신 횟수 변경"
-            )
+            print(f"수집 설정 이력 {plan.wu_packing}  총 반장·연습 국수 유지")
         print(
-            f"일반 최대 {plan.batch}탁  연습 묶음 최대 {peak}국  순전파당 전체 최대 {config['ppo_microbatch']}행  GAE {scale.WINDOW}스텝"
+            f"일반 최대 {normal_cap * count:,}탁  연습 묶음 최대 {peak}국  순전파당 전체 최대 {config['ppo_microbatch']:,}행  GAE {scale.WINDOW}스텝"
         )
         epochs, batch = scale.optimizer_batch(
             config["normal_ppo"], "normal", plan.epochs, plan.minibatch
@@ -1369,7 +1367,7 @@ def _main():
             if config["wu_lr"] == "ftt":
                 scale.describe_ftt(config["wu_matches"], config["wu_lr_horizon"])
             scale.describe(
-                config["shards"] * config["tables_per_gpu"],
+                scale.schedule_tables(config),
                 config["drill_multiplier"],
                 args.arena_suite,
                 until_matches=args.until_matches,

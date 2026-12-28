@@ -103,7 +103,7 @@ def suite_for(out):
 
 def plan_for_run(run, out=None):
     return stages(
-        (run.get("tables_per_gpu") or 0) * run.get("shards", 1),
+        scale.schedule_tables(run),
         run.get("drill_multiplier") or 1,
         suite_for(out) if out is not None else "all",
         **scale.plan_options(run),

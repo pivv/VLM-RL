@@ -100,6 +100,66 @@ class Update:
     # Original one-based schedule position. Reserve a whole seed stride per
     # source block, including unused seeds in the last partial block.
     clock: int = 0
+    seed_offset: int = 0
+
+
+def elastic_workers(packing):
+    """A third field records the active GPU count for each collection period."""
+    last = packing.rsplit(",", 1)[-1].split("x")
+    return int(last[2]) if len(last) == 3 else None
+
+
+def schedule_tables(run):
+    # Reserve seeds for a full node, independent of the currently active ranks.
+    return (run.get("tables_per_gpu") or 0) * (
+        8 if elastic_workers(run.get("wu_packing", "")) else run.get("shards", 1)
+    )
+
+
+def _elastic_plan(tables, multiplier, packing, matches, curriculum):
+    """Split immutable full-node jobs only at uncommitted collection boundaries."""
+    changes = {}
+    for entry in packing.split(","):
+        after, factor, workers = map(int, entry.split("x"))
+        if (
+            after <= max(changes, default=-1)
+            or factor not in (1, 2, 4)
+            or not 1 <= workers <= 8
+        ):
+            raise ValueError("invalid WU GPU history")
+        changes[after] = factor, workers
+    if 0 not in changes or tables % 2048:
+        raise ValueError("expected a full-node WU schedule and an initial GPU count")
+    jobs = []
+    for base in plan(tables, multiplier, "0x4", matches, curriculum):
+        used = 0
+        while used < base.size:
+            if len(jobs) in changes:
+                factor, workers = changes.pop(len(jobs))
+            limit = tables // 8 * workers
+            offset = base.offset + used
+            if base.task == "normal":
+                # Preserve the first full evaluation and pause at 204,800.
+                if offset < MATCHES:
+                    limit = min(limit, MATCHES - offset)
+            elif base.extra:
+                limit = limit * factor * 5 // 16
+            else:
+                limit = limit * factor // 2
+            size = min(base.size - used, limit)
+            jobs.append(
+                replace(
+                    base,
+                    offset=offset,
+                    size=size,
+                    extra=size // 2 if base.extra else 0,
+                    seed_offset=used + (used // 2 if base.extra else 0),
+                )
+            )
+            used += size
+    if changes:
+        raise ValueError("WU GPU change past the end of training")
+    return tuple(jobs)
 
 
 @lru_cache(maxsize=8)
@@ -119,6 +179,8 @@ def plan(
         raise ValueError("--wu-matches must be a multiple of 8, at least 102400")
     if curriculum not in ("phased", "spiral"):
         raise ValueError("unknown WU curriculum")
+    if elastic_workers(packing) is not None:
+        return _elastic_plan(tables, multiplier, packing, matches, curriculum)
     # Each spiral pass gets one fifth of every exercise. Keep the original
     # normal budgets so checkpoints are comparable by actual matches played.
     drills = Counter(t for tasks in WC_PHASES[:-1] for t in tasks if t != "normal")
@@ -203,12 +265,13 @@ def plan(
     return tuple(packed)
 
 
-def repack(packing, completed, factor):
+def repack(packing, completed, factor, workers=None):
     """Replace a still-uncommitted override, retaining all earlier sessions."""
     entries = [e for e in packing.split(",") if e and int(e.split("x")[0]) < completed]
-    prior = int(entries[-1].split("x")[1]) if entries else 1
-    if prior != factor:
-        entries.append(f"{completed}x{factor}")
+    prior = entries[-1].split("x", 1)[1] if entries else "1"
+    layout = str(factor) if workers is None else f"{factor}x{workers}"
+    if prior != layout:
+        entries.append(f"{completed}x{layout}")
     return ",".join(entries)
 
 
@@ -242,8 +305,10 @@ def job_for(args, index):
     # Both prefetch and live collection must see exactly the same seeds.
     if index == 1 and job.task == "normal":
         return Update(job.phase, job.task, count, 0)
-    if index == 2 and job.task == "yaku":
-        return Update(job.phase, job.task, 8, 0, 4)
+    if index == 2 and (
+        job.task == "yaku" or elastic_workers(getattr(args, "wu_packing", ""))
+    ):
+        return Update(job.phase, "yaku", 8, 0, 4)
     raise ValueError("unexpected WU probe schedule")
 
 

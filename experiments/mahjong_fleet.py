@@ -252,7 +252,16 @@ class Runtime:
 
     def recover(self, out):
         data = recovery.recover(out)
-        if data["rollout_shards"] != self.opts.shards:
+        # Only committed updates survive a restart. A new set of local IPC
+        # banks can use another rank count once the saved prefix is verified.
+        if data["rollout_shards"] != self.opts.shards and (
+            scale.elastic_workers(data["config"].get("wu_packing", ""))
+            != data["rollout_shards"]
+            or scale.elastic_workers(getattr(self.opts, "wu_packing", ""))
+            != self.opts.shards
+            or self.opts.workers != self.opts.shards
+            or self.opts.learner_gpus != self.opts.shards
+        ):
             raise ValueError("keep --shards fixed when changing the worker count")
         # The same persistent volume may have another mount point on a replacement host.
         data["config"]["out"] = str(out)

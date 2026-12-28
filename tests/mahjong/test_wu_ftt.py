@@ -49,19 +49,131 @@ def test_ftt_server_preset_and_staged_resume():
     assert model.encoder.layers[0].self_attn.embed_dim == 192
     assert model.critic_encoder.layers[0].self_attn.embed_dim == 128
     assert model.public_encoder.layers[0].self_attn.embed_dim == 128
-    assert plan.count("mahjax 64반장") == 2
+    assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
+    assert cfg["ppo_microbatch"] == 8192
+    assert plan.count("mahjax 64반장") == 3
+    assert "204,800반장  124회 저장 후 정지" in plan
     jobs = scale.from_config(vars(build(cfg)))
-    assert scale.stop_at(jobs, 102400) == (313, 102400)
-    assert jobs[313].offset == 102400 and jobs[313].task == "normal"
-    assert scale.stop_at(jobs, 204800) == (363, 204800)
+    assert scale.stop_at(jobs, 102400) == (111, 102400)
+    assert jobs[111].offset == 102400 and jobs[111].task == "normal"
+    assert scale.stop_at(jobs, 204800) == (124, 204800)
     assert scale.stop_at(jobs, 18000000) == (len(jobs), 18000000)
     with pytest.raises(ValueError, match="exceeds"):
         scale.stop_at(jobs, 18000001)
     assert [
         (s.step, s.matches)
         for s in arena.plan_for_run(cfg)
-        if s.step <= 313 and "mahjax" in dict(s.pairs)
-    ] == [(289, 54400), (313, 102400)]
+        if s.step <= 124 and "mahjax" in dict(s.pairs)
+    ] == [(105, 54400), (111, 102400), (124, 204800)]
+
+
+def test_ftt_change_device_count_from_checkpoint(tmp_path, monkeypatch):
+    args = cli(
+        "--elastic-gpus",
+        "--practice-pack",
+        "4",
+        "--critic-mode",
+        "vrpo",
+        "--wu-matches",
+        "18000000",
+    )
+    cfg = options.settings(args, 8)
+    prev = build(cfg)
+    original = old = scale.from_config(vars(prev))
+    for completed, count in [(1, 2), (2, 8), (7, 2), (10, 8), (111, 2)]:
+        previous = ppo.training_config(prev)
+        saved = dict(cfg, schedule=[job.task for job in old])
+        cfg = options.settings(args, count, saved, completed=completed)
+        current = build(cfg)
+        jobs = scale.from_config(vars(current))
+        assert jobs[:completed] == old[:completed]
+        assert ppo.compatible_resume(
+            previous, ppo.training_config(current), completed=completed
+        )
+        assert cfg["shards"] == count
+        assert cfg["ppo_microbatch"] == 1024 * count
+        assert scale.totals(jobs) == scale.totals(original)
+        assert scale.stop_at(jobs, 204800)[1] == 204800
+        assert (
+            max(j.size for j in jobs[completed:] if j.task == "normal") == 1024 * count
+        )
+        assert (
+            max(
+                (j.size + j.extra for j in jobs[completed:] if j.task != "normal"),
+                default=0,
+            )
+            <= 2048 * count
+        )
+        high = 0
+        for i, job in enumerate(jobs, 1):
+            first = ppo.collection_seed(current, job, i)
+            assert first >= high
+            high = first + job.size + job.extra
+        record = {
+            "config": previous,
+            "iteration": completed,
+            "rollout_shards": saved["shards"],
+        }
+        monkeypatch.setattr(
+            fleet.recovery, "recover", lambda out, record=record: record
+        )
+        runtime = fleet.Runtime(
+            SimpleNamespace(
+                out=tmp_path,
+                shards=count,
+                workers=count,
+                learner_gpus=count,
+                wu_packing=cfg["wu_packing"],
+            )
+        )
+        assert runtime.recover(tmp_path)["iteration"] == completed
+        prev, old = current, jobs
+
+
+def test_ftt_launcher_switches_all_ranks_from_committed_step(tmp_path, monkeypatch):
+    out = tmp_path / "wu-elastic"
+    monkeypatch.setenv("WU_BF16", "0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 8)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"GPU {i}")
+    monkeypatch.setattr(wu, "gpu_indices", lambda cuda, n: list(range(n)))
+    stops = []
+
+    def watch(args, info):
+        cmd = wu.fleet_command(args, info)
+        for flag in ("--workers", "--learner-gpus", "--shards"):
+            assert int(cmd[cmd.index(flag) + 1]) == args.gpus
+        assert int(cmd[cmd.index("--ppo-microbatch") + 1]) == args.gpus * 1024
+        stops.append(args.until)
+        write_json(out / f"commit-{args.until:04}.json", {"step": args.until})
+        return args.until
+
+    monkeypatch.setattr(wu, "watch", watch)
+    for count, target in ((8, 102400), (2, 204800)):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "wu",
+                "train",
+                "--out",
+                str(out),
+                "--skip-checks",
+                "--elastic-gpus",
+                "--practice-pack",
+                "4",
+                "--critic-mode",
+                "vrpo",
+                "--wu-matches",
+                "18000000",
+                "--gpus",
+                str(count),
+                "--until-matches",
+                str(target),
+            ],
+        )
+        wu.main()
+    assert stops == [111, 161]
+    assert review.read(out / "run.json")["wu_packing"] == "0x4x8,111x4x2"
 
 
 def test_pause_target_is_session_only(tmp_path, monkeypatch):

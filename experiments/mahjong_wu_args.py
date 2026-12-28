@@ -31,7 +31,7 @@ def collection_options(parser):
         )
 
 
-MICRO_BATCHES = (128, 256, 512, 1024, 2048, 4096)
+MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
 LEGACY_EVIDENCE = {
@@ -166,6 +166,11 @@ def options(parser):
     collection_options(parser)
     scale.schedule_options(parser)
     parser.add_argument(
+        "--elastic-gpus",
+        action="store_true",
+        help="scale future collection sizes and PPO microbatches per GPU on resume",
+    )
+    parser.add_argument(
         "--practice-pack",
         type=int,
         choices=(1, 2, 4),
@@ -269,7 +274,14 @@ def settings(args, count, saved=None, *, completed=0):
         "profile", "small" if saved or args.device == "cpu" else "large"
     )
     large = profile == "large"
-    shards = saved.get("shards", count if large else 2)
+    elastic = (
+        scale.elastic_workers(saved.get("wu_packing", "")) is not None
+        if saved
+        else getattr(args, "elastic_gpus", False)
+    )
+    if elastic and not large:
+        raise ValueError("--elastic-gpus requires --profile large")
+    shards = count if elastic else saved.get("shards", count if large else 2)
     if count > shards:
         raise ValueError(
             "more workers than saved shards. Lower --gpus or choose a new --out"
@@ -286,7 +298,7 @@ def settings(args, count, saved=None, *, completed=0):
         or args.replay_half_life is not None
     ):
         raise ValueError("table and practice scaling require --profile large")
-    default = min(1024, 2048 // shards)
+    default = 1024 if elastic else min(1024, 2048 // shards)
     default = max(x for x in (256, 512, 1024) if x <= default)
     prices = getattr(args, "ron_distribution", None)
     if prices is None:
@@ -388,7 +400,11 @@ def settings(args, count, saved=None, *, completed=0):
         else None,
         "jax_tables": None,  # preserve the existing native run manifest
     }
-    if saved and any(saved.get(k, v) != v for k, v in config.items()):
+    if saved and any(
+        saved.get(k, v) != v
+        for k, v in config.items()
+        if not (elastic and k == "shards")
+    ):
         raise ValueError(
             "WU settings changed. Choose a new --out or resume without overrides"
         )
@@ -396,10 +412,12 @@ def settings(args, count, saved=None, *, completed=0):
         config.update(scale.schedule_config(args, mode, saved, completed))
         packing = saved.get("wu_packing", "")
         factor = getattr(args, "practice_pack", None)
+        if elastic and factor is None:
+            factor = int(packing.rsplit(",", 1)[-1].split("x")[1]) if packing else 1
         if factor is not None and (
             "schedule" not in saved or completed < len(saved["schedule"])
         ):
-            packing = repack(packing, completed, factor)
+            packing = repack(packing, completed, factor, count if elastic else None)
         config["wu_packing"] = packing
         for key, choices in LIMITS.items():
             value = getattr(args, key, None)
@@ -417,8 +435,8 @@ def settings(args, count, saved=None, *, completed=0):
             raise ValueError("invalid normal PPO schedule")
         # This is a runtime limit. Keep the logical optimizer batch and
         # rollout schedule unchanged, including across checkpoint resumes.
-        config["ppo_microbatch"] = getattr(args, "ppo_microbatch", None) or saved.get(
-            "ppo_microbatch", MICRO_BATCH
+        config["ppo_microbatch"] = getattr(args, "ppo_microbatch", None) or (
+            count * 1024 if elastic else saved.get("ppo_microbatch", MICRO_BATCH)
         )
         if config["ppo_microbatch"] not in MICRO_BATCHES:
             raise ValueError("invalid PPO microbatch")
@@ -490,7 +508,7 @@ def flags(config):
     if config["profile"] == "large":
         result += [
             "--wu-tables",
-            str(config["tables_per_gpu"] * config["shards"]),
+            str(scale.schedule_tables(config)),
             "--wu-drills",
             str(config["drill_multiplier"]),
             "--aux-replay",
