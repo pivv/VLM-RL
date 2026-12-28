@@ -584,7 +584,7 @@ bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit" \
   --report "$out/no-safe-$(date +%Y%m%d-%H%M%S).json"
 ```
 
-웹 예측까지 비교하려면 인터넷에 연결된 노드에서 `prepare-web`을 한 번 실행한다. [공개 릴리스](https://github.com/pivv/VLM-RL/releases/tag/mahjong-web-thrown0-v1)에서 Thrown 0 가중치 한 개(약 191 MiB)를 받아 [SHA-256 목록](mahjong-checkpoints.sha256)과 대조한다. 이미 검증을 통과한 파일이 있으면 오프라인에서도 재사용한다. 웹 AI로 대국을 진행하려면 추가 가중치가 필요하다.
+웹 예측까지 비교하려면 인터넷에 연결된 노드에서 `prepare-web`을 한 번 실행한다. [공개 릴리스](https://github.com/pivv/VLM-RL/releases/tag/mahjong-web-thrown0-v2)에서 Thrown 0 가중치 한 개(약 191 MiB)를 받아 [SHA-256 목록](mahjong-web-thrown0.sha256)과 대조한다. 이미 검증을 통과한 파일이 있으면 오프라인에서도 재사용한다. 웹 AI로 대국을 진행하려면 추가 가중치가 필요하다.
 
 ```bash
 bash scripts/mahjong_wu.sh prepare-web
@@ -599,7 +599,9 @@ bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit-0124" \
 
 처음에는 Python 로드, 입력 확인, 첫 반장 재생과 CPU 피처 컴파일, 추론, 압축 단계를 출력한다. 이후에는 저장된 반장 수와 예상 잔여 시간을 표시한다. 첫 실행에는 준비 시간이 포함되므로 예상치는 여러 반장이 끝난 뒤 확인한다. 이미 같은 설정으로 기록했다면 `record`는 생략한다. CPU에서 웹 예측을 실행하려면 `--web-device cpu`를 쓴다. 웹 AI 입력을 재구성할 때 해당 국면까지 패보를 재생하고 손패와 종국 정산 점수를 대조한다.
 
-서버에서 다운로드가 막히면 릴리스의 `netThrown_epoch_25_single.pth`를 옮긴 뒤 `bash scripts/mahjong_wu.sh prepare-web /경로/netThrown_epoch_25_single.pth`로 설치한다. 기본 경로는 `model/thrown_model/0/netThrown_epoch_25_single.pth`다. 다른 위치를 쓸 때는 설치와 분석 모두 `MAHJONG_MODEL_DIR`을 `thrown_model`의 상위 디렉터리로 지정한다.
+기존 v1 가중치(`.pth`)를 설치한 서버도 `prepare-web`을 다시 실행하면 PyTorch ZIP 형식의 v2(`.pt`)가 별도로 설치된다. 분석 시 v2를 먼저 읽는다. 189개 텐서의 값은 같으며 `weights_only=True`를 유지한다. 기존 패보와 NPZ는 그대로 쓴다.
+
+서버에서 다운로드가 막히면 릴리스의 `netThrown_epoch_25_single.pt`를 옮긴 뒤 `bash scripts/mahjong_wu.sh prepare-web /경로/netThrown_epoch_25_single.pt`로 설치한다. 기본 경로는 `model/thrown_model/0/netThrown_epoch_25_single.pt`다. 다른 위치를 쓸 때는 설치와 분석 모두 `MAHJONG_MODEL_DIR`을 `thrown_model`의 상위 디렉터리로 지정한다.
 
 - `predictor`와 `diagnosis` 모두 WU 차례의 주요 항목에 전체 표본 AUC, Brier, BSS를 표시한다. BSS는 해당 표본의 양성률을 매번 예측했을 때보다 Brier가 얼마나 줄었는지 나타낸다. 양성이나 음성이 한 건도 없으면 AUC와 BSS를 생략한다. 학습 중 표본과 아레나의 국면 분포가 다르므로 수치를 직접 빼서 일반화 손실로 해석하기 어렵다.
 - `diagnosis`는 WU 차례에 다른 WU 좌석과 외부 모델을 각각 리치·비리치로 나눠 보여 준다. `--target`은 선택 대상의 예측과 타점 집계에만 적용한다. **손패 내 AUC**는 한 상대에게 미확인인 합법 타패 중 론 가능패와 회피패가 모두 있는 국면마다 순서를 채점한 평균이다. 각 국면·상대에 같은 가중치를 두고 동률에 0.5점을 준다. 상대 한 명에 대한 최저 선택은 동률을 균등 분배한다.

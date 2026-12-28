@@ -12,13 +12,13 @@ def test_prepare_web_offline(tmp_path):
     script = tmp_path / "scripts" / "mahjong_wu.sh"
     script.parent.mkdir()
     shutil.copyfile(root / "scripts" / script.name, script)
-    rel = "thrown_model/0/netThrown_epoch_25_single.pth"
+    rel = "thrown_model/0/netThrown_epoch_25_single.pt"
     model_dir = tmp_path / "custom models"
     target = model_dir / rel
     src = tmp_path / "web.pth"
     src.write_bytes(b"checkpoint")
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
-    manifest = tmp_path / "docs" / "mahjong-checkpoints.sha256"
+    manifest = tmp_path / "docs" / "mahjong-web-thrown0.sha256"
     manifest.parent.mkdir()
     manifest.write_text(f"{digest}  {rel}\n")
 
@@ -37,9 +37,45 @@ def test_prepare_web_offline(tmp_path):
     assert install() != 0
     assert install(script) != 0
     assert not list(target.parent.iterdir())
+    legacy = target.with_suffix(".pth")
+    legacy.write_bytes(b"legacy")
     assert install(src) == 0
+    assert legacy.read_bytes() == b"legacy"
     assert target.read_bytes() == src.read_bytes()
     assert install() == 0
     target.write_bytes(b"existing")
     assert install(src) != 0
     assert target.read_bytes() == b"existing"
+
+
+def test_web_audit_prefers_zip_and_never_disables_weights_only(tmp_path, monkeypatch):
+    import pickle
+
+    import pytest
+    import torch
+
+    from experiments.mahjong_wu_audit_diagnosis import load_web
+    from play.mahjong import model
+
+    monkeypatch.setenv("MAHJONG_MODEL_DIR", str(tmp_path))
+    legacy = tmp_path / model.CHECKPOINTS[1]
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"legacy")
+    archive = legacy.with_suffix(".pt")
+    loader = torch.load
+
+    def zip_only(path, **kwargs):
+        assert kwargs == {"map_location": "cpu", "weights_only": True}
+        if path == legacy:
+            raise pickle.UnpicklingError("not a ZIP file")
+        return loader(path, **kwargs)
+
+    monkeypatch.setattr(torch, "load", zip_only)
+    monkeypatch.setattr(model, "ThrownModel", lambda _: torch.nn.Linear(1, 1))
+    monkeypatch.setattr(model, "SimpleDeepAIPlayer", lambda device, hand, net, aux: net)
+    with pytest.raises(SystemExit, match="prepare-web"):
+        load_web("cpu")
+    reference = torch.nn.Linear(1, 1)
+    torch.save(reference.state_dict(), archive)
+    actual = load_web("cpu")
+    torch.testing.assert_close(actual.state_dict(), reference.state_dict())

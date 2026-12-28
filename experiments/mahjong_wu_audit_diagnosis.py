@@ -12,6 +12,8 @@ def lowest(score, allowed, picked):
 
 def load_web(device):
     """Only Thrown 0 is needed for tenpai and the 34 waits."""
+    import pickle
+
     import torch
 
     from play.mahjong.model import (
@@ -21,7 +23,11 @@ def load_web(device):
         model_dir,
     )
 
-    path = model_dir() / CHECKPOINTS[1]
+    # Keep the original web player files intact. Newer readers require a ZIP archive.
+    legacy = model_dir() / CHECKPOINTS[1]
+    path = legacy.with_suffix(".pt")
+    if not path.is_file() and legacy.is_file():
+        path = legacy
     if not path.is_file():
         raise SystemExit(
             f"웹 AI 가중치 없음  {path}\n"
@@ -30,8 +36,17 @@ def load_web(device):
         )
     if device == "cpu":
         torch.set_num_threads(min(2, torch.get_num_threads()))
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        if path != legacy:
+            raise
+        raise SystemExit(
+            f"기존 웹 AI 가중치를 읽을 수 없습니다  {path}\n"
+            "bash scripts/mahjong_wu.sh prepare-web 을 실행해 ZIP 형식 가중치를 설치하세요."
+        ) from exc
     net = ThrownModel(0)
-    net.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+    net.load_state_dict(state)
     return SimpleDeepAIPlayer(device, None, net.eval().to(device), None)
 
 

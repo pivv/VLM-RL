@@ -5,9 +5,9 @@ cd "$(dirname "$0")/.."
 if [[ "${1:-}" == prepare-web ]]; then
     # Thrown 0 is the only web checkpoint used by arena-audit.
     if (( $# > 2 )); then echo 'Usage: bash scripts/mahjong_wu.sh prepare-web [FILE]' >&2; exit 2; fi
-    rel=thrown_model/0/netThrown_epoch_25_single.pth
+    rel=thrown_model/0/netThrown_epoch_25_single.pt
     dest="${MAHJONG_MODEL_DIR:-model}/$rel"
-    hash=$(awk -v key="$rel" '$2 == key {print $1}' docs/mahjong-checkpoints.sha256)
+    hash=$(awk -v key="$rel" '$2 == key {print $1}' docs/mahjong-web-thrown0.sha256)
     [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing SHA-256 for $rel" >&2; exit 1; }
     verify_thrown_checkpoint() {
         [[ -f "$1" ]] && [[ "$(sha256sum < "$1")" == "$hash  -" ]]
@@ -30,7 +30,7 @@ if [[ "${1:-}" == prepare-web ]]; then
             echo "오프라인 실행  prepare-web 다음에 직접 복사한 가중치 경로를 지정하세요." >&2
             exit 1
         fi
-        url="https://github.com/pivv/VLM-RL/releases/download/mahjong-web-thrown0-v1/${rel##*/}"
+        url="https://github.com/pivv/VLM-RL/releases/download/mahjong-web-thrown0-v2/${rel##*/}"
         if ! curl -fL --retry 2 --connect-timeout 15 -o "$part" "$url"; then
             echo "다운로드 실패  $url" >&2
             echo "인터넷 연결 노드에서 prepare-web을 실행하거나, 파일을 옮긴 뒤 prepare-web FILE을 실행하세요." >&2
