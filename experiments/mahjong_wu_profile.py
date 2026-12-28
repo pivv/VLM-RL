@@ -46,7 +46,19 @@ def acceleration(samples):
                 if k.startswith(
                     ("graph_", "eager_", "compiled_ticks_", "compile_fallback")
                 )
-                or k in ("prism_ticks", "prism_wave_steps", "prism_sorted_roots")
+                or k
+                in (
+                    "prism_ticks",
+                    "prism_wave_steps",
+                    "prism_sorted_roots",
+                    "prism_joined_ticks",
+                    "prism_joined_waves",
+                    "prism_regroups",
+                    "prism_device_steps",
+                    "prism_report_bytes_saved",
+                    "critic_rows",
+                    "critic_rows_skipped",
+                )
             }
         )
     return dict(totals)
@@ -62,6 +74,10 @@ def acceleration_text(stats):
         f"캡처 {stats.get('graph_captures', 0)}회  컴파일 경로 {compiled:,}회  "
         f"기본 경로 전환 {stats.get('graph_fallback', 0) + stats.get('compile_fallback', 0)}회"
     )
+    if not any(k.startswith("graph_") for k in stats):
+        text = f"컴파일 경로 {compiled:,}회" if compiled else ""
+        if failed := stats.get("compile_fallback"):
+            text += f"  기본 경로 전환 {failed:,}회"
     for key, label in (
         ("graph_reuses", "재사용"),
         ("graph_padding_rejections", "패딩 제외"),
@@ -104,12 +120,20 @@ def acceleration_text(stats):
     ]
     if reasons:
         text += "  초과 원인 " + ", ".join(reasons)
-    if ticks := stats.get("prism_ticks"):
+    if ticks := stats.get("prism_joined_ticks"):
+        text += f"  PRISM {stats.get('prism_joined_waves', 0):,}묶음 → {ticks:,}회 배정"
+        if saved := stats.get("prism_report_bytes_saved"):
+            text += f"  전이 보고 절감 {saved / 2**20:,.1f} MiB"
+    elif ticks := stats.get("prism_ticks"):
         waves = stats.get("prism_wave_steps", 0)
         text += f"  분기 묶음 처리 {waves:,}회 (배정당 {waves / ticks:.1f}개)"
+    if skipped := stats.get("critic_rows_skipped"):
+        text += f"  Critic {stats.get('critic_rows', 0):,}행 처리 · {skipped:,}행 생략"
     if roots := stats.get("prism_sorted_roots"):
         text += f"  잔여 패산별 정렬 {roots:,}지점"
-    return text
+    if not text and total:
+        text = f"기본 추론 {total:,}회"
+    return text.strip()
 
 
 def learner_detail(stats):
@@ -357,6 +381,8 @@ def ppo_text(stats):
         parts.append(
             f"상대 예측 {stats['observer_rows']:,}행  공개 정보 재평가 +{stats.get('public_extra_rows', 0):,}행"
         )
+    if skipped := stats.get("rollin_ties_skipped"):
+        parts.append(f"동률 롤인 {skipped:,}행 연산 생략")
     if stats.get("flash_calls"):
         parts.append(
             f"BF16 Flash {stats['flash_calls']:,}회  컴파일 FFN {stats.get('compiled_ffn_calls', 0):,}회"

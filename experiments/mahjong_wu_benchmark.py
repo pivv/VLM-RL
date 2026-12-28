@@ -310,6 +310,9 @@ def wu_summary(rows, last, manifest, *, log=None):
         "main_steps": steps,
         "branch_steps": branches,
         "trained_rows": trained,
+        "rollin_ties_skipped": sum(
+            r.get("ppo_timing", {}).get("rollin_ties_skipped", 0) for r in rows
+        ),
         "matches_per_second": total("matches") / duration,
         "wall_seconds": {
             "total": duration,
@@ -326,6 +329,34 @@ def wu_summary(rows, last, manifest, *, log=None):
             "learning_per_training_row": 1e6 * ppo / trained,
         },
         "profile": profile.summarize(rows),
+    }
+
+
+def compare_update(wu, baseline):
+    """Compare equal match counts and expose any changes in work per match."""
+    old = baseline["updates"][0]
+    n = old["matches"]
+    ratio = n / wu["matches"]
+    stages = ("total", "collection", "ppo", "other")
+    before = {k: baseline["wall_seconds"][k] for k in stages}
+    after = {k: wu["wall_seconds"][k] * ratio for k in stages}
+    return {
+        "iteration": old["iteration"],
+        "revision": old["revision"],
+        "matches": n,
+        "baseline_seconds": before,
+        "current_seconds": after,
+        "speedup": before["total"] / after["total"],
+        "goal_seconds": before["total"] / 2,
+        "collection_speedup_per_step": baseline["seconds_per_million"][
+            "collection_per_all_steps"
+        ]
+        / wu["seconds_per_million"]["collection_per_all_steps"],
+        "ppo_speedup_per_row": baseline["seconds_per_million"][
+            "learning_per_training_row"
+        ]
+        / wu["seconds_per_million"]["learning_per_training_row"],
+        "mixed_sizes": any(r["matches"] != n for r in wu["updates"]),
     }
 
 
@@ -367,6 +398,24 @@ def display(wu, ref, diff):
         [u["iteration"] for u in wu["updates"]],
         f"{wu['matches']:,}반장  {wu['matches_per_second']:.2f}반장/s",
     )
+    if comparison := wu.get("baseline"):
+        old, new = comparison["baseline_seconds"], comparison["current_seconds"]
+        print(
+            f"{comparison['iteration']}회 기준  {comparison['matches']:,}반장 환산  "
+            f"{old['total']:.1f} → {new['total']:.1f}초  {comparison['speedup']:.2f}배  "
+            f"2배 목표 {comparison['goal_seconds']:.1f}초"
+        )
+        print(
+            f"수집 {old['collection']:.1f} → {new['collection']:.1f}초  "
+            f"PPO {old['ppo']:.1f} → {new['ppo']:.1f}초  "
+            f"기타 {old['other']:.1f} → {new['other']:.1f}초"
+        )
+        print(
+            f"분기 포함 스텝당 수집 속도 {comparison['collection_speedup_per_step']:.2f}배  "
+            f"원본·롤인 행당 PPO 속도 {comparison['ppo_speedup_per_row']:.2f}배"
+        )
+        if comparison["mixed_sizes"]:
+            print("갱신별 반장 수가 다릅니다. 병렬도와 고정 비용이 달라질 수 있습니다.")
     for s in wu["rejected_launches"]:
         print(f"학습기 잠금 실패로 제외  {s['start']}  {s['revision'][:8]}")
     versions = set()
@@ -381,7 +430,17 @@ def display(wu, ref, diff):
         stats = update["collector_acceleration"]
         calls = stats.get("graph_calls", 0)
         total = calls + stats.get("eager_calls", 0)
-        graph = f"그래프 {calls:,}/{total:,}회" if total else "그래프 사용 기록 없음"
+        options = update.get("collection") or {}
+        if options.get("graph") is False and not calls:
+            graph = "그래프 끔"
+        else:
+            graph = (
+                f"그래프 {calls:,}/{total:,}회" if total else "그래프 사용 기록 없음"
+            )
+        if options.get("join_prism") or stats.get("prism_joined_ticks"):
+            graph += "  PRISM 통합 배정 " + (
+                "사용" if stats.get("prism_joined_ticks") else "실행 기록 없음"
+            )
         print(
             f"  {update['iteration']}회  {update['matches']:,}반장 / {update['seconds']:.1f}초"
             f"  {update['matches'] / update['seconds']:.2f}반장/s  {(version or '-')[:8]} ({source})  {graph}"
@@ -414,6 +473,10 @@ def display(wu, ref, diff):
         f"수집 {(wu['main_steps'] + wu['branch_steps']) / times['collection']:,.0f}스텝/s  "
         f"PPO {wu['trained_rows'] / times['ppo']:,.0f}행/s"
     )
+    if skipped := wu.get("rollin_ties_skipped"):
+        print(
+            f"동률 롤인 {skipped:,}행 연산 생략  원본·롤인 중 실제 처리 {wu['trained_rows'] - skipped:,}행"
+        )
     for section in wu["profile"]:
         if (q := section["prism_overlap"]) and q["queued_utilization"] is not None:
             print(
@@ -480,6 +543,11 @@ def display(wu, ref, diff):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--baseline-update",
+        type=int,
+        help="Compare only subsequent normal updates against this saved normal update",
+    )
     parser.add_argument(
         "--through",
         type=int,
@@ -571,7 +639,19 @@ def main():
             parser.error(f"--through must be a committed update (1..{len(rows)})")
         window = rows[: args.through]
     try:
+        baseline = None
+        if (step := args.baseline_update) is not None:
+            if not 1 <= step < len(window) or window[step - 1]["iteration"] != step:
+                parser.error(
+                    "--baseline-update requires a saved normal update before the comparison window ends"
+                )
+            baseline = wu_summary(
+                window[step - 1 : step], 1, info, log=args.out / "train.log"
+            )
+            window = window[step:]
         wu = wu_summary(window, args.last, info, log=args.out / "train.log")
+        if baseline:
+            wu["baseline"] = compare_update(wu, baseline)
     except ValueError as exc:
         parser.error(str(exc))
     from experiments.mahjong_wu_evaluation import arena_lines, arena_status

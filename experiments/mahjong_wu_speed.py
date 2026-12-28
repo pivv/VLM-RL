@@ -31,6 +31,8 @@ def example(
     device="cpu",
     rollin=False,
     stats_out=None,
+    timer=None,
+    prism_batch=1024,
     architecture=None,
     reader_layers=2,
     reader_ffn=None,
@@ -71,7 +73,7 @@ def example(
             rare_prism=True,
             review_contrasts=True,
             native_prism=True,
-            prism_batch=1024,
+            prism_batch=prism_batch,
         )
     with wt_batch.feature_backend(device):
         paths, stats = ppo.play(
@@ -86,6 +88,7 @@ def example(
             async_review=True,
             rollout_cache=capture,
             prism_rollin=rollin,
+            timer=timer,
         )
     if stats_out is not None:
         stats_out.update(stats)

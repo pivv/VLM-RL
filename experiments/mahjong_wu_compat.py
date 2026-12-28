@@ -1335,9 +1335,29 @@ def check_rollin(device, seed, tables):
         raise ValueError("at least one match is required")
     print(f"WU VRPO {device} 일반 {tables}반장 및 PRISM 롤인 대조", flush=True)
     stats = {}
-    model, _, paths, bank, labels = example(
-        seed, tables, "vrpo", device=device, rollin=True, stats_out=stats
-    )
+    from experiments import mahjong_wu_graph, mahjong_wu_profile
+
+    with latency.collect() as timer:
+        model, _, paths, bank, labels = example(
+            seed,
+            tables,
+            "vrpo",
+            device=device,
+            rollin=True,
+            stats_out=stats,
+            timer=timer,
+            # Exercise arrivals and retirements even with just two matches.
+            prism_batch=32 if mahjong_wu_graph.enabled("JOIN_PRISM") else 1024,
+        )
+    acceleration = mahjong_wu_profile.acceleration(timer.completed.values())
+    if mahjong_wu_graph.enabled("JOIN_PRISM"):
+        if not acceleration.get("prism_joined_ticks"):
+            raise RuntimeError(
+                "no joined PRISM ticks in --rollin. Check WU_ROLLING_PREVIEW and WU_DEVICE_RNG"
+            )
+        if acceleration.get("prism_device_steps") != stats["branch_steps"]:
+            raise RuntimeError("lost PRISM steps in joined schedule")
+        print(mahjong_wu_profile.acceleration_text(acceleration), flush=True)
     extra = bank.rollin
     if extra is None or len(extra.rows) != stats["prism_rollin_rows"]:
         raise RuntimeError("no usable roll-ins or row count mismatch")
@@ -1375,6 +1395,7 @@ def check_rollin(device, seed, tables):
         "device": device,
         "training": False,
         "max_logp_error": float(torch.stack(errors).max()),
+        "collection": acceleration,
         "prism": prism_metrics([stats]),
     }
 

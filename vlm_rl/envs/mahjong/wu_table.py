@@ -618,19 +618,26 @@ def _import(x, t):
 class Engine:
     """One fleet for each collection shard or PRISM evaluation batch."""
 
-    def __init__(self, tables, walls):
+    def __init__(self, tables, walls, *, branch_sources=None):
         tables = list(tables)
         self.walls = walls
-        if not tables or not walls.bound or walls.data is None:
+        mirrored = branch_sources is None
+        if not tables or (mirrored and not walls.bound) or walls.data is None:
             raise ValueError("WU tables require installed walls")
         self.cuda = not isinstance(walls.data, np.ndarray)
-        n = len(tables)
-        snapshots = [
-            t._snap.read() if isinstance(t._snap, wu_review.Snapshot) else t._snap
-            for t in tables
-        ]
-        if any(t.pool is not None or t._state.game not in walls.slot for t in tables):
+        if mirrored and any(
+            t.pool is not None or t._state.game not in walls.slot for t in tables
+        ):
             raise ValueError("WU lane already active or missing its wall")
+        # A device-only trial reads each decision snapshot just once. Its
+        # source lane must stay unchanged, even when the same root is reused.
+        n = len(tables) if mirrored else len(branch_sources)
+        snapshots = []
+        for t in tables:
+            state = t.pool.states[t.slot] if t.pool is not None else t._snap
+            snapshots.append(
+                state.read() if isinstance(state, wu_review.Snapshot) else state
+            )
         timer = latency.current()
         if timer and timer.phase:
             timer.native["fork_rows"] += n - len({id(t._snap) for t in tables})
@@ -645,10 +652,18 @@ class Engine:
                 )
             else:
                 initial = torch.stack(snapshots)
+            if not mirrored:
+                ids = torch.tensor(branch_sources, dtype=torch.long).to(
+                    device, non_blocking=True
+                )
+                initial = initial.index_select(0, ids)
             self.states[::2].copy_(initial)
         else:
             self.states = np.empty((2 * n, _WIDTH), np.int32)
-            self.states[::2] = np.stack(snapshots)
+            initial = np.stack(snapshots)
+            self.states[::2] = initial if mirrored else initial[branch_sources]
+        if not mirrored:
+            return
         for i, t in enumerate(tables):
             t.pool = self
             t.slot = i * 2
@@ -702,6 +717,12 @@ class Engine:
         else:
             if deferred:
                 raise ValueError("deferred table reports require CUDA")
+            rows = self.launch(jobs)
+        return self.finish(tables, jobs[:, 3], rows, upload=jobs.nbytes)
+
+    def launch(self, jobs):
+        n = len(jobs)
+        if not self.cuda:
             rows = np.empty((n, _REPORT), np.int32)
             fn = wt_kernels._module().wu_tables
             fn.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int]
@@ -713,7 +734,14 @@ class Engine:
                 rows.ctypes.data,
                 n,
             )
-        return self.finish(tables, jobs[:, 3], rows, upload=jobs.nbytes)
+            return rows
+
+        import torch
+
+        _, launch = wt_kernels._launcher()
+        report = torch.empty((n, _REPORT), device=self.states.device, dtype=torch.int32)
+        launch("wu_tables", n, self.states, jobs, self.walls.data, report, n)
+        return report
 
     def defer_jobs(self, tables, actions, jobs, *, upload=0):
         """Submit scheduling-device rows, keeping Python only as a log sink."""
@@ -728,15 +756,6 @@ class Engine:
                 t.commit(action, rows.pop(id(t)))
 
         return commit
-
-    def launch(self, jobs):
-        import torch
-
-        _, launch = wt_kernels._launcher()
-        n = len(jobs)
-        report = torch.empty((n, _REPORT), device=self.states.device, dtype=torch.int32)
-        launch("wu_tables", n, self.states, jobs, self.walls.data, report, n)
-        return report
 
     @latency.timed("report_unpack")
     def finish(self, tables, actions, rows, *, upload=0):

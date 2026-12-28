@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import placement
+from . import placement, wu_fast
 from . import yaku_distance as yaku
 from .constants import AKADORAS, PAD_HAND
 from .hands import ORPHANS
@@ -271,13 +271,16 @@ class OutcomeReader(nn.Module):
         # Masked action rows cannot contribute to any score. Give them one
         # dummy key to prevent all-masked softmax, even on older torch builds.
         allowed[:, :, 0] |= ~valid
-        delta = self.read(
-            query,
-            memory,
-            memory,
-            attn_mask=(~allowed).repeat_interleave(self.read.num_heads, 0),
-            need_weights=False,
-        )[0]
+        if self.pending is not None and wu_fast.enabled("SHARED_MASK"):
+            delta = wu_fast.outcome_attention(self.read, query, memory, allowed)
+        else:
+            delta = self.read(
+                query,
+                memory,
+                memory,
+                attn_mask=(~allowed).repeat_interleave(self.read.num_heads, 0),
+                need_weights=False,
+            )[0]
         result = delta.masked_fill(~valid[..., None], 0)
         return (result, memory) if return_memory else result
 

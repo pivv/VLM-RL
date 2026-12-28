@@ -6,6 +6,7 @@ and reissued through the exact layout. No choice, continuation or table is cut.
 """
 
 import os
+from functools import lru_cache
 from types import SimpleNamespace
 
 import torch
@@ -25,6 +26,16 @@ def capacity(n):
     # Independent of the live CUDA sizes. Extra space for multiple legal chi,
     # draw passes and 28-way riichi decisions even in single-table batches.
     return (n, 16 * n + 64, 19 * n + 72, 2 * n + 8, 12 * n + 96, 129, 212)
+
+
+@lru_cache(maxsize=12)
+def _bounds(device, bucket):
+    # The active lane count shrinks throughout a match. Upload all capacities
+    # once instead of staging a CPU tensor on every tick for each group.
+    with torch.inference_mode(False):
+        return torch.tensor(
+            [capacity(i) for i in range(bucket + 1)], dtype=torch.int32, device=device
+        )
 
 
 class Front:
@@ -75,9 +86,7 @@ class Front:
                 width,
             )
         )
-        bounds = torch.tensor(cap, dtype=torch.int32, device="cpu").to(
-            device, non_blocking=True
-        )
+        bounds = _bounds(device, max(1024, 1 << (limit - 1).bit_length()))[limit]
         self.live = torch.where((live <= bounds).all(), live, 0)
 
         def zeros(*shape, dtype=torch.int32):

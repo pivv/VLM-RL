@@ -243,7 +243,7 @@ class DeviceBatches:
         self.token_slots = 0
         self.token_capacity = 0
 
-    def batches(self, sizes):
+    def batches(self, sizes, *, nonzero=None):
         # Determine the same proportional counts before the epoch, including
         # uneven final microbatches. Never download a permutation or a width.
         remaining = np.array([len(s.rows) for s in self.shards])
@@ -266,7 +266,33 @@ class DeviceBatches:
             s.order(c, self.max_tokens)
             for s, c in zip(self.shards, counts, strict=True)
         ]
+        if nonzero is not None:
+            if self.labels or len(self.shards) != 1 or nonzero.shape != (self.n,):
+                raise ValueError("WU compaction requires a single roll-in bank")
+            order, starts, widths = orders[0]
+            # Apply the same permutation first. Every surviving row stays in
+            # its original optimizer step, with the original RMS and weight.
+            keep = nonzero.index_select(
+                0, self.shards[0].rows[:, 0].index_select(0, order)
+            )
+            positions = keep.long().cumsum(0)
+            # One small counts transfer for the epoch. No per-step nonzero(),
+            # no permutation, labels, or input data copied to the host.
+            ends = torch.as_tensor(starts + counts[0]).to(
+                keep.device, non_blocking=True
+            )
+            end_offsets = positions.index_select(0, ends - 1)
+            compact = order.index_select(0, (~keep).int().argsort(stable=True))
+            host = end_offsets.cpu().numpy()
+            perm = starts.argsort()
+            sizes = counts[0]
+            sizes[perm] = np.diff(host[perm], prepend=0)
+            orders = [(compact, host - sizes, widths)]
+            wu_fast.skip_rollin_ties(int(self.n - sizes.sum()))
         for j, k in enumerate(sizes):
+            if not k:
+                yield None
+                continue
             parts = []
             width = 0
             for i, (order, starts, widths) in enumerate(orders):

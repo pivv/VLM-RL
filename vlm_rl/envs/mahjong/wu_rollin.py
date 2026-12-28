@@ -3,6 +3,7 @@
 import numpy as np
 import torch
 
+from . import wu_fast
 from .wu_rollout import WIDTH, Bank, Capture
 
 
@@ -87,14 +88,19 @@ class Archive:
 class Wave:
     def __init__(self, archive, active, device):
         self.archive = archive
-        self.arms = torch.tensor([a for _, _, a, *_ in active], device=device)
+        self.arms = torch.tensor([a for _, _, a, *_ in active]).to(
+            device, non_blocking=True
+        )
         self.parts = []
 
-    def record(self, inputs, actions, lp, take, index):
+    def pack(self, inputs, actions, lp, take, index):
         offset = self.archive.save(inputs, take)
         selected = actions.index_select(0, take)
         logp = lp.gather(1, actions[:, None]).flatten().index_select(0, take)
-        self.parts.append((offset, index, selected, logp))
+        return offset, index, selected, logp
+
+    def record(self, inputs, actions, lp, take, index):
+        self.parts.append(self.pack(inputs, actions, lp, take, index))
 
     def settle(self, pay, widths, repeats):
         if not self.parts:
@@ -172,11 +178,21 @@ def updates(source, n, size, microbatch):
             sizes.append(rows)
             used += rows
         counts.append(len(sizes) - start)
-    stream = plan.batches(sizes)
+    # The clipped actor objective and its derivative are zero on ties.
+    # Keep these examples in the archive, normalization and diagnostic counts.
+    compact = (
+        wu_fast.enabled("SKIP_TIES")
+        and len(plan.shards) == 1
+        and not plan.replica_devices
+        and plan.shards[0].rows.device == source[-1].device
+    )
+    stream = plan.batches(sizes, nonzero=source[-1] != 0 if compact else None)
     for count in counts:
         for _ in range(count):
-            ids, batch, _ = next(stream)
-            yield ids, batch
+            item = next(stream)
+            if item is not None:
+                ids, batch, _ = item
+                yield ids, batch
         yield None
 
 

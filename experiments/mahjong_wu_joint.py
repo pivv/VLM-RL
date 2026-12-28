@@ -1,6 +1,6 @@
 """Batch ready WU decisions across independently scheduled tables.
 
-A branch never enters the learner archive. Only network calls are shared.
+A branch may have its own roll-in archive. Only network calls are shared.
 Each dispatch owns its own RNG, native transition, labels and action width.
 """
 
@@ -68,13 +68,22 @@ def main_group(requests):
     forecast = active.forecast
     central = getattr(active.dispatch, "central", False) and active.live
     practice = getattr(active.dispatch, "practice", False) and active.live
+    critic_flags = {}
     if central or practice:
         from vlm_rl.envs.mahjong import vrpo
 
         other = vrpo.hands(active.dispatch, model.oracle_forecast)
         chunks[0] = (*chunks[0], other)
         # Other rows are actor-only PRISM and previews. No hidden data.
-        batch = (*batch, pad(other, (0, 0, 0, 0, 0, len(batch[0]) - len(other))))
+        extra = len(batch[0]) - len(other)
+        prefix = extra and accel.enabled("LIVE_CRITIC") and not accel.enabled("GRAPH")
+        if prefix:
+            critic_flags["_wu_critic_rows"] = len(other)
+            accel.count("critic_rows_skipped", extra)
+        elif extra:
+            other = pad(other, (0, 0, 0, 0, 0, extra))
+        accel.count("critic_rows", len(other))
+        batch = (*batch, other)
     output = accel.forward(
         model,
         batch,
@@ -84,6 +93,7 @@ def main_group(requests):
         predictions=forecast in ("risk", "defense"),
         action_values=central or forecast == "defense",
         vector_q=central,
+        **critic_flags,
         **({"practice": True} if practice else {}),
     )
     if drafts:
@@ -189,16 +199,30 @@ def resolve(requests):
         # calls into the remaining space without waiting for a larger batch.
         jobs.sort(key=lambda j: not j.live and not j.draft)
         cap = 1536 if any(j.rolling for j in jobs) else 1024
-        # Branch-only batches can grow without paying the four-seat critic.
+        # A prefix-only critic also keeps the extra branch rows actor-only.
         # A live batch always comes first, even ahead of branch previews.
         if accel.enabled("REFILL"):
             jobs.sort(key=lambda j: not j.live)
             cap = max(cap, int(os.getenv("WU_JOINT_ROWS", "2048")))
+        live_cap = min(1536, cap)
+        if (
+            accel.enabled("LIVE_CRITIC")
+            and not accel.enabled("GRAPH")
+            and any(
+                j.live
+                and (
+                    getattr(j.dispatch, "central", False)
+                    or getattr(j.dispatch, "practice", False)
+                )
+                for j in jobs
+            )
+        ):
+            live_cap = cap
         for group in bounded(
             jobs,
             lambda j: j.builder.preview_rows if j.draft else len(j.obs),
             cap=cap,
-            live_cap=min(1536, cap),
+            live_cap=live_cap,
         ):
             main_group(group)
             if measure:

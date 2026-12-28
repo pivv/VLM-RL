@@ -109,6 +109,7 @@ class Scheduled:
         self.sizes.index_copy_(0, ids, self.count(replacement))
         return self.totals()
 
+    @latency.timed("front")
     def enqueue(self, groups, limit, *, labels=False, utilities=None):
         from .wu_front import Front, enabled
 
@@ -133,13 +134,17 @@ class Scheduled:
 
 class Layout:
     @latency.timed("requests")
-    def __init__(self, tables, device, routes=None, planned=None):
+    def __init__(self, tables, device, routes=None, planned=None, *, branch_pool=None):
         self.tables = tables
-        self.pool = pool = tables[0].pool
+        self.pool = pool = branch_pool if branch_pool is not None else tables[0].pool
         if (
             pool is None
             or pool.cuda != (device == "cuda")
-            or any(t.pool is not pool or t.phase != "play" for t in tables)
+            or (branch_pool is not None and (routes is None or planned is None))
+            or (
+                branch_pool is None
+                and any(t.pool is not pool or t.phase != "play" for t in tables)
+            )
         ):
             raise ValueError("invalid resident WU table batch")
         if pool.cuda and pool.states.device.index != torch.cuda.current_device():

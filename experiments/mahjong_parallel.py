@@ -58,6 +58,13 @@ def policy_forward(model, obs, forecast, dispatch=None):
     return inputs, output
 
 
+def sample_actions(logits, uniforms):
+    lp = logits.log_softmax(-1)
+    u = uniforms.to(lp.device, non_blocking=True)
+    cdf = lp.double().softmax(-1).cumsum(-1)
+    return (cdf < (u * cdf[:, -1])[:, None]).sum(-1), lp
+
+
 @latency.timed("inference")
 @torch.no_grad()
 def infer(
@@ -86,10 +93,7 @@ def infer(
             dispatch.prepared_forward = None
             inputs, output = ready
         logits, values = output[:2]
-    lp = logits.log_softmax(-1)
-    u = u.to(lp.device, non_blocking=True)
-    cdf = lp.double().softmax(-1).cumsum(-1)
-    actions = (cdf < (u * cdf[:, -1])[:, None]).sum(-1)
+    actions, lp = sample_actions(logits, u)
     if actor_only:
         if dispatch is not None:
             if getattr(dispatch, "rollin", None) is not None:

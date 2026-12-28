@@ -18,6 +18,7 @@ TOTALS = (
     "compiled_ffn_calls",
     "observer_rows",
     "public_extra_rows",
+    "rollin_ties_skipped",
 )
 _dispatch = Lock()
 
@@ -52,12 +53,20 @@ def settings():
         "compile": flash and enabled("COMPILE"),
         "buckets": enabled("BUCKETS"),
         "persist_ddp": enabled("PERSIST_DDP"),
+        "skip_ties": enabled("SKIP_TIES"),
+        "compact_visibility": enabled("COMPACT_VISIBILITY"),
+        "shared_mask": enabled("SHARED_MASK"),
+        "packed_qkv": enabled("PACKED_QKV"),
     }
 
 
 def observe(rows, *, extra=False):
     # Tensor shape only. No device reads, including on the visibility branch.
     _calls["public_extra_rows" if extra else "observer_rows"] += rows
+
+
+def skip_rollin_ties(n):
+    _calls["rollin_ties_skipped"] += n
 
 
 def stats():
@@ -103,6 +112,59 @@ def precision(x):
         if mixed(x)
         else nullcontext()
     )
+
+
+class Visibility:
+    """Compact distinct public re-evaluations while the observer runs.
+
+    Only the two batch lengths go to the host. Lookups stay in action order,
+    including repeated waits and all legal cuts for one pending riichi.
+    """
+
+    def __init__(self, choices, rows):
+        from . import wu_review, yaku_distance as yd
+
+        parent = self.parent = (rows[..., yd.PARENT] - 1).clamp_min(0)
+        mode = rows[..., yd.MODE]
+        quote = (mode == yd.RON) | (mode == yd.TSUMO)
+        self.eligible = quote & (choices[..., 0].gather(1, parent) == 1)
+        present = torch.zeros_like(choices[..., 0])
+        present.scatter_add_(1, parent, self.eligible.to(present.dtype))
+        post = (present > 0).flatten()
+        pending = (choices[..., 1] == 1).any(1)
+        counts = torch.stack((post.sum(), pending.sum()))
+        self.packet = (
+            wu_review.stage_report(counts) if counts.is_cuda else (None, counts)
+        )
+        self.keys = (~post).int().argsort(stable=True)
+        self.pre = (~pending).int().argsort(stable=True)
+        self.inverse = (
+            (post.long().cumsum(0) - 1).clamp_min_(0).view_as(present).gather(1, parent)
+        )
+
+    def indices(self):
+        from . import wu_review
+
+        event, counts = self.packet
+        if event is not None:
+            wu_review.wait_report(event, "visibility_wait_ns")
+        n, m = counts.tolist()
+        return self.keys[:n], self.pre[:m]
+
+    def write(self, result, pred, rows, pre, post):
+        from . import yaku_distance as yd
+
+        wait = (rows[..., yd.WAIT] - 1) % 34
+        result[..., 0] = self.eligible
+        result[..., 1] = torch.where(self.eligible, pred[self.inverse, 0], 0)
+        result[..., 2] = torch.where(self.eligible, pred[self.inverse, 1 + wait], 0)
+        if len(pre):
+            prior = result.new_zeros((len(result), 34))
+            prior.index_copy_(0, pre, pred[post:, 1:].to(result.dtype))
+            result[..., 4] = torch.where(
+                self.eligible, prior.gather(1, wait) * result[..., 3], 0
+            )
+        return result
 
 
 def owners(events):
@@ -161,6 +223,26 @@ def member_factors(links, heads, length):
     )
 
 
+def _bias(prior, d):
+    if prior.dtype == torch.bool:
+        return prior.float() * -1e6
+    return (prior.float() * sqrt(d)).masked_fill(prior.isneginf(), -1e6)
+
+
+def _packed(projected, prior, count):
+    # Single aligned QKV allocation. All heads share the same suffix, so
+    # materialize it once per token. Padded K/V still cover the whole history.
+    d = projected.size(-1)
+    bias = _bias(prior, d).to(projected.dtype)
+    extra = torch.stack((torch.ones_like(bias), bias, torch.zeros_like(bias)), 2)
+    suffix = F.pad(extra[..., None, None], (0, -(d + 1) % 8))
+    packed = torch.cat(
+        (projected, suffix.expand(-1, -1, -1, projected.size(3), -1)), -1
+    )
+    q, k, v = packed.unbind(2)
+    return q[:, :count].transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+
+
 def _augment(q, k, v, prior, factors):
     """Encode the additive logit terms in extra dot-product coordinates.
 
@@ -170,10 +252,7 @@ def _augment(q, k, v, prior, factors):
     """
     b, h, n, d = q.shape
     m = k.size(2)
-    if prior.dtype == torch.bool:
-        bias = prior.float() * -1e6
-    else:
-        bias = (prior.float() * sqrt(d)).masked_fill(prior.isneginf(), -1e6)
+    bias = _bias(prior, d)
     qs = [q, q.new_ones(b, h, n, 1)]
     ks = [k, bias[:, None, :, None].to(q.dtype).expand(b, h, m, 1)]
     extra = 1
@@ -211,14 +290,38 @@ def attention(module, tokens, prior, count, factors=None):
     heads = module.num_heads
     d = width // heads
     projected = F.linear(tokens, module.in_proj_weight, module.in_proj_bias)
-    q, k, v = projected.view(b, length, 3, heads, d).permute(2, 0, 3, 1, 4).unbind()
-    q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
+    # Unbind along the projection's native dimension so backward stacks
+    # gradients directly in linear's [batch, length, 3, heads, d] layout.
+    projected = projected.view(b, length, 3, heads, d)
+    if factors is None and enabled("PACKED_QKV"):
+        q, k, v = _packed(projected, prior, count)
+    else:
+        q, k, v = (x.transpose(1, 2) for x in projected.unbind(2))
+        q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
     if tokens.is_cuda:
         result = _flash(q, k, v, 1 / sqrt(d))
     else:
         result = F.scaled_dot_product_attention(q, k, v, scale=1 / sqrt(d))
     result = result[..., :d].transpose(1, 2).reshape(b, count, width)
     return module.out_proj(result)
+
+
+def outcome_attention(module, query, memory, allowed):
+    """OutcomeReader has one legal memory mask shared by its four heads."""
+    b, n, width = query.shape
+    heads = module.num_heads
+    depth = width // heads
+    weight, bias = module.in_proj_weight, module.in_proj_bias
+    q = F.linear(query, weight[:width], bias[:width]).view(b, n, heads, depth)
+    kv = F.linear(memory, weight[width:], bias[width:])
+    k, v = kv.view(b, memory.size(1), 2, heads, depth).unbind(2)
+    delta = F.scaled_dot_product_attention(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        attn_mask=allowed[:, None],
+    )
+    return module.out_proj(delta.transpose(1, 2).reshape(b, n, width))
 
 
 def _tail(x, update, norm_w, norm_b, eps, w1, b1, w2, b2):

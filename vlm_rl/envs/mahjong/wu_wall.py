@@ -8,7 +8,7 @@ from . import latency, wt_kernels
 from .wt_batch import backend_settings
 
 
-def _shuffle(rows, device, *, private=False, pool=None):
+def _shuffle(rows, device, *, private=False, pool=None, resident_only=False):
     n = len(rows)
     if device == "cpu":
         func = wt_kernels._module().wu_walls
@@ -29,7 +29,7 @@ def _shuffle(rows, device, *, private=False, pool=None):
         walls = walls[:, :136].contiguous()
     if pool is not None:
         pool.data = walls
-    return walls.cpu().numpy().view(np.uint32)
+    return walls if resident_only else walls.cpu().numpy().view(np.uint32)
 
 
 @latency.timed("wall")
@@ -71,7 +71,7 @@ def deal(tables):
 
 
 @latency.timed("wall")
-def pairs(specs, *, pool=None):
+def pairs(specs, *, pool=None, resident_only=False):
     """Shuffle the unread range once per pair, retaining the immutable prefix."""
     from random import Random
 
@@ -84,7 +84,9 @@ def pairs(specs, *, pool=None):
             raise ValueError("invalid WU branch wall bounds")
         row[:136] = wall
         row[761:] = start, stop, 1, seed & 0xFFFFFFFF, seed >> 32
-    result = _shuffle(rows, device, private=True, pool=pool)[:, :136]
+    result = _shuffle(
+        rows, device, private=True, pool=pool, resident_only=resident_only and not check
+    )[:, :136]
     if check:
         for row, (wall, start, stop, seed) in zip(result, specs, strict=True):
             expected = wall.copy()

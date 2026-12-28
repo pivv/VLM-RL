@@ -204,7 +204,11 @@ def prefetch_inputs(model, dispatch):
     fixed = layout is not None
     if not fixed:
         layout = wu_jobs.Layout(
-            dispatch.tables, device, dispatch.routes, dispatch.planned
+            dispatch.tables,
+            device,
+            dispatch.routes,
+            dispatch.planned,
+            branch_pool=getattr(dispatch, "branch_pool", None),
         )
     dispatch.bind(layout)
     packet = wu_jobs.Packet(layout, dispatch.tables, model.rank_utility, False)

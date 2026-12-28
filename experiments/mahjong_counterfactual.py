@@ -434,13 +434,15 @@ def _wall_spec(root, trial):
     return game.mahjong_tiles, first, max(first, stop), seed
 
 
-def _paired(roots, repeats, pool):
+def _paired(roots, repeats, pool, *, resident_only=False):
     if not backend_settings()[0] or any(
         hasattr(r.table._state.game, "shuffle_future") for r in roots
     ):
         return None
     specs = [_wall_spec(r, j) for r in roots for j in range(repeats)]
-    walls = wu_wall.pairs(specs, pool=pool)
+    walls = wu_wall.pairs(specs, pool=pool, resident_only=resident_only)
+    if resident_only:
+        return [(None, spec[-1]) for spec in specs]
     return (
         [(wall, spec[-1]) for wall, spec in zip(walls, specs, strict=True)]
         if specs
@@ -518,6 +520,7 @@ def trial_batches(
     pipeline=False,
     coalesce=False,
     rollin=None,
+    joined=False,
 ):
     """Run every arm to settlement, batching by frozen model across tables.
 
@@ -534,7 +537,10 @@ def trial_batches(
     scheduled_rng = resident and pipeline and predict is infer
     source_ids = {} if not resident and repeats > 1 and backend_settings()[0] else None
     walls = wu_wall.WallPool()
-    paired = _paired(roots, repeats, walls) if paired_walls else None
+    paired = (
+        _paired(roots, repeats, walls, resident_only=joined) if paired_walls else None
+    )
+    direct = joined and paired is not None
     wall_seeds = [[] for _ in roots]
     for index, root in enumerate(roots):
         for trial in range(repeats):
@@ -546,6 +552,12 @@ def trial_batches(
                 )
                 wall_seeds[index].append(seed)
             for arm, action in enumerate(root.actions):
+                if direct:
+                    # The immutable lane supplies opening metadata. Native banks
+                    # hold the arm's own state and address the trial wall by ID.
+                    active.append((index, trial, arm, root.table, None))
+                    steps += 1
+                    continue
                 t = fork_table(root.table)
                 if paired_walls:
                     # Install before play: ron may read ura immediately.
@@ -566,8 +578,15 @@ def trial_batches(
     if paired is None:
         walls.reset(t for t, _ in initial)
     schedule = None
-    if initial and resident:
-        engine = wu_table.Engine((t for t, _ in initial), walls)
+    if active and resident:
+        if direct:
+            engine = wu_table.Engine(
+                [r.table for r in roots],
+                walls,
+                branch_sources=[row[0] for row in active],
+            )
+        else:
+            engine = wu_table.Engine((t for t, _ in initial), walls)
         if pipeline and predict is infer:
             schedule = TrialSchedule(
                 engine,
@@ -577,11 +596,24 @@ def trial_batches(
                 rotate=bool(coalesce and rolling.enabled()),
                 rollin=rollin,
                 paired_rng=True,
+                trial_walls=direct,
             )
-    if rollin is not None and initial and schedule is None:
+    if rollin is not None and active and schedule is None:
         raise ValueError("WU roll-in requires the resident PRISM schedule")
-    device_moves = pipeline and resident and initial[0][0].pool.cuda
-    if device_moves:
+    device_moves = pipeline and resident and engine.cuda
+    if joined:
+        if schedule is None or schedule.rng is None or schedule.rolling is None:
+            raise ValueError("joined PRISM requires a rolling schedule with device RNG")
+        from experiments.mahjong_wu_branches import transition
+
+        transition(engine, schedule.arm_jobs(roots))
+        schedule.branch_steps = steps
+        yield schedule
+        # The pool retires a complete wave before returning its original banks.
+        steps = schedule.branch_steps
+        # The schedule still references the lanes for terminal UMA rules.
+        active = []
+    elif device_moves:
         if schedule is not None:
             commit = engine.defer_jobs(
                 *zip(*initial, strict=True), schedule.arm_jobs(roots)
@@ -895,7 +927,22 @@ class PairedPipeline:
     Cuts follow the producer's ordered publications, never polling time.
     """
 
-    def __init__(self, limit, run, *, repeats=1, refill=False, sources=0, arm_budget=0):
+    def __init__(
+        self,
+        limit,
+        run,
+        *,
+        repeats=1,
+        refill=False,
+        sources=0,
+        arm_budget=0,
+        joined=False,
+    ):
+        self.pool = None
+        if joined:
+            from experiments.mahjong_wu_branches import Pool
+
+            self.pool = Pool()
         self.inbox = SimpleQueue()
         self.waiting = deque()
         self.active = deque()
@@ -950,11 +997,19 @@ class PairedPipeline:
         self.inbox.put(None)
         self.next_cut = self.remaining // 4 if self.remaining else -1
 
+    def requests(self):
+        if self.pool is not None:
+            yield from self.pool.requests
+        for _, pending in self.staged:
+            yield from pending.requests
+
+    @latency.timed("joint")
     def flush(self, live=()):
-        if not self.staged and not live:
+        if not self.staged and not live and self.pool is None:
             return
-        requests = [*live, *(j for _, pending in self.staged for j in pending.requests)]
-        joint.resolve(requests)
+        joint.resolve([*live, *self.requests()])
+        if self.pool is not None:
+            self.pool.flush()
         for wave, pending in self.staged:
             if next(wave, None) != pending.steps:
                 raise RuntimeError("unbalanced joint PRISM turn")
@@ -1004,8 +1059,8 @@ class PairedPipeline:
                 target = 4 * self.width // 3
                 if self.dense and not drain and self.waves < 6:
                     # Small initial refills share inference with live games.
-                    # Later, keep one-third waves. Every wave needs a separate
-                    # scheduler and report even with shared policy inference.
+                    # Later, keep one-third waves to amortize admissions and
+                    # settlement even when their transitions run together.
                     target = self.width
             if (
                 topping_up
@@ -1071,6 +1126,8 @@ class PairedPipeline:
         if timer and timer.phase:
             timer.native["prism_ticks"] += 1
             timer.native["prism_wave_steps"] += len(self.active)
+        if self.pool is not None:
+            self.pool.receive()
         return sum(self._step(drain) for _ in range(len(self.active)))
 
     def advance(self, *, drain=False):
@@ -1079,16 +1136,31 @@ class PairedPipeline:
             return None
         return self._step(drain)
 
+    @latency.timed("prism_wave")
     def _step(self, drain):
         wave, n, issued = self.active.popleft()
-        steps = next(wave, None)
+        schedule = self.pool.active.get(wave) if self.pool is not None else None
+        if schedule is not None:
+            steps = schedule.moved
+            schedule.branch_steps += steps
+            self.live[wave] = schedule.limit
+            if not schedule.limit:
+                # Pool.flush returns the final banks before settlement resumes.
+                del self.pool.active[wave]
+        else:
+            steps = next(wave, None)
         if steps is None:
             del self.live[wave]
             del self.resident[wave]
             self.completed += n
             self.pending_steps -= issued
             return 0
-        if isinstance(steps, joint.Pending):
+        if isinstance(steps, TrialSchedule):
+            self.pool.active[wave] = steps
+            steps = steps.limit
+        elif schedule is not None:
+            pass  # Already counted including preview-only lanes.
+        elif isinstance(steps, joint.Pending):
             self.staged.append((wave, steps))
             self.live[wave] = steps.live if steps.live is not None else steps.steps
             steps = steps.steps

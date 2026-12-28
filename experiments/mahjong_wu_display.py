@@ -341,8 +341,8 @@ class Panel:
         if (costs := tower_ms(group)) and len(costs) > 1:
             self.add("추론/배치", tower_text(costs))
         stats = acceleration(group)
-        if any(not key.startswith("eager_") for key in stats):
-            self.add("수집 최적화", acceleration_text(stats))
+        if info := acceleration_text(stats):
+            self.add("수집 최적화", *info.split("  "))
         waits = sum(
             s.get("native", {}).get(k, 0)
             for s in group

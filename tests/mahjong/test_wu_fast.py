@@ -216,3 +216,48 @@ def test_flash_backward_cuda(monkeypatch):
     fast.square().mean().backward()
     assert not x.grad[:, 70:].any()
     assert wu_fast.stats()["flash_calls"] > before.get("flash_calls", 0)
+
+
+@pytest.mark.parametrize("keep", [5, 19])
+@pytest.mark.parametrize("boolean", [False, True])
+def test_packed_qkv_keeps_gradients(monkeypatch, keep, boolean):
+    torch.manual_seed(113)
+    attn = torch.nn.MultiheadAttention(32, 4, batch_first=True)
+    x = torch.randn(3, 19, 32, requires_grad=True)
+    padding = torch.arange(19)[None] >= torch.tensor([18, 11, 7])[:, None]
+    prior = (
+        padding if boolean else (-torch.rand(3, 19)).masked_fill(padding, -torch.inf)
+    )
+    monkeypatch.setenv("WU_PACKED_QKV", "0")
+    old = wu_fast.attention(attn, x, prior, keep)
+    monkeypatch.setenv("WU_PACKED_QKV", "1")
+    new = wu_fast.attention(attn, x, prior, keep)
+    torch.testing.assert_close(new, old)
+    grad = torch.randn_like(new)
+    params = (x, *attn.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(new, params, grad), torch.autograd.grad(old, params, grad)
+    )
+
+
+def test_outcome_attention_shares_action_mask_across_heads():
+    torch.manual_seed(152)
+    attn = torch.nn.MultiheadAttention(32, 4, batch_first=True)
+    x = torch.randn(4, 6, 32, requires_grad=True)
+    memory = torch.randn(4, 11, 32, requires_grad=True)
+    allowed = torch.rand(4, 6, 11) > 0.7
+    allowed[:, :, 0] = True
+    old = attn(
+        x,
+        memory,
+        memory,
+        attn_mask=(~allowed).repeat_interleave(4, 0),
+        need_weights=False,
+    )[0]
+    new = wu_fast.outcome_attention(attn, x, memory, allowed)
+    grad = torch.randn_like(old)
+    params = (x, memory, *attn.parameters())
+    torch.testing.assert_close(new, old)
+    torch.testing.assert_close(
+        torch.autograd.grad(new, params, grad), torch.autograd.grad(old, params, grad)
+    )

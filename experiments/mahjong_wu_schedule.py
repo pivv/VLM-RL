@@ -523,6 +523,7 @@ class TrialSchedule:
         rotate=False,
         rollin=None,
         paired_rng=False,
+        trial_walls=False,
     ):
         self.engine = engine
         self.states = torch.as_tensor(engine.states)
@@ -553,6 +554,8 @@ class TrialSchedule:
         self.arms = [len(getattr(r, "actions", (0, 1))) for r in roots]
         self.limit = len(active)
         self.rng = None
+        paired_ids = None
+        trials = {}
         if paired_rng:
             # All actions of a trial start at the same RNG state. Upload it
             # once and materialize private per-arm cursors on the device.
@@ -560,7 +563,6 @@ class TrialSchedule:
                 return [Random(f"{roots[i].nonce}:{trial}:{s}") for s in range(4)]
 
             if _use_streams(self.states):
-                trials = {}
                 expand = [
                     trials.setdefault((i, trial), len(trials))
                     for i, trial, *_ in active
@@ -569,9 +571,13 @@ class TrialSchedule:
                     [s for key in trials for s in streams(*key)], d
                 )
                 state = self.rng.state
-                ids = torch.tensor(expand, dtype=torch.long).to(d, non_blocking=True)
+                paired_ids = torch.tensor(expand, dtype=torch.long).to(
+                    d, non_blocking=True
+                )
                 self.rng.state = (
-                    state.view(len(trials), 4, -1).index_select(0, ids).flatten(0, 1)
+                    state.view(len(trials), 4, -1)
+                    .index_select(0, paired_ids)
+                    .flatten(0, 1)
                 )
             else:
                 self.lanes = [
@@ -582,25 +588,36 @@ class TrialSchedule:
             self.rng = wu_wall.Uniforms(
                 [stream for *_, streams in active for stream in streams], d
             )
-        self.walls = torch.tensor(
-            [engine.walls.slot[t._state.game] for _, _, _, t, _ in active], device=d
-        )
+
+        def upload(data):
+            return torch.tensor(data, dtype=torch.long).to(d, non_blocking=True)
+
+        if trial_walls:
+            # Trials are enumerated in the same root-major order as paired
+            # streams. All arms read one immutable wall and advance separately.
+            if paired_ids is None or len(trials) != len(engine.walls.data):
+                raise ValueError("WU trial walls require paired device streams")
+            self.walls = paired_ids
+        else:
+            self.walls = upload(
+                [engine.walls.slot[t._state.game] for _, _, _, t, _ in active]
+            )
         self.rows = torch.arange(len(active), device=d)
-        index = torch.tensor([i for i, *_ in active], device=d)
-        self.owner = torch.tensor(owners, device=d)[index]
-        self.seats = torch.tensor([r.table.turn for r in roots], device=d)[index]
-        self.initial = torch.tensor([r.table.start_scores for r in roots], device=d)[
-            index, self.seats
-        ]
+        index = upload([i for i, *_ in active])
+        self.owner = upload(owners).index_select(0, index)
+        self.seats = upload([r.table.turn for r in roots]).index_select(0, index)
+        self.initial = upload(
+            [r.table.start_scores[r.table.turn] for r in roots]
+        ).index_select(0, index)
         self.slot = self.rows * 2
         self.ended = torch.zeros_like(self.rows)
         self.rolling = mahjong_wu_rolling.Rolling(self.rows) if rotate else None
         self.tick = self.ended.new_zeros(())
 
     def arm_jobs(self, roots):
-        actions = self.slot.new_tensor(
-            [roots[i].actions[arm] for i, _, arm, _, _ in self.lanes]
-        )
+        actions = torch.tensor(
+            [roots[i].actions[arm] for i, _, arm, _, _ in self.lanes], dtype=torch.long
+        ).to(self.slot.device, non_blocking=True)
         return torch.stack((self.slot, self.slot ^ 1, self.walls, actions), 1).int()
 
     @latency.timed("schedule")
@@ -661,7 +678,9 @@ class TrialSchedule:
                     ),
                 )
             )
-        plan = torch.cat((counts, self.order))
+        plan = self.report_rows(
+            counts, group, r, keep if self.rollin is not None else None
+        )
         if self.planned is not None:
             if getattr(self.engine, "cuda", False):
                 self.planned.enqueue(
@@ -675,6 +694,9 @@ class TrialSchedule:
                     )
             plan = self.planned.attach(plan)
         self.packet = wu_review.stage_report(plan) if plan.is_cuda else (None, plan)
+
+    def report_rows(self, counts, group, rows, keep):
+        return torch.cat((counts, self.order))
 
     @latency.timed("schedule")
     def batches(self):

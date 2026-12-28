@@ -481,3 +481,76 @@ def test_failed_capture_keeps_each_workers_draw_comparison(tmp_path, monkeypatch
     assert "before capture_end" in partial["1"]["failed"]
     with pytest.raises(TypeError, match="exit 1"):
         bench.saved_probe(report, {}, 2)
+
+
+def test_compare_normal_baseline_uses_only_later_commits(tmp_path, monkeypatch, capsys):
+    row = dict(
+        start="normal",
+        matches=2048,
+        env_steps=800,
+        branch_steps=1200,
+        ppo_steps=700,
+        prism_rollin_rows=300,
+        ppo_epochs=1,
+        update_seconds=550,
+        collect_seconds=405,
+        ppo_update_seconds=134,
+    )
+    rows = [
+        dict(row, iteration=1),
+        dict(row, iteration=2, start="yaku"),
+        dict(
+            row,
+            iteration=3,
+            matches=1024,
+            update_seconds=137.5,
+            collect_seconds=90,
+            ppo_update_seconds=45,
+            ppo_timing={"rollin_ties_skipped": 230},
+            learner_session={"collection": {"graph": False, "join_prism": True}},
+            collector_latency=[
+                {
+                    "normal": {
+                        "batches": 6,
+                        "wall": {"inference": 0.5},
+                        "native": {
+                            "eager_calls": 6,
+                            "prism_joined_waves": 5,
+                            "prism_joined_ticks": 2,
+                        }
+                    }
+                }
+            ],
+        ),
+        dict(row, iteration=4),
+    ]
+    (tmp_path / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (tmp_path / "commit-0003.json").write_text('{"step":3}')
+    output = tmp_path / "new.json"
+    cmd = [
+        "compare-speed",
+        "--out",
+        str(tmp_path),
+        "--report",
+        str(output),
+        "--wu-only",
+        "--baseline-update",
+    ]
+    monkeypatch.setattr("sys.argv", cmd + ["1"])
+    bench.main()
+    screen = capsys.readouterr().out
+    assert "그래프 끔" in screen and "PRISM 통합 배정 사용" in screen
+    assert "5묶음 → 2회 배정" in screen
+    current = json.loads(output.read_text())["wu"]
+    assert current["matches"] == 1024
+    assert current["trained_rows"] == 1000
+    assert current["rollin_ties_skipped"] == 230
+    delta = current["baseline"]
+    assert delta["speedup"] == 2 and delta["mixed_sizes"]
+    assert delta["collection_speedup_per_step"] == pytest.approx(405 / 90)
+    assert delta["ppo_speedup_per_row"] == pytest.approx(134 / 45)
+    assert delta["current_seconds"]["total"] == delta["goal_seconds"] == 275
+    for bad in ("0", "2", "3", "4"):
+        monkeypatch.setattr("sys.argv", cmd + [bad])
+        with pytest.raises(SystemExit):
+            bench.main()

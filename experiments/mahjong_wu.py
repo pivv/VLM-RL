@@ -257,7 +257,15 @@ def preflight(args, mark=print):
 
     collection = {
         name: enabled(name.upper())
-        for name in ("graph", "compile", "refill", "gc", "strict")
+        for name in (
+            "graph",
+            "compile",
+            "refill",
+            "join_prism",
+            "live_critic",
+            "gc",
+            "strict",
+        )
     }
     if any(collection.values()):
         print("수집 최적화 ", collection, flush=True)

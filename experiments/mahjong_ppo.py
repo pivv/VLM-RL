@@ -1151,10 +1151,26 @@ def play(
         and os.getenv("WU_JOINT_INFERENCE", "1") != "0"
     )
     overlap = coalesce and os.getenv("WU_PRISM_OVERLAP", "1") != "0"
+    joined = (
+        overlap
+        and rival is None
+        and rolling.enabled()
+        and mahjong_wu_graph.enabled("JOIN_PRISM")
+        and os.getenv("WU_DEVICE_RNG", "1" if engine.cuda else "0") == "1"
+        and os.getenv("WU_DEVICE_JOBS", "1") != "0"
+        and os.getenv("WU_LAYOUT_AHEAD", "1" if engine.cuda else "0") != "0"
+    )
     paired = (
         cf.PairedPipeline(
             limit,
-            partial(cf.trial_batches, pipeline=True, coalesce=coalesce, **trial_args),
+            partial(
+                cf.trial_batches,
+                pipeline=True,
+                coalesce=coalesce,
+                joined=joined,
+                **trial_args,
+            ),
+            joined=joined,
             repeats=branch_repeats,
             refill=coalesce and prism_batch >= 2048,
             sources=table_count if overlap else 0,
@@ -1258,14 +1274,11 @@ def play(
             return False
         return "defense" if defense_prism else "risk" if risk_branches else True
 
+    @latency.timed("prepare_groups")
     def prepare_groups(groups):
         # Branch waves have disjoint tables. A staged wave has already built
         # its actor inputs but has not consumed a draw or advanced its lane.
-        pending_models = (
-            {j.model for _, turn in paired.staged for j in turn.requests}
-            if paired
-            else set()
-        )
+        pending_models = {j.model for j in paired.requests()} if paired else set()
         live_jobs = []
         for group, upcoming in groups:
             draft = group >= 2
@@ -1327,6 +1340,7 @@ def play(
     if ahead:
         prepare_groups(scheduled)
 
+    @latency.timed("submit")
     def submit(model, keys):
         targets, lanes_in, dispatch = prepared_groups.pop(model, None) or setup(
             model, keys
@@ -1383,6 +1397,7 @@ def play(
         )
         return model, keys, targets, dispatch, obs, snapshots, batch
 
+    @latency.timed("read_schedule")
     def read_schedule():
         groups, deals, finished = flow.read()
         delta = flow.settle()

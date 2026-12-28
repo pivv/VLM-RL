@@ -113,26 +113,41 @@ bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 \
 
 `패딩 대조`는 그래프 없이 이전과 현재 행렬곱 설정에서 각각 원본과 패딩 결과를 비교한다. 그래프 수집기와 검사는 FP32 행렬곱에 최고 정밀도를 사용하고 BF16 행렬곱의 중간 합산 정밀도 축소를 끈다. BF16 Flash와 PPO 설정은 유지한다. `가변 입력 … 재사용 대조 통과`를 확인한다. `exact`만 나오면 원본 크기에서만 검증된 것이다. 실전 로그에서 `패딩 제외 후 원본 크기 대기`는 해당 묶음이나 같은 추론 모드의 패딩 시도가 제한돼 원본과 정확히 일치하는 크기를 기다린 횟수다. 본 대국과 Actor 단독 분기 추론의 패딩 실패 제한은 별도로 센다. `train.log`에 `WU BF16 패딩 결과 제외`와 함께 원본 크기, 캡처 크기, 첫 불일치 출력, 오차가 남는다.
 
-기존 학습 명령 앞에 `WU_COLLECT_FAST=1`을 붙이면 수집 최적화를 적용한다. 예시는 VRPO를 재개하는 경우다. 저장된 학습 배치와 커리큘럼을 유지한다. 기존 CUDA 커널 소스가 같아도 PyTorch가 첫 사용 때 별도로 컴파일하는 시간이 든다.
+기존 학습 명령 앞에 `WU_COLLECT_FAST=1`을 붙이면 수집 최적화를 적용한다. 아래 예시는 H100 두 장에서 VRPO를 재개하는 경우다. 1,041행 실측에서 패딩을 쓴 그래프가 일반 추론보다 느려서 그래프만 끈다. 저장된 학습 배치와 커리큘럼을 유지한다. 기존 CUDA 커널 소스가 같아도 PyTorch가 첫 사용 때 별도로 컴파일하는 시간이 든다.
+
+기존 학습은 저장 직후 종료하고 `locks`에서 학습기 잠금 해제를 확인한다. 잠금 파일을 삭제하지 않는다. 아래 첫 명령은 학습과 저장 없이 두 반장에서 GPU 분기 진행과 롤인 로그확률을 대조한다. `compat`은 FP32를 사용하므로 BF16 처리량은 학습 중에 측정한다.
 
 ```bash
-WU_FAST=1 WU_COMPILE=0 WU_COLLECT_FAST=1 WU_CUBIN_REQUIRED=1 \
+WU_CUBIN_REQUIRED=1 WU_COLLECT_JOIN_PRISM=1 WU_COLLECT_LIVE_CRITIC=1 \
+    WU_COMPACT_VISIBILITY=1 WU_SHARED_MASK=1 WU_ROLLING_PREVIEW=1 \
+    bash scripts/mahjong_wu.sh compat --tables 2 --rollin
+
+WU_FAST=1 WU_COMPILE=0 WU_COLLECT_FAST=1 WU_COLLECT_GRAPH=0 WU_CUBIN_REQUIRED=1 \
     bash scripts/mahjong_wu.sh train-arena --gpus 2 --skip-checks --critic-mode vrpo \
-    --ppo-microbatch 4096 --practice-prism-batch 4096 --interval 10 --out runs/wu-vrpo-6x128
+    --ppo-microbatch 4096 --prism-batch 2048 --practice-prism-batch 4096 \
+    --interval 10 --out runs/wu-vrpo-6x128
 ```
 
 | 개별 설정 | 동작 |
 |---|---|
+| `WU_COLLECT_JOIN_PRISM` | 같은 정책으로 진행 중인 PRISM 묶음의 배정과 전이를 GPU에서 합친다. 각 지점의 반복별 패산을 행동 간에 공유하고 난수 상태와 정산은 분리한다. CPU는 묶음별 진행 수와 입력 크기를 받는다. 리그 상대가 있거나 장치 난수·후속 타패 동시 진행·입력 사전 준비가 꺼져 있으면 기존 경로를 쓴다. |
+| `WU_COLLECT_LIVE_CRITIC` | VRPO 수집에서 본 대국, 분기, 후속 타패가 Actor를 공유할 때 본 대국 행만 Critic에 보낸다. 연습에도 적용한다. `WU_COLLECT_GRAPH=0`일 때 동작한다. |
 | `WU_COLLECT_REFILL` | PRISM은 기본적으로 처음 두 묶음을 예산의 절반씩 시작한다. 본 대국 중 그다음 네 묶음은 1/4씩, 이후에는 약 1/3씩 채운다. 본 대국 종료 후 아직 시작하지 않은 지점만 남은 패산이 긴 순으로 묶는다. 후보·반복·패산·지점별 난수는 유지하며 배치와 롤인 저장 순서는 바뀔 수 있다. 분기 전용 추론은 기본 최대 2,048행까지 합친다. `분기 묶음 처리`는 추론을 함께 한 경우에도 독립적으로 진행한 묶음마다 한 번씩 센다. |
 | `WU_COLLECT_GRAPH` | 반복된 입력 크기만 고정 슬롯에 복사해 추론을 재사용한다. 공개 재평가와 샘플링은 별도로 실행한다. 기본 4회 관찰 후 최대 4개를 보관한다. 본 대국 종료 시 Critic을 포함한 슬롯을 해제해 PRISM 추론에 공간을 내주고, 수집 종료 시 나머지를 해제한다. 크기 초과 시 기존 추론을 사용한다. |
 | `WU_COLLECT_COMPILE` | 일반 탁 갱신, 분기 종료 판정, 후속 타패 배정의 텐서 연산을 각각 컴파일한다. 가변 배치 조립, 호스트 보고와 루프 제어는 그대로 유지한다. |
 | `WU_COLLECT_GC` | 전용 수집기에서 시작 전 오래된 순환 참조를 정리하고 수집 중 GC 빈도를 낮춘다. 수집이 끝나면 원래 임계값으로 복구한다. |
 
-개별 설정에 0 또는 1을 지정하면 묶음 설정보다 먼저 적용된다. 기본은 모두 끔이다. `WU_COLLECT_STRICT=1`은 캡처 실패나 대조 불일치, 컴파일 실패를 오류로 보고한다. 일반 모드에서는 지원하지 않는 경로를 원래 연산으로 전환하고 횟수를 남긴다. `--probe`는 엄격한 검사를 사용한다. 최적화 후에는 새 일반 갱신 두 번이 저장된 뒤 다음 명령으로 이전 MahJax 실측값을 재사용한다. GPU 점유가 없다.
+개별 설정에 0 또는 1을 지정하면 묶음 설정보다 먼저 적용된다. 기본은 모두 끔이다. `WU_COLLECT_STRICT=1`은 캡처 실패나 대조 불일치, 컴파일 실패를 오류로 보고한다. 일반 모드에서는 지원하지 않는 경로를 원래 연산으로 전환하고 횟수를 남긴다. `--probe`는 엄격한 검사를 사용한다.
+
+`WU_FAST=1`은 공개 정보 재평가의 두 입력 개수를 예측기 실행과 겹쳐 받는 `WU_COMPACT_VISIBILITY`, QKV를 함께 처리하는 `WU_PACKED_QKV`, 어텐션 헤드 간 마스크 공유를 쓰는 `WU_SHARED_MASK`, 손실 기여가 0인 동률 롤인 행의 재계산을 건너뛰는 `WU_SKIP_TIES`를 켠다. 각 항목에 0을 지정해 따로 끌 수 있다. 동률 행도 롤인 보관, 통계, 정규화와 갱신별 원래 분모에 포함한다. 배치 구성과 부동소수점 연산 순서가 바뀌므로 BF16에서 매 선택이 같다는 보장은 없다.
+
+`PRISM …묶음 → …회 배정`은 여러 묶음을 한꺼번에 처리한 횟수다. 전이 보고 절감량은 분기별로 전송하던 원본 보고 크기이며 별도의 배정 요약과 정산 전송은 포함하지 않는다. 이 경로의 `native.prism_device_steps`는 분기의 실제 전이 수다. `native.draws` 등 개별 전이 디버그 카운터는 CPU에서 보고를 풀어 보는 행만 센다.
+
+새 버전으로 일반 갱신 두 번을 저장한 뒤 310회와 비교한다. GPU를 점유하지 않는다. 다른 실험에서는 이전 일반 갱신 번호로 바꾼다. 갱신 번호, 버전과 반장 수를 함께 확인하고 분기 포함 스텝당 수집 속도와 롤인 포함 행당 PPO 속도도 비교한다. 기존 MahJax 실측을 함께 보려면 `--wu-only` 자리에 `--jax-result runs/speed-jax.json`을 넣는다.
 
 ```bash
 bash scripts/mahjong_wu.sh compare-speed --out runs/wu-vrpo-6x128 \
-    --jax-result runs/wu-speed-before.json --last 2 --report runs/wu-speed-after.json
+    --baseline-update 310 --last 2 --wu-only
 ```
 
 ## 1. 서버에서 시작 또는 재개

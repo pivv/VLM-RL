@@ -379,7 +379,10 @@ class Builder:
             )
         dims = (sizes[4], *sizes[:4])
         batch = preview_reuse.Batch(
-            (Key(dims, len(t.choices) > 1) for t in self.lane_tables),
+            # Branch-only schedules already selected decision rows on device.
+            [None] * lanes
+            if getattr(self, "branch_only", False)
+            else (Key(dims, len(t.choices) > 1) for t in self.lane_tables),
             links,
             predictions,
         )
