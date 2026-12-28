@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from experiments import mahjong_wu_graph as graph
-from experiments.mahjong_wu_graph_probe import capture, fixture, flags
+from experiments.mahjong_wu_graph_probe import capture, check_widths, fixture, flags
 from experiments.mahjong_wu_rolling import preview_routes
 from experiments.mahjong_wu_schedule import branch_tick, live_tick
 
@@ -126,7 +126,7 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     # A bad padded Q must never be returned, timed, or used by the learner.
     cache = graph.Graphs()
     cache.hits = 1
-    assert graph.bucket(batch) == (32, *graph.layout(batch)[1:])
+    assert graph.bucket(batch) == (32, 2, 16, 32, 2, 16)
     with graph.latency.collect() as timer:
         timer.start("normal")
         torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
@@ -141,6 +141,7 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
         changed = tuple(x.roll(shift, 0) for x in batch)
         torch.testing.assert_close(cache.infer(model, changed, kw), model(changed))
     assert len(cache.slots) == 1
+    assert check_widths(cache, model, batch, kw) is None
     assert next(iter(cache.slots.values())).shape == graph.layout(batch)
     # A new row count in the rejected bucket gets a separate exact graph.
     shorter = tuple(x[:-1] for x in batch)
@@ -180,3 +181,108 @@ def test_exact_bf16_layout_preserves_all_vrpo_heads(sample, monkeypatch):
     graph.fill(static, batch)
     result = model(static, _wu_visibility=graph.visibility(model, batch), **kw)
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("kind", ["normal", "practice", "branch"])
+@torch.no_grad()
+def test_bf16_shared_widths_preserve_real_heads(sample, monkeypatch, kind):
+    model, batch = sample
+    if kind == "branch":
+        batch = batch[:-1]
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setenv("WU_FLASH", "1")
+    kw = flags(kind)
+    n, h, a, k, s, p = graph.layout(batch)
+    shape = graph.bucket(batch)
+    assert shape[1] == h and shape[4] == s
+    assert shape[0] > n and shape[2] > a and shape[3] > k and shape[5] > p
+    static = graph.static_inputs(batch, shape)
+    # A second, narrower request must clear prices and plans left by the first.
+    for start in (0, 3):
+        x = tuple(t[start:] for t in batch)
+        vis = graph.visibility(model, x)
+        padded = vis.new_empty(shape[0], shape[3], vis.size(-1))
+        graph.fill((*static, padded), (*x, vis))
+        actual = model(static, **kw, _wu_visibility=padded)
+        torch.testing.assert_close(
+            graph.trim(actual, len(vis), a, kw), model(x, **kw), atol=3e-3, rtol=1e-2
+        )
+
+
+def test_mixed_widths_warm_up_one_slot_and_reuse(monkeypatch):
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (10 << 30, 16 << 30))
+    monkeypatch.setattr(graph, "visibility", lambda m, b: b[7][..., None])
+
+    def model(batch, **kwargs):
+        x = batch[2]
+        return x, x[:, 0], x
+
+    class SimulatedSlot(graph.Slot):
+        def __init__(self, model, batch, vis, shape, flags):
+            self.shape = shape
+            self.inputs = graph.static_inputs(batch, shape)
+            self.vis = vis.new_empty(shape[0], shape[3], vis.size(-1))
+
+        def run(self, batch, vis, flags):
+            graph.fill((*self.inputs, self.vis), (*batch, vis))
+            return self.reference(model, batch, flags)
+
+    monkeypatch.setattr(graph, "Slot", SimulatedSlot)
+    cache = graph.Graphs()
+    cache.hits = 4
+    kw = flags("branch")
+    prototype = (torch.ones(1, 1),) * 21
+    with graph.latency.collect() as timer:
+        timer.start("prism")
+        for i, widths in enumerate(
+            [
+                (25, 92, 15, 60, 7, 15),
+                (29, 92, 16, 65, 7, 16),
+                (31, 92, 17, 85, 7, 17),
+                (30, 92, 15, 58, 7, 15),
+                (27, 92, 14, 53, 7, 14),
+            ]
+        ):
+            batch = graph.static_inputs(prototype, widths)
+            for field in batch:
+                field.fill_(i)
+            result = cache.infer(model, batch, kw)
+            if i < 3:
+                assert result is None
+            else:
+                torch.testing.assert_close(result, model(batch))
+        assert timer.native["graph_cold"] == 3
+        assert timer.native["graph_reuses"] == 1
+        assert check_widths(cache, model, batch, kw) == (27, 92, 15, 54, 7, 15)
+        assert timer.native["graph_reuses"] == 2
+        assert timer.native["graph_captures"] == 1
+        assert next(iter(cache.slots.values())).shape == (32, 92, 24, 96, 7, 24)
+        for h, s in [(93, 7), (92, 8)]:
+            batch = graph.static_inputs(prototype, (28, h, 14, 53, s, 14))
+            assert cache.infer(model, batch, kw) is None
+        assert timer.native["graph_cold"] == 5
+
+
+def test_overflow_reports_axis_and_respects_original_peak_bounds():
+    with graph.latency.collect() as timer:
+        timer.start("practice")
+        assert graph._bucket((1024, 119, 25, 218, 15, 26), True) == (
+            1024,
+            119,
+            32,
+            256,
+            15,
+            32,
+        )
+        for reason, shape in [
+            ("rows", (4097, 120, 14, 150, 6, 14)),
+            ("history", (1024, 161, 14, 150, 6, 14)),
+            ("outcomes", (4096, 119, 14, 161, 6, 14)),
+            ("mask", (2048, 119, 32, 320, 6, 14)),
+            ("actions", (4096, 119, 25, 110, 6, 14)),
+            ("plans", (4096, 119, 14, 110, 6, 25)),
+            ("special", (4096, 119, 14, 110, 13, 14)),
+        ]:
+            assert graph._bucket(shape, True) is None
+            assert timer.native["graph_oversize_" + reason] == 1

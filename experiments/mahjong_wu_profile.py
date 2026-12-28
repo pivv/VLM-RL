@@ -73,6 +73,21 @@ def acceleration_text(stats):
     ):
         if stats.get(key):
             text += f"  {label} {stats[key]:,}회"
+    reasons = [
+        f"{label} {stats[key]:,}"
+        for axis, label in (
+            ("rows", "행"),
+            ("history", "이력"),
+            ("actions", "행동"),
+            ("outcomes", "점수 후보"),
+            ("special", "특수 행동"),
+            ("plans", "쯔모 전망"),
+            ("mask", "행동×점수"),
+        )
+        if stats.get(key := "graph_oversize_" + axis)
+    ]
+    if reasons:
+        text += "  초과 원인 " + ", ".join(reasons)
     if ticks := stats.get("prism_ticks"):
         waves = stats.get("prism_wave_steps", 0)
         text += f"  분기 묶음 처리 {waves:,}회 (배정당 {waves / ticks:.1f}개)"

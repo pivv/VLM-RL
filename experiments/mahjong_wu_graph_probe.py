@@ -66,6 +66,24 @@ def capture(model, actual, kwargs, label):
     return cache
 
 
+def check_widths(cache, model, batch, kwargs):
+    """Vary the three masked widths without changing real choices or prices."""
+    shape = next(iter(cache.slots.values())).shape
+    actual = graph.layout(batch)
+    varied = list(actual)
+    for i in (2, 3, 5):
+        varied[i] = min(shape[i], actual[i] + 1)
+    if tuple(varied) == actual:
+        return None  # Exact-size fallback or no spare columns.
+    other = graph.static_inputs(batch, varied)
+    graph.fill(other, batch)
+    replay = cache.infer(model, other, kwargs)
+    if replay is None or len(cache.slots) != 1:
+        raise RuntimeError("WU 가변 입력이 같은 그래프를 재사용하지 못했습니다.")
+    torch.testing.assert_close(replay, model(other, **kwargs), atol=3e-3, rtol=1e-2)
+    return tuple(varied)
+
+
 @torch.no_grad()
 def worker(index, args):
     torch.cuda.set_device(index)
@@ -111,11 +129,17 @@ def worker(index, args):
                 flush=True,
             )
         del expected, replay
+        varied = check_widths(cache, model, changed, kwargs)
+        if varied is not None:
+            print(
+                f"GPU{index} {kind}  가변 입력 {varied}  재사용 대조 통과", flush=True
+            )
         fast = measure(partial(cache.infer, model, actual, kwargs))
         stats[kind] = {
             "mode": mode,
             "input_shape": graph.layout(actual),
             "captured_shape": shape,
+            "verified_reuse_shape": varied,
             "padding_rejection": next(iter(cache.padding_errors.values()), None),
             **precision,
             "eager_ms": eager,

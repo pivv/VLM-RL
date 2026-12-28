@@ -7,7 +7,7 @@ Archives, greedy choices and PRISM trials never see the padded rows.
 
 import gc
 import os
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache
@@ -99,7 +99,14 @@ def dispatch(fn, first, *args):
 
 # history, actions, score rows, special actions, draw slots. Large unusual
 # hands use eager execution instead of truncating a single choice or quote.
-WIDTHS = ((128, 160), (16, 24), (32, 64, 96, 160), (6, 12), (16, 24))
+AXES = ("rows", "history", "actions", "outcomes", "special", "plans")
+WIDTHS = (
+    (128, 160),
+    (16, 24, 32, 40, 53),
+    (32, 64, 96, 128, 160, 192, 256, 320, 384, 512),
+    (6, 12, 16, 24, 32, 40, 53),
+    (16, 24, 32, 40, 54),
+)
 ROWS = (32, 64, 128, 256, 384, 512, 768, 1024, 1280, 1536, 2048, 3072, 4096)
 
 
@@ -110,19 +117,44 @@ def layout(batch):
     return (len(batch[0]), *widths)
 
 
+def _overflow(shape):
+    # Keep the previous largest allocations as ceilings. In particular a
+    # quote has 232 int64 fields and the outcome reader masks A x K pairs.
+    n, _, a, k, s, p = shape
+    for axis, actual, choices in zip(AXES, shape, (ROWS, *WIDTHS), strict=True):
+        if actual > choices[-1]:
+            return axis
+    if n * k > 4096 * 160:
+        return "outcomes"
+    if n * a > 4096 * 24:
+        return "actions"
+    if n * a * k > 4096 * 24 * 160:
+        return "mask"
+    if n * p > 4096 * 24:
+        return "plans"
+    if n * s > 4096 * 12:
+        return "special"
+
+
 def bucket(batch):
-    sizes = layout(batch)
+    return _bucket(layout(batch), wu_fast.mixed(batch[0]))
+
+
+def _bucket(sizes, mixed):
     result = []
-    for actual, choices in zip(sizes, (ROWS, *WIDTHS), strict=True):
-        width = next((n for n in choices if actual <= n), None)
-        if width is None:
-            return None
-        result.append(width)
-    # BF16 attention can round differently when extra tokens change the
-    # sequence length. Group independent rows only, never change token axes.
-    if wu_fast.mixed(batch[0]):
-        return (result[0], *sizes[1:])
-    return tuple(result)
+    for index, (actual, choices) in enumerate(zip(sizes, (ROWS, *WIDTHS), strict=True)):
+        # Only history and special tokens change BF16 sequence positions or
+        # the head width of the hand/option attention. Action rows, quotes
+        # and draw plans use masked lookups and may share a padded buffer.
+        if mixed and index in (1, 4):
+            result.append(actual)
+        else:
+            result.append(next((n for n in choices if actual <= n), actual))
+    shape = tuple(result)
+    if reason := _overflow(shape):
+        count("graph_oversize_" + reason)
+        return None
+    return shape
 
 
 def static_inputs(batch, shape):
@@ -224,47 +256,74 @@ class Graphs:
         self.slots = {}
         self.padding_errors = {}
         self.freq = Counter()
+        self.windows = {}
         self.limit = int(os.getenv("WU_GRAPH_LIMIT", "4"))
         self.hits = int(os.getenv("WU_GRAPH_HOT", "4"))
         self.disabled = False
 
+    def _select(self, family, shape, actual):
+        # Prefer the smallest verified buffer with the same row bucket and
+        # both attention axes. Never reuse an exact retry for padded input.
+        def fits(candidate):
+            return all(shape[i] <= candidate[i] <= 2 * shape[i] for i in (2, 3, 5))
+
+        compatible = [
+            target
+            for group, target, exact in self.slots
+            if group == family and not exact and fits(target)
+        ]
+        if compatible:
+            target = min(compatible, key=lambda x: (x[3], x[2], x[5]))
+            return (family, target, False), self.hits
+
+        if family in self.padding_errors or len(self.padding_errors) >= self.limit:
+            # An exact retry must earn its own hit count.
+            key = (family, actual, True)
+            self.freq[key] += 1
+            return key, self.freq[key]
+
+        # Warm up on a short window of compatible widths. A single rare
+        # large request must not force a giant buffer for ordinary hands.
+        window = self.windows.get(family)
+        if window is None:
+            window = self.windows[family] = deque(maxlen=max(1, self.hits))
+        window.append(shape)
+        cover = tuple(map(max, zip(*window)))
+        if not fits(cover) or _overflow(cover):
+            cover = shape
+        seen = sum(all(x <= y for x, y in zip(prev, cover)) for prev in window)
+        return (family, cover, False), seen
+
     def infer(self, model, batch, flags):
-        shape = bucket(batch)
         if self.disabled:
             return None
+        actual = layout(batch)
+        shape = _bucket(actual, wu_fast.mixed(batch[0]))
         if shape is None:
             count("graph_oversize")
             return None
         # Real row counts may vary. All tensor shapes, precision and head
         # choices in a captured graph are otherwise invariant.
-        key = (
+        family = (
             model,
-            shape,
             tuple(
                 (x.dtype, x.shape[2:] if i in WIDTH else x.shape[1:])
                 for i, x in enumerate(batch)
             ),
             tuple((k, v) for k, v in flags.items() if k != "return_discard_risks"),
+            shape[0],
+            shape[1],
+            shape[4],
         )
-        # Refuse further speculative padding after repeated mismatches. The
-        # cache and this budget are per collector and frozen policy.
-        if key in self.padding_errors or (
-            len(self.padding_errors) >= self.limit
-            and key not in self.slots
-            and shape != layout(batch)
-        ):
-            # This bucket changed a prediction. Never reuse it, even for
-            # nearby widths. Only hot, identical layouts may recapture.
-            shape = layout(batch)
-            key = (*key, shape)
+        key, seen = self._select(family, shape, actual)
+        shape = key[1]
         slot = self.slots.get(key)
         new = slot is None
         if new:
             if len(self.slots) >= self.limit:
                 count("graph_full")
                 return None
-            self.freq[key] += 1
-            if self.freq[key] < self.hits:
+            if seen < self.hits:
                 count("graph_cold")
                 return None
             free, total = torch.cuda.mem_get_info(batch[0].device)
@@ -310,7 +369,7 @@ class Graphs:
             try:
                 torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
             except AssertionError as exc:
-                if wu_fast.mixed(batch[0]) and shape != layout(batch):
+                if wu_fast.mixed(batch[0]) and shape != actual:
                     # Never use a rejected output. In strict probes, a
                     # replay defect on identical inputs must still fail.
                     if enabled("STRICT"):
@@ -323,12 +382,12 @@ class Graphs:
                             rtol=1e-5,
                             msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
                         )
-                    self.padding_errors[key] = str(exc)
+                    self.padding_errors[family] = str(exc)
                     count("graph_padding_rejections")
                     count("eager_calls")
                     count("eager_rows", len(vis))
                     print(
-                        f"WU BF16 패딩 결과 제외  {layout(batch)} → {shape}  "
+                        f"WU BF16 패딩 결과 제외  {actual} → {shape}  "
                         "해당 묶음은 원본 크기로만 캡처",
                         flush=True,
                     )
