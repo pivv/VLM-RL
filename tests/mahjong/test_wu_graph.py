@@ -2,7 +2,15 @@ import pytest
 import torch
 
 from experiments import mahjong_wu_graph as graph
-from experiments.mahjong_wu_graph_probe import capture, check_widths, fixture, flags
+from experiments.mahjong_wu_graph_probe import (
+    _difference,
+    _legacy_moments,
+    capture,
+    check_widths,
+    fixture,
+    flags,
+    repeat_check,
+)
 from experiments.mahjong_wu_rolling import preview_routes
 from experiments.mahjong_wu_schedule import branch_tick, live_tick
 
@@ -323,5 +331,87 @@ def test_production_replay_mismatch_is_not_marked_as_bf16_drift(monkeypatch):
         )
         assert cache.disabled and not cache.padding_errors
         assert timer.native["graph_replay_mismatch"] == 1
+        assert timer.native["graph_stable_difference"] == 1
+        assert cache.infer(model, batch, flags("branch")) is None
+        assert timer.native["graph_disabled_calls"] == 1
         assert timer.native["graph_error_actor"] == 1
         assert not timer.native["graph_padding_rejections"]
+
+
+def test_draw_moments_match_grouped_posterior():
+    from vlm_rl.envs.mahjong.draw_belief import DrawBelief
+
+    belief = DrawBelief()
+    rng = torch.Generator().manual_seed(1222)
+    left = (torch.arange(34) % 5).expand(24, -1)
+    w = left[..., None] - belief.held_total
+    logits = 4 * torch.randn(w.shape, generator=rng)
+    probabilities = logits.masked_fill(w < 0, -torch.inf).softmax(-1)
+    old = _legacy_moments("cpu")(probabilities, w)
+    actual = belief._moments(probabilities, w)
+    torch.testing.assert_close(actual, old, rtol=1e-6, atol=1e-7)
+    assert not actual[left == 0].any()
+    assert not belief.state_dict()
+    # The stored policy mask has -inf for illegal actions.
+    same = torch.tensor([0.0, -torch.inf, 0.0])
+    assert _difference(same, same)["changed"] == 0
+    assert _difference(same, same + 0.01)["outside_tolerance"] == 2
+
+
+@pytest.mark.parametrize(
+    "eager_changes,graph_changes", [(True, False), (False, True), (True, True)]
+)
+def test_repeat_diagnosis_rejects_small_same_shape_drift(
+    monkeypatch, eager_changes, graph_changes
+):
+    monkeypatch.setenv("WU_COLLECT_STRICT", "0")
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (10 << 30, 16 << 30))
+    monkeypatch.setattr(graph, "visibility", lambda m, b: b[7][..., None])
+
+    def model(batch, **kwargs):
+        x = batch[2]
+        return x, x[:, 0], x
+
+    class Unstable:
+        def __init__(self, *args):
+            self.n_eager = self.n_replay = 0
+
+        def run(self, batch, vis, flags):
+            self.n_replay += 1
+            x, v, r = model(batch)
+            return x + 0.001 + self.n_replay * graph_changes * 0.0001, v, r
+
+        def reference(self, model, batch, flags):
+            self.n_eager += 1
+            x, v, r = model(batch)
+            return x + self.n_eager * eager_changes * 0.0001, v, r
+
+    monkeypatch.setattr(graph, "Slot", Unstable)
+    batch = (torch.zeros(3, 2),) * 21
+    cache = graph.Graphs()
+    cache.hits = 1
+    with graph.latency.collect() as timer:
+        timer.start("prism")
+        actual = cache.infer(model, batch, flags("branch"))
+        torch.testing.assert_close(actual, model(batch), rtol=0, atol=0)
+        assert cache.disabled and not cache.slots
+        assert timer.native["graph_eager_unstable"] == eager_changes
+        assert timer.native["graph_replay_unstable"] == graph_changes
+        assert not timer.native["graph_stable_difference"]
+        assert not timer.native["graph_calls"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.no_grad()
+def test_graph_draw_repeatability(sample, monkeypatch):
+    from copy import deepcopy
+
+    monkeypatch.setenv("WU_FAST", "1")
+    model, batch = sample
+    model = deepcopy(model).cuda().requires_grad_(False)
+    batch = tuple(x.cuda() for x in batch)
+    report = repeat_check(model, batch, flags("normal"))
+    for pair in report.values():
+        assert pair["draws"]["changed"] == 0
+        assert pair["actor"]["outside_tolerance"] == 0

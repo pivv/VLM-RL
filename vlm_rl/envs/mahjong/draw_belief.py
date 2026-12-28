@@ -90,14 +90,25 @@ class DrawBelief(nn.Module):
                 for n in range(137)
             ]
         )
-        k = torch.arange(5.0).unsqueeze(-1)
         for name, value in (
             ("allocation", allocation),
             ("choose", choose),
-            ("moments", (k - torch.arange(3)).cumprod(-1)),
+            ("held_total", allocation.sum(-1)),
             ("faces", torch.arange(34)),
         ):
             self.register_buffer(name, value, persistent=False)
+
+    @staticmethod
+    def _moments(probability, w):
+        # Take factorial moments directly over the 35 allocations. A float
+        # scatter into five bins can add the same masses in different orders
+        # on CUDA. Even small differences can cross a BF16 rounding boundary.
+        # Invalid allocations already have zero posterior probability.
+        copies = w.float()
+        first = probability * copies
+        second = first * (copies - 1)
+        third = second * (copies - 2)
+        return torch.stack((first.sum(-1), second.sum(-1), third.sum(-1)), -1)
 
     @torch.no_grad()
     def weights(self, left, melds, logits, prior):
@@ -107,7 +118,7 @@ class DrawBelief(nn.Module):
         outside = total - hands.sum(-1, keepdim=True)
         random = prior[total[:, :, None], melds[:, :, None], left[:, None, :]]
         residual = (logits.float() - random).nan_to_num().clamp(-8, 8)
-        w = left[..., None] - self.allocation.sum(-1)
+        w = left[..., None] - self.held_total
         log_mass = self.choose[outside[:, :, None], w.clamp_min(0)].masked_fill(
             w < 0, -torch.inf
         )
@@ -117,12 +128,9 @@ class DrawBelief(nn.Module):
                 self.choose[hands[:, i, None], held][:, None, :]
                 + residual[:, i, :, held]
             )
-        q = log_mass.new_zeros((*left.shape, 5)).scatter_add_(
-            -1, w.clamp_min(0), log_mass.softmax(-1)
-        )
+        m = self._moments(log_mass.softmax(-1), w)
         # Size-bias the posterior after observing a copy. Scale to unseen-pool
         # units so a neutral reader yields u, u-1, u-2 for a face with u left.
-        m = q @ self.moments
         seen = torch.arange(3, device=left.device)
         scale = (total - seen) / (outside - seen).clamp_min(1)
         return (

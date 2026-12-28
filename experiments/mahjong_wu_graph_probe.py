@@ -6,13 +6,32 @@ import os
 from functools import partial
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 import torch
 
 from experiments import mahjong_wu_graph as graph
 
 
-def fixture(arch=None):
+def played_lanes():
+    """Mix full rivers and calls into the otherwise short opening fixtures."""
+    from random import Random
+
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong.wu_table import Lane
+
+    rng = Random(1222)
+    for seed in range(1222, 1228):
+        table = Table((), seed, 169)
+        turn = 0
+        while table.phase == "play":
+            if turn % 3 == 0:
+                yield Lane.from_table(table)
+            table.play(rng.randrange(len(table.choices)))
+            turn += 1
+
+
+def fixture(arch=None, *, played=False):
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
     from experiments.mahjong_mixed import policy_from_config
@@ -28,6 +47,8 @@ def fixture(arch=None):
     torch.manual_seed(args.seed)
     model = policy_from_config(ppo.training_config(args)).eval()
     tables = [wu_table.Lane.from_table(t) for t in fixtures()]
+    if played:
+        tables.extend(played_lanes())
     with wt_batch.feature_backend("cpu"):
         walls = wu_wall.WallPool()
         walls.reset(tables)
@@ -104,11 +125,94 @@ def precision_check(model, batch, kwargs):
     return {"ok": True}
 
 
+def _legacy_moments(device):
+    """Previous float atomic reduction, isolated to the standalone A/B probe."""
+    k = torch.arange(5.0, device=device)[:, None]
+    basis = (k - torch.arange(3, device=device)).cumprod(-1)
+
+    def moments(probability, w):
+        q = probability.new_zeros((*w.shape[:-1], 5))
+        return q.scatter_add_(-1, w.clamp_min(0), probability) @ basis
+
+    return moments
+
+
+def _difference(x, y):
+    # Legal masks use matching -inf entries. Do not hide a mask change or NaN.
+    delta = (x - y).masked_fill(x == y, 0).abs()
+    return {
+        "max_abs": delta.max().item(),
+        "changed": (delta != 0).sum().item(),
+        "outside_tolerance": (~torch.isclose(x, y, atol=1e-5, rtol=1e-5)).sum().item(),
+    }
+
+
+def repeat_check(model, batch, kwargs):
+    """Use identical static buffers and visibility for both inference paths."""
+    shape = graph.bucket(batch)
+    if shape is None:
+        raise ValueError("WU 검사 배치가 그래프 상한을 초과했습니다")
+    vis = graph.visibility(model, batch)
+    # Keep the draw features produced by CUDA capture alive for readback.
+    draws = None
+
+    def save_draws(module, inputs, output):
+        nonlocal draws
+        draws = output.clone()
+
+    with model.draw_belief.register_forward_hook(save_draws):
+        slot = graph.Slot(model, batch, vis, shape, kwargs)
+        captured = draws
+        first = slot.run(batch, vis, kwargs)[0]
+        first_draws = captured.clone()
+        second = slot.run(batch, vis, kwargs)[0]
+        eager = slot.reference(model, batch, kwargs)[0]
+        eager_draws = draws
+        again = slot.reference(model, batch, kwargs)[0]
+
+    n, width = batch[7].shape[:2]
+
+    def compare(a, b, x, y):
+        return {
+            "actor": _difference(a, b),
+            "draws": _difference(x[:n, :width], y[:n, :width]),
+        }
+
+    return {
+        "eager": compare(eager, again, eager_draws, draws),
+        "replay": compare(first, second, first_draws, captured),
+        "cross": compare(first, eager, first_draws, eager_draws),
+    }
+
+
+def draw_comparison(model, batch, index):
+    kw = flags("normal")
+    with patch.object(model.draw_belief, "_moments", _legacy_moments(batch[0].device)):
+        old = repeat_check(model, batch, kw)
+    new = repeat_check(model, batch, kw)
+    for mode, result in (("기존", old), ("고정", new)):
+        lines = []
+        for name, label in (
+            ("eager", "기본 반복"),
+            ("replay", "그래프 반복"),
+            ("cross", "경로 간"),
+        ):
+            pair = result[name]
+            lines.append(
+                f"{label} 쯔모 {pair['draws']['max_abs']:.3g} "
+                f"Actor {pair['actor']['max_abs']:.3g} ({pair['actor']['outside_tolerance']}개 초과)"
+            )
+        print(
+            f"GPU{index} 쯔모 합산 {mode}  최대 차이  " + "  ".join(lines), flush=True
+        )
+    return {"legacy": old, "direct": new}
+
+
 @torch.no_grad()
 def worker(index, args):
     torch.cuda.set_device(index)
     graph.collector_precision()
-    model, batch = fixture(args.arch)
+    model, batch = fixture(args.arch, played=bool(args.weights))
     if args.weights:
         state = torch.load(args.weights, map_location="cpu", weights_only=True)
         model.load_state_dict(state["policy"], strict=True)
@@ -118,6 +222,12 @@ def worker(index, args):
         x.index_select(0, torch.arange(args.rows) % len(x)).cuda() for x in batch
     )
     stats = {}
+    if args.weights:
+        print(
+            f"GPU{index} 대국 이력 포함  {graph.layout(batch)} → {graph.bucket(batch)}",
+            flush=True,
+        )
+        stats["draw_comparison"] = draw_comparison(model, batch, index)
 
     def measure(fn):
         torch.cuda.synchronize()

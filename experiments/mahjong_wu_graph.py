@@ -279,19 +279,43 @@ def _failure(exc, flags):
     return head, " ".join(message.split())[:550]
 
 
-def _diagnose_padding(slot, model, batch, flags, result, expected):
-    # Only paid on a failed admission. Distinguish replay corruption from
-    # numeric drift, then try row padding alone to isolate width changes.
+def _repeat_changed(first, again):
+    try:
+        torch.testing.assert_close(first, again, atol=1e-5, rtol=1e-5)
+    except AssertionError:
+        return True
+    return False
+
+
+class _ReplayMismatch(AssertionError):
+    def __init__(self, difference, eager_changed, replay_changed):
+        self.eager_changed = eager_changed
+        self.replay_changed = replay_changed
+        eager = "불일치" if eager_changed else "일치"
+        replay = "불일치" if replay_changed else "일치"
+        super().__init__(
+            f"WU 동일 크기 그래프 재생 불일치  기본 반복 {eager}  그래프 반복 {replay}  {difference}"
+        )
+
+
+def _check_replay(slot, model, batch, vis, flags, result):
+    # A padded capture must first reproduce eager inference at the *same*
+    # shape. The looser cross-shape BF16 check cannot establish that.
     with latency.unmeasured():
         reference = slot.reference(model, batch, flags)
-        torch.testing.assert_close(
-            result,
-            reference,
-            atol=1e-5,
-            rtol=1e-5,
-            msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
-        )
-        del reference
+        try:
+            torch.testing.assert_close(result, reference, atol=1e-5, rtol=1e-5)
+        except AssertionError as exc:
+            # Only repeat the forwards after a failure. Keep input contents,
+            # visibility, layout and weights identical for both comparisons.
+            eager = _repeat_changed(reference, slot.reference(model, batch, flags))
+            replay = _repeat_changed(result, slot.run(batch, vis, flags))
+            raise _ReplayMismatch(exc, eager, replay) from None
+
+
+def _diagnose_padding(slot, model, batch, flags, expected):
+    # Replay already matched eager inference. Isolate row and width drift.
+    with latency.unmeasured():
         n, *widths = layout(batch)
         if slot.shape[0] == n:
             return "width"
@@ -363,6 +387,7 @@ class Graphs:
 
     def infer(self, model, batch, flags):
         if self.disabled:
+            count("graph_disabled_calls")
             return None
         actual = layout(batch)
         shape = _bucket(actual, wu_fast.mixed(batch[0]))
@@ -434,43 +459,28 @@ class Graphs:
             with latency.unmeasured():
                 expected = model(batch, **flags)
             try:
-                torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
-            except AssertionError as exc:
-                if wu_fast.mixed(batch[0]) and shape != actual:
+                _check_replay(slot, model, batch, vis, flags, result)
+                try:
+                    torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
+                except AssertionError as exc:
+                    if not wu_fast.mixed(batch[0]) or shape == actual:
+                        raise
                     head, message = _failure(exc, flags)
-                    count("graph_error_" + head)
-                    count("eager_calls")
-                    count("eager_rows", len(vis))
-                    try:
-                        reason = _diagnose_padding(
-                            slot, model, batch, flags, result, expected
-                        )
-                    except (AssertionError, torch.cuda.OutOfMemoryError) as failure:
-                        if enabled("STRICT"):
-                            raise
-                        self.disabled = True
-                        self.slots.clear()
-                        count("graph_fallback")
-                        count(
-                            "graph_check_oom"
-                            if isinstance(failure, torch.cuda.OutOfMemoryError)
-                            else "graph_replay_mismatch"
-                        )
-                        print(
-                            f"WU 그래프 대조 실패  {' '.join(str(failure).split())[:550]}",
-                            flush=True,
-                        )
-                        return expected
+                    reason = _diagnose_padding(slot, model, batch, flags, expected)
                     self.padding_errors[family] = str(exc)
                     self.rejected[flags["actor_only"]] += 1
+                    count("graph_error_" + head)
                     count("graph_padding_rejections")
                     count("graph_drift_" + reason)
+                    count("eager_calls")
+                    count("eager_rows", len(vis))
                     print(
                         f"WU BF16 패딩 결과 제외  {actual} → {shape}  "
                         f"동일 크기 재생 일치  {reason}  {head}  {message}",
                         flush=True,
                     )
                     return expected
+            except (AssertionError, torch.cuda.OutOfMemoryError) as failure:
                 if enabled("STRICT"):
                     raise
                 self.disabled = True
@@ -478,7 +488,23 @@ class Graphs:
                 count("graph_fallback")
                 count("eager_calls")
                 count("eager_rows", len(vis))
-                print("WU CUDA Graph 출력 차이, 기본 추론 사용", flush=True)
+                head, message = _failure(failure, flags)
+                if isinstance(failure, torch.cuda.OutOfMemoryError):
+                    count("graph_check_oom")
+                else:
+                    count("graph_error_" + head)
+                if isinstance(failure, _ReplayMismatch):
+                    count("graph_replay_mismatch")
+                    if failure.eager_changed:
+                        count("graph_eager_unstable")
+                    if failure.replay_changed:
+                        count("graph_replay_unstable")
+                    if not failure.eager_changed and not failure.replay_changed:
+                        count("graph_stable_difference")
+                print(
+                    f"WU 그래프 대조 실패  {actual} → {shape}  {head}  {message}",
+                    flush=True,
+                )
                 return expected
             slot.actor_only = flags["actor_only"]
             self.slots[key] = slot
