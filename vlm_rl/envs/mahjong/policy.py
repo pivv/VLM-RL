@@ -28,6 +28,7 @@ from . import (
     score_forecast,
     vrpo,
     wu_fast,
+    wu_suits,
     yaku_distance,
 )
 from . import decision_tokens as decisions
@@ -562,6 +563,7 @@ class MahjongPolicy(DiscreteActorCritic):
         reader_all_rivers=False,
         hand_ron=False,
         reader_counts_only=False,
+        canonical_suits=False,
         actor_seat_latent=True,
         actor_later_calls=False,
         oracle_predictor=True,
@@ -1582,6 +1584,18 @@ class MahjongPolicy(DiscreteActorCritic):
         if not oracle_predictor:
             with torch.random.fork_rng(devices=[]):
                 self._build_oracle_inputs(width)
+        self.canonical_suits = canonical_suits
+        if canonical_suits:
+            if not (decision_tokens and self.calculated_hand and reader_layers):
+                raise ValueError("canonical suits require the WU joint reader")
+            with torch.random.fork_rng(devices=[]):
+                for tower in (
+                    self.actor_table,
+                    self.critic_table,
+                    self.opponents.tiles,
+                ):
+                    tower.green = nn.Linear(1, width, bias=False)
+                    nn.init.normal_(tower.green.weight, std=0.02)
 
     def _build_oracle_inputs(self, width):
         """Keep the centralized tower independent of all learned observer outputs."""
@@ -2072,6 +2086,11 @@ class MahjongPolicy(DiscreteActorCritic):
             baseline[:, 20:88] = 0
             s = torch.cat((s, baseline))
             flags = torch.cat((flags, riichi_info[pre]))
+        # Recompute the order from the projected river, including only the
+        # discard (if any) actually visible in each hypothetical observation.
+        if self.canonical_suits:
+            view = wu_suits.View(wu_suits.public_order(public))
+            public = view.tokens(public)
         past = previous[b] if previous is not None else None
         if self.decision_tokens:
             wu_fast.observe(len(s), extra=True)
@@ -2091,6 +2110,8 @@ class MahjongPolicy(DiscreteActorCritic):
             )
             pred = pred + F.pad(correction[:, 0], (1, 0))
         pred = pred.sigmoid()
+        if self.canonical_suits:
+            pred = wu_suits.replace_axis(pred, 1, view.back)
         if route is not None:
             return route.write(result, pred, rows, pre, post)
         wait = (rows[bi, ri, yd.WAIT] - 1) % 34
@@ -2118,7 +2139,20 @@ class MahjongPolicy(DiscreteActorCritic):
         actor_only,
         river_fields=None,
         passage=None,
+        public_order=None,
     ):
+        if self.canonical_suits:
+            if public_order is None:
+                public_order = wu_suits.public_order(t)
+            view = wu_suits.View(public_order)
+            physical_codes = t[:, :PAD_HAND, 1]
+            state, t = view.state(state), view.tokens(t)
+            wait_codes = wu_suits.gather(wait_codes, view.faces, 2)
+            passage = wu_suits.gather(passage, view.faces, 2)
+            if h is not None:
+                h = F.pad(
+                    _tile_embeddings(self.public_inputs, t[:, :PAD_HAND]), (0, 0, 1, 0)
+                )
         public = tile_inputs = None
         rank_context = targets = None
         if self.rank_targets:
@@ -2146,6 +2180,8 @@ class MahjongPolicy(DiscreteActorCritic):
                             self.public_inputs.role.weight[1],
                         ),
                     )
+                if self.canonical_suits:
+                    tile_inputs += (self.opponents.tiles.green(view.green),)
             public = self.opponents.public_queries(
                 state, t, public_h, previous, riichi_info
             )
@@ -2183,6 +2219,8 @@ class MahjongPolicy(DiscreteActorCritic):
                     reader=self.opponents.tiles,
                 )
                 allowed = allowed[:, 1:]
+        if self.canonical_suits:
+            output, meld = view.predictions(output, meld, physical_codes)
         return output, public, targets, rank_context, allowed, meld
 
     def discard_observers(
@@ -2299,6 +2337,16 @@ class MahjongPolicy(DiscreteActorCritic):
         previous = extra.pop(0) if self.opponent_history else None
         riichi_info = extra.pop(0) if self.riichi_context else None
         actor_t = t
+        # Rules, labels, replay and all action pointers stay physical. Translate
+        # only the tensors read by learned projections. Both towers use our
+        # own hand to break symmetry, never the Critic's hidden opponents.
+        suits = public_order = None
+        model_tokens, model_state = t, state
+        if self.canonical_suits:
+            public_order = wu_suits.public_order(t)
+            suits = wu_suits.View(wu_suits.hand_order(state, t, public_order))
+            model_tokens, model_state = suits.tokens(t), suits.state(state)
+            plans = suits.plans(plans)
         inventory = actor_t[:, :PAD_HAND] if self.table_context else actor_t
         actor_mask = F.pad(inventory[..., 0] == 0, (1, 0), value=False)
         token_mask = mask = actor_mask
@@ -2330,7 +2378,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 (
                     seats,
                     fixed_yaku(
-                        t[:, PAD_HAND:],
+                        model_tokens[:, PAD_HAND:],
                         state,
                         KINDS,
                         flush_profiles=self.flush_profiles,
@@ -2362,12 +2410,16 @@ class MahjongPolicy(DiscreteActorCritic):
             pad = (0, 0, 1, inventory.size(1) - PAD_HAND)
 
         layout = (
-            tc.full_hand(actor_t, self.opponents.tiles) if self.hand_melds else None
+            tc.full_hand(model_tokens, self.opponents.tiles)
+            if self.hand_melds
+            else None
         )
         actor_fixed = critic_fixed = None
 
         def encode_hand(tower, encoder, inputs, padding, private, safe, early=None):
             if self.table_context:
+                if suits is not None:
+                    inputs = model_tokens[:, :PAD_HAND]
                 tiles = _tile_embeddings(tower, inputs) + tower.shape_projection(shape)
                 tiles = tiles + safe(evidence)
                 if early is not None:
@@ -2464,6 +2516,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 actor_only,
                 river_fields,
                 passage,
+                public_order,
             )
             estimates = (
                 self._opponent_outputs(*observer_args)
@@ -2512,12 +2565,15 @@ class MahjongPolicy(DiscreteActorCritic):
                     meld=meld,
                     yaku_scale=yaku_scale,
                     actor_ready=actor_ready,
+                    discard_order=public_order,
                 )
                 if meld is not None:
                     if self.flush_profiles:
-                        any_flush, pure, suits = meld.flush_probs(yaku_scale)
+                        any_flush, pure, flush_suits = meld.flush_probs(yaku_scale)
+                        if suits is not None:
+                            flush_suits = wu_suits.gather(flush_suits, suits.order, 2)
                         profile = torch.cat(
-                            (any_flush, any_flush * pure, any_flush * suits), -1
+                            (any_flush, any_flush * pure, any_flush * flush_suits), -1
                         )
                         actor_memory = actor_memory + self.actor_flush(profile)
                     meld = meld.inputs(yaku_scale)
@@ -2991,6 +3047,14 @@ class MahjongPolicy(DiscreteActorCritic):
                 h = h + F.pad(advice, (0, 0, 1, h.size(1) - 1 - PAD_HAND))
             if self.actions is not None:
                 # Both towers project the very same candidate tables and masks.
+                action_info, action_extra = extra[0], extra[1:]
+                if suits is not None:
+                    action_info, action_extra[0] = suits.actions(
+                        action_info, action_extra[0]
+                    )
+                    opportunities = suits.draws(opportunities)
+                    draw_passage = wu_suits.gather(draw_passage, suits.faces, 1)
+
                 def encode_actions(tower, projection, features, early, **kwargs):
                     # Discard quotes and candidate projections dominate the
                     # extra work before the decoder on mixed collector batches.
@@ -3037,10 +3101,10 @@ class MahjongPolicy(DiscreteActorCritic):
                         take(features),
                         take(token_mask),
                         take(c),
-                        take(extra[0]),
+                        take(action_info),
                         tower.face,
                         tower.source,
-                        *(take(x) for x in extra[1:]),
+                        *(take(x) for x in action_extra),
                         visibility=None if pure_oracle else take(visibility),
                         unseen=take(unseen),
                         riichi_delta=take(riichi_delta),
@@ -3174,10 +3238,13 @@ class MahjongPolicy(DiscreteActorCritic):
                             seat_input = seat(take(seats)) + F.pad(
                                 target(take(table_targets)), (0, 0, 1, 0)
                             )
+                            concealed = private_hands
+                            if suits is not None and critic and concealed is not None:
+                                concealed = suits.codes(concealed)
                             if self.flush_profiles:
-                                codes = take(t)[:, None, :PAD_HAND, 1]
-                                if critic and private_hands is not None:
-                                    codes = torch.cat((codes, private_hands), 1)
+                                codes = take(model_tokens)[:, None, :PAD_HAND, 1]
+                                if critic and concealed is not None:
+                                    codes = torch.cat((codes, concealed), 1)
                                 proj = self.critic_suits if critic else self.actor_suits
                                 suit_input = proj(event_forecast.concealed_suits(codes))
                                 seat_input = seat_input + F.pad(
@@ -3194,9 +3261,30 @@ class MahjongPolicy(DiscreteActorCritic):
                                 )
                                 seat_input = seat_input + seat_delta
                                 face_input = face_input + face_delta
+                            faces = (
+                                take(critic_faces)
+                                if critic and not self.oracle_risk
+                                else take(board_faces)
+                            )
+                            if suits is not None:
+                                history = take(model_tokens)[:, PAD_HAND:]
+                                faces = suits.board(
+                                    faces,
+                                    tc.FACE_FACTS
+                                    if critic and not self.oracle_predictor
+                                    else tc.FACE_FIELDS,
+                                )
+                                stock = wu_suits.gather(stock, suits.faces, 1)
+                                green = table.green(take(suits.green))
+                                face_input = (
+                                    green
+                                    if face_input is None
+                                    else green
+                                    + wu_suits.gather(face_input, suits.faces, 1)
+                                )
                             board = table(
                                 embed,
-                                take(state),
+                                take(model_state),
                                 take(offer),
                                 take(riichi_info),
                                 history,
@@ -3204,9 +3292,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                 private,
                                 seat_input,
                                 estimates,
-                                faces=take(critic_faces)
-                                if critic and not self.oracle_risk
-                                else take(board_faces),
+                                faces=faces,
                                 face_adjustment=face_input,
                                 details=info,
                                 hand=layout_view,
@@ -3216,7 +3302,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                     board,
                                     history,
                                     embed,
-                                    private_hands,
+                                    concealed,
                                     _tile_embeddings,
                                     table,
                                 )
@@ -3258,7 +3344,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                     ).draw_encoder,
                                     take(plans),
                                     take(draw_slots),
-                                    take(state),
+                                    take(model_state),
                                     central=critic and self.central is not None,
                                     stock=stock[..., -1] if stock is not None else None,
                                     passage=None if critic else draw_passage,

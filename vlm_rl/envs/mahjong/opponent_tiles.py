@@ -458,6 +458,7 @@ class TileReader(nn.Module):
         facts,
         face_embedding,
         roles=None,
+        green=None,
         *,
         passage=None,
         return_queries=False,
@@ -485,6 +486,8 @@ class TileReader(nn.Module):
             face = face + face_tag
             if hand is not None:
                 hand = hand + hand_tag
+        if green is not None:
+            face = face + green
         face = self.face(face)
 
         def face_tokens(seats, visible):

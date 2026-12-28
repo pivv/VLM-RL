@@ -402,9 +402,14 @@ class PlayerForecast(nn.Module):
         meld=None,
         yaku_scale=None,
         actor_ready=None,
+        discard_order=None,
     ):
         others = memory[:, 1:]
         raw = self.discard(others)
+        if discard_order is not None:
+            from .wu_suits import face_ids, replace_axis
+
+            raw = replace_axis(raw, 0, face_ids(discard_order.argsort(1)))
         # Copies in our hand or already revealed cannot be discarded by another seat.
         unavailable = F.pad(seen >= 1, (0, 1), value=False)
         raw = raw.masked_fill(unavailable[:, None], -torch.inf)

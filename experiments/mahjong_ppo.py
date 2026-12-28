@@ -4182,6 +4182,7 @@ def main(argv=None, *, runtime=None):
         reader_all_rivers=args.reader_all_rivers,
         hand_ron=args.hand_ron,
         reader_counts_only=args.reader_counts_only,
+        canonical_suits=args.canonical_suits,
         actor_seat_latent=args.actor_seat_latent,
         actor_later_calls=args.actor_later_calls,
         oracle_predictor=args.oracle_predictor,

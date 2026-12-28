@@ -145,6 +145,10 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    if plan.canonical_suits:
+        print(
+            "세 색 정렬  Actor·Critic 손패 우선  예측기 공개 이력 기준  녹일색 구성패 표시"
+        )
     source = (
         "자리별 34패·잔여 장수"
         if plan.reader_counts_only

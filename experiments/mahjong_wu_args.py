@@ -40,6 +40,7 @@ LEGACY_EVIDENCE = {
     "reader_all_rivers": False,
     "hand_ron": False,
     "reader_counts_only": False,
+    "canonical_suits": False,
     "actor_seat_latent": True,
     "river_risk": False,
     "meld_yaku": False,
@@ -55,6 +56,7 @@ VRPO_EVIDENCE = {
     "reader_all_rivers": False,
     "hand_ron": False,
     "reader_counts_only": False,
+    "canonical_suits": False,
     "actor_seat_latent": False,
     "river_risk": True,
     "meld_yaku": True,
@@ -144,6 +146,7 @@ def evidence_options(parser):
             "hand_ron",
             "refine ron logits with contextual hand and matching opponent face tokens",
         ),
+        ("canonical_suits", "canonical suit order with physical green-tile indicators"),
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
         ("meld_yaku", "predict yaku participation for each opponent meld"),
@@ -223,6 +226,7 @@ FTT_MODEL = {
     "wu_ron_pair_weight": 0.2,
     "wu_defense_weight": 1.5,
     "reader_counts_only": True,
+    "canonical_suits": True,
 }
 
 

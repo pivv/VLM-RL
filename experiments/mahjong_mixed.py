@@ -78,6 +78,7 @@ def policy_from_config(cfg):
                 "reader_all_rivers",
                 "hand_ron",
                 "reader_counts_only",
+                "canonical_suits",
                 "actor_seat_latent",
                 "actor_later_calls",
                 "oracle_predictor",

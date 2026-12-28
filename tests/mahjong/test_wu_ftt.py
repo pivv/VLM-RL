@@ -60,8 +60,11 @@ def test_ftt_server_preset_and_staged_resume():
     assert cfg["wu_predictor_lr_factor"] == 0.5
     assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
     assert cfg["ppo_microbatch"] == 8192
-    assert plan.count("mahjax 64반장") == 12
-    assert "2,000,000반장  352회 저장 후 정지" in plan
+    assert cfg["canonical_suits"] and model.canonical_suits
+    assert plan.count("mahjax 64반장") == 28
+    assert "저장 후 정지" not in plan
+    assert cfg["wu_matches"] == 18_000_000
+    assert "352회  일반 2,000,000반장  wh 64반장" in plan
     assert cfg["wu_eval_through"] == 2_000_000
     jobs = scale.from_config(vars(build(cfg)))
     defense_at = scale.plan_fields(jobs)["defense_prism_from"]
@@ -459,6 +462,7 @@ def test_ftt_predictor_switches_do_not_change_saved_runs():
         "wu_defense_weight",
         "hand_ron",
         "reader_counts_only",
+        "canonical_suits",
     ):
         old.pop(field)
         assert field not in prior
