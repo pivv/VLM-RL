@@ -84,10 +84,35 @@ def check_widths(cache, model, batch, kwargs):
     return tuple(varied)
 
 
+def precision_check(model, batch, kwargs):
+    """Isolate matmul precision from graph replay on identical fixture rows."""
+    shape = graph.bucket(batch)
+    if shape is None:
+        raise ValueError("WU 검사 배치가 그래프 상한을 초과했습니다")
+    static = graph.static_inputs(batch, shape)
+    vis = graph.visibility(model, batch)
+    padded = vis.new_empty(shape[0], shape[3], vis.size(-1))
+    graph.fill((*static, padded), (*batch, vis))
+    output = model(static, **kwargs, _wu_visibility=padded)
+    result = graph.trim(output, len(vis), batch[2].size(1), kwargs)
+    expected = model(batch, **kwargs)
+    try:
+        torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
+    except AssertionError as exc:
+        head, message = graph._failure(exc, kwargs)
+        return {"ok": False, "head": head, "error": message}
+    return {"ok": True}
+
+
 @torch.no_grad()
 def worker(index, args):
     torch.cuda.set_device(index)
+    graph.collector_precision()
     model, batch = fixture(args.arch)
+    if args.weights:
+        state = torch.load(args.weights, map_location="cpu", weights_only=True)
+        model.load_state_dict(state["policy"], strict=True)
+        del state
     model.cuda().requires_grad_(False)
     batch = tuple(
         x.index_select(0, torch.arange(args.rows) % len(x)).cuda() for x in batch
@@ -106,6 +131,19 @@ def worker(index, args):
         actual = batch[:-1] if kind == "branch" else batch
         kwargs = flags(kind)
 
+        if args.weights:
+            try:
+                torch.set_float32_matmul_precision("high")
+                torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = True
+                old = precision_check(model, actual, kwargs)
+            finally:
+                graph.collector_precision()
+            new = precision_check(model, actual, kwargs)
+            stats[kind + "_precision"] = {"previous": old, "current": new}
+            print(
+                f"GPU{index} {kind}  패딩 대조  이전 {old.get('head', '통과')}  현재 {new.get('head', '통과')}",
+                flush=True,
+            )
         model(actual, **kwargs)
         eager = measure(partial(model, actual, **kwargs))
         start = perf_counter()
@@ -209,6 +247,7 @@ if __name__ == "__main__":
     p.add_argument("--rows", type=int, default=512)
     p.add_argument("--repeats", type=int, default=20)
     p.add_argument("--result", type=Path, required=True)
+    p.add_argument("--weights", type=Path)
     args = p.parse_args()
     if args.rows < 2 or args.repeats < 1:
         p.error("Need at least two rows and one repeat")

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from experiments import mahjong_wu_bench_jax as reference
 from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
 from experiments import mahjong_wu_review as review
-from experiments.run_storage import atomic
+from experiments.run_storage import atomic, digest
 
 
 def reserve_report(requested):
@@ -78,7 +79,7 @@ def retry_probe(args, reference_path):
     else:
         cmd.append("--wu-only")
     # Omit --report to avoid another collision with a partial measurement.
-    return shlex.join([*cmd, "--probe"])
+    return shlex.join([*cmd, "--probe-latest" if args.probe_latest else "--probe"])
 
 
 def runtime_env(gpus):
@@ -124,6 +125,21 @@ def upstream(args, folder):
     return json.loads(path.read_text())
 
 
+def snapshot_for_probe(out, folder):
+    pointer = review.latest(out)
+    if pointer is None:
+        raise ValueError("비교할 WU 저장 기록 없음")
+    commit = review.read(pointer)
+    name = commit["file"]
+    if Path(name).name != name:
+        raise ValueError("잘못된 WU 저장 파일명")
+    path = folder / "probe.pt"
+    shutil.copyfile(out / name, path)
+    if digest(path) != commit["sha256"]:
+        raise ValueError("WU 저장 파일 무결성 대조 실패")
+    return commit["step"]
+
+
 def probe(args, folder, manifest):
     env = runtime_env(args.gpus)
     env.update(WU_FAST="1", WU_COMPILE="0")
@@ -142,6 +158,7 @@ def probe(args, folder, manifest):
             str(args.gpus),
             "--arch",
             json.dumps(manifest.get("arch") or {}),
+            *(["--weights", str(folder / "probe.pt")] if args.probe_latest else []),
         ],
         env=env,
         check=True,
@@ -479,6 +496,11 @@ def main():
         help="Also validate and time WU CUDA graphs on repeated fixture inputs",
     )
     parser.add_argument(
+        "--probe-latest",
+        action="store_true",
+        help="Probe the most recently committed VRPO policy and compare collector precision modes",
+    )
+    parser.add_argument(
         "--probe-result",
         type=Path,
         help="Attach an existing WU graph probe from another node",
@@ -514,6 +536,8 @@ def main():
     args = parser.parse_args()
     if args.python_version and not args.prepare:
         parser.error("--python-version is only used with --prepare")
+    if args.probe_latest:
+        args.probe = True
     if args.probe_result and args.probe:
         parser.error("select --probe or --probe-result")
     if args.prepare or args.check_only:
@@ -628,6 +652,14 @@ def main():
                         f"WU 그래프 대조  GPU {args.gpus}장  장치당 {args.probe_rows}행",
                         flush=True,
                     )
+                    if args.probe_latest:
+                        meta["checkpoint_step"] = snapshot_for_probe(
+                            args.out, Path(tmp)
+                        )
+                        print(
+                            f"WU 검사용 가중치  저장 {meta['checkpoint_step']}회",
+                            flush=True,
+                        )
                     rows = probe(args, Path(tmp), info)
                 if len(rows) != args.gpus:
                     raise ValueError("WU graph probe missing worker output")

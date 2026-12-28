@@ -131,6 +131,7 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
         timer.start("normal")
         torch.testing.assert_close(cache.infer(model, batch, kw), model(batch))
         assert timer.native["graph_padding_rejections"] == 1
+        assert timer.native["graph_error_q"] == timer.native["graph_drift_rows"] == 1
         assert timer.native["eager_calls"] == 1 and timer.native["eager_rows"] == 3
         assert not timer.native["graph_calls"]
     assert not cache.slots and len(cache.padding_errors) == 1
@@ -165,9 +166,12 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
         graph.finish_live()
         assert not cache.slots and timer.native["graph_released"] == 1
         torch.testing.assert_close(cache.infer(model, shorter, branch), model(shorter))
+        # The live Q failure has not spent the branch-only capture budget.
+        assert not cache.slots and len(cache.padding_errors) == 2
+        torch.testing.assert_close(cache.infer(model, shorter, branch), model(shorter))
         assert next(iter(cache.slots.values())).shape == graph.layout(shorter)
         graph.finish_live()
-        assert len(cache.slots) == 1 and len(cache.padding_errors) == 1
+        assert len(cache.slots) == 1 and cache.rejected == {False: 1, True: 1}
 
 
 @torch.no_grad()
@@ -286,3 +290,38 @@ def test_overflow_reports_axis_and_respects_original_peak_bounds():
         ]:
             assert graph._bucket(shape, True) is None
             assert timer.native["graph_oversize_" + reason] == 1
+
+
+def test_production_replay_mismatch_is_not_marked_as_bf16_drift(monkeypatch):
+    monkeypatch.setenv("WU_COLLECT_STRICT", "0")
+    monkeypatch.setattr(graph.wu_fast, "mixed", lambda _: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (10 << 30, 16 << 30))
+    monkeypatch.setattr(graph, "visibility", lambda m, b: b[7][..., None])
+
+    def model(batch, **kwargs):
+        x = batch[2]
+        return x, x[:, 0], x
+
+    class BrokenReplay:
+        def __init__(self, *args):
+            pass
+
+        def run(self, batch, vis, flags):
+            return tuple(x + 1 for x in model(batch))
+
+        def reference(self, model, batch, flags):
+            return model(batch)
+
+    monkeypatch.setattr(graph, "Slot", BrokenReplay)
+    batch = (torch.rand(3, 2),) * 21
+    cache = graph.Graphs()
+    cache.hits = 1
+    with graph.latency.collect() as timer:
+        timer.start("prism")
+        torch.testing.assert_close(
+            cache.infer(model, batch, flags("branch")), model(batch)
+        )
+        assert cache.disabled and not cache.padding_errors
+        assert timer.native["graph_replay_mismatch"] == 1
+        assert timer.native["graph_error_actor"] == 1
+        assert not timer.native["graph_padding_rejections"]

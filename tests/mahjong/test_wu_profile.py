@@ -274,6 +274,9 @@ def test_acceleration_counts_rejections_and_prism_waves_separately():
                     "graph_calls": 2,
                     "graph_reuses": 1,
                     "graph_padding_rejections": 1,
+                    "graph_drift_rows": 1,
+                    "graph_error_q": 1,
+                    "graph_exact_cold": 54,
                     "graph_oversize": 2,
                     "graph_oversize_outcomes": 1,
                     "graph_oversize_plans": 1,
@@ -293,5 +296,7 @@ def test_acceleration_counts_rejections_and_prism_waves_separately():
     )
     text = profile.acceleration_text(stats)
     assert "그래프 2/3회" in text and "패딩 제외 1회" in text and "재사용 1회" in text
+    assert "첫 불일치 q 1" in text and "행 수만 변경해도 불일치 1회" in text
+    assert "패딩 제외 후 원본 크기 대기 54회" in text
     assert "크기 초과 2회" in text and "초과 원인 점수 후보 1, 쯔모 전망 1" in text
     assert "분기 묶음 처리 10회 (배정당 2.5개)" in text and "정렬 36지점" in text

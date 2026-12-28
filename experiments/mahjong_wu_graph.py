@@ -7,6 +7,7 @@ Archives, greedy choices and PRISM trials never see the padded rows.
 
 import gc
 import os
+import re
 from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -24,6 +25,14 @@ _current = ContextVar("wu_collection", default=None)
 def enabled(name):
     fallback = "0" if name == "STRICT" else os.getenv("WU_COLLECT_FAST", "0")
     return os.getenv("WU_COLLECT_" + name, fallback) == "1"
+
+
+def collector_precision():
+    """Use the same matmul policy in dedicated graph collectors and probes."""
+    torch.set_float32_matmul_precision("highest")
+    # BF16 inputs and Flash stay enabled. Avoid split-K reduced-precision
+    # partial sums when adding rows changes cuBLAS algorithm selection.
+    torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
 
 
 def count(name, value=1):
@@ -251,17 +260,74 @@ class Slot:
         return trim(self.outputs, len(batch[0]), batch[2].size(1), flags)
 
 
+def _failure(exc, flags):
+    # assert_close reports the first differing leaf. Do not rescan all
+    # prediction tensors or synchronize a second time for the log.
+    labels = ["actor", "value"]
+    for key, name in (
+        ("return_discard_risks", "risk"),
+        ("predictions", "predictor"),
+        ("forecast_predictions", "forecast"),
+        ("action_values", "q"),
+    ):
+        if flags.get(key):
+            labels.append(name)
+    message = str(exc)
+    path = re.search(r"item \[(\d+)\]", message)
+    i = int(path[1]) if path else len(labels)
+    head = labels[i] if i < len(labels) else "other"
+    return head, " ".join(message.split())[:550]
+
+
+def _diagnose_padding(slot, model, batch, flags, result, expected):
+    # Only paid on a failed admission. Distinguish replay corruption from
+    # numeric drift, then try row padding alone to isolate width changes.
+    with latency.unmeasured():
+        reference = slot.reference(model, batch, flags)
+        torch.testing.assert_close(
+            result,
+            reference,
+            atol=1e-5,
+            rtol=1e-5,
+            msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
+        )
+        del reference
+        n, *widths = layout(batch)
+        if slot.shape[0] == n:
+            return "width"
+        if tuple(widths) == slot.shape[1:]:
+            return "rows"
+        rows = static_inputs(batch, (slot.shape[0], *widths))
+        fill(rows, batch)
+        row_output = model(
+            rows,
+            **dict(flags, return_discard_risks=True),
+            _wu_visibility=slot.vis[:, : widths[2]].contiguous(),
+        )
+        try:
+            torch.testing.assert_close(
+                trim(row_output, n, batch[2].size(1), flags),
+                expected,
+                atol=3e-3,
+                rtol=1e-2,
+            )
+        except AssertionError:
+            return "rows"
+        return "width"
+
+
 class Graphs:
     def __init__(self):
         self.slots = {}
         self.padding_errors = {}
+        self.rejected = Counter()
         self.freq = Counter()
         self.windows = {}
         self.limit = int(os.getenv("WU_GRAPH_LIMIT", "4"))
         self.hits = int(os.getenv("WU_GRAPH_HOT", "4"))
         self.disabled = False
 
-    def _select(self, family, shape, actual):
+    def _select(self, family, shape, actual, actor_only):
         # Prefer the smallest verified buffer with the same row bucket and
         # both attention axes. Never reuse an exact retry for padded input.
         def fits(candidate):
@@ -276,8 +342,9 @@ class Graphs:
             target = min(compatible, key=lambda x: (x[3], x[2], x[5]))
             return (family, target, False), self.hits
 
-        if family in self.padding_errors or len(self.padding_errors) >= self.limit:
-            # An exact retry must earn its own hit count.
+        if family in self.padding_errors or self.rejected[actor_only] >= self.limit:
+            # Do not let Q drift on live VRPO calls exhaust the independent
+            # actor-only PRISM budget. Exact retries count separately.
             key = (family, actual, True)
             self.freq[key] += 1
             return key, self.freq[key]
@@ -315,7 +382,7 @@ class Graphs:
             shape[1],
             shape[4],
         )
-        key, seen = self._select(family, shape, actual)
+        key, seen = self._select(family, shape, actual, flags["actor_only"])
         shape = key[1]
         slot = self.slots.get(key)
         new = slot is None
@@ -324,7 +391,7 @@ class Graphs:
                 count("graph_full")
                 return None
             if seen < self.hits:
-                count("graph_cold")
+                count("graph_exact_cold" if key[2] else "graph_cold")
                 return None
             free, total = torch.cuda.mem_get_info(batch[0].device)
             if free < max(2 << 30, total // 5):
@@ -370,25 +437,37 @@ class Graphs:
                 torch.testing.assert_close(result, expected, atol=3e-3, rtol=1e-2)
             except AssertionError as exc:
                 if wu_fast.mixed(batch[0]) and shape != actual:
-                    # Never use a rejected output. In strict probes, a
-                    # replay defect on identical inputs must still fail.
-                    if enabled("STRICT"):
-                        with latency.unmeasured():
-                            same_shape = slot.reference(model, batch, flags)
-                        torch.testing.assert_close(
-                            result,
-                            same_shape,
-                            atol=1e-5,
-                            rtol=1e-5,
-                            msg=lambda m: f"WU 동일 크기 그래프 재생 불일치  {m}",
-                        )
-                    self.padding_errors[family] = str(exc)
-                    count("graph_padding_rejections")
+                    head, message = _failure(exc, flags)
+                    count("graph_error_" + head)
                     count("eager_calls")
                     count("eager_rows", len(vis))
+                    try:
+                        reason = _diagnose_padding(
+                            slot, model, batch, flags, result, expected
+                        )
+                    except (AssertionError, torch.cuda.OutOfMemoryError) as failure:
+                        if enabled("STRICT"):
+                            raise
+                        self.disabled = True
+                        self.slots.clear()
+                        count("graph_fallback")
+                        count(
+                            "graph_check_oom"
+                            if isinstance(failure, torch.cuda.OutOfMemoryError)
+                            else "graph_replay_mismatch"
+                        )
+                        print(
+                            f"WU 그래프 대조 실패  {' '.join(str(failure).split())[:550]}",
+                            flush=True,
+                        )
+                        return expected
+                    self.padding_errors[family] = str(exc)
+                    self.rejected[flags["actor_only"]] += 1
+                    count("graph_padding_rejections")
+                    count("graph_drift_" + reason)
                     print(
                         f"WU BF16 패딩 결과 제외  {actual} → {shape}  "
-                        "해당 묶음은 원본 크기로만 캡처",
+                        f"동일 크기 재생 일치  {reason}  {head}  {message}",
                         flush=True,
                     )
                     return expected

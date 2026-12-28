@@ -20,6 +20,7 @@ from experiments import mahjong_ppo as ppo
 from experiments import mahjong_recipe as recipe
 from experiments import mahjong_recovery as recovery
 from experiments import mahjong_shard as shard
+from experiments import mahjong_wu_graph as graph
 from experiments import mahjong_wu_practice as practice
 from experiments.mahjong_mixed import policy_from_config
 from experiments.mahjong_parallel import keys, merge
@@ -968,7 +969,10 @@ def main():
     if args.device == "cuda":
         if torch.cuda.device_count() < max(args.workers, args.learner_gpus):
             ap.error("not enough visible GPUs")
-        torch.set_float32_matmul_precision("high")
+        if args.role == "collect" and graph.enabled("GRAPH"):
+            graph.collector_precision()
+        else:
+            torch.set_float32_matmul_precision("high")
     elif args.learner_gpus > 1:
         ap.error("multi-device learner requires CUDA")
     torch.set_num_threads(1)

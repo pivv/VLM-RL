@@ -66,6 +66,11 @@ def acceleration_text(stats):
         ("graph_reuses", "재사용"),
         ("graph_padding_rejections", "패딩 제외"),
         ("graph_cold", "반복 부족"),
+        ("graph_exact_cold", "패딩 제외 후 원본 크기 대기"),
+        ("graph_drift_rows", "행 수만 변경해도 불일치"),
+        ("graph_drift_width", "폭 변경 시 불일치"),
+        ("graph_replay_mismatch", "동일 크기 재생 불일치"),
+        ("graph_check_oom", "대조 메모리 부족"),
         ("graph_full", "슬롯 부족"),
         ("graph_oversize", "크기 초과"),
         ("graph_released", "본 대국 슬롯 해제"),
@@ -73,6 +78,13 @@ def acceleration_text(stats):
     ):
         if stats.get(key):
             text += f"  {label} {stats[key]:,}회"
+    errors = [
+        f"{k.removeprefix('graph_error_')} {v:,}"
+        for k, v in stats.items()
+        if k.startswith("graph_error_") and v
+    ]
+    if errors:
+        text += "  첫 불일치 " + ", ".join(errors)
     reasons = [
         f"{label} {stats[key]:,}"
         for axis, label in (

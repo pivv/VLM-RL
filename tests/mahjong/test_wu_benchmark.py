@@ -402,3 +402,18 @@ def test_update_version_excludes_failed_lock_and_prefers_learner(
     monkeypatch.setattr("sys.argv", cmd + ["--through", "4"])
     with pytest.raises(SystemExit):
         bench.main()
+
+
+def test_probe_preserves_latest_committed_snapshot(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    weights = run / "recovery-0272.pt"
+    weights.write_bytes(b"committed")
+    info = {"step": 272, "file": weights.name, "sha256": bench.digest(weights)}
+    (run / "commit-0272.json").write_text(json.dumps(info))
+    (run / "recovery-0273.pt").write_bytes(b"pending")
+    assert bench.snapshot_for_probe(run, tmp_path) == 272
+    assert (tmp_path / "probe.pt").read_bytes() == b"committed"
+    weights.write_bytes(b"incomplete")
+    with pytest.raises(ValueError, match="무결성"):
+        bench.snapshot_for_probe(run, tmp_path)
