@@ -57,11 +57,12 @@ def test_ftt_server_preset_and_staged_resume():
     assert reader.face_key is not None and reader.hand_ron is None
     assert cfg["wu_defense_weight"] == 1.5
     assert cfg["wu_ron_pair_weight"] == 0.2
-    assert cfg["wu_predictor_lr_factor"] == 1
+    assert cfg["wu_predictor_lr_factor"] == 0.5
     assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
     assert cfg["ppo_microbatch"] == 8192
-    assert plan.count("mahjax 64반장") == 3
-    assert "204,800반장  124회 저장 후 정지" in plan
+    assert plan.count("mahjax 64반장") == 12
+    assert "2,000,000반장  352회 저장 후 정지" in plan
+    assert cfg["wu_eval_through"] == 2_000_000
     jobs = scale.from_config(vars(build(cfg)))
     defense_at = scale.plan_fields(jobs)["defense_prism_from"]
     assert defense_at == 43
@@ -70,6 +71,9 @@ def test_ftt_server_preset_and_staged_resume():
     assert scale.stop_at(jobs, 102400) == (111, 102400)
     assert jobs[111].offset == 102400 and jobs[111].task == "normal"
     assert scale.stop_at(jobs, 204800) == (124, 204800)
+    assert scale.stop_at(jobs, 2_000_000) == (352, 2_000_000)
+    assert jobs[352].offset == 2_000_000
+    assert len(jobs) == 2306
     assert scale.stop_at(jobs, 18000000) == (len(jobs), 18000000)
     with pytest.raises(ValueError, match="exceeds"):
         scale.stop_at(jobs, 18000001)
@@ -551,3 +555,56 @@ def test_same_hand_ron_ranking_and_display(capsys):
         [{"iteration": 1, "start": "normal", "predictor_metrics": report}]
     )
     assert "대기 0.000  론 0.750" in capsys.readouterr().out
+
+
+def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
+    args = cli(
+        "--elastic-gpus",
+        "--practice-pack",
+        "4",
+        "--critic-mode",
+        "vrpo",
+        "--wu-matches",
+        "18000000",
+        "--ftt-model",
+    )
+    cfg = options.settings(args, 8)
+    first = build(cfg)
+    saved = ppo.training_config(first)
+    jobs = scale.from_config(saved)
+    cfg["schedule"] = [j.task for j in jobs]
+    smaller = options.settings(args, 2, cfg, completed=150)
+    current = build(smaller)
+    after = ppo.training_config(current)
+    later = scale.from_config(after)
+    assert later[:150] == jobs[:150]
+    assert ppo.compatible_resume(saved, after, completed=150)
+    assert scale.totals(later) == scale.totals(jobs)
+    end, pause = scale.stop_at(later, 2000000)
+    assert pause == later[end].offset == 2000000
+    assert scale.ftt_update(current, end + 1).actor == 2e-4
+    high = 0
+    for i, job in enumerate(later, 1):
+        start = ppo.collection_seed(current, job, i)
+        assert start >= high
+        high = start + job.size + job.extra
+    for run in (cfg, smaller):
+        stages = [m for m in arena.plan_for_run(run) if 204800 <= m.matches <= 2000000]
+        assert [m.matches for m in stages] == [i * 204800 for i in range(1, 10)] + [
+            2000000
+        ]
+        for m in stages:
+            assert dict(m.pairs)["mahjax"] == 32
+            assert (
+                arena.checkpoint_name(
+                    scale.schedule_tables(run), 1, m.step, **scale.plan_options(run)
+                )
+                == m.model
+            )
+    legacy = dict(cfg, wu_predictor_lr_factor=1)
+    legacy.pop("wu_eval_through")
+    legacy.pop("schedule")
+    resumed = options.settings(args, 8, legacy, completed=124)
+    assert resumed["wu_predictor_lr_factor"] == 1
+    assert resumed["wu_eval_through"] is None
+    assert len(scale.from_config(vars(build(resumed)))) == 2297

@@ -751,6 +751,7 @@ def play(
             rank_utility,
             prediction=prediction_prism,
             coverage=six and guard_prism,
+            compare_waits=keep_rates.get("wait_switch", 0) > 0,
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -1141,6 +1142,15 @@ def play(
                 else:
                     wu_contrasts.expand(guard, options.get(guard.obs_id))
                     selected[seed][1].append(guard)
+            if special is not None and (wait := special.waits.pop(seed, None)):
+                # Preserve exactly two tenpai arms. Expanding discards here
+                # would confound the wait contrast with breaking tenpai.
+                if any(
+                    r.obs_id == wait.obs_id for group in selected[seed] for r in group
+                ):
+                    review_counts["wait_switch.collision"] += 1
+                else:
+                    selected[seed][0].append(wait)
             if keep_rates:
                 selected[seed] = mahjong_wu_prism.retain(
                     selected[seed], keep_rates, review_counts
@@ -3844,6 +3854,7 @@ def training_config(args):
         "wu_ron_pair_weight": None,
         "wu_defense_weight": None,
         "wu_matches": None,
+        "wu_eval_through": None,
         "wu_curriculum": None,
         "wu_drills": 1,
         "wu_packing": "",

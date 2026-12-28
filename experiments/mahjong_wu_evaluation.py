@@ -38,11 +38,14 @@ def stages(
     packing="",
     matches=scale.MATCHES,
     curriculum="phased",
+    eval_through=None,
 ):
     if not tables:
         return ()
-    plan = scale.plan(tables, multiplier, packing, matches, curriculum)
-    files = scale.milestones(tables, multiplier, packing, matches, curriculum)
+    plan = scale.plan(tables, multiplier, packing, matches, curriculum, eval_through)
+    files = scale.milestones(
+        tables, multiplier, packing, matches, curriculum, eval_through
+    )
     rows = []
     matches = 0
     threshold = 81920
@@ -50,7 +53,13 @@ def stages(
         if job.task == "normal":
             matches += job.size
         end = step == len(plan) or plan[step].phase != job.phase
-        if not end and matches < threshold:
+        interim = (
+            eval_through is not None
+            and job.task == "normal"
+            and matches <= eval_through
+            and (matches == eval_through or matches % scale.MATCHES == 0)
+        )
+        if not end and not interim and matches < threshold:
             continue
         if matches >= threshold:
             # Retain the short-run checkpoints, then sample long runs sparsely.
@@ -80,7 +89,13 @@ def stages(
 
 
 def checkpoint_name(
-    tables, multiplier, step, packing="", matches=scale.MATCHES, curriculum="phased"
+    tables,
+    multiplier,
+    step,
+    packing="",
+    matches=scale.MATCHES,
+    curriculum="phased",
+    eval_through=None,
 ):
     return next(
         (
@@ -91,6 +106,7 @@ def checkpoint_name(
                 packing=packing,
                 matches=matches,
                 curriculum=curriculum,
+                eval_through=eval_through,
             )
             if s.step == step
         ),

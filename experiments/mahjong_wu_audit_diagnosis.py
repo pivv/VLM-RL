@@ -135,6 +135,38 @@ def calibration(c, forecast, truth):
     c["actual_square"] += float(np.square(truth.astype(float)).sum())
 
 
+def ron_pairs(c, valid, price, paid, yaku):
+    """One unordered pair per two legal tile types against the same player."""
+    from vlm_rl.envs.mahjong.constants import YAKUS
+
+    # A single wait contributes to point calibration, never to ranking.
+    multi = valid.sum(-1) >= 2
+    c["seats"] += int(multi.sum())
+    if not multi.any():
+        return
+    left, right = np.triu_indices(valid.shape[-1], k=1)
+    keep = valid[multi]
+    row, pair = np.nonzero(keep[:, left] & keep[:, right])
+    a, b = left[pair], right[pair]
+    cost = paid[multi].astype(float)
+    forecast = price[multi].astype(float)
+    truth = cost[row, a] - cost[row, b]
+    pred = forecast[row, a] - forecast[row, b]
+    changed = truth != 0
+    c["pairs"] += len(row)
+    c["different_price"] += int(changed.sum())
+    c["correct"] += int(((pred * truth) > 0).sum())
+    c["tied"] += int(((pred == 0) & changed).sum())
+    c["gap_absolute_error"] += float(np.abs(pred - truth).sum())
+    c["gap_zero_error"] += float(np.abs(truth).sum())
+    # Compare yaku presence only. Bonus tile counts may change the price
+    # even when the actual yaku do not change.
+    bits = yaku[multi]
+    delta = (bits[row, a] ^ bits[row, b]) & ((1 << YAKUS.index("dora")) - 1)
+    c["different_yaku"] += int(np.count_nonzero(delta))
+    c["different_both"] += int(np.count_nonzero(changed & (delta != 0)))
+
+
 def diagnose(
     out, x, selected, own, reached, view, p, ready_truth, safety, archived, web=None
 ):
@@ -242,6 +274,8 @@ def diagnose(
         rank_pairs(out[key], mask, legal, rankings)
     valid = view[..., None] & allowed[:, None] & legal
     calibration(out["cost"], price[valid], paid[valid])
+    if "ron_yaku" in x:
+        ron_pairs(out["ron_pairs"], valid, price, paid, x["ron_yaku"][selected])
     for key, lo, hi in BANDS:
         keep = valid & (price >= lo) & (price < hi)
         calibration(out[key], price[keep], paid[keep])
@@ -346,6 +380,25 @@ def show_diagnosis(out, name, target):
         print(f"실점 R²  {1 - c['square'] / sst:.3f}  0은 이 표본 평균으로 고정한 경우")
     elif not c["n"]:
         print("  론 가능 표본 없음")
+    pairs = out.get("ron_pairs")
+    if pairs is not None:
+        n = pairs["pairs"]
+        diff = pairs["different_price"]
+        print(
+            f"동일 상대 복수 론패  {pairs['seats']:,}자리·국면  {n:,}쌍  "
+            f"실점 차이 {diff:,}쌍  역 구성 차이(도라 제외) {pairs['different_yaku']:,}쌍  "
+            f"둘 다 {pairs['different_both']:,}쌍"
+        )
+        if n:
+            accuracy = (
+                f"{(pairs['correct'] + 0.5 * pairs['tied']) / diff:.1%}"
+                if diff
+                else "-"
+            )
+            print(
+                f"실점이 다른 쌍의 고점 판별률 {accuracy}  전체 실점 차이 MAE "
+                f"{pairs['gap_absolute_error'] / n:,.0f}점  차이 0점으로 고정 시 {pairs['gap_zero_error'] / n:,.0f}점"
+            )
 
 
 MATCHED = {

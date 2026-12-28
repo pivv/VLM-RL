@@ -219,6 +219,7 @@ FTT_MODEL = {
     "reader_layers": 3,
     "reader_passage": True,
     "reader_discard_sources": True,
+    "wu_predictor_lr_factor": 0.5,
     "wu_ron_pair_weight": 0.2,
     "wu_defense_weight": 1.5,
     "reader_counts_only": True,
@@ -498,6 +499,14 @@ def settings(args, count, saved=None, *, completed=0):
         )
     if large:
         config.update(scale.schedule_config(args, mode, saved, completed))
+        if (
+            not saved
+            and elastic
+            and getattr(args, "ftt_model", False)
+            and config["wu_matches"] >= scale.FTT_FIRST_GOAL
+            and config["wu_eval_through"] is None
+        ):
+            config["wu_eval_through"] = scale.FTT_FIRST_GOAL
         packing = saved.get("wu_packing", "")
         factor = getattr(args, "practice_pack", None)
         if elastic and factor is None:

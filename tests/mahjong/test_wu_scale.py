@@ -53,6 +53,14 @@ def build(config):
         [
             "--critic-mode",
             "vrpo",
+            "--ftt-model",
+            "--wu-matches",
+            "18000000",
+            "--elastic-gpus",
+        ],
+        [
+            "--critic-mode",
+            "vrpo",
             "--practice-pack",
             "4",
             "--practice-tables-per-gpu",
@@ -91,6 +99,7 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "wu_tables",
             "wu_packing",
             "wu_matches",
+            "wu_eval_through",
             "wu_lr",
             "wu_lr_horizon",
             "wu_curriculum",

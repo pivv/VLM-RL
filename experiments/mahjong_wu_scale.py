@@ -9,6 +9,7 @@ from math import ceil, isfinite
 MATCH_BATCH = 2048
 MATCHES = 204_800
 MAHJAX_MATCHES = 18_000_000
+FTT_FIRST_GOAL = 2_000_000
 FTT_LR = 2e-4
 FTT_CLIP = 0.2
 WINDOW = 256
@@ -29,6 +30,7 @@ SCHEDULE_KEYS = (
     "wu_lr",
     "wu_lr_horizon",
     "wu_matches",
+    "wu_eval_through",
     "wu_curriculum",
     "wu_predictor_lr_factor",
     "wu_ron_pair_weight",
@@ -40,7 +42,7 @@ def schedule_options(parser):
     parser.add_argument(
         "--wu-predictor-lr-factor",
         type=float,
-        help="multiply the Actor LR for the opponent predictor only (default 1)",
+        help="multiply the Actor LR for the opponent predictor only (new FTT preset 0.5, otherwise 1)",
     )
     parser.add_argument(
         "--wu-defense-weight",
@@ -64,6 +66,11 @@ def schedule_options(parser):
     )
     parser.add_argument(
         "--wu-matches", type=int, help="actual hanchans (default 204800)"
+    )
+    parser.add_argument(
+        "--wu-eval-through",
+        type=int,
+        help="reserve evaluation boundaries every 204800 matches and at this count (elastic runs)",
     )
     parser.add_argument(
         "--wu-curriculum",
@@ -122,6 +129,7 @@ def schedule_config(args, mode, saved=None, completed=0):
         "wu_defense_weight": defense,
         "wu_lr": lr,
         "wu_matches": matches,
+        "wu_eval_through": setting("wu_eval_through", None),
         "wu_curriculum": curriculum,
         "wu_lr_horizon": horizon,
     }
@@ -153,7 +161,7 @@ def schedule_tables(run):
     )
 
 
-def _elastic_plan(tables, multiplier, packing, matches, curriculum):
+def _elastic_plan(tables, multiplier, packing, matches, curriculum, eval_through):
     """Split immutable full-node jobs only at uncommitted collection boundaries."""
     changes = {}
     for entry in packing.split(","):
@@ -176,9 +184,12 @@ def _elastic_plan(tables, multiplier, packing, matches, curriculum):
             limit = tables // 8 * workers
             offset = base.offset + used
             if base.task == "normal":
-                # Preserve the first full evaluation and pause at 204,800.
-                if offset < MATCHES:
-                    limit = min(limit, MATCHES - offset)
+                # Keep evaluation counts and seed ranges identical across GPU
+                # changes. Session stop requests never alter this split.
+                end = eval_through or MATCHES
+                if offset < end:
+                    boundary = min((offset // MATCHES + 1) * MATCHES, end)
+                    limit = min(limit, boundary - offset)
             elif base.extra:
                 limit = limit * factor * 5 // 16
             else:
@@ -201,7 +212,12 @@ def _elastic_plan(tables, multiplier, packing, matches, curriculum):
 
 @lru_cache(maxsize=8)
 def plan(
-    tables=MATCH_BATCH, multiplier=1, packing="", matches=MATCHES, curriculum="phased"
+    tables=MATCH_BATCH,
+    multiplier=1,
+    packing="",
+    matches=MATCHES,
+    curriculum="phased",
+    eval_through=None,
 ):
     """Interleave drills in proportion to their old frequency within each phase.
 
@@ -216,8 +232,17 @@ def plan(
         raise ValueError("--wu-matches must be a multiple of 8, at least 102400")
     if curriculum not in ("phased", "spiral"):
         raise ValueError("unknown WU curriculum")
-    if elastic_workers(packing) is not None:
-        return _elastic_plan(tables, multiplier, packing, matches, curriculum)
+    elastic = elastic_workers(packing) is not None
+    if eval_through is not None and (
+        not elastic or not MATCHES <= eval_through <= matches or eval_through % 8
+    ):
+        raise ValueError(
+            "--wu-eval-through requires elastic GPUs and a multiple of 8 from 204800 to --wu-matches"
+        )
+    if elastic:
+        return _elastic_plan(
+            tables, multiplier, packing, matches, curriculum, eval_through
+        )
     # Each spiral pass gets one fifth of every exercise. Keep the original
     # normal budgets so checkpoints are comparable by actual matches played.
     drills = Counter(t for tasks in WC_PHASES[:-1] for t in tasks if t != "normal")
@@ -317,6 +342,7 @@ def plan_options(cfg):
         "packing": cfg.get("wu_packing", ""),
         "matches": cfg.get("wu_matches", MATCHES),
         "curriculum": cfg.get("wu_curriculum", "phased"),
+        "eval_through": cfg.get("wu_eval_through"),
     }
 
 
@@ -366,9 +392,16 @@ def totals(rows):
 
 
 @lru_cache(maxsize=8)
-def match_counts(tables, multiplier, packing="", matches=MATCHES, curriculum="phased"):
+def match_counts(
+    tables,
+    multiplier,
+    packing="",
+    matches=MATCHES,
+    curriculum="phased",
+    eval_through=None,
+):
     """Cumulative real games at each update. Drills never advance the LR clock."""
-    jobs = plan(tables, multiplier, packing, matches, curriculum)
+    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
     seen = 0
     progress = []
     for job in jobs:
@@ -380,9 +413,16 @@ def match_counts(tables, multiplier, packing="", matches=MATCHES, curriculum="ph
 
 @lru_cache(maxsize=8)
 def match_progress(
-    tables, multiplier, packing="", matches=MATCHES, curriculum="phased"
+    tables,
+    multiplier,
+    packing="",
+    matches=MATCHES,
+    curriculum="phased",
+    eval_through=None,
 ):
-    counts = match_counts(tables, multiplier, packing, matches, curriculum)
+    counts = match_counts(
+        tables, multiplier, packing, matches, curriculum, eval_through
+    )
     return tuple(n / matches if n > counts[0] else 0.0 for n in counts)
 
 
@@ -492,10 +532,11 @@ def describe(
     matches=MATCHES,
     curriculum="phased",
     until_matches=None,
+    eval_through=None,
 ):
     from experiments.mahjong_wu_evaluation import stages
 
-    jobs = plan(tables, multiplier, packing, matches, curriculum)
+    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
     until = len(jobs)
     if until_matches is not None:
         until, pause = stop_at(jobs, until_matches)
@@ -509,21 +550,30 @@ def describe(
             f"{phase + 1}. {name}  {len(rows)}회 갱신  연습 {budget['practice_rounds']:,}국  일반 {budget['matches']:,}반장"
         )
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
-    for stage in stages(tables, multiplier, suite, packing, matches, curriculum):
+    for stage in stages(
+        tables, multiplier, suite, packing, matches, curriculum, eval_through
+    ):
         if stage.pairs and stage.step <= until:
             print(
                 f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",
                 ", ".join(f"{n} {p * 2}반장" for n, p in stage.pairs),
             )
     for step, filename in milestones(
-        tables, multiplier, packing, matches, curriculum
+        tables, multiplier, packing, matches, curriculum, eval_through
     ).items():
         print(f"저장 {step}회  일반 {totals(jobs[:step])['matches']:,}반장  {filename}")
 
 
 @lru_cache(maxsize=8)
-def milestones(tables, multiplier=1, packing="", matches=MATCHES, curriculum="phased"):
-    jobs = plan(tables, multiplier, packing, matches, curriculum)
+def milestones(
+    tables,
+    multiplier=1,
+    packing="",
+    matches=MATCHES,
+    curriculum="phased",
+    eval_through=None,
+):
+    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
     return {
         sum(x.phase <= end for x in jobs): name
         for end, name in (

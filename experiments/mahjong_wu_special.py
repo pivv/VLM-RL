@@ -77,7 +77,7 @@ GUARDS = (
     "flush",
     "yakuman",
 )
-NAMES += tuple("defense_mix_" + name for name in GUARDS)
+NAMES += tuple("defense_mix_" + name for name in GUARDS) + ("wait_switch",)
 
 
 def enabled():
@@ -124,6 +124,7 @@ class Specialty:
         *,
         prediction=True,
         coverage=False,
+        compare_waits=False,
     ):
         self.pool = pool = reservoir.pool
         self.n = len(flow.keys)
@@ -139,6 +140,8 @@ class Specialty:
             rate > 0 and prediction and self.defense and focus is not None and enabled()
         )
         self.coverage = bool(coverage and self.defense)
+        self.compare_waits = bool(compare_waits and self.tactics)
+        self.waits = {}
         self.guards = {}
         self.nominations = {}
         config = np.zeros(9 + 2 * self.n, np.int32)
@@ -151,6 +154,7 @@ class Specialty:
             if x
         )
         config[0] |= 64 * int(self.prediction) | 128 * int(self.coverage)
+        config[0] |= 256 * int(self.compare_waits)
         for j, name in enumerate(GOALS):
             if focus and name in focus:
                 config[1 + j] = 29 if focus[name] == "weak" else 36
@@ -311,6 +315,16 @@ class Specialty:
                 )
                 self.guards[seed] = root
                 counts["defense.mix_nominated"] += 1
+        if self.compare_waits:
+            counts["wait_switch.matches"] += 1
+            counts["wait_switch.turns"] += int(report[121])
+            if report[121]:
+                counts["wait_switch.available"] += 1
+            if candidate := roots(report[115:121]):
+                counts["wait_switch.nominated"] += 1
+                counts["wait_switch.equal_copies"] += int(bool(report[122] & 2))
+                counts["wait_switch.equal_both"] += int(report[122] == 3)
+                self.waits[seed] = candidate[0]
         seen = report[30:73]
         if self.defense:
             counts["defense.matches"] += 1

@@ -205,3 +205,32 @@ def test_auc_conditions_separate_known_safety_from_unseen_ron_and_wait():
     assert target["wait_vs_ron"]["web"]["auc"] == 1
     assert "ron_ready" not in result["wu_other"]
     assert result["rival_riichi"]["tenpai"]["wu"]["skill"] is None
+
+
+def test_ron_pairs_never_mix_seats_and_exclude_dora_from_yaku_changes():
+    from experiments.mahjong_wu_audit_diagnosis import ron_pairs
+    from vlm_rl.envs.mahjong.constants import YAKUS
+
+    valid = np.array([[[1, 1, 1, 0], [0, 1, 0, 0]], [[0, 0, 0, 0], [1, 0, 0, 0]]], bool)
+    price = np.zeros(valid.shape)
+    paid = np.zeros(valid.shape)
+    yaku = np.zeros(valid.shape, np.int64)
+    paid[0, 0] = [2000, 2000, 8000, 12000]
+    price[0, 0] = [2000, 4000, 4000, 8000]
+    yaku[0, 0] = [1, 1 | (1 << YAKUS.index("dora")), 1 | (1 << 8), 0]
+    c = Counter()
+    ron_pairs(c, valid, price, paid, yaku)
+    assert c == Counter(
+        seats=1,
+        pairs=3,
+        different_price=2,
+        correct=1,
+        tied=1,
+        gap_absolute_error=12000,
+        gap_zero_error=12000,
+        different_yaku=2,
+        different_both=2,
+    )
+    ron_pairs(c, valid & False, price, paid, yaku)
+    assert c["pairs"] == 3
+    json.dumps(c, allow_nan=False)

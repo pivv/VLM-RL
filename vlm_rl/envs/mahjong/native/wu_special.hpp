@@ -12,7 +12,7 @@ enum Type {
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
     Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
 };
-enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128 };
+enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256 };
 struct Root {
     int version,kind,a,b;
     unsigned lo,hi;
@@ -223,7 +223,63 @@ struct GuardBank {
         }
     }
 };
+// Keep both arms at tenpai with the same declaration decision. Compare
+// live ron faces, not raw wait tokens (red fives have separate quotes).
+// Only the acting seat's own public-count projections are used here.
+struct WaitBank {
+    struct Candidate { Root root; unsigned priority; };
+    Candidate top[3];
+    int seen;
+    void observe(const Output& o,int v,int a,const long long* x,
+                 const long long* rows,int count,unsigned seed,int& keep) {
+        int kind=o.choices[a].kind();
+        if(v<=0 || (kind!=Cut && kind!=Reach)) return;
+        struct Wait { Bits faces; int copies,price; };
+        Wait w[14]={};
+        for(int j=0;j<count;++j) {
+            const auto* y=rows+232*j;
+            // PARENT, WAIT, MODE, UNSEEN and POINTS in yaku_distance.
+            if(y[3]!=1 || y[22]<=0 || y[2]<=0) continue;
+            int i=int(y[0])-1;
+            if(i<0 || i>=o.n || x[11*i]!=1 || o.choices[i].kind()!=kind) continue;
+            int slot=int(x[11*i+2])-1;
+            if(slot<0 || slot>=14) continue;
+            auto& z=w[slot];
+            z.faces|=one<<((y[2]+33)%34);
+            z.copies+=int(y[22]);
+            if(y[23]>z.price) z.price=int(y[23]);
+        }
+        const auto& actual=w[x[11*a+2]-1];
+        if(!actual.faces) return;
+        // Prefer a comparable alternative. Keep a random sample of turns,
+        // independently of the wall RNG and all existing review streams.
+        unsigned key=mix_review(seed^unsigned(v)^0x4d132eb9u),best=0;
+        int alt=-1;
+        for(int i=0;i<o.n;++i) {
+            if(x[11*i]!=1 || o.choices[i].kind()!=kind ||
+               o.choices[i].tile()/4==o.choices[a].tile()/4) continue;
+            int pos=int(x[11*i+2])-1;
+            if(pos<0 || pos>=14) continue;
+            auto& z=w[pos];
+            if(!z.faces || z.faces==actual.faces) continue;
+            unsigned score=(unsigned(actual.copies==z.copies)<<31) |
+                           (unsigned(actual.price==z.price)<<30) |
+                           (mix_review(key+unsigned(i))>>2);
+            if(alt<0 || score>best) {alt=i;best=score;}
+        }
+        if(alt<0) return;
+        ++seen;
+        unsigned rank=(best&0xc0000000u)|(mix_review(key)>>2);
+        int k=0;
+        while(k<3 && top[k].root.version && top[k].priority>=rank) ++k;
+        if(k==3) return;
+        for(int j=2;j>k;--j) top[j]=top[j-1];
+        top[k]={{v,Types+1+2*Readings+Guards,a,alt,key,mix_review(key+53)},rank};
+        keep=1;
+    }
+};
 struct State {
+    WaitBank waits;
     GuardBank guards;
     ReadingsBank readings;
     Threat recent[4][3];
@@ -241,6 +297,8 @@ struct Result {
     int admitted,control;
     Root guard;
     unsigned guard_mask,offered;
+    Root wait_pair;
+    int wait_seen,wait_matched;
 };
 static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)<=512);
 struct Page { alignas(8) int row[2048]; };
@@ -343,6 +401,8 @@ struct Sampler {
         }
         int pos=int(x[11*a+2])-1;
         if((flags&Tactics) && x[a*11]==1) {
+            if((flags&CompareWaits) && cut && pos>=0 && pos<14 && shape[6*pos+2])
+                st.waits.observe(o,v,a,x,outcomes,count,unsigned(config[8+lanes+lane]),keep);
             if(x[a*11+1]) {
                 int alt=-1;
                 for(int i=0;i<o.n;++i) if(x[i*11]==1 && x[i*11+1]==-x[a*11+1] &&
@@ -602,6 +662,17 @@ struct Sampler {
                 if(!out.guard.version || rank>best) {
                     best=rank; out.guard=s.root; out.guard_mask=s.mask;
                 }
+                break;
+            }
+        }
+        if(flags&CompareWaits) {
+            out.wait_seen=st.waits.seen;
+            for(auto& entry:st.waits.top) {
+                int v=entry.root.version;
+                if(blocked(v) || v==out.width.version || v==out.forecast.version ||
+                   v==out.guard.version) continue;
+                out.wait_pair=entry.root;
+                out.wait_matched=int(entry.priority>>30);
                 break;
             }
         }

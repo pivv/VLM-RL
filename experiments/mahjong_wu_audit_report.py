@@ -292,6 +292,7 @@ def exposure(z):
         "picked": picked,
         "shanten": shape,
         "legal": legal,
+        "ron_yaku": flags,
         "risk": risk,
         "price": price,
         "payment": payment,

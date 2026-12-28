@@ -1054,6 +1054,10 @@ def train(args):
                 "타패 최대 6개  기존 두 수 유지 · 일반 수비 시작 후 내 Q 상위 3개 · 그 외 Actor 상위 3개"
             )
             print("일반 수비 PRISM 반장당 최대 1지점 추가 · 무작위 타패 1개 10% 추첨")
+        if rate := sampling["prism_keep"].get("wait_switch"):
+            print(
+                f"일반 대국 대기 교체 PRISM  같은 리치 여부 · 다른 론 대기  반장당 최대 1지점 · 유지율 {rate:.1%}"
+            )
         if sampling["prediction_prism_rate"]:
             print(
                 f"일반 대국 GPU 방어 PRISM 시작 후 오판 검토  반장당 최대 1지점 · {sampling['prediction_prism_rate']:.1%} 추첨 · 그중 대조군 10%"

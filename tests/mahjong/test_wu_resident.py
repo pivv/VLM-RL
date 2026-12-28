@@ -413,3 +413,90 @@ def test_guard_slot_stratifies_public_comparison_without_prediction_lottery():
             sample.references[i][17] = (1220, tables[i])
             sample.bind(i, SimpleNamespace(saved=[], finals=[]), report[i], Counter())
             assert set(sample.guards[i].guard_tags) == tags(i)
+
+
+def test_wait_switch_uses_live_distinct_ron_waits_and_keeps_declaration():
+    from collections import Counter
+    from random import Random
+    from types import SimpleNamespace
+
+    from experiments.mahjong_decision_drills import decision_table
+    from experiments.mahjong_wu_special import Specialty
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    with wt_batch.feature_backend("cpu"):
+        tables = imported([decision_table(8200, 169, "wait_drill", 8200)[0]])
+        t = tables[0]
+        pool = t.pool
+        obs = wt_batch.encode_batch(
+            policy("WU").eval(), [t.observation], tables=tables
+        )[0]
+        flow = SimpleNamespace(
+            keys=[(8200, 0)],
+            slots=torch.zeros(1, dtype=torch.long),
+            edges=torch.arange(1),
+        )
+        # Riichi discards 9 and 17 leave different three-copy waits at 2000
+        # points, whereas the other riichi options change width or value.
+        a, b = 9, 17
+        assert t.choices[a].kind == t.choices[b].kind == "riichi"
+        original = obs.outcomes.astype(np.int64)
+        ron = original[:, yd.MODE] == yd.RON
+        first = ron & (original[:, yd.PARENT] == a + 1)
+        second = ron & (original[:, yd.PARENT] == b + 1)
+        assert first.sum() == second.sum() == 1
+
+        def sample(rows, *, enabled=True, rounds=2):
+            bank = Specialty(
+                SimpleNamespace(pool=pool, budget=2),
+                flow,
+                {},
+                {8200: SimpleNamespace(rng=Random(13))},
+                {},
+                {},
+                True,
+                None,
+                (),
+                compare_waits=enabled,
+            )
+            for step in range(rounds):
+                pool.states[0, 38] = 17 + step
+                bank.references[8200][17 + step] = (17 + step, t)
+                bank.step(
+                    np.zeros((1, 21), np.int32),
+                    np.zeros((1, 32), np.int32),
+                    np.zeros((1, 8), np.int32),
+                    obs.choices[None].astype(np.int64),
+                    rows[None],
+                    obs.shape[None].astype(np.float32),
+                    None,
+                    None,
+                    risk=None,
+                    actions=np.array([a], np.int64),
+                )
+                if step + 1 < rounds:
+                    bank.close(flow, None, tables, [])
+            _, report = bank.close(flow, None, [], tables)
+            counts = Counter()
+            groups = bank.bind(
+                8200, SimpleNamespace(saved=[], finals=[]), report[0], counts
+            )
+            return bank.waits.get(8200), groups[3][0], counts
+
+        wait, decl, counts = sample(original)
+        assert wait.kind == "wait_switch" and wait.actions == (a, b)
+        assert decl.obs_id != wait.obs_id and decl.kind == "tactics_riichi"
+        assert (
+            counts["wait_switch.equal_both"] == 1 and counts["wait_switch.turns"] == 2
+        )
+        assert sample(original, rounds=1)[0] is None  # declaration reserved this turn
+        assert sample(original, enabled=False)[0] is None
+        rows = original.copy()
+        # Only the other declaration mode and tsumo quotes remain live.
+        rows[ron & ~first & (rows[:, yd.PARENT] != 19), yd.UNSEEN] = 0
+        assert sample(rows)[2]["wait_switch.turns"] == 0
+        # Red and ordinary fives have the same wait face.
+        rows[second, yd.UNSEEN] = 1
+        rows[first, yd.WAIT] = 5
+        rows[second, yd.WAIT] = 39
+        assert sample(rows)[2]["wait_switch.turns"] == 0

@@ -49,11 +49,12 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_M
 # One node, eight H100s by default. The stop count never rescales learning rates.
 if [[ "${1:-}" == ftt ]]; then
     shift
-    target="${1:-204800}"
+    first_goal=2000000
+    target="${1:-$first_goal}"
     if [[ "$target" == plan || "$target" =~ ^[1-9][0-9]*$ ]]; then
         if [[ $# -gt 0 ]]; then shift; fi
     elif [[ "$target" == --* ]]; then
-        target=204800
+        target="$first_goal"
     else
         echo "Usage: bash scripts/mahjong_wu.sh ftt [plan|CUMULATIVE_MATCHES] [OPTIONS]" >&2
         exit 2
@@ -66,7 +67,7 @@ if [[ "${1:-}" == ftt ]]; then
         preset+=(--gpus 8)
     fi
     if [[ "$target" == plan ]]; then
-        exec bash scripts/mahjong_wu.sh plan "${preset[@]}" --until-matches 204800 "$@"
+        exec bash scripts/mahjong_wu.sh plan "${preset[@]}" --until-matches "$first_goal" "$@"
     fi
     export WU_FAST="${WU_FAST:-1}" WU_COMPILE="${WU_COMPILE:-0}"
     export WU_COLLECT_FAST="${WU_COLLECT_FAST:-1}" WU_COLLECT_GRAPH="${WU_COLLECT_GRAPH:-0}"

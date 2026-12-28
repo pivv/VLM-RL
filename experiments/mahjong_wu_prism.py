@@ -49,7 +49,14 @@ def describe(rates):
 def settings(args, previous):
     value = getattr(args, "prism_keep", None)
     if value is None:
-        value = os.getenv("WU_PRISM_KEEP", describe(previous.get("prism_keep", {})))
+        defaults = (
+            {"wait_switch": 0.5}
+            if not previous and getattr(args, "ftt_model", False)
+            else {}
+        )
+        value = os.getenv(
+            "WU_PRISM_KEEP", describe(previous.get("prism_keep", defaults))
+        )
     rate = getattr(args, "prediction_prism_rate", None)
     if rate is None:
         rate = float(
@@ -121,6 +128,7 @@ def show(rows, last):
                         "prism_kind.",
                         "prism_filtered.",
                         "prediction_prism.",
+                        "wait_switch.",
                         "defense.",
                         "review.",
                     )
@@ -236,6 +244,12 @@ def show(rows, last):
                     )
                 ]
             )
+        )
+    if c["wait_switch.matches"]:
+        print(
+            f"대기 교체  후보 {c['wait_switch.turns']:,}타  가능 {c['wait_switch.available']:,}/{c['wait_switch.matches']:,}반장  "
+            f"선정 {c['wait_switch.nominated']:,}건 중 잔여 장수 동일 {c['wait_switch.equal_copies']:,}건  "
+            f"최고 론 타점도 동일 {c['wait_switch.equal_both']:,}건  실행 {c['branch_kind.wait_switch']:,}건"
         )
     if roots and not measured:
         print(

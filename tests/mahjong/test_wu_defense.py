@@ -76,6 +76,11 @@ def test_retention_persists_and_protects_final_wins(monkeypatch):
     args = SimpleNamespace()
     default = prism.settings(args, {})
     assert default == {"prism_keep": {}, "prediction_prism_rate": 0.5}
+    ftt = SimpleNamespace(ftt_model=True)
+    assert prism.settings(ftt, {})["prism_keep"] == {"wait_switch": 0.5}
+    assert prism.settings(ftt, default) == default
+    ftt.prism_keep = "wait_switch=0"
+    assert prism.settings(ftt, {})["prism_keep"] == {"wait_switch": 0}
     for rate in (-1, 1.1, float("nan")):
         with pytest.raises(ValueError):
             prism.settings(SimpleNamespace(prediction_prism_rate=rate), default)
