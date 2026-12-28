@@ -422,6 +422,13 @@ class PlayerForecast(nn.Module):
         # Read before private hand correction. Only the training targets know
         # how this hand will actually end, including multiple ron winners.
         yaku = self.yaku(public[:, 1:]) if self.yaku is not None else None
+        profiles = meld is not None and meld.flush is not None
+        if profiles:
+            fixed_value = meld.allowed[:, 1:, :, 1].any(-1)
+            yaku = yaku.float()
+            yaku[..., 2] = yaku[..., 2].masked_fill(fixed_value, 30.0)
+            flush = event_forecast.flush_marginals(meld.flush[:, 1:])
+            yaku = torch.cat((yaku, torch.logit(flush.clamp(1e-12, 1 - 1e-7))), -1)
         if yaku_mask is not None:
             yaku_mask = yaku_mask[..., : yaku.size(-1)]
             yaku = yaku.masked_fill(~yaku_mask, -30.0)
@@ -439,6 +446,11 @@ class PlayerForecast(nn.Module):
                         event_forecast.adjust(signals[..., 1:], yaku_scale[:, 1:]),
                     ),
                     -1,
+                )
+            if profiles:
+                signals[..., 2].masked_fill_(fixed_value, 1)
+                signals[..., 6:8] = event_forecast.flush_marginals(
+                    meld.flush[:, 1:], None if yaku_scale is None else yaku_scale[:, 1:]
                 )
             evidence = evidence + F.pad(self.yaku_project(signals), (0, 0, 1, 0))
         # Prediction losses still train the observer. Policy gradients can
@@ -1015,21 +1027,59 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
             else:
                 codes = linked.new_full((len(linked), 4), -1)
             labels_meld, family, pattern = players.meld.targets(codes)
+            learned = labels_meld >= 0
+            flush = players.meld.flush
+            if flush is not None:
+                # Value sets are public facts. A flush has one label per
+                # winning seat, even when that seat has four fixed groups.
+                learned[..., 1] = False
+                learned[..., 3:] = False
+                either, pure, suit = event_forecast.flush_targets(codes)
+                parts["forecast_flush_yaku"] = binary(
+                    flush[..., 0],
+                    either.float(),
+                    (either >= 0) & (flush[..., 0] != -1e4),
+                )
+                parts["forecast_purity_yaku"] = binary(
+                    flush[..., 1], pure.float(), (pure >= 0) & (flush[..., 1] != -1e4)
+                )
+                # A fixed numbered set already reveals the only possible suit.
+                parts["forecast_suit_yaku"] = category(
+                    flush[..., 2:],
+                    suit.clamp_min(0),
+                    (suit >= 0) & (flush[..., 2:] != -1e4).all(-1),
+                )
             parts["forecast_meld_yaku"] = binary(
-                players.meld.logits, labels_meld, labels_meld >= 0
+                players.meld.logits, labels_meld, learned
             )
             parts["forecast_pattern_yaku"] = category(
                 players.meld.pattern, pattern.clamp_min(0), pattern >= 0
             )
-            parts["forecast_honor_yaku"] = category(
-                players.meld.honors, family.clamp_min(0), family >= 0
-            )
+            honors = players.meld.honors
+            if flush is None:
+                parts["forecast_honor_yaku"] = category(
+                    honors, family.clamp_min(0), family >= 0
+                )
+            else:
+                parts["forecast_honor_yaku"] = binary(
+                    honors[..., 0],
+                    (family > 0).float(),
+                    (family >= 0) & (honors[..., 0].abs() != 1e4),
+                )
+                parts["forecast_honor_type_yaku"] = binary(
+                    honors[..., 1],
+                    (family == 2).float(),
+                    (family > 0) & (honors[..., 1].abs() != 1e4),
+                )
         parts["forecast_opponent_win"] = binary(
             raw_yaku[..., 0], results[..., 0], results[..., 0] >= 0
         )
         observed = results[..., 1:] >= 0
         if players.yaku_mask is not None:
             observed &= players.yaku_mask[..., 1:]
+        if players.meld is not None and players.meld.flush is not None:
+            observed[..., 1] &= ~players.meld.allowed[:, 1:, :, 1].any(-1)
+            observed[..., 5:7] = False
         parts["forecast_opponent_yaku"] = yaku_loss(
             raw_yaku[..., 1:],
             results[..., 1:],

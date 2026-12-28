@@ -13,7 +13,7 @@ from vlm_rl.envs.mahjong.constants import PAD_HAND
 
 
 class Predictions:
-    BINS = 128
+    BINS = 1024
 
     def __init__(self):
         self.counts = {}
@@ -26,7 +26,11 @@ class Predictions:
         p = p.float().reshape(-1)
         y = y.reshape(-1).float()
         valid = (y == 0) | (y == 1)
-        bin_id = (p.nan_to_num() * self.BINS).long().clamp(0, self.BINS - 1)
+        # Keep the 16 equal-width calibration buckets. Within the first,
+        # use finer ranks near zero for rare hands (e.g. 0.01% vs 0.1%).
+        x = p.nan_to_num().clamp(0, 1) * 16
+        rank = torch.where(x < 1, x.sqrt().sqrt(), x)
+        bin_id = (rank * (self.BINS // 16)).long().clamp_max(self.BINS - 1)
         index = bin_id + (y == 1).long() * self.BINS
         if key not in self.counts:
             self.counts[key] = p.new_zeros(self.BINS * 2)
@@ -154,15 +158,65 @@ class Predictions:
                 target = outcomes[..., j]
                 if j and rivals.yaku_mask is not None:
                     target = target.masked_fill(~rivals.yaku_mask[:256, ..., j], -1)
+                if (
+                    name == "yakuhai"
+                    and rivals.meld is not None
+                    and rivals.meld.flush is not None
+                ):
+                    target = target.masked_fill(
+                        rivals.meld.allowed[:256, 1:, :, 1].any(-1), -1
+                    )
                 self.binary("rival_" + name, probs[..., j], target)
         if rivals.meld is not None and linked.size(1) >= event_forecast.LABELS.stop:
-            meld = event_forecast.MeldPrediction(*(x[:256] for x in rivals.meld))
+            meld = event_forecast.MeldPrediction(
+                *(None if x is None else x[:256] for x in rivals.meld)
+            )
             codes = linked[:256, event_forecast.LABELS].masked_fill(
                 ~observed[:, None], -1
             )
             ordinary, family, pattern = meld.targets(codes)
             probs = meld.inputs()
+            if meld.flush is not None:
+                either, pure, suit = event_forecast.flush_targets(codes[:, 1:])
+                p_any, p_pure, p_suit = meld.flush_probs()
+                logits = meld.flush[:, 1:]
+                self.binary(
+                    "rival_flush",
+                    p_any[:, 1:, 0],
+                    either.masked_fill(logits[..., 0] == -1e4, -1),
+                )
+                self.binary(
+                    "rival_pure_given_flush",
+                    p_pure[:, 1:, 0],
+                    pure.masked_fill(logits[..., 1] == -1e4, -1),
+                )
+                unknown = (logits[..., 2:] != -1e4).all(-1)
+                for k, key in enumerate(("man", "pin", "sou")):
+                    self.binary(
+                        "rival_flush_" + key,
+                        p_suit[:, 1:, k],
+                        (suit == k).long().masked_fill((suit < 0) | ~unknown, -1),
+                    )
+                for j, key in enumerate(("sangen", "suushi")):
+                    label = family[:, 1:, j]
+                    raw = meld.honors[:, 1:, j]
+                    self.binary(
+                        "rival_" + key,
+                        raw[..., 0].sigmoid(),
+                        (label > 0)
+                        .long()
+                        .masked_fill((label < 0) | (raw[..., 0].abs() == 1e4), -1),
+                    )
+                    self.binary(
+                        "rival_big_given_" + key,
+                        raw[..., 1].sigmoid(),
+                        (label == 2)
+                        .long()
+                        .masked_fill((label <= 0) | (raw[..., 1].abs() == 1e4), -1),
+                    )
             for j, goal in enumerate(event_forecast.MELD_GOALS):
+                if meld.flush is not None and goal == 1:
+                    continue
                 name = hand_forecast.SINGLE_GOALS[goal]
                 self.binary(
                     "meld_" + name, probs.members[:, 1:, :, j], ordinary[:, 1:, :, j]

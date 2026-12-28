@@ -39,6 +39,7 @@ from . import wait_profiles as wp
 from .action_tokens import (
     FIXED_FIELDS,
     PRIVATE_FIELDS,
+    PROFILE_FIELDS,
     RESERVE_FIELDS,
     ROUTE_FIELDS,
     SEAT_FIELDS,
@@ -562,6 +563,7 @@ class MahjongPolicy(DiscreteActorCritic):
         oracle_predictor=True,
         river_risk=False,
         meld_yaku=False,
+        flush_profiles=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -612,6 +614,9 @@ class MahjongPolicy(DiscreteActorCritic):
         self.actor_seat_latent = actor_seat_latent
         self.actor_later_calls = actor_later_calls
         self.reader_passage = reader_passage
+        if flush_profiles and not (meld_yaku and opponent_yaku):
+            raise ValueError("flush profiles require meld and seat yaku")
+        self.flush_profiles = flush_profiles
         if actor_later_calls and not (decision_tokens and whole_waits):
             raise ValueError("later call evidence requires WU per-face forecasts")
         if (
@@ -704,7 +709,8 @@ class MahjongPolicy(DiscreteActorCritic):
                 "score routes require payments, defense targets and turn forecasts"
             )
         goals = hf.SINGLE_GOALS if score_routes else hf.GOALS
-        self.seat_fields = SEAT_FIELDS + (FIXED_FIELDS if score_routes else 0)
+        fixed_fields = FIXED_FIELDS + (PROFILE_FIELDS if flush_profiles else 0)
+        self.seat_fields = SEAT_FIELDS + (fixed_fields if score_routes else 0)
         if action_payments and not (whole_waits and wait_profiles and independent_hand):
             raise ValueError("action payments require the WN hand and wait observers")
         self.turn_forecasts = turn_forecasts
@@ -1202,7 +1208,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         )
                 if score_routes:
                     self.public_inputs["locked_yaku"] = nn.Linear(
-                        FIXED_FIELDS, width, bias=False
+                        fixed_fields, width, bias=False
                     )
                     # Retain the old serialized rows while omitting the
                     # composite suit routes in all three outcome encoders.
@@ -1512,7 +1518,17 @@ class MahjongPolicy(DiscreteActorCritic):
                     self.opponents.river_risk = event_forecast.RiverRisk(width)
                     extra += event_forecast.RIVER_FIELDS
                 if meld_yaku:
-                    self.opponents.meld_yaku = event_forecast.MeldYaku(width)
+                    self.opponents.meld_yaku = event_forecast.MeldYaku(
+                        width, flush_profiles=flush_profiles
+                    )
+                    if flush_profiles:
+                        # Shared public flush head replaces two independent seat logits.
+                        self.player_forecast.yaku = nn.Linear(
+                            width, 1 + len(hf.SINGLE_GOALS) - 2
+                        )
+                        self.actor_flush = nn.Linear(5, width, bias=False)
+                        self.actor_suits = nn.Linear(4, width, bias=False)
+                        self.critic_suits = nn.Linear(4, width, bias=False)
                     self.actor_yaku_families = nn.Linear(
                         len(event_forecast.FAMILIES), width, bias=False
                     )
@@ -1885,7 +1901,9 @@ class MahjongPolicy(DiscreteActorCritic):
             seats = self.opponents.player(state, previous, flags)
             if self.score_routes:
                 seats = seats + self.public_inputs.locked_yaku(
-                    fixed_yaku(visible, state, KINDS)
+                    fixed_yaku(
+                        visible, state, KINDS, flush_profiles=self.flush_profiles
+                    )
                 )
             if hasattr(inputs, "token_roles"):
                 prefix, seats = inputs.token_roles(state, prefix, seats)
@@ -2275,7 +2293,18 @@ class MahjongPolicy(DiscreteActorCritic):
             )
         if self.score_routes:
             seats = situation[:, PRIVATE_FIELDS:].unflatten(-1, (4, SEAT_FIELDS))
-            seats = torch.cat((seats, fixed_yaku(t[:, PAD_HAND:], state, KINDS)), -1)
+            seats = torch.cat(
+                (
+                    seats,
+                    fixed_yaku(
+                        t[:, PAD_HAND:],
+                        state,
+                        KINDS,
+                        flush_profiles=self.flush_profiles,
+                    ),
+                ),
+                -1,
+            )
             situation = torch.cat((situation[:, :PRIVATE_FIELDS], seats.flatten(1)), -1)
         quotes = extra.pop() if self.rank_forecast else None
         safety = extra.pop() if self.tile_safety else None
@@ -2443,6 +2472,12 @@ class MahjongPolicy(DiscreteActorCritic):
                     actor_ready=actor_ready,
                 )
                 if meld is not None:
+                    if self.flush_profiles:
+                        any_flush, pure, suits = meld.flush_probs(yaku_scale)
+                        profile = torch.cat(
+                            (any_flush, any_flush * pure, any_flush * suits), -1
+                        )
+                        actor_memory = actor_memory + self.actor_flush(profile)
                     meld = meld.inputs(yaku_scale)
                     actor_memory = actor_memory + self.actor_yaku_families(meld.seats)
                 if self.wait_profiles:
@@ -3097,6 +3132,15 @@ class MahjongPolicy(DiscreteActorCritic):
                             seat_input = seat(take(seats)) + F.pad(
                                 target(take(table_targets)), (0, 0, 1, 0)
                             )
+                            if self.flush_profiles:
+                                codes = take(t)[:, None, :PAD_HAND, 1]
+                                if critic and private_hands is not None:
+                                    codes = torch.cat((codes, private_hands), 1)
+                                proj = self.critic_suits if critic else self.actor_suits
+                                suit_input = proj(event_forecast.concealed_suits(codes))
+                                seat_input = seat_input + F.pad(
+                                    suit_input, (0, 0, 0, 4 - codes.size(1))
+                                )
                             face_input = (
                                 self.central.stock(stock) if stock is not None else None
                             )

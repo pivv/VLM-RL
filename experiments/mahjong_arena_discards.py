@@ -202,6 +202,12 @@ def show(side, stats):
         f"{side}  상대 리치 중 {c['n']:,}타  리치자 전원 안전 {c['confirmed']:,}타 (리치 후 통과 포함 {c['after_riichi']:,}타)"
         f"  리치자 방총 {c['confirmed.riichi_hit']}건  타가만 방총 {c['confirmed.other_hit']}건"
     )
+    available = c["confirmed"] + c["bypass"]
+    if available:
+        print(
+            f"  공통 안전패 보유 시 미확인패 선택 {c['bypass']:,}/{available:,}타 ({c['bypass'] / available:.2%})  "
+            f"보유 시 전체 리치자 방총 {(c['bypass.riichi_hit'] + c['confirmed.riichi_hit']) / available:.2%}"
+        )
     for key, label in (
         ("unconfirmed", "미확인패 선택 전체"),
         ("no_safe", "공통 안전패 없음"),

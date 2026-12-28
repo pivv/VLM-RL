@@ -251,12 +251,14 @@ def test_new_and_legacy_actor_recipe():
         options.evidence_settings(cli("--event-mask", "1"), "vrpo")
 
 
-def test_real_call_hidden_hand_separation_and_auxiliary_gradients():
+@pytest.mark.parametrize("profiles", [False, True])
+def test_real_call_hidden_hand_separation_and_auxiliary_gradients(profiles):
     args = build(
         options.settings(
             cli(
                 "--critic-mode",
                 "vrpo",
+                "--flush-profiles" if profiles else "--no-flush-profiles",
                 "--actor-width",
                 "192",
                 "--critic-layers",
@@ -293,14 +295,30 @@ def test_real_call_hidden_hand_separation_and_auxiliary_gradients():
     linked = torch.full((2, 1204), -1, dtype=torch.int16)
     linked[:, 1199] = 1
     linked[:, 1200] = 0
+    if profiles:
+        linked[0, 1201] = 1 << 5  # small dragons
+        linked[1, 1201] = 1 << 8  # big winds
     linked[:, 960:966] = 0
     linked[:, 1102] = 1
     linked[:, 1196:1199] = 0
     losses = hf.losses(forecast, [0, 0], (), linked=linked)
     loss = sum(v for k, v in losses.items() if k.endswith("yaku"))
     assert loss.isfinite()
-    loss.backward()
-    assert model.opponents.meld_yaku.member.weight.grad.norm() > 0
+    loss.backward(retain_graph=profiles)
+    if profiles:
+        # Only settled family members supervise size, and never the other family.
+        grad = torch.autograd.grad(
+            losses["forecast_honor_type_yaku"],
+            forecast.players.meld.honors,
+            retain_graph=True,
+        )[0]
+        assert grad.nonzero().tolist() == [[0, 1, 0, 1], [1, 1, 1, 1]]
+        assert grad[0, 1, 0, 1] > 0 and grad[1, 1, 1, 1] < 0
+        # This terminal chi precludes both tanyao and toitoi.
+        assert model.opponents.meld_yaku.member.weight.grad.norm() == 0
+        assert model.opponents.meld_yaku.flush.weight.grad.norm() > 0
+    else:
+        assert model.opponents.meld_yaku.member.weight.grad.norm() > 0
     assert model.opponents.meld_yaku.family.weight.grad.norm() > 0
     ef.configure(model, (0.0, 1.0, 0.0, 123))
     altered, _, pred, public_changed = model(
@@ -441,6 +459,11 @@ def test_clean_reports_and_oracle_q_remain_separate_from_actor_augmentation():
     assert report["public_yaku_given_win"][1]["sets"][0]["related"]["daisangen"] == 0
     own = report["public_yaku_given_win"][1]
     assert own["p_win"] is None and "p_win_and_related" not in own["sets"][0]
+    assert own["flush"]["suit_given_flush"] == {"m": 1.0, "p": 0.0, "s": 0.0}
+    related = own["sets"][0]["related"]
+    assert related["honitsu"] + related["chinitsu"] == pytest.approx(
+        own["flush"]["p_flush"]
+    )
     for player in report["public_yaku_given_win"]:
         detail = player["pattern_details"]
         assert list(detail["sanshoku_doujun"]) == [

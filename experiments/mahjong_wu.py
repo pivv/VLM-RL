@@ -156,7 +156,7 @@ def preflight(args, mark=print):
     )
     print(
         f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
-        f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  "
+        f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  일색·삼원·사희 계층 예측 {plan.flush_profiles}  "
         f"손패별 이후 울기 {plan.actor_later_calls}"
     )
     if plan.event_mask or plan.event_noise or plan.event_shuffle:

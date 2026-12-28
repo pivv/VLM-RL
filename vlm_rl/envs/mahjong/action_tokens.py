@@ -443,10 +443,11 @@ class ActionTokens(nn.Module):
 
 # In addition to existing seat facts (yakuhai han and visible dora).
 FIXED_FIELDS = 3
+PROFILE_FIELDS = 7  # normalized dragon/wind sets, yakuhai, suits and honors
 
 
 @torch.no_grad()
-def fixed_yaku(events, state, kinds):
+def fixed_yaku(events, state, kinds, *, flush_profiles=False):
     """Yaku witnessed in public sets, in seat order. No inference about the pair.
 
     Output: has yaku, locked ordinary han / 13, yakuman visible. A yakuman
@@ -502,6 +503,20 @@ def fixed_yaku(events, state, kinds):
     yakuman = (
         dragons.all(-1) | winds.all(-1) | (kans == 4) | (count(matches("ankan")) == 4)
     )
-    return torch.stack(
+    locked = torch.stack(
         ((ordinary > 0) | yakuman, ordinary.masked_fill(yakuman, 0) / 13, yakuman), -1
+    )
+    if not flush_profiles:
+        return locked
+    # Same public facts for the reader, Actor and centralized Critic.
+    return torch.cat(
+        (
+            locked,
+            dragons.sum(-1, keepdim=True) / 3,
+            winds.sum(-1, keepdim=True) / 4,
+            (value > 0)[..., None],
+            (suits | sequences).any(-1),
+            sets[..., 27:].any(-1, keepdim=True),
+        ),
+        -1,
     )

@@ -80,6 +80,7 @@ def policy_from_config(cfg):
                 "oracle_predictor",
                 "river_risk",
                 "meld_yaku",
+                "flush_profiles",
                 "oracle_forecast",
                 "oracle_risk",
                 "draw_gate_layer",

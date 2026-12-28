@@ -4136,6 +4136,7 @@ def main(argv=None, *, runtime=None):
         oracle_predictor=args.oracle_predictor,
         river_risk=args.river_risk,
         meld_yaku=args.meld_yaku,
+        flush_profiles=args.flush_profiles,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,

@@ -305,3 +305,26 @@ def test_acceleration_counts_rejections_and_prism_waves_separately():
     assert "그래프 해제 후 기본 추론 37회" in text
     assert "크기 초과 2회" in text and "초과 원인 점수 후보 1, 쯔모 전망 1" in text
     assert "분기 묶음 처리 10회 (배정당 2.5개)" in text and "정렬 36지점" in text
+
+
+def test_profile_reports_save_share_over_only_measured_updates(monkeypatch, capsys):
+    rows = [
+        {
+            "start": "normal",
+            "matches": 1,
+            "update_seconds": 5,
+            "checkpoint_seconds": 0.2,
+        },
+        {
+            "start": "normal",
+            "matches": 1,
+            "update_seconds": 15,
+            "checkpoint_seconds": 0.3,
+        },
+        {"start": "normal", "matches": 1, "update_seconds": 100},
+    ]
+    monkeypatch.setattr(profile, "read", lambda out: rows)
+    profile.show(None, 0, False)
+    assert (
+        "모델 저장  2/3회 측정  0.50초 / 갱신 20.0초 (2.50%)" in capsys.readouterr().out
+    )

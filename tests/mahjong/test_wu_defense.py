@@ -139,3 +139,32 @@ def test_status_groups_by_prism_settings(capsys):
     text = capsys.readouterr().out
     assert "2~4회 중 2회" in text and "104" in text
     assert "test" not in text
+
+
+def test_old_defense_counts_do_not_imply_no_prediction_errors(capsys):
+    row = {
+        "iteration": 115,
+        "start": "normal",
+        "branch_kind.defense": 2,
+        "branch_kind.defense_sacrifice": 5,
+        "branch_kind.defense_ron_error": 3,
+        "branch_kind.chi": 10,
+    }
+    prism.show([row], 1)
+    msg = capsys.readouterr().out
+    assert "위험도 역전 3 포함" in msg and "수비 혼합 기록 없음" in msg
+    assert "기본 수비 포함  10/20지점 (50.0%)" in msg
+    assert "별도 예측 검토 슬롯  기록 없음" in msg
+    row.update({"prediction_prism.matches": 4, "defense.mix_matches": 4})
+    prism.show([row], 1)
+    msg = capsys.readouterr().out
+    assert "별도 예측 검토 슬롯  론 오판 0" in msg and "수비 혼합 0" in msg
+
+
+def test_deal_in_gap_uses_each_models_own_seat_rounds(capsys):
+    c = defaultdict(Counter)
+    defense.scan(game(), lambda seat: "other" if seat else "WU", c)
+    defense.show("other", c, {})
+    msg = capsys.readouterr().out
+    assert "선언패·리치 후 방총 2/2회" in msg
+    assert "선언패 +25.00  리치 후 +25.00" in msg

@@ -153,6 +153,8 @@ def predict(model, views, batch, *, oracle=None):
             add("p.yaku", players.conditional())
             if players.meld is not None:
                 add("p.meld", players.meld.inputs())
+                if players.meld.flush is not None:
+                    add("p.flush", torch.cat(players.meld.flush_probs(), -1))
                 add("p.pattern", players.meld.pattern.float().softmax(-1))
             if model.opponents.river_risk is not None:
                 reader = model.opponents.tiles
@@ -566,6 +568,10 @@ def parse_args():
             "bypass",
             "confirmed",
             "quiet",
+            "declare",
+            "chase",
+            "first_riichi",
+            "dama_choice",
         ],
         default="all",
     )

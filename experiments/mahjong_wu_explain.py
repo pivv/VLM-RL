@@ -67,6 +67,7 @@ def event_report(model, seat, inputs, pred, public, players):
         ids = event_forecast.groups(events)[0]
         names = tuple(hand_forecast.SINGLE_GOALS[i] for i in event_forecast.MELD_GOALS)
         report["public_yaku_given_win"] = []
+        flush = players.meld.flush_probs() if players.meld.flush is not None else None
         for who in range(4):
             offset = (who - seat) % 4
             pattern = patterns[offset]
@@ -111,6 +112,21 @@ def event_report(model, seat, inputs, pred, public, players):
                     "sets": groups,
                 }
             )
+            families = report["public_yaku_given_win"][-1]["families"]
+            for key in ("sangen", "suushi"):
+                big = families["dai" + key]
+                total = families["shou" + key] + big
+                families[key] = total
+                families["big_given_" + key] = big / total if total else None
+            if flush is not None:
+                either, pure, suits = (row[0, offset] for row in flush)
+                report["public_yaku_given_win"][-1]["flush"] = {
+                    "p_flush": either.item(),
+                    "p_chinitsu_given_flush": pure.item() if either.item() else None,
+                    "suit_given_flush": dict(zip("mps", suits.tolist(), strict=True))
+                    if either.item()
+                    else None,
+                }
     if public is not None:
         reader = model.opponents.tiles
         ids = inputs[1][:, :PAD_HAND, 1].long()

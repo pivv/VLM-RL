@@ -25,6 +25,19 @@ LABELS = slice(1200, 1204)
 
 def _pattern(names, win, board):
     if not names.intersection(("ittsu", "sanshoku doujun", "sanshoku doukou")):
+        if not names.intersection(("honitsu", "chinitsu")):
+            return 0
+        # 20..22 share the pattern field. A simultaneous straight already
+        # carries the suit in 17..19. Old recordings use 0 for an unknown suit.
+        for tile in (*win.get("concealed", ()), *win.get("tiles", ())[:1]):
+            if 0 <= tile < 108:
+                return 20 + tile // 36
+        if board is not None:
+            p = board.players[win["seat"]]
+            for groups in (p.chis, p.pons, p.ankans, p.daiminkans, p.chakans):
+                for group in groups:
+                    if group[0] < 108:
+                        return 20 + group[0] // 36
         return 0
     if board is None:
         return 31
@@ -279,16 +292,72 @@ def groups(events):
     return events[..., GROUP].masked_fill(events[..., OFFSET] == 0, 0)
 
 
+def flush_targets(codes):
+    """Winner -> either flush -> purity and suit. -1 skips unknown targets."""
+    pattern = codes.long() >> 9
+    pure = (codes.long() >> 4) & 1
+    flush = (codes & 24) != 0
+    valid = (codes >= 0) & flush
+    suit = (pattern - 17) % 3
+    return (
+        flush.long().masked_fill(codes < 0, -1),
+        pure.masked_fill(~valid, -1),
+        suit.masked_fill(~valid | (pattern < 17) | (pattern > 22), -1),
+    )
+
+
+@torch.no_grad()
+def concealed_suits(codes):
+    """Fractions of a full hand, using only the caller's permitted hands."""
+    ids = (codes.long() - 1) % FACES
+    counts = torch.zeros((*ids.shape[:-1], 4), device=ids.device, dtype=torch.float32)
+    return counts.scatter_add_(-1, ids // 9, (codes > 0).float()) / PAD_HAND
+
+
+@torch.no_grad()
+def flush_marginals(raw, factor=None):
+    any_flush = adjust(raw[..., :1].sigmoid(), factor)
+    pure = any_flush * raw[..., 1:2].sigmoid()
+    return torch.cat((any_flush - pure, pure), -1)
+
+
 class MeldPrediction(NamedTuple):
     logits: torch.Tensor  # [batch, seat, set, ordinary goal], given a win
     allowed: torch.Tensor
-    honors: torch.Tensor  # [batch, seat, dragon/wind, none/small/big]
+    honors: (
+        torch.Tensor
+    )  # [batch, seat, dragon/wind, any/big|any] or legacy none/small/big
     related: torch.Tensor  # [batch, seat, set, dragon/wind]
 
     pattern: (
         torch.Tensor
     )  # none, seven run starts, nine pung ranks, three straight suits
     routes: torch.Tensor  # eligible class per set and pattern family (0 = unrelated)
+
+    flush: torch.Tensor | None = (
+        None  # any | win, pure | flush, three suit logits | flush
+    )
+
+    @torch.no_grad()
+    def flush_probs(self, factor=None):
+        any_flush, pure, suits = self.flush.split((1, 1, 3), -1)
+        # Perturb the shared probability only. The two marginals still sum
+        # to P(flush | win), even on rows with masked or perturbed evidence.
+        any_flush = adjust(any_flush.sigmoid(), factor)
+        suits = suits.softmax(-1).masked_fill(suits == -1e4, 0)
+        return any_flush, pure.sigmoid(), suits
+
+    @torch.no_grad()
+    def ordinary_probs(self, factor=None):
+        ordinary = self.logits.sigmoid().masked_fill(~self.allowed, 0)
+        if factor is not None:
+            ordinary = adjust(ordinary, factor.unsqueeze(2))
+        if self.flush is not None:
+            ordinary[..., 1] = self.allowed[..., 1]
+            ordinary[..., 3:] = (
+                flush_marginals(self.flush, factor).unsqueeze(2) * self.allowed[..., 3:]
+            )
+        return ordinary
 
     def targets(self, codes):
         bits = torch.arange(9, device=codes.device)
@@ -298,6 +367,7 @@ class MeldPrediction(NamedTuple):
         small, big = flags[..., len(MELD_GOALS) :].unflatten(-1, (2, 2)).unbind(-1)
         family = (small + 2 * big).masked_fill(codes[..., None] < 0, -1)
         pattern = codes.long() >> 9
+        pattern = pattern.masked_fill((pattern >= 20) & (pattern <= 22), 0)
         return (
             ordinary.float().masked_fill(~valid, -1),
             family,
@@ -305,21 +375,33 @@ class MeldPrediction(NamedTuple):
         )
 
     @torch.no_grad()
+    def honor_probs(self, factor=None):
+        """Return small and big marginals in the same order for both model versions."""
+        h = self.honors
+        if h.size(-1) == 2:
+            family, subtype = h.sigmoid().unbind(-1)
+            if factor is not None:
+                # Scaling affects the family only. Fully exposed sets are facts.
+                family = torch.where(h[..., 0] == 1e4, family, adjust(family, factor))
+            big = family * subtype
+            return torch.stack((family - big, big), -1)
+        if factor is None:
+            return h.softmax(-1)[..., 1:]
+        shift = factor.clamp_min(1e-6).log().unsqueeze(2)
+        tilted = torch.cat((h[..., :1], h[..., 1:] + shift), -1)
+        return tilted.softmax(-1)[..., 1:].masked_fill(
+            (factor == 0).unsqueeze(2) & (h[..., :1] != -1e4), 0
+        )
+
+    @torch.no_grad()
     def inputs(self, factor=None):
-        ordinary = self.logits.sigmoid().masked_fill(~self.allowed, 0)
-        h, p = self.honors, self.pattern
+        ordinary = self.ordinary_probs(factor)
+        h, p = self.honor_probs(factor), self.pattern
         if factor is not None:
-            # Tilt all non-null outcomes together to keep each categorical
-            # distribution normalized, including "none".
             shift = factor.clamp_min(1e-6).log()
-            h = torch.cat((h[..., :1], h[..., 1:] + shift.unsqueeze(2)), -1)
             p = torch.cat((p[..., :1], p[..., 1:] + shift), -1)
-            ordinary = adjust(ordinary, factor.unsqueeze(2))
-        h, p = h.softmax(-1)[..., 1:], p.softmax(-1)
+        p = p.softmax(-1)
         if factor is not None:
-            # A third fixed dragon set or a fourth wind set is public fact.
-            forced = self.honors[..., :1] == -1e4
-            h = h.masked_fill((factor == 0).unsqueeze(2) & ~forced, 0)
             p = p.masked_fill(factor == 0, 0)
         summary = torch.cat(
             (
@@ -350,19 +432,20 @@ class MeldInputs(NamedTuple):
 class MeldYaku(nn.Module):
     """One ordinary prediction per set, one honor-family outcome per player."""
 
-    def __init__(self, width):
+    def __init__(self, width, *, flush_profiles=False):
         super().__init__()
-        self.member = nn.Linear(width, len(MELD_GOALS))
-        self.family = nn.Linear(width, 6 + 20)
+        self.member = nn.Linear(width, 2 if flush_profiles else len(MELD_GOALS))
+        self.flush = nn.Linear(width, 5) if flush_profiles else None
+        self.family = nn.Linear(width, (4 if flush_profiles else 6) + 20)
 
     def forward(
         self, encoded, public, events, state, possible, public_seen, *, reader=None
     ):
         slot = groups(events)
         # A pon and its added tile occupy one slot. Projection commutes with
-        # averaging, so only five channels need to be pooled for each set.
+        # averaging, so only learned channels need to be pooled for each set.
         values = self.member(encoded).float()
-        pooled = values.new_zeros(len(events), 1 + SEATS * SLOTS, len(MELD_GOALS))
+        pooled = values.new_zeros(len(events), 1 + SEATS * SLOTS, values.size(-1))
         pooled.scatter_add_(1, slot[..., None].expand_as(values), values)
         face = (events[..., 1] - 1) % FACES
         wind = (state[:, 16:17] * 12).round().long() // 4
@@ -406,6 +489,30 @@ class MeldYaku(nn.Module):
         # honor requires three copies. Public counts never include the hand.
         honors = torch.arange(27, 34, device=slot.device)
         base_face = counts[..., 5] // size[..., 0].clamp_min(1)
+        flush = None
+        if self.flush is not None:
+            # All fixed sets must participate in the same flush. The public
+            # seated token, including our own, supplies a single distribution.
+            occupied = (size[..., 0] > 0) & (base_face < 27)
+            suits = torch.arange(3, device=slot.device)
+            possible_suit = ~(
+                occupied[..., None] & ((base_face // 9)[..., None] != suits)
+            ).any(2)
+            valid = torch.cat((possible[..., 6:8], possible_suit), -1)
+            flush = self.flush(public).float().masked_fill(~valid, -1e4)
+            # Match the historical five-channel order for PRISM and audits.
+            # Only 0 and 2 are independent set logits.
+            logits = torch.cat(
+                (
+                    logits[..., :1],
+                    torch.where(allowed[..., 1:2], 30.0, -30.0),
+                    logits[..., 1:],
+                    torch.logit(flush_marginals(flush).clamp(1e-12, 1 - 1e-7))
+                    .unsqueeze(2)
+                    .expand(-1, -1, SLOTS, -1),
+                ),
+                -1,
+            )
         held = (base_face[..., None] == honors).any(2)
         blocked = public_seen[:, None, 27:].masked_fill(held, 0)
         if reader is not None:
@@ -428,11 +535,18 @@ class MeldYaku(nn.Module):
         missing = by_family(blocked >= 0.5)
         small &= (missing <= 1) & (by_family(blocked >= 0.75) == 0)
         big &= missing == 0
-        possible = torch.stack((fixed < needed, small, big), -1)
-        honors, pattern = self.family(public).float().split((6, 20), -1)
-        # Finite sentinel also keeps CE finite for ignored rows with a
-        # placeholder class of "none" when a big form is already committed.
-        honors = honors.unflatten(-1, (2, 3)).masked_fill(~possible, -1e4)
+        honor_width = self.family.out_features - 20
+        honors, pattern = self.family(public).float().split((honor_width, 20), -1)
+        honors = honors.unflatten(-1, (2, honor_width // 2))
+        if flush is not None:
+            # First logit: either form given a win. Second: big given this
+            # family. When only one form remains, its type is already known.
+            allowed_honor = torch.stack((small | big, big), -1)
+            certain = torch.stack((fixed >= needed, big & ~small), -1)
+            honors = honors.masked_fill(~allowed_honor, -1e4).masked_fill(certain, 1e4)
+        else:
+            possible = torch.stack((fixed < needed, small, big), -1)
+            honors = honors.masked_fill(~possible, -1e4)
 
         # A run's mean face is its centre. Triplets and kans have a single face.
         chi = counts[..., 6] > 0
@@ -467,4 +581,5 @@ class MeldYaku(nn.Module):
             related,
             pattern.masked_fill(impossible, -1e4),
             routes,
+            flush,
         )

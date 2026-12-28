@@ -384,10 +384,28 @@ def show(name, counts, probes):
         print(
             "  행동당 방총  "
             + "  ".join(
-                f"{label} {c[f'hits.{state}']}/{c[f'offers.{state}']}"
+                f"{label} {c[f'hits.{state}']}/{c[f'offers.{state}']} ({c[f'hits.{state}'] / c[f'offers.{state}']:.2%})"
                 for state, label in SOURCES.items()
                 if c[f"offers.{state}"]
             )
+        )
+        riichi = c["offers.declare"]
+        if riichi:
+            losses = c["hits.declare"] + c["hits.locked"]
+            print(
+                f"  내 리치 선언 {riichi / c['hands']:.2%}  선언패·리치 후 방총 {losses:,}/{riichi:,}회 ({losses / riichi:.2%})  "
+                f"전체 좌석·국 기준 {losses / c['hands']:.2%}"
+            )
+    if "WU" in counts and name in counts:
+        a, b = counts["WU"], counts[name]
+
+        def gap(*keys):
+            return 100 * sum(a[k] / a["hands"] - b[k] / b["hands"] for k in keys)
+
+        print(
+            f"방총률 차이 WU−{name}  {gap('dealt'):+.2f}%p  "
+            f"선언패 {gap('hits.declare'):+.2f}  리치 후 {gap('hits.locked'):+.2f}  "
+            f"선택 {gap('hits.choice'):+.2f}  강제·창깡 {gap('hits.forced', 'hits.kan'):+.2f}%p"
         )
     if probes:
         print(

@@ -21,7 +21,8 @@ inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // They cannot supply an extra rank in all three suits. Hence the rank
 // (or straight's suit) is unique even with an unrelated fourth chi.
 inline int pattern(const Win& w,const Output& post) {
-    if(!(yaku(w,24)||yaku(w,25)||yaku(w,26))) return 0;
+    bool flush=yaku(w,34)||yaku(w,35);
+    if(!(flush||yaku(w,24)||yaku(w,25)||yaku(w,26))) return 0;
     const auto& p=post.p[w.seat];
     Bits once=0,twice=0,three=0;
     for(int i=0;i<p.size+(w.seat!=w.source);++i) {
@@ -35,6 +36,11 @@ inline int pattern(const Win& w,const Output& post) {
     }
     if(yaku(w,24)) {
         for(int i=0;i<3;++i) if(((once>>(9*i))&511)==511) return 17+i;
+    } else if(flush) {
+        // A flush excludes both three-suit patterns. A straight already
+        // encodes its suit above. Keep the existing 16-bit label layout.
+        for(int i=0;i<3;++i) if((once>>(9*i))&511) return 20+i;
+        return 0;
     } else {
         Bits mask=yaku(w,25)?once:three;
         mask=mask&(mask>>9)&(mask>>18);

@@ -616,6 +616,19 @@ def show(out, last, as_json):
     if not report:
         print("저장 완료된 갱신이 없습니다.")
         return
+    saved = [
+        r
+        for r in rows
+        if r.get("update_seconds", 0) > 0 and r.get("checkpoint_seconds") is not None
+    ]
+    if saved:
+        duration = sum(r["update_seconds"] for r in saved)
+        seconds = sum(r["checkpoint_seconds"] for r in saved)
+        print(
+            f"모델 저장  {len(saved):,}/{len(rows):,}회 측정  "
+            f"{seconds:.2f}초 / 갱신 {duration:.1f}초 ({seconds / duration:.2%})  "
+            f"회당 평균 {seconds / len(saved):.3f}초  최대 {max(r['checkpoint_seconds'] for r in saved):.3f}초"
+        )
     measured = [s["prism_after_play"] for s in report if s["prism_after_play"]]
     if measured:
         seconds = sum(m["seconds"] for m in measured)

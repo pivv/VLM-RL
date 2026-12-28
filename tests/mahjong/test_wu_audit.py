@@ -79,7 +79,12 @@ def test_predictors_replay_mixed_legal_widths_without_oracle_leakage():
     public = audit.predict(model, views, 1)
     both = audit.predict(model, views, 1, oracle=hidden)
     assert both["q"].shape == (2, both["actor"].shape[1], 4)
-    for key in ("actor", "opponents", "p.call", "p.yaku", "greedy"):
+    assert public["p.flush"].shape == (2, 4, 5)
+    assert public["p.flush"][1, 0, 2:].tolist() == [1, 0, 0]
+    np.testing.assert_allclose(
+        public["p.yaku"][..., 6:8].sum(-1), public["p.flush"][:, 1:, 0], atol=1e-6
+    )
+    for key in ("actor", "opponents", "p.call", "p.yaku", "p.flush", "greedy"):
         np.testing.assert_allclose(public[key], both[key], atol=1e-5)
     assert not np.isfinite(public["actor"][0, len(views[0].choices) :]).any()
 
@@ -95,10 +100,15 @@ def test_top_three_do_not_count_masked_exit_or_unranked_fourth_option():
 def test_oracle_can_read_the_second_and_third_ron_offer(monkeypatch):
     from play.mahjong.table import Table
     from vlm_rl.envs.mahjong import wu_table
+
     from .test_riichi_kan import multiple_ron
 
     model = policy_from_config(
-        ppo.training_config(build(options.settings(cli("--critic-mode", "vrpo"), 2)))
+        ppo.training_config(
+            build(
+                options.settings(cli("--critic-mode", "vrpo", "--no-flush-profiles"), 2)
+            )
+        )
     ).eval()
     assert model.oracle_forecast
     views, hidden = [], []
@@ -139,7 +149,9 @@ def test_oracle_can_read_the_second_and_third_ron_offer(monkeypatch):
 def test_record_resumes_after_partial_pair(tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
-    from experiments import mahjong_mixed, mahjong_wu_review as review
+
+    from experiments import mahjong_mixed
+    from experiments import mahjong_wu_review as review
 
     args = SimpleNamespace(
         arena=tmp_path / "arena",
@@ -161,7 +173,7 @@ def test_record_resumes_after_partial_pair(tmp_path, monkeypatch):
 
     save("config", {"checkpoint": digest, "opponent": "mahjax"})
     save("comparison", {"A": {"sha256": digest}, "pairs": 2})
-    items = [dict(seed=i, focal=0) for i in (100, 101)]
+    items = [{"seed": i, "focal": 0} for i in (100, 101)]
     save("paired", {"pairs": 2, "seeds": items})
     for item in items:
         for side in ("ppo", "mahjax"):
@@ -186,3 +198,53 @@ def test_record_resumes_after_partial_pair(tmp_path, monkeypatch):
     args.oracle = False
     with pytest.raises(ValueError, match="입력 불일치"):
         audit.record(args)
+
+
+def test_declared_vs_optional_dama_distinguishes_other_discards():
+    moves = [
+        {"action": [action, 32]}
+        for action in ("riichi", "riichi", "discard", "discard")
+    ]
+    positions = [
+        {"choices": [["riichi", t], ["discard", 32]]} for t in (32, 32, 32, 16)
+    ]
+    groups = report.declaration_groups(
+        positions, moves, np.array([False, True, False, True])
+    )
+    assert np.flatnonzero(groups["declare"]).tolist() == [0, 1]
+    assert np.flatnonzero(groups["first_riichi"]).tolist() == [0]
+    assert np.flatnonzero(groups["chase"]).tolist() == [1]
+    assert np.flatnonzero(groups["dama_choice"]).tolist() == [2]
+
+
+@pytest.mark.parametrize("width", [2, 3])
+def test_archived_honor_profiles_have_conditional_denominators(width):
+    from collections import Counter, defaultdict
+
+    truth = np.zeros((1, 3, 11), int)
+    truth[0, :, 0] = 1
+    truth[0, :, 8] = [1 << 5, 1 << 6, 1 << 7]
+    z = {
+        "reached": np.zeros((1, 3), bool),
+        "open_hand": np.zeros((1, 3), bool),
+        "owners": np.array([True, False, False, False]),
+        "labels": np.zeros((1, 3, 205)),
+        "opponents": np.zeros((1, 3, 139)),
+        "safe": np.zeros((1, 3, 34)),
+        "actual.outcomes": truth,
+        "p.yaku": np.zeros((1, 3, 8)),
+        "p.meld.seats": np.full((1, 4, 7), 0.25),
+        "forecast.players.meld.honors": np.zeros((1, 4, 2, width)),
+    }
+    # A publicly forced big form is not a test of either learned probability.
+    z["forecast.players.meld.honors"][0, 2, 0] = (
+        [1e4, 1e4] if width == 2 else [-1e4, -1e4, 0]
+    )
+    x = {"ids": np.array([0]), "seats": np.array([[1, 2, 3]])}
+    out = {"yaku": defaultdict(Counter)}
+    report.evaluate(z, x, np.array([True]), {"yaku"}, "rival", out)
+    c = out["yaku"]
+    assert c["삼원 계열"]["n"] == 2 and c["삼원 계열"]["actual"] == 1
+    assert c["삼원 중 대삼원"]["n"] == 1 and c["삼원 중 대삼원"]["actual"] == 0
+    assert c["사희 계열"]["n"] == 3 and c["사희 중 대사희"]["n"] == 1
+    assert c["사희 중 대사희"]["predicted"] == 0.5

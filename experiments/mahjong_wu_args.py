@@ -40,6 +40,7 @@ LEGACY_EVIDENCE = {
     "actor_seat_latent": True,
     "river_risk": False,
     "meld_yaku": False,
+    "flush_profiles": False,
     "actor_later_calls": False,
     "oracle_predictor": True,
 }
@@ -51,6 +52,7 @@ VRPO_EVIDENCE = {
     "actor_seat_latent": False,
     "river_risk": True,
     "meld_yaku": True,
+    "flush_profiles": True,
     "actor_later_calls": True,
     "oracle_predictor": False,
 }
@@ -67,6 +69,12 @@ def evidence_settings(args, mode, saved=None):
         if saved and value is not None and value != prior:
             raise ValueError(f"changing {key} requires a new run")
         evidence[key] = prior if value is None else value
+    if (
+        not saved
+        and not evidence["meld_yaku"]
+        and getattr(args, "flush_profiles", None) is None
+    ):
+        evidence["flush_profiles"] = False
     if not evidence["oracle_predictor"] and mode != "vrpo":
         raise ValueError("disabling oracle predictor inputs requires VRPO")
     enabled = evidence["river_risk"] or evidence["meld_yaku"]
@@ -82,6 +90,8 @@ def evidence_settings(args, mode, saved=None):
 
 
 def check_event_rates(config):
+    if config.get("flush_profiles") and not config["meld_yaku"]:
+        raise ValueError("flush profiles require meld yaku")
     mask, noise, shuffle = (config[k] for k in EVENT_RATES)
     if not (min(mask, noise, shuffle) >= 0 and mask + noise + shuffle <= 1):
         raise ValueError("event rates must be probabilities with sum <= 1")
@@ -119,6 +129,10 @@ def evidence_options(parser):
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
         ("meld_yaku", "predict yaku participation for each opponent meld"),
+        (
+            "flush_profiles",
+            "share suit and conditional flush, dragon and wind yaku predictions across sets",
+        ),
         ("actor_later_calls", "use conditional later call forecasts on hand tiles"),
         ("oracle_predictor", "include the public predictor in the VRPO Critic"),
     ):

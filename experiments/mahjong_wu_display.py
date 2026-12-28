@@ -138,6 +138,11 @@ def show_predictor(rows):
         ("rival_toitoi", "또이또이"),
         ("rival_chiitoitsu", "치또이츠"),
         ("rival_kokushi", "국사무쌍"),
+        ("rival_flush", "혼·청일색"),
+        ("rival_pure_given_flush", "일색 중 청일"),
+        ("rival_flush_man", "일색 중 만수"),
+        ("rival_flush_pin", "일색 중 통수"),
+        ("rival_flush_sou", "일색 중 삭수"),
         ("rival_honitsu", "혼일색"),
         ("rival_chinitsu", "청일색"),
         ("meld_tanyao", "부로 탕야오"),
@@ -145,8 +150,12 @@ def show_predictor(rows):
         ("meld_toitoi", "부로 또이또이"),
         ("meld_honitsu", "부로 혼일색"),
         ("meld_chinitsu", "부로 청일색"),
+        ("rival_sangen", "삼원 계열"),
+        ("rival_big_given_sangen", "삼원 중 대삼원"),
         ("rival_shousangen", "소삼원"),
         ("rival_daisangen", "대삼원"),
+        ("rival_suushi", "사희 계열"),
+        ("rival_big_given_suushi", "사희 중 대사희"),
         ("rival_shousuushi", "소사희"),
         ("rival_daisuushi", "대사희"),
         ("rival_sanshoku_doujun", "삼색동순"),
@@ -172,6 +181,11 @@ def show_predictor(rows):
         )
     if "rival_win" in metrics:
         print("역은 화료한 자리 기준  ·  울기는 실제 타패 후 성립한 부로 기준")
+    if "rival_flush" in metrics:
+        print(
+            "일색은 혼일색 또는 청일색  ·  청일 여부와 무늬는 일색 화료 중 부로로 확정되지 않은 표본"
+        )
+        print("부로로 확정된 역패는 직접 입력  ·  역패 예측 평가는 미확정 자리만 포함")
     if "later_calls" in metrics:
         print("이후 울기는 내가 이후에 버린 패 기준  ·  역전과 순위하락은 내 순위 기준")
     print("내 패는 공개 정보 기준  ·  AUC는 높을수록, Brier와 MAE는 낮을수록 좋음")

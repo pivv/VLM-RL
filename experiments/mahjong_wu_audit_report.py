@@ -77,6 +77,24 @@ def shortlist(scores, allowed, danger):
     return np.take_along_axis(allowed & ~danger, order[:, :3], axis=1).any(1)
 
 
+def declaration_groups(positions, moves, threats):
+    """Classify voluntary cuts by actual declaration and same-tile riichi option."""
+    declared = np.array([m["action"][0] == "riichi" for m in moves], dtype=bool)
+    declined = np.array(
+        [
+            m["action"][0] == "discard" and ["riichi", m["action"][1]] in p["choices"]
+            for p, m in zip(positions, moves, strict=True)
+        ],
+        dtype=bool,
+    )
+    return {
+        "declare": declared,
+        "first_riichi": declared & ~threats,
+        "chase": declared & threats,
+        "dama_choice": declined,
+    }
+
+
 def exposure(z):
     game = read(z, "game")
     views = read(z, "positions")
@@ -217,6 +235,7 @@ def exposure(z):
         "bypass": ready & ~known & option,
         "confirmed": ready & known,
         "quiet": ~ready,
+        **declaration_groups(positions, moves, ready),
         "ready_hand": posture == 0,
         "one_away": posture == 1,
         "far": posture >= 2,
@@ -359,8 +378,62 @@ def evaluate(z, x, selected, sections, target, out):
     if "yaku" in sections:
         c = out["yaku"]
         goals = z["p.yaku"][ids]
+        profiles = "p.flush" in z
         for j, key in enumerate(("화료", *hf.SINGLE_GOALS)):
-            observe(c[key], goals[..., j], truth[..., j], view)
+            valid = view
+            if profiles and key == "yakuhai":
+                valid = view & ~z["forecast.players.meld.allowed"][ids, 1:, :, 1].any(
+                    -1
+                )
+            observe(c[key], goals[..., j], truth[..., j], valid)
+        if "p.meld.seats" in z:
+            honors = z["p.meld.seats"][ids, 1:, :4].reshape(*code.shape, 2, 2)
+            raw_honors = z["forecast.players.meld.honors"][ids, 1:]
+            for j, (name, big) in enumerate((("삼원", "대삼원"), ("사희", "대사희"))):
+                kind = (code >> (5 + 2 * j)) & 3
+                marginal = honors[..., j, :]
+                total = marginal.sum(-1)
+                logits = raw_honors[..., j, :]
+                if logits.shape[-1] == 2:
+                    unknown = np.abs(logits[..., 0]) != 1e4
+                    both = np.abs(logits[..., 1]) != 1e4
+                    conditional = sigmoid(logits[..., 1])
+                else:
+                    # Older three-way classifiers use none / small / big.
+                    possible = logits != -1e4
+                    unknown = possible[..., 0] & possible[..., 1:].any(-1)
+                    both = possible[..., 1:].all(-1)
+                    conditional = sigmoid(logits[..., 2] - logits[..., 1])
+                valid = view & win & (code >= 0)
+                observe(c[name + " 계열"], total, kind > 0, valid & unknown)
+                observe(
+                    c[name + " 중 " + big],
+                    conditional,
+                    kind == 2,
+                    valid & (kind > 0) & both,
+                )
+        if profiles:
+            flush = z["p.flush"][ids, 1:]
+            raw = z["forecast.players.meld.flush"][ids, 1:]
+            yes = (truth[..., 6:8] == 1).any(-1)
+            observe(
+                c["혼·청일색"], flush[..., 0], yes, view & win & (raw[..., 0] != -1e4)
+            )
+            conditional = view & win & yes
+            observe(
+                c["일색 중 청일"],
+                flush[..., 1],
+                truth[..., 7],
+                conditional & (raw[..., 1] != -1e4),
+            )
+            unknown = (raw[..., 2:] != -1e4).all(-1) & (truth[..., 10] >= 0)
+            for j, name in enumerate("만통삭"):
+                observe(
+                    c["일색 중 " + name + "수"],
+                    flush[..., 2 + j],
+                    truth[..., 10] == j,
+                    conditional & unknown,
+                )
         for j, suit in enumerate("만통삭"):
             c["염색 정산"][suit] += int((view & (truth[..., 10] == j)).sum())
         if "p.pattern" in z:
@@ -393,6 +466,8 @@ def evaluate(z, x, selected, sections, target, out):
         rel = z["p.meld.members"][ids, 1:]
         valid = z["forecast.players.meld.allowed"][ids, 1:]
         for i, g in enumerate(ef.MELD_GOALS):
+            if g == 1 and "p.flush" in z:
+                continue
             observe(
                 c[hf.SINGLE_GOALS[g]],
                 rel[..., i],
@@ -427,6 +502,10 @@ GROUPS = {
     "bypass": "안전패 보유 후 미사용",
     "confirmed": "안전패 선택",
     "quiet": "리치 없음",
+    "declare": "내 리치 선언패",
+    "first_riichi": "내 선제 리치 선언패",
+    "chase": "내 추격 리치 선언패",
+    "dama_choice": "동일 패 리치 가능·다마 선택",
     "ready_hand": "텐파이 가능",
     "one_away": "최선 1샨텐",
     "far": "최선 2샨텐 이상",
@@ -574,7 +653,11 @@ def show_profiles(profiles):
                 print(
                     "  혼일·청일 화료 관측  "
                     + "  ".join(f"{s} {row[s]:,}" for s in "만통삭")
-                    + "  색 예측 없음"
+                    + (
+                        "  무늬별 예측 별도 집계"
+                        if "일색 중 만수" in c
+                        else "  색 예측 없음"
+                    )
                 )
                 continue
             if label == "외곽역 정산":
@@ -620,6 +703,7 @@ def summarize(args, version):
         )
         rows = {s: defaultdict(Counter) for s in ("WU", name)}
         stats = {s: tiles.new_stats() for s in rows}
+        counts = {s: Counter() for s in rows}
         profile = defaultdict(lambda: defaultdict(Counter))
         comparisons = []
         for meta, a, b in files:
@@ -628,7 +712,9 @@ def summarize(args, version):
                 with np.load(path, allow_pickle=False) as z:
                     x = exposure(z)
                     base = x["groups"][args.group]
+                    saved = read(z, "stats")
                     for side in rows:
+                        counts[side].update(saved["counts"][side])
                         acted = x["wu"] == (side == "WU")
                         for key, mask in x["groups"].items():
                             if key not in (
@@ -646,14 +732,12 @@ def summarize(args, version):
                             pair if side == "WU" else rival, x["score"], base & acted
                         )
                         if "safety" in sections:
-                            for field, entries in read(z, "stats")["discards"][
-                                side
-                            ].items():
+                            for field, entries in saved["discards"][side].items():
                                 if field in ("riichi", "first_defense"):
                                     stats[side][field].update(entries)
                                 else:
-                                    for label, counts in entries.items():
-                                        stats[side][field][label].update(counts)
+                                    for label, values in entries.items():
+                                        stats[side][field][label].update(values)
                     evaluate(z, x, base & x["wu"], sections, args.target, profile)
             comparisons.append(
                 [
@@ -666,12 +750,19 @@ def summarize(args, version):
             )
         ci = interval(comparisons)
         if "defense" in sections:
+            if args.group == "all":
+                from experiments.mahjong_wu_defense import show
+
+                show(name, counts, None)
             show_defense(rows, name, args.group, ci)
         if "situations" in sections:
             print(
                 "WU 상황별 타패  실방총 / 론 가능 / 예측 최저시 론 가능 / 같은 샨텐에서 회피한 실방총"
             )
             for key in (
+                "first_riichi",
+                "chase",
+                "dama_choice",
                 "ready_hand",
                 "one_away",
                 "far",
@@ -719,6 +810,7 @@ def summarize(args, version):
             "group": args.group,
             "target": args.target,
             "defense": rows,
+            "all_hand_counts": counts,
             "ci": ci,
             "profiles": profile,
             "safety": stats,

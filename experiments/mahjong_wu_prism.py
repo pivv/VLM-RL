@@ -136,28 +136,53 @@ def show(rows, last):
     total = sum(r.get("branch_steps", 0) for r in selected)
     roots = sum(c["branch_kind." + k] for k in names)
     dedicated = {k for k in names if k.startswith("defense_")}
+    recorded = {
+        k
+        for k in names
+        if all(
+            not r.get("branch_kind." + k) or f"prism_kind.{k}.steps" in r
+            for r in selected
+        )
+    }
     if roots:
         n = sum(c["branch_kind." + k] for k in dedicated)
         folds = c["branch_kind.defense_sacrifice"]
         mix = sum(
             c["branch_kind." + k] for k in dedicated if k.startswith("defense_mix_")
         )
-        measured = total and all(
-            not c["branch_kind." + k] or f"prism_kind.{k}.steps" in c for k in names
-        )
+        measured = total and recorded == names
         cost = sum(c[f"prism_kind.{k}.steps"] for k in dedicated)
         share = f"{cost / total:.1%}" if measured else "기록 없음"
-        print(
-            f"수비 전용  실행 {n:,}/{roots:,}지점 ({n / roots:.1%})  위협 {n - folds - mix:,}  공격 포기 {folds:,}  수비 혼합 {mix:,}  분기 스텝 비중 {share}"
+        inversion = c["branch_kind.defense_ron_error"]
+        mix_label = (
+            f"{mix:,}"
+            if mix or c["defense.mix_matches"]
+            else ("꺼짐" if actions in ("pair", "wide") else "기록 없음")
         )
+        print(
+            f"수비 전용  실행 {n:,}/{roots:,}지점 ({n / roots:.1%})  위협 {n - folds - mix:,} (위험도 역전 {inversion:,} 포함)  공격 포기 {folds:,}  수비 혼합 {mix_label}  분기 스텝 비중 {share}"
+        )
+        basic = c["branch_kind.defense"]
+        print(
+            f"기본 수비 포함  {n + basic:,}/{roots:,}지점 ({(n + basic) / roots:.1%})  기본 수비 {basic:,}지점"
+        )
+        if inversion:
+            print(
+                "위험도 역전은 실제 론 가능한 패를 통과 패보다 낮은 위험으로 예측한 경우"
+            )
         if c["defense.matches"] and "defense.covered" in c:
             covered, eligible = c["defense.covered"], c["defense.matches"]
             print(
                 f"유지율·예산 적용 전 수비 선정  {covered:,}/{eligible:,}반장 ({covered / eligible:.1%})"
             )
-        print(
-            f"별도 집계  기본 수비 {c['branch_kind.defense']:,}  론 오판 {c['branch_kind.prediction_ron_low'] + c['branch_kind.prediction_ron_high']:,}  론 대조 {c['branch_kind.control_ron_low'] + c['branch_kind.control_ron_high']:,}지점"
+        errors = (
+            c["branch_kind.prediction_ron_low"] + c["branch_kind.prediction_ron_high"]
         )
+        controls = c["branch_kind.control_ron_low"] + c["branch_kind.control_ron_high"]
+        if errors or controls or c["prediction_prism.matches"]:
+            print(f"별도 예측 검토 슬롯  론 오판 {errors:,}  론 대조 {controls:,}지점")
+        else:
+            print("별도 예측 검토 슬롯  " + ("꺼짐" if rate == 0 else "기록 없음"))
         if c["defense.mix_matches"]:
             print(
                 f"수비 혼합  대상 {c['defense.mix_matches']:,}반장  선정 {c['defense.mix_nominated']:,}  실행 {mix:,}지점  {c['defense.mix_actions']:,}행동"
@@ -212,6 +237,10 @@ def show(rows, last):
                 ]
             )
         )
+    if roots and not measured:
+        print(
+            "유형별 분기 기록이 없는 갱신이 있어 비용·우열 지표를 계산할 수 없는 칸은 -로 표시"
+        )
     print(
         "유형                       지점    제외   분기스텝   비용%   차이%   우세%   일관%   역전%   교정/오류"
     )
@@ -224,7 +253,7 @@ def show(rows, last):
     ):
         prefix = f"prism_kind.{name}."
         n = c["branch_kind." + name]
-        measured = n if prefix + "steps" in c else 0
+        measured = n if name in recorded else 0
         steps = c[prefix + "steps"]
         repeated = c[prefix + "repeated"]
         cost = f"{steps:,}" if measured else "-"
