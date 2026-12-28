@@ -432,6 +432,7 @@ class Graphs:
         # choices in a captured graph are otherwise invariant.
         family = (
             model,
+            (getattr(model, "event_training", None) or ())[:-1],
             tuple(
                 (x.dtype, x.shape[2:] if i in WIDTH else x.shape[1:])
                 for i, x in enumerate(batch)

@@ -255,7 +255,9 @@ class OutcomeReader(nn.Module):
             routes = rows[..., yaku.WIDTH : yaku.IMMEDIATE] / self.route_scale
             if self.route_columns is not None:
                 routes = routes.index_select(-1, self.route_columns)
-            features = features + self.routes(torch.cat((routes, visibility), -1))
+            if visibility is not None:
+                routes = torch.cat((routes, visibility), -1)
+            features = features + self.routes(routes)
         if self.wait_safety is not None:
             features = features + self.wait_safety(wait_safety)
         if ippatsu_embedding is not None:
@@ -271,7 +273,11 @@ class OutcomeReader(nn.Module):
         # Masked action rows cannot contribute to any score. Give them one
         # dummy key to prevent all-masked softmax, even on older torch builds.
         allowed[:, :, 0] |= ~valid
-        if self.pending is not None and wu_fast.enabled("SHARED_MASK"):
+        # The WU oracle still uses the same outcome mask when its learned
+        # pending estimates are absent and only the ippatsu quote remains.
+        if (
+            self.pending is not None or ippatsu_embedding is not None
+        ) and wu_fast.enabled("SHARED_MASK"):
             delta = wu_fast.outcome_attention(self.read, query, memory, allowed)
         else:
             delta = self.read(
@@ -419,6 +425,8 @@ class ActionTokens(nn.Module):
         special = query if self.joint_options else query + selected
         if special_risk is not None:
             special = special + special_risk + option_input * discard[..., None]
+        elif self.joint_options and option_input is not None:
+            special = special + option_input * discard[..., None]
         padding = (kind == 0) | discard
         tokens = torch.cat((hand, special), 1), torch.cat((mask, padding), 1)
         return (*tokens, memory) if return_memory else tokens

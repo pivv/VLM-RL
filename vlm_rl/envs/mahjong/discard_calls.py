@@ -63,7 +63,7 @@ class DiscardCalls(nn.Module):
         # Start with the same behavior as the riichi model for a paired run.
         nn.init.zeros_(self.project.weight)
 
-    def forward(self, pair, state, faces, kans):
+    def forward(self, pair, state, faces, kans, *, reader=None):
         face = (faces - 1) % 34
         seen = state[:, 54:88].gather(1, face) * 4
         # Public impossibilities only. No true opponent hand or pending offers.
@@ -71,6 +71,13 @@ class DiscardCalls(nn.Module):
         active = (state[:, 5:8] == 0)[:, :, None] & available[:, None]
         chi = active & (face[:, None] < 27)
         chi[:, 1:] = False
+        if reader is not None:
+            # Every chi needs two still available faces in the same suit.
+            left2, left, _, right, right2 = (reader.window(state[:, 54:88]) > 0).unbind(
+                -1
+            )
+            plausible = (left & (left2 | right)) | (right & right2)
+            chi[:, 0] &= plausible.gather(1, face)
         pon = active & (seen[:, None] <= 2)
         kan = active & (seen[:, None] <= 1) & (kans[:, None, None] < 4)
         valid = torch.stack((chi, pon, kan), -1)

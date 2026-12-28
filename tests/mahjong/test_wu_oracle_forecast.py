@@ -17,7 +17,13 @@ from .test_wu_scale import build, cli
 
 def test_switches_and_existing_run():
     config = opts.settings(cli("--critic-mode", "vrpo"), 2)
-    assert build(config).oracle_forecast and build(config).oracle_risk
+    assert build(config).oracle_forecast
+    assert not build(config).oracle_predictor and not build(config).oracle_risk
+    assert build(
+        opts.settings(cli("--critic-mode", "vrpo", "--oracle-predictor"), 2)
+    ).oracle_risk
+    with pytest.raises(ValueError, match="new run"):
+        opts.settings(cli("--oracle-predictor"), 2, config)
     del config["oracle_forecast"], config["oracle_risk"]
     assert not build(opts.settings(cli(), 2, config)).oracle_forecast
     with pytest.raises(ValueError, match="new run"):
@@ -100,8 +106,10 @@ def test_actual_discard_only_and_current_stock(device):
     assert not vrpo.hands(d, True)[..., oracle.DIST].any()
 
 
-def test_live_quotes_waits_actor_isolation_and_q_gradients():
-    cfg = opts.settings(cli("--critic-mode", "vrpo"), 2)
+@pytest.mark.parametrize("with_predictor", [True, False])
+def test_live_quotes_waits_actor_isolation_and_q_gradients(with_predictor):
+    flags = ["--oracle-predictor"] if with_predictor else []
+    cfg = opts.settings(cli("--critic-mode", "vrpo", *flags), 2)
     model = policy_from_config(ppo.training_config(build(cfg))).eval()
     t = Table((), 1222, 169)
     x = model._inputs([t.observation])
@@ -130,10 +138,56 @@ def test_live_quotes_waits_actor_isolation_and_q_gradients():
     hidden[..., oracle.FLAGS :] = 0
     alt, _, other = model((*x, hidden), **kwargs)
     assert torch.equal(act, alt) and not torch.equal(q, other)
-    model.oracle_risk = False
-    alt, _, other = model((*x, packet), **kwargs)
-    assert torch.equal(act, alt) and not torch.equal(q, other)
+    if with_predictor:
+        model.oracle_risk = False
+        alt, _, other = model((*x, packet), **kwargs)
+        assert torch.equal(act, alt) and not torch.equal(q, other)
     torch.testing.assert_close(model(x, actor_only=True)[0], act)
+
+
+@torch.no_grad()
+def test_oracle_ignores_learned_forecasts_and_cached_call_risks():
+    from .test_grouped_responses import chi_table
+
+    cfg = opts.settings(cli("--critic-mode", "vrpo"), 2)
+    model = policy_from_config(ppo.training_config(build(cfg))).eval()
+    tables = [Table((), 1222, 169), chi_table()]
+    x = model._inputs([t.observation for t in tables])
+    rows = torch.stack(
+        [torch.as_tensor(wu_table.Lane.from_table(t)._snap) for t in tables]
+    )
+    packet = oracle.packet(rows, vrpo.encode_hands(rows))
+    kw = {"action_values": True, "vector_q": True, "predictions": True}
+    act, _, pred, q = model((*x, packet), **kw)
+    for module in (
+        model.opponents,
+        model.player_forecast,
+        model.opponent_scores,
+        model.open_hand,
+        model.placement_head,
+        model.calibration,
+    ):
+        for param in module.parameters():
+            param.add_(0.1 * torch.randn_like(param))
+    # Keep the chosen follow-up action fixed but change its learned risk quote.
+    x[-6][..., 1:].fill_(0.8)
+    changed, v, other, after = model((*x, packet), **kw)
+    assert not torch.equal(pred, other) and not torch.equal(act, changed)
+    assert torch.equal(q, after)
+    torch.testing.assert_close(v, (changed.softmax(-1) * after[..., 0]).sum(1))
+
+
+def test_oracle_improving_draws_use_only_actual_remaining_copies():
+    from vlm_rl.envs.mahjong.draw_belief import DrawBelief
+
+    left = torch.zeros(1, 34)
+    left[0, 0], left[0, 33] = 3, 1
+    masks = torch.tensor([[[0, 0, 1 << 9], [2, 0, 0]]])
+    facts = torch.randn(1, 2, 10)
+    result = DrawBelief().oracle(left, masks, facts)
+    torch.testing.assert_close(result[0, 0, :3], torch.tensor([0.25, 0.5, 0.75]))
+    assert not result[0, 1, :3].any()
+    assert torch.equal(result[..., 3:], facts[..., 5:])
 
 
 def test_two_joint_reads_and_early_blockers_are_seat_private():

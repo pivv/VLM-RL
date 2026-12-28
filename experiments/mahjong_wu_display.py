@@ -116,10 +116,42 @@ def show_predictor(rows):
         ("tenpai", "텐파이"),
         ("wait_ready", "텐파이 대기"),
         ("ron_ready", "텐파이 론"),
+        ("ready_in_1", "1타 후 텐파이"),
+        ("ready_in_2", "2타 후 텐파이"),
         ("ready_in_3", "3타 후 텐파이"),
         ("held", "보유패"),
         ("called", "울기"),
+        ("called_chi", "치"),
+        ("called_pon", "퐁"),
+        ("called_daiminkan", "대명깡"),
+        ("later_calls", "이후 울기"),
         ("rival_win", "상대 화료"),
+        ("tsumo", "상대 쯔모"),
+        ("tsumo_overtaken", "쯔모 역전"),
+        ("tsumo_rank_drop", "쯔모 순위하락"),
+        ("ron_overtaken", "방총 역전"),
+        ("ron_rank_drop", "방총 순위하락"),
+        ("river_near_1", "옆패 대기"),
+        ("river_near_2", "두 칸 대기"),
+        ("rival_tanyao", "탕야오"),
+        ("rival_yakuhai", "역패"),
+        ("rival_toitoi", "또이또이"),
+        ("rival_chiitoitsu", "치또이츠"),
+        ("rival_kokushi", "국사무쌍"),
+        ("rival_honitsu", "혼일색"),
+        ("rival_chinitsu", "청일색"),
+        ("meld_tanyao", "부로 탕야오"),
+        ("meld_yakuhai", "부로 역패"),
+        ("meld_toitoi", "부로 또이또이"),
+        ("meld_honitsu", "부로 혼일색"),
+        ("meld_chinitsu", "부로 청일색"),
+        ("rival_shousangen", "소삼원"),
+        ("rival_daisangen", "대삼원"),
+        ("rival_shousuushi", "소사희"),
+        ("rival_daisuushi", "대사희"),
+        ("rival_sanshoku_doujun", "삼색동순"),
+        ("rival_sanshoku_doukou", "삼색동각"),
+        ("rival_ittsu", "일기통관"),
         ("public_self_ready", "내 텐파이"),
         ("public_self_wait", "내 대기"),
     ):
@@ -138,6 +170,10 @@ def show_predictor(rows):
         print(
             f"상대 화료 타점  MAE {points['mae']:,.0f}점{old}  표본 {points['n']:,}건"
         )
+    if "rival_win" in metrics:
+        print("역은 화료한 자리 기준  ·  울기는 실제 타패 후 성립한 부로 기준")
+    if "later_calls" in metrics:
+        print("이후 울기는 내가 이후에 버린 패 기준  ·  역전과 순위하락은 내 순위 기준")
     print("내 패는 공개 정보 기준  ·  AUC는 높을수록, Brier와 MAE는 낮을수록 좋음")
 
 

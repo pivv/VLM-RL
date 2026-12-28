@@ -151,11 +151,21 @@ def preflight(args, mark=print):
         else "기존 34패 1층 · 상대 손패 보정 1회"
     )
     print(f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}")
+    print(
+        f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
+        f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  "
+        f"손패별 이후 울기 {plan.actor_later_calls}"
+    )
+    if plan.event_mask or plan.event_noise or plan.event_shuffle:
+        print(
+            f"일반·PRISM  상대 한 자리 예측 일부 가림 {plan.event_mask:.1%}  확신도 변경 {plan.event_noise:.1%}  대기 교환 시도 {plan.event_shuffle:.1%}"
+        )
     if plan.critic_mode == "vrpo":
         from vlm_rl.envs.mahjong.vrpo import PRACTICE_LR_FACTOR
 
         print(
-            f"오라클 네 자리 전망 {plan.oracle_forecast}  직접 대기·방총 예측 입력 {plan.oracle_risk}"
+            f"오라클 네 자리 전망 {plan.oracle_forecast}  "
+            f"상대 예측기 입력 {plan.oracle_predictor}  직접 대기·방총 예측 입력 {plan.oracle_risk}"
         )
 
         print(

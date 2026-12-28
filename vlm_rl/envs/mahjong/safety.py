@@ -12,7 +12,7 @@ WAIT_SAFETY = 3 * 2  # river and post-riichi passage, per rival
 NEAR_SAFETY = 4 * (1 + WAIT_SAFETY)  # own river as well, offsets -2,-1,+1,+2
 
 
-def durable_reads(events, ids, waits, indices, discard, riichi):
+def durable_reads(events, ids, waits, indices, discard, riichi, *, current=False):
     """Public facts for neighbors and quoted waits, including faces not held.
 
     Use the full river even after riichi. A tile another player can safely
@@ -40,7 +40,16 @@ def durable_reads(events, ids, waits, indices, discard, riichi):
     offsets = torch.cat((offsets[..., :2], offsets[..., 3:]), -1)
     near = F.pad(table, (0, 0, 0, 1))[batch[..., None], offsets].flatten(2)
     quoted = rival[batch, (waits - 1) % 34]
-    return near & (ids > 0)[..., None], quoted & (waits > 0)[..., None], table
+    result = near & (ids > 0)[..., None], quoted & (waits > 0)[..., None], table
+    if not current:
+        return result
+    # The river prediction describes the present turn only. Age decreases
+    # towards the newest play. Melds restart the caller's temporary safety.
+    latest = age.new_full((len(events), 4), 256)
+    latest.scatter_reduce_(1, seat, age.masked_fill(age == 0, 256), reduce="amin")
+    latest_discard = last.amin(1, keepdim=True)
+    cycle = latest_discard < latest[..., None]
+    return (*result, river | (latest_discard < declared[..., None]) | cycle)
 
 
 # Per target in observer-relative order: river, after declaration, same

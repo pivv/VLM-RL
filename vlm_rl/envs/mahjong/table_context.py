@@ -14,7 +14,8 @@ from .safety import RIVER_CONTEXT
 
 # Suit/rank, dora, held/visible, durable safety, four seat count distributions,
 # four marginal waits and the three next-discard probabilities.
-FACE_FIELDS = 5 + 1 + 2 + 7 + 4 * 5 + 4 + 3
+FACE_FACTS = 5 + 1 + 2 + 7
+FACE_FIELDS = FACE_FACTS + 4 * 5 + 4 + 3
 HAND_CAPACITY = PAD_HAND + 4  # one extra physical tile per kan
 ADDED_TILE = 5  # private hand only. 2 still denotes the original claimed tile.
 
@@ -302,7 +303,8 @@ class TableContext(nn.Module):
         if self.inventory is not None:
             private = private + self.inventory(state[:, 20:88])
         players = players + F.pad(private[:, None] + own_status, (0, 0, 0, 3))
-        players = players + self.prediction(estimates)
+        if self.prediction is not None:
+            players = players + self.prediction(estimates)
         tags = getattr(tower, "token_roles", None)
         if tags is not None:
             table, players = tags(state, table, players)

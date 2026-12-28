@@ -175,6 +175,18 @@ class DrawBelief(nn.Module):
         ).clamp_min(0)
 
     @torch.no_grad()
+    def oracle(self, left, packed, facts):
+        """Frozen improving set, with actual copies outside all four hands."""
+        from .action_tokens import hit_within
+
+        useful = (packed[..., self.faces // 12] >> (self.faces % 12)) & 1
+        live = (useful * left[:, None]).sum(-1)
+        hit = hit_within(live, left.sum(-1, keepdim=True))
+        # Remove both offer estimates. Keep reserves and subsequent
+        # deterministic recovery, score and wait features.
+        return torch.cat((hit, facts[..., 5:]), -1)
+
+    @torch.no_grad()
     def forward(self, state, events, counts, reader, packed, discards):
         left = (4 - 4 * state[:, 54:88]).round().long()
         weights = self.weights(

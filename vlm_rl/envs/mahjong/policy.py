@@ -17,6 +17,7 @@ from . import (
     call_heads,
     decision_risk,
     draw_belief,
+    event_forecast,
     latency,
     overtake,
     placement,
@@ -546,6 +547,11 @@ class MahjongPolicy(DiscreteActorCritic):
         critic_mode="ppo",
         reader_layers=None,
         reader_ffn=False,
+        actor_seat_latent=True,
+        actor_later_calls=False,
+        oracle_predictor=True,
+        river_risk=False,
+        meld_yaku=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -593,6 +599,18 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("compact waits require score routes")
         self.hand_melds = hand_melds
         self.decision_tokens = decision_tokens
+        self.actor_seat_latent = actor_seat_latent
+        self.actor_later_calls = actor_later_calls
+        if actor_later_calls and not (decision_tokens and whole_waits):
+            raise ValueError("later call evidence requires WU per-face forecasts")
+        if (river_risk or meld_yaku or not actor_seat_latent) and not (
+            decision_tokens
+            and table_details
+            and opponent_tiles
+            and turn_forecasts
+            and score_routes
+        ):
+            raise ValueError("explicit event evidence requires WU table predictions")
         if ron_distribution and not decision_tokens:
             raise ValueError("conditional face prices require WU decision tokens")
         self.ron_distribution = ron_distribution
@@ -1432,10 +1450,13 @@ class MahjongPolicy(DiscreteActorCritic):
                     else None
                 )
                 reader.join_hand(reader_layers, encoder=encoder)
-        if (oracle_forecast or not oracle_risk) and critic_mode != "vrpo":
+        if (
+            oracle_forecast or not oracle_risk or not oracle_predictor
+        ) and critic_mode != "vrpo":
             raise ValueError("Oracle options require VRPO")
         self.oracle_forecast = oracle_forecast
-        self.oracle_risk = oracle_risk
+        self.oracle_predictor = oracle_predictor
+        self.oracle_risk = oracle_risk and oracle_predictor
         self.critic_mode = critic_mode
         self.central = None
         if critic_mode == "vrpo":
@@ -1446,6 +1467,66 @@ class MahjongPolicy(DiscreteActorCritic):
             self.value_head = "expected_q"
             with torch.random.fork_rng(devices=[]):
                 self.central = vrpo.Central(width, forecast=oracle_forecast)
+        self.event_training = None
+        if river_risk or meld_yaku:
+            self.register_buffer(
+                "event_seed", torch.zeros((), dtype=torch.long), persistent=False
+            )
+            # Keep all shared weights identical for same-seed ablations.
+            with torch.random.fork_rng(devices=[]):
+                extra = 0
+                if river_risk:
+                    self.opponents.river_risk = event_forecast.RiverRisk(width)
+                    extra += event_forecast.RIVER_FIELDS
+                if meld_yaku:
+                    self.opponents.meld_yaku = event_forecast.MeldYaku(width)
+                    self.actor_yaku_families = nn.Linear(
+                        len(event_forecast.FAMILIES), width, bias=False
+                    )
+                    extra += event_forecast.MELD_FIELDS
+                river = self.actor_table.river
+                extended = nn.Linear(river.in_features + extra, width, bias=False)
+                with torch.no_grad():
+                    extended.weight[:, : river.in_features].copy_(river.weight)
+                self.actor_table.river = extended
+        if actor_later_calls:
+            # Reuse the tile projection and start with zero influence from the
+            # new channels. Keep the Critic and the predictor unchanged.
+            with torch.random.fork_rng(devices=[]), torch.no_grad():
+                old = self.actor_decision
+                self.actor_decision = nn.Linear(
+                    old.in_features + event_forecast.LATER_FIELDS,
+                    old.out_features,
+                    bias=False,
+                )
+                self.actor_decision.weight[:, : old.in_features].copy_(old.weight)
+                self.actor_decision.weight[:, old.in_features :].zero_()
+        if not oracle_predictor:
+            with torch.random.fork_rng(devices=[]):
+                self._build_oracle_inputs(width)
+
+    def _build_oracle_inputs(self, width):
+        """Keep the centralized tower independent of all learned observer outputs."""
+        self.critic_opponents = self.critic_forecast = None
+        self.critic_routes = self.critic_wait = self.critic_wait_position = None
+        self.critic_scores = self.critic_rank_risk = None
+        for name in ("self_visibility", "tile_beliefs", "ron_hand"):
+            if name in self.critic_features:
+                del self.critic_features[name]
+        self.critic_table.prediction = None
+        face_width = self.critic_table.faces.in_features - (
+            tc.FACE_FIELDS - tc.FACE_FACTS
+        )
+        if self.ron_distribution:
+            face_width -= ron_prices.FIELDS
+        self.critic_table.faces = nn.Linear(face_width, width)
+        self.critic_calculation = calc.CalculatedInput(width, oracle=True)
+        self.critic_decision = nn.Linear(decision_risk.KNOWN_FIELDS, width, bias=False)
+        outcomes = self.critic_features.actions.outcomes
+        outcomes.pending = None
+        # Drop three public visibility estimates and two predicted offers.
+        outcomes.routes = nn.Linear(outcomes.routes.in_features - 3, width, bias=False)
+        outcomes.belief = nn.Linear(outcomes.belief.in_features - 2, width, bias=False)
 
     @latency.timed("preview")
     @torch.no_grad()
@@ -1923,7 +2004,13 @@ class MahjongPolicy(DiscreteActorCritic):
             pending=pending,
         )
         q = self.opponents.public_queries(s, public, memory, past, flags)
-        pred = self.opponents.ready_wait(q[:, 0]).sigmoid()
+        pred = self.opponents.ready_wait(q[:, 0])
+        if self.opponents.river_risk is not None:
+            correction = self.opponents.river_risk(
+                memory[:, 5:], public[:, PAD_HAND:], self.opponents.tiles
+            )
+            pred = pred + F.pad(correction[:, 0], (1, 0))
+        pred = pred.sigmoid()
         if route is not None:
             return route.write(result, pred, rows, pre, post)
         wait = (rows[bi, ri, yd.WAIT] - 1) % 34
@@ -1993,10 +2080,28 @@ class MahjongPolicy(DiscreteActorCritic):
             wait_codes=wait_codes[:, :4] if self.wait_profiles else None,
             rank_context=rank_context,
             safety=safety,
-            return_tile_estimates=self.critic_forecast is not None
+            return_tile_estimates=(
+                self.critic_forecast is not None or not self.oracle_predictor
+            )
             and (not actor_only or self.independent_hand),
         )
-        return output, public, targets, rank_context
+        allowed = meld = None
+        if self.opponent_shanten or self.turn_forecasts:
+            events = t[:, PAD_HAND:]
+            with_sets = self.opponents.meld_yaku is not None
+            allowed = possible_yaku(events, include_self=with_sets)
+            if with_sets:
+                meld = self.opponents.meld_yaku(
+                    public_h[:, 5:],
+                    public,
+                    events,
+                    state,
+                    allowed,
+                    facts[1],
+                    reader=self.opponents.tiles,
+                )
+                allowed = allowed[:, 1:]
+        return output, public, targets, rank_context, allowed, meld
 
     def discard_observers(
         self, state, tokens, previous, riichi_info, wait_codes, safety, seat_memory=None
@@ -2092,6 +2197,11 @@ class MahjongPolicy(DiscreteActorCritic):
         if vector_q and (private_hands is None or not action_values):
             raise ValueError("VRPO requires pre-action hands and action values")
         state, t, c, offer, *extra = inputs
+        oracle_stock = (
+            vrpo.inventory(state[:_wu_critic_rows], private_hands)
+            if not actor_only and private_hands is not None
+            else None
+        )
         if return_discard_risks and not self.decision_tokens:
             raise ValueError("discard preview requires WU decision tokens")
         previews = None
@@ -2204,7 +2314,12 @@ class MahjongPolicy(DiscreteActorCritic):
                 if self.decision_tokens
                 else tc.summarize(hand, mask[:, 1:])
             )
-        public_ready = river_fields = None
+        public_ready = river_fields = meld = None
+        current_safe = ()
+        river_scale, yaku_scale, river_swap, call_scale = event_forecast.scales(
+            self, state, t[:, PAD_HAND:]
+        )
+        actor_beliefs = actor_ready = None
         timer = latency.forward_timer()
         if timer:
             timer.mark(state)
@@ -2247,7 +2362,7 @@ class MahjongPolicy(DiscreteActorCritic):
             )
             if _capture is not None:
                 _capture.opponents = estimates
-            output, public, targets, rank_context = estimates
+            output, public, targets, rank_context, allowed, meld = estimates
             extra_logits, tile_bias, value_bias, *memory = output
             if self.public_players:
                 public_logits = memory.pop()
@@ -2261,6 +2376,17 @@ class MahjongPolicy(DiscreteActorCritic):
         if self.actor_decoder is not None:
             if self.has_forecast:
                 remaining = (state[:, 19] * 70).round()
+                actor_ready = (
+                    event_forecast.actor_ready(
+                        extra_logits[..., :1], state, river_scale
+                    )
+                    if river_scale is not None
+                    else None
+                )
+                if call_scale is not None:
+                    actor_beliefs = event_forecast.hand_evidence(
+                        memory[2], actor_ready, call_scale
+                    )
                 actor_memory, players = self.player_forecast(
                     memory[0],
                     extra_logits[..., :1],
@@ -2269,10 +2395,15 @@ class MahjongPolicy(DiscreteActorCritic):
                     public=public,
                     rank_context=rank_context,
                     public_ready=public_ready,
-                    yaku_mask=possible_yaku(t[:, PAD_HAND:])
-                    if self.opponent_shanten or self.turn_forecasts
-                    else None,
+                    yaku_mask=allowed,
+                    seat_latent=self.actor_seat_latent,
+                    meld=meld,
+                    yaku_scale=yaku_scale,
+                    actor_ready=actor_ready,
                 )
+                if meld is not None:
+                    meld = meld.inputs(yaku_scale)
+                    actor_memory = actor_memory + self.actor_yaku_families(meld.seats)
                 if self.wait_profiles:
                     actor_memory = actor_memory + self.actor_wait_position(
                         seat_wait.positions
@@ -2313,12 +2444,24 @@ class MahjongPolicy(DiscreteActorCritic):
                 if self.whole_waits:
                     # New learned heads are measured before any policy injection.
                     players = players._replace(later_calls=seat_wait.later_calls)
+                    window = self.opponents.tiles.window(state[:, 54:88])
+                    pao_quotes = pao.unflatten(-1, (PAD_HAND, 3, 2))
                     decision_tiles = decision_risk.tiles(
-                        self.opponents.tiles.window(state[:, 54:88]),
-                        inventory[..., 1],
-                        pao.unflatten(-1, (PAD_HAND, 3, 2)),
-                        memory[2][..., -9:],
+                        window, inventory[..., 1], pao_quotes, memory[2][..., -9:]
                     )
+                    actor_tiles = decision_tiles
+                    if actor_beliefs is not None:
+                        actor_tiles = decision_risk.tiles(
+                            window, inventory[..., 1], pao_quotes, actor_beliefs[1]
+                        )
+                    if self.actor_later_calls:
+                        later = event_forecast.later_call_fields(
+                            inventory[..., 1],
+                            extra_logits,
+                            seat_wait.later_calls,
+                            call_scale,
+                        )
+                        actor_tiles = torch.cat((actor_tiles, later), -1)
                 score_features = scores.features()
                 actor_memory = actor_memory + F.pad(
                     self.actor_scores(score_features), (0, 0, 1, 0)
@@ -2350,13 +2493,14 @@ class MahjongPolicy(DiscreteActorCritic):
                     opportunities = torch.cat((opportunities, change), -1)
             wait_safety = board_faces = None
             if self.score_routes:
-                near_safe, wait_safety, durable = durable_reads(
+                near_safe, wait_safety, durable, *current_safe = durable_reads(
                     t[:, PAD_HAND:],
                     inventory[..., 1],
                     extra[1][..., yaku_distance.WAIT],
                     self.opponents.tiles.indices,
                     KINDS.index("discard"),
                     KINDS.index("riichi"),
+                    current=self.opponents.river_risk is not None,
                 )
                 near_safe = near_safe.to(state.dtype)
                 wait_safety = wait_safety.to(state.dtype)
@@ -2373,7 +2517,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
                     # Direct risk ablation preserves own visibility, counts,
                     # future discards, calls and other behavior predictions.
-                    if not self.oracle_risk:
+                    if self.oracle_predictor and not self.oracle_risk:
                         start = board_faces.size(2) - players.discards.size(1) - 3
                         wait_slice = slice(start, start + 3)
                     if draw_faces is not None:
@@ -2382,6 +2526,17 @@ class MahjongPolicy(DiscreteActorCritic):
                         )
                     if self.compact_waits:
                         board_faces = torch.cat((board_faces, current_faces), -1)
+                    if not self.oracle_predictor and not actor_only:
+                        # Identity, visible counts and safety, followed only by
+                        # calculated draw recovery and current hand shape.
+                        selected = board_faces[:_wu_critic_rows]
+                        critic_faces = torch.cat(
+                            (
+                                selected[..., : tc.FACE_FACTS],
+                                selected[..., tc.FACE_FIELDS :],
+                            ),
+                            -1,
+                        )
                     if self.ron_distribution:
                         prices, hand_prices = ron_prices.features(
                             seat_wait.ron_prices, seat_wait.ron_codes
@@ -2389,7 +2544,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         board_faces = torch.cat(
                             (board_faces, prices.to(state.dtype)), -1
                         )
-                    if not self.oracle_risk:
+                    if self.oracle_predictor and not self.oracle_risk:
                         critic_faces = board_faces.clone()
                         critic_faces[..., wait_slice] = 0
                         if self.ron_distribution:
@@ -2507,13 +2662,12 @@ class MahjongPolicy(DiscreteActorCritic):
                         forecast, opened, c, inventory, local
                     )
             elif self.calculated_hand:
-                discard_risks = payments.discard_risks(
-                    c,
-                    memory[2],
+                risk_args = (
                     pao.unflatten(-1, (PAD_HAND, 3, 2)),
                     players.conditional()[..., 0],
                     previews,
                 )
+                discard_risks = payments.discard_risks(c, memory[2], *risk_args)
                 fields, active, cut, possible, han, points = calc.calculate(
                     state,
                     c,
@@ -2556,33 +2710,53 @@ class MahjongPolicy(DiscreteActorCritic):
                     return extra_logits, public_logits, counts, seat_wait, forecast
                 open_logits, adjust = self.open_hand(values, c)
                 opened = self.open_hand.evidence(open_logits, c)
+                # The Actor sees the same ron and liability estimates on a tile
+                # and its action. Never persist a noisy quote for another row.
+                actor_values, actor_risks = values, discard_risks
+                if actor_beliefs is not None:
+                    actor_risks = payments.discard_risks(
+                        c, torch.cat(actor_beliefs, -1), *risk_args
+                    )
+                    actor_values = values.detach().clone()
+                    actor_values[..., calc.EXPOSURE] = actor_risks[..., 1:].flatten(2)
                 actor_early = self.actor_decoder.forecast(
-                    values, ranks, opened, c, inventory
+                    actor_values, ranks, opened, c, inventory
                 )
-                if not actor_only:
+                if not actor_only and not self.oracle_predictor:
+                    critic_early = self.critic_calculation(
+                        values, None, None, c, inventory
+                    )
+                elif not actor_only:
                     critic_early = self.critic_forecast.early(
                         values, ranks, opened, c, inventory
                     )
             if self.independent_hand:
                 if self.wait_profiles:
 
-                    def attach_wait(early, wait, decision):
+                    def attach_wait(early, wait, decision, tiles):
                         delta = wait(tile_wait)
                         hand = early[0] + delta
                         if self.whole_waits:
-                            hand = hand + decision(decision_tiles)
+                            hand = hand + decision(tiles)
                         return hand, early[1]
 
                     actor_early = attach_wait(
                         actor_early,
                         self.actor_wait,
                         getattr(self, "actor_decision", None),
+                        actor_tiles if self.whole_waits else None,
                     )
-                    if not actor_only:
+                    if not actor_only and not self.oracle_predictor:
+                        known = self.critic_decision(
+                            decision_risk.known_tiles(decision_tiles)
+                        )
+                        critic_early = (critic_early[0] + known, critic_early[1])
+                    elif not actor_only:
                         critic_early = attach_wait(
                             critic_early,
                             self.critic_wait,
                             getattr(self, "critic_decision", None),
+                            decision_tiles,
                         )
                 h = encode_hand(
                     self,
@@ -2594,6 +2768,16 @@ class MahjongPolicy(DiscreteActorCritic):
                     actor_early,
                 )
                 if layout is not None:
+                    if meld is not None:
+                        # Read our exposed sets both in hand order and in public
+                        # history, with the same detached probabilities and weights.
+                        projected = F.linear(
+                            meld.fields(layout.tokens),
+                            self.actor_table.river.weight[
+                                :, -event_forecast.MELD_FIELDS :
+                            ],
+                        )
+                        h = h + F.pad(projected, (0, 0, 1, 0))
                     h, actor_fixed = layout.split(h)
             if self.self_visibility is not None:
                 # Compute all local features once, using frozen public predictions.
@@ -2617,7 +2801,9 @@ class MahjongPolicy(DiscreteActorCritic):
                 pad = (0, 0, 1, hand.size(1) - PAD_HAND - 1)
                 if self.score_routes:
                     hand = hand + F.pad(safety_projection(near_safe), pad)
-                if self.self_visibility is not None:
+                if self.self_visibility is not None and (
+                    projections is self or self.oracle_predictor
+                ):
                     belief = context
                     if not self.oracle_risk and projections is not self:
                         masked = fields.clone()
@@ -2645,20 +2831,30 @@ class MahjongPolicy(DiscreteActorCritic):
             h = add_local(h, self, getattr(self, "actor_near_safe", None))
             if self.opponents.points is not None:
                 advice = memory[1]
+                if actor_beliefs is not None:
+                    risk, calls = actor_beliefs
+                    advice = self.opponents.advice(risk) + self.opponents.calls.project(
+                        calls
+                    )
                 if self.rank_changes:
                     change = extra_logits[..., RISK_COLUMNS].unflatten(
                         -1, (PAD_HAND, 2)
                     )
                     possible = (safety == 0) & (t[:, :PAD_HAND, 0, None] != 0)
                     raw_ron = extra_logits[..., SCORE_START - PAD_HAND : SCORE_START]
-                    ron = raw_ron.sigmoid() * extra_logits[..., :1].sigmoid()
-                    hand_risk = rank_risk.evidence(change, ron[..., None]).transpose(
-                        1, 2
+
+                    def rank_evidence(ready):
+                        ron = raw_ron.sigmoid() * ready
+                        joint = rank_risk.evidence(change, ron[..., None]).transpose(
+                            1, 2
+                        )
+                        return joint.masked_fill(~possible[..., None], 0).flatten(2)
+
+                    hand_risk = rank_evidence(extra_logits[..., :1].sigmoid())
+                    actor_rank = (
+                        hand_risk if actor_ready is None else rank_evidence(actor_ready)
                     )
-                    hand_risk = hand_risk.masked_fill(~possible[..., None], 0).flatten(
-                        2
-                    )
-                    advice = advice + self.actor_rank_risk.hand(hand_risk)
+                    advice = advice + self.actor_rank_risk.hand(actor_rank)
                 if self.call_head == "incoming":
                     advice = advice.masked_fill(mask[:, 1 : PAD_HAND + 1, None], 0)
                 h = h + F.pad(advice, (0, 0, 1, h.size(1) - 1 - PAD_HAND))
@@ -2672,7 +2868,8 @@ class MahjongPolicy(DiscreteActorCritic):
                     def take(x):
                         return x if prefix is None or x is None else x[:prefix]
 
-                    if self.decision_tokens:
+                    pure_oracle = tower is not self and not self.oracle_predictor
+                    if self.decision_tokens and not pure_oracle:
                         # The regular hand tile already gets these three
                         # probabilities. Reuse each tower's own projection
                         # for the special rows, without a direct logit bias.
@@ -2681,14 +2878,29 @@ class MahjongPolicy(DiscreteActorCritic):
                             if tower is self
                             else self.critic_forecast.risk
                         )
-                        signal = take(discard_risks)[..., 0]
+                        signal = take(actor_risks if tower is self else discard_risks)[
+                            ..., 0
+                        ]
                         if tower is not self and not self.oracle_risk:
                             signal = torch.zeros_like(signal)
                         kwargs["special_risk"] = advice(F.pad(signal, (6, 6)))
+                    if self.decision_tokens:
                         # Ippatsu is a quote-specific rule calculation. The 34
                         # future draw rows are read inside the joint tower.
                         kwargs["ippatsu_embedding"] = projection.draw_encoder.ippatsu(
                             take(ippatsu_quotes) / wu_fast.constant(state, (13, 80))
+                        )
+                    draws = take(opportunities) if self.turn_forecasts else None
+                    if pure_oracle:
+                        left = (
+                            4 * oracle_stock[..., 3]
+                            if oracle_stock is not None
+                            else 4 * (1 - take(state)[:, 54:88])
+                        )
+                        draws = self.draw_belief.oracle(
+                            left,
+                            take(extra[1])[..., yaku_distance.EXTENDED_END :],
+                            draws,
                         )
                     return projection(
                         take(features),
@@ -2698,13 +2910,11 @@ class MahjongPolicy(DiscreteActorCritic):
                         tower.face,
                         tower.source,
                         *(take(x) for x in extra[1:]),
-                        visibility=take(visibility),
+                        visibility=None if pure_oracle else take(visibility),
                         unseen=take(unseen),
                         riichi_delta=take(riichi_delta),
                         option_input=take(early[1]) if early is not None else None,
-                        opportunities=take(opportunities)
-                        if self.turn_forecasts
-                        else None,
+                        opportunities=draws,
                         wait_safety=take(wait_safety),
                         **kwargs,
                     )
@@ -2801,6 +3011,25 @@ class MahjongPolicy(DiscreteActorCritic):
                                 change = self.critic_features.change
                             else:
                                 embed, table = self, self.actor_table
+                                if current_safe or meld is not None:
+                                    facts = [info.events]
+                                    if current_safe:
+                                        facts.append(
+                                            event_forecast.river_fields(
+                                                history,
+                                                self.opponents.tiles,
+                                                public_logits,
+                                                extra_logits,
+                                                current_safe[0],
+                                                river_scale,
+                                                river_swap,
+                                                state[:, 54:88],
+                                                actor_ready,
+                                            )
+                                        )
+                                    if meld is not None:
+                                        facts.append(meld.fields(history))
+                                    info = info._replace(events=torch.cat(facts, -1))
                                 seat, target = self.actor_seats, self.actor_targets
                                 private = self.actor_situation(take(own))
                                 if self.turn_forecasts:
@@ -2810,11 +3039,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                     )
                                 decoder = self.actor_decoder.decoder
                                 change = self.response_decoder.change
-                            stock = (
-                                vrpo.inventory(take(state), private_hands)
-                                if critic and private_hands is not None
-                                else None
-                            )
+                            stock = oracle_stock if critic else None
                             seat_input = seat(take(seats)) + F.pad(
                                 target(take(table_targets)), (0, 0, 1, 0)
                             )
@@ -3004,8 +3229,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     # gradients into A, including its input embeddings.
                     if layout is not None:
                         b, critic_fixed = layout.split(b)
-                    base_seats = public if self.table_details else memory[0]
-                    u = self.critic_opponents(base_seats.detach())
+                    u = None
+                    if self.oracle_predictor:
+                        base_seats = public if self.table_details else memory[0]
+                        u = self.critic_opponents(base_seats.detach())
                     if self.critic_forecast is not None:
                         risk = memory[2]
                         if not self.oracle_risk:
@@ -3047,7 +3274,7 @@ class MahjongPolicy(DiscreteActorCritic):
                             details = special.masked_fill(
                                 discard[..., None], 0
                             ) + aligned.change(option_facts[..., 4:])
-                    if self.opponent_tiles:
+                    if self.opponent_tiles and self.oracle_predictor:
                         u = u + F.pad(self.critic_routes(route_prob), (0, 0, 1, 0))
                     if self.table_context:
                         b = read_table(

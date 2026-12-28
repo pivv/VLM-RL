@@ -34,6 +34,7 @@ def example(
     timer=None,
     prism_batch=1024,
     architecture=None,
+    evidence=None,
     reader_layers=2,
     reader_ffn=None,
     oracle_forecast=None,
@@ -43,16 +44,21 @@ def example(
     # rewards and old log probabilities in the same order as the collector.
     cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
     _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", critic_mode])
+    vars(args).update(wa.evidence_settings(evidence, critic_mode))
     args.oracle_forecast = (
         critic_mode == "vrpo" if oracle_forecast is None else oracle_forecast
     )
     args.reader_layers = reader_layers
     args.reader_ffn = reader_layers is not None if reader_ffn is None else reader_ffn
-    args.oracle_risk = oracle_risk
+    args.oracle_risk = oracle_risk and args.oracle_predictor
     if architecture is not None:
         args.wu_arch = wa.architecture(architecture)
     torch.manual_seed(seed)
     model = policy_from_config(ppo.training_config(args)).to(device).eval()
+    if args.event_mask or args.event_noise or args.event_shuffle:
+        from vlm_rl.envs.mahjong.event_forecast import configure
+
+        configure(model, (args.event_mask, args.event_noise, args.event_shuffle, seed))
     capture = wu_rollout.Capture()
     labels = {}
     options = {}
@@ -296,9 +302,12 @@ def _rank_speed(rank, world, device, root, payload, micro, size, steps, resident
         init_method=(root / "rendezvous").as_uri(),
     )
     try:
-        state, args, *rows = payload
+        state, args, training, *rows = payload
         model = policy_from_config(ppo.training_config(args)).eval()
         model.load_state_dict(state)
+        from vlm_rl.envs.mahjong.event_forecast import configure
+
+        configure(model, training)
         record = measure(
             (model, args, *rows),
             [torch.device("cuda", rank) if cuda else torch.device("cpu")],
@@ -322,7 +331,7 @@ def measure_ddp(sample, world, micro, size, steps, resident_mib=0, device="cuda"
     paths = [
         replace(p, steps=tuple(replace(s, obs=None) for s in p.steps)) for p in paths
     ]
-    payload = (base.state_dict(), args, paths, bank, targets)
+    payload = (base.state_dict(), args, base.event_training, paths, bank, targets)
     with TemporaryDirectory(prefix="wu-speed-") as temp:
         root = Path(temp).resolve()
         torch.multiprocessing.spawn(
@@ -343,6 +352,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1222)
     parser.add_argument("--microbatches", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--batch", type=int, default=8192)
+    wa.evidence_options(parser)
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"), default="ppo")
     reader = parser.add_mutually_exclusive_group()
     reader.add_argument("--reader-layers", type=int, default=2)
@@ -412,6 +422,7 @@ def main():
         args.matches,
         args.critic_mode,
         architecture=arch or None,
+        evidence=args,
         reader_layers=args.reader_layers,
         reader_ffn=args.reader_ffn,
         oracle_forecast=args.oracle_forecast,

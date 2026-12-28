@@ -33,6 +33,90 @@ def collection_options(parser):
 
 MICRO_BATCHES = (128, 256, 512, 1024, 2048, 4096)
 
+# Defaults for checkpoints that predate the explicit Actor inputs.
+LEGACY_EVIDENCE = {
+    "actor_seat_latent": True,
+    "river_risk": False,
+    "meld_yaku": False,
+    "actor_later_calls": False,
+    "oracle_predictor": True,
+}
+
+
+VRPO_EVIDENCE = {
+    "actor_seat_latent": False,
+    "river_risk": True,
+    "meld_yaku": True,
+    "actor_later_calls": True,
+    "oracle_predictor": False,
+}
+EVENT_RATES = {"event_mask": 0.01, "event_noise": 0.05, "event_shuffle": 0.02}
+
+
+def evidence_settings(args, mode, saved=None):
+    saved = saved or {}
+    defaults = LEGACY_EVIDENCE if saved or mode != "vrpo" else VRPO_EVIDENCE
+    evidence = {}
+    for key in LEGACY_EVIDENCE:
+        value = getattr(args, key, None)
+        prior = saved.get(key, defaults[key])
+        if saved and value is not None and value != prior:
+            raise ValueError(f"changing {key} requires a new run")
+        evidence[key] = prior if value is None else value
+    if not evidence["oracle_predictor"] and mode != "vrpo":
+        raise ValueError("disabling oracle predictor inputs requires VRPO")
+    enabled = evidence["river_risk"] or evidence["meld_yaku"]
+    for key, rate in EVENT_RATES.items():
+        value = getattr(args, key, None)
+        active = enabled and (key != "event_shuffle" or evidence["river_risk"])
+        prior = saved.get(key, 0.0 if saved or not active or mode != "vrpo" else rate)
+        if saved and value is not None and value != prior:
+            raise ValueError(f"changing {key} requires a new run")
+        evidence[key] = prior if value is None else value
+    check_event_rates(evidence)
+    return evidence
+
+
+def check_event_rates(config):
+    mask, noise, shuffle = (config[k] for k in EVENT_RATES)
+    if not (min(mask, noise, shuffle) >= 0 and mask + noise + shuffle <= 1):
+        raise ValueError("event rates must be probabilities with sum <= 1")
+    if shuffle and not config["river_risk"]:
+        raise ValueError("event shuffle requires river risk")
+    if (mask or noise) and not (config["river_risk"] or config["meld_yaku"]):
+        raise ValueError("event perturbation needs river risk or meld yaku")
+
+
+def evidence_options(parser):
+    parser.add_argument(
+        "--event-shuffle",
+        type=float,
+        help="swap plausible pairs of nearby wait estimates",
+    )
+    parser.add_argument(
+        "--event-mask",
+        type=float,
+        help="mask one rival prediction group during normal play",
+    )
+    parser.add_argument(
+        "--event-noise",
+        type=float,
+        help="perturb one rival prediction group during normal play",
+    )
+    for key, help_text in (
+        ("actor_seat_latent", "pass public seat hidden states to the Actor"),
+        ("river_risk", "predict waits around opponents' discards"),
+        ("meld_yaku", "predict yaku participation for each opponent meld"),
+        ("actor_later_calls", "use conditional later call forecasts on hand tiles"),
+        ("oracle_predictor", "include the public predictor in the VRPO Critic"),
+    ):
+        parser.add_argument(
+            "--" + key.replace("_", "-"),
+            action=argparse.BooleanOptionalAction,
+            help=help_text,
+        )
+
+
 DEFAULTS = {
     "actor_width": 128,
     "critic_width": 128,
@@ -48,6 +132,7 @@ DEFAULTS = {
 
 def policy_options(parser):
     """Policy switches understood by both the WU launcher and the fleet."""
+    evidence_options(parser)
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"))
     parser.add_argument(
         "--reader-layers",
@@ -209,6 +294,9 @@ def settings(args, count, saved=None, *, completed=0):
     if saved and prices != saved.get("ron_distribution", False):
         raise ValueError("changing the ron head requires a new run")
     mode = getattr(args, "critic_mode", None) or saved.get("critic_mode", "ppo")
+    if saved and mode != saved.get("critic_mode", "ppo"):
+        raise ValueError("changing critic mode requires a new run")
+    evidence = evidence_settings(args, mode, saved)
     depth = getattr(args, "reader_layers", None)
     if getattr(args, "legacy_reader", False):
         if depth is not None:
@@ -231,10 +319,12 @@ def settings(args, count, saved=None, *, completed=0):
         oracle = saved.get("oracle_forecast", mode == "vrpo" and not saved)
     direct = getattr(args, "oracle_risk", None)
     if direct is None:
-        direct = saved.get("oracle_risk", True)
+        direct = saved.get("oracle_risk", evidence["oracle_predictor"])
+    if direct and not evidence["oracle_predictor"]:
+        raise ValueError("--oracle-risk requires --oracle-predictor")
     if saved and (
         oracle != saved.get("oracle_forecast", False)
-        or direct != saved.get("oracle_risk", True)
+        or direct != saved.get("oracle_risk", evidence["oracle_predictor"])
     ):
         raise ValueError("changing oracle inputs requires a new run")
     if (oracle or not direct) and mode != "vrpo":
@@ -259,8 +349,7 @@ def settings(args, count, saved=None, *, completed=0):
     if not 0 <= share < 1:
         raise ValueError("invalid PRISM step share")
     if saved and (
-        mode != saved.get("critic_mode", "ppo")
-        or pure != saved.get("self_play_only", False)
+        pure != saved.get("self_play_only", False)
         or share != saved.get("prism_step_share", 0.0)
     ):
         raise ValueError(
@@ -277,6 +366,7 @@ def settings(args, count, saved=None, *, completed=0):
     if saved and rollin != saved.get("prism_rollin", False):
         raise ValueError("changing roll-in requires a new run")
     config = {
+        **evidence,
         "prism_rollin": rollin,
         "no_normal_prism": off,
         "critic_mode": mode,
@@ -364,7 +454,10 @@ def settings(args, count, saved=None, *, completed=0):
 def policy_flags(config):
     """Preserve recipe defaults when the fleet is invoked without overrides."""
     result = []
-    for key in ("critic_mode", "prism_step_share", "league_size"):
+    for key in LEGACY_EVIDENCE:
+        if config.get(key) is not None:
+            result.append(("--" if config[key] else "--no-") + key.replace("_", "-"))
+    for key in ("critic_mode", "prism_step_share", "league_size", *EVENT_RATES):
         if config.get(key) is not None:
             result += ["--" + key.replace("_", "-"), str(config[key])]
     if config.get("reader_layers") is not None:

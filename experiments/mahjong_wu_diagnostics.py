@@ -2,8 +2,14 @@
 
 import torch
 
-from vlm_rl.envs.mahjong import discard_calls, hand_forecast, score_forecast
+from vlm_rl.envs.mahjong import (
+    discard_calls,
+    event_forecast,
+    hand_forecast,
+    score_forecast,
+)
 from vlm_rl.envs.mahjong import opponents as op
+from vlm_rl.envs.mahjong.constants import PAD_HAND
 
 
 class Predictions:
@@ -31,7 +37,7 @@ class Predictions:
         )
 
     @torch.no_grad()
-    def add(self, pred, linked, forecast, inputs, selected):
+    def add(self, pred, linked, forecast, inputs, selected, river_reader=None):
         # One sample from every eighth shuffled microbatch, before that
         # minibatch's gradient step. Never feed metrics back to either head.
         y = linked[:256, :820].reshape(-1, 4, 205)
@@ -64,6 +70,16 @@ class Predictions:
             p[..., sl],
             waits.masked_fill(~unknown | (y[:, :3, :1] != 1), -1),
         )
+        if river_reader is not None:
+            keys = event_forecast.neighbors(tokens[:, PAD_HAND:].long(), river_reader)
+            for distance, offsets in ((1, keys[..., 1:3]), (2, keys[..., ::3])):
+                seen = keys.new_zeros(len(keys), 4 * 34 + 1)
+                seen.scatter_(1, offsets.flatten(1), 1)
+                near = seen[:, 34:-1].view(-1, 3, 34).bool()
+                valid = near & unknown & (y[:, :3, :1] == 1)
+                self.binary(
+                    f"river_near_{distance}", p[..., sl], waits.masked_fill(~valid, -1)
+                )
         sl = slice(35, op.SCORE_START)
         self.binary("ron", p[..., sl], y[:, :3, sl])
         self.binary(
@@ -91,10 +107,42 @@ class Predictions:
         calls = discard_calls.probabilities(z[..., -discard_calls.SIZE :])
         truth = discard_calls.joint_scores(y[:, :3, -discard_calls.SIZE :])[..., 1:]
         self.binary("called", calls.sum(-1), truth.amax(-1))
+        # Only the actual discard is observed. Sum mutually exclusive seats,
+        # and keep unknown actions at -1 rather than treating them as passes.
+        for j, kind in enumerate(discard_calls.CALLS):
+            self.binary(
+                "called_" + kind,
+                calls[..., j::3].sum(-1),
+                truth[..., j::3].amax(-1),
+            )
         if forecast is None:
             return
         rivals = forecast.players
-        observed = linked[:256, 1199].bool()
+        observed = linked[:256, 1199] == 1
+        if rivals.later_calls is not None:
+            # A future opportunity is a different trial from an immediate
+            # call. Count only faces actually discarded later in this hand.
+            later = linked[:256, 966:1102].reshape(-1, 4, 34)
+            active = forecast.active[:256].gather(1, selected[:256, None])
+            valid = (later[:, :1] == 1) & (active & observed[:, None])[..., None]
+            self.binary(
+                "later_calls",
+                rivals.later_calls[:256].float().sigmoid(),
+                later[:, 1:].masked_fill(~valid, -1),
+            )
+        if rivals.tsumo_logits is not None:
+            target = linked[:256, 1103:1112].reshape(-1, 3, 3)
+            target = target.masked_fill(~observed[:, None, None], -1)
+            prob = rivals.tsumo_logits[:256].float().sigmoid()
+            for j, key in enumerate(("tsumo", "tsumo_overtaken", "tsumo_rank_drop")):
+                self.binary(key, prob[..., j], target[..., j])
+            # Ron rank changes are conditional on a legal ron at that slot.
+            for j, key in enumerate(("ron_overtaken", "ron_rank_drop")):
+                self.binary(
+                    key,
+                    p[..., op.RISK_COLUMNS][..., j::2],
+                    y[:, :3, op.RISK_COLUMNS][..., j::2],
+                )
         if rivals.yaku_logits is not None:
             outcomes = (
                 linked[:256, 1112:1145]
@@ -107,6 +155,32 @@ class Predictions:
                 if j and rivals.yaku_mask is not None:
                     target = target.masked_fill(~rivals.yaku_mask[:256, ..., j], -1)
                 self.binary("rival_" + name, probs[..., j], target)
+        if rivals.meld is not None and linked.size(1) >= event_forecast.LABELS.stop:
+            meld = event_forecast.MeldPrediction(*(x[:256] for x in rivals.meld))
+            codes = linked[:256, event_forecast.LABELS].masked_fill(
+                ~observed[:, None], -1
+            )
+            ordinary, family, pattern = meld.targets(codes)
+            probs = meld.inputs()
+            for j, goal in enumerate(event_forecast.MELD_GOALS):
+                name = hand_forecast.SINGLE_GOALS[goal]
+                self.binary(
+                    "meld_" + name, probs.members[:, 1:, :, j], ordinary[:, 1:, :, j]
+                )
+            # One record per winning seat, regardless of how many calls it made.
+            for j, name in enumerate(event_forecast.FAMILIES):
+                if j < 4:
+                    target = family[:, 1:, j // 2]
+                    positive = target == 1 + j % 2
+                else:
+                    target = pattern[:, 1:]
+                    lo, hi = ((1, 8), (8, 17), (17, 20))[j - 4]
+                    positive = (target >= lo) & (target < hi)
+                self.binary(
+                    "rival_" + name,
+                    probs.seats[:, 1:, j],
+                    positive.long().masked_fill(target < 0, -1),
+                )
         if rivals.scores is not None:
             prices = linked[:256, 1145:1196].reshape(-1, 3, 17).float()
             amounts = prices[..., 2] * 100

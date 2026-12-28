@@ -45,7 +45,13 @@ from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer, policy_forward
 from experiments.mahjong_rare import FLAT, RareReview
-from experiments.mahjong_wu_args import LEGACY_REPLAY
+from experiments.mahjong_wu_args import (
+    EVENT_RATES,
+    LEGACY_EVIDENCE,
+    LEGACY_REPLAY,
+    check_event_rates,
+    evidence_options,
+)
 from experiments.mahjong_wu_schedule import Progress, check_history
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
@@ -992,6 +998,7 @@ def play(
                 t.board.remain_tile_num,
                 supervision,
                 final_scores=t.board.player_scores if policy.rank_changes else None,
+                board=t.board,
             )
         if watch:
             samples.extend(
@@ -2642,6 +2649,9 @@ def _optimize(
                             estimates if forecast else None,
                             inputs,
                             selected,
+                            river_reader=policy.opponents.tiles
+                            if policy.opponents.river_risk is not None
+                            else None,
                         )
                     auxiliary = opponents.losses(
                         pred[0],
@@ -3193,10 +3203,23 @@ def parse_args(argv=None):
     ap.add_argument("--wu-drills", type=int, default=1)
     ap.add_argument("--wu-packing", default="")
     ap.add_argument("--wu-arch", type=json.loads)
+    evidence_options(ap)
     args = ap.parse_args(argv)
     previous = None
     if args.decision_tokens and args.resume and (args.out / "config.json").exists():
         previous = json.loads((args.out / "config.json").read_text())
+    for key, legacy in (LEGACY_EVIDENCE | dict.fromkeys(EVENT_RATES, 0.0)).items():
+        prior = (previous or {}).get(key, legacy)
+        if getattr(args, key) is None:
+            setattr(args, key, prior)
+        if previous is not None and getattr(args, key) != prior:
+            ap.error(f"changing {key} requires a new run")
+        if not args.decision_tokens and getattr(args, key) != legacy:
+            ap.error(f"{key} requires WU decision tokens")
+    try:
+        check_event_rates(vars(args))
+    except ValueError as exc:
+        ap.error(str(exc))
     if args.reader_ffn is None:
         args.reader_ffn = (
             previous.get("reader_ffn", False)
@@ -3662,6 +3685,8 @@ def training_config(args):
     if config.pop("self_grp"):
         config["self_grp"] = mahjong_grp.SELF_GRP.copy()
     for k, default in {
+        **LEGACY_EVIDENCE,
+        **dict.fromkeys(EVENT_RATES, 0.0),
         "value_head": "mse",
         "schedule_updates": None,
         "practice_updates": 0,
@@ -4053,6 +4078,11 @@ def main(argv=None, *, runtime=None):
         critic_mode=args.critic_mode,
         reader_layers=args.reader_layers,
         reader_ffn=args.reader_ffn,
+        actor_seat_latent=args.actor_seat_latent,
+        actor_later_calls=args.actor_later_calls,
+        oracle_predictor=args.oracle_predictor,
+        river_risk=args.river_risk,
+        meld_yaku=args.meld_yaku,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -4266,6 +4296,15 @@ def main(argv=None, *, runtime=None):
                     group["lr"] = lr
                 if progress:
                     progress("수집 작업 배포")
+                if args.event_mask or args.event_noise or args.event_shuffle:
+                    from vlm_rl.envs.mahjong.event_forecast import configure
+
+                    configure(
+                        policy,
+                        (args.event_mask, args.event_noise, args.event_shuffle, first)
+                        if start_mode == "normal"
+                        else None,
+                    )
                 collect_start = perf_counter()
                 skip_branches = start_mode == "normal" and args.no_normal_prism
                 paths, stats = collect(

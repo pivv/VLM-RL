@@ -93,10 +93,13 @@ def _learn(
     # Practice updates can run on the coordinator in between two normal ones.
     # Always import both Adam and the model. Never persist a rollout/graph.
     model = parallel.module.train(training)
-    weights, state = torch.load(
+    from vlm_rl.envs.mahjong.event_forecast import configure
+
+    weights, state, event_training = torch.load(
         root / "initial.pt", map_location="cpu", weights_only=True
     )
     model.load_state_dict(weights)
+    configure(model, event_training)
     optimizer.load_state_dict(state)
     torch.manual_seed(seed + rank)
     report = Progress(root / "progress.json") if not rank else lambda *_a, **_kw: None
@@ -286,7 +289,14 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
         progress(f"PPO DDP {world}개 장치 준비  결정 {counts}")
     with TemporaryDirectory(prefix="wu-ddp-") as tmp:
         root = Path(tmp)
-        torch.save((policy.state_dict(), optimizer.state_dict()), root / "initial.pt")
+        torch.save(
+            (
+                policy.state_dict(),
+                optimizer.state_dict(),
+                getattr(policy, "event_training", None),
+            ),
+            root / "initial.pt",
+        )
         payloads = [
             local_plan(plan, s, schedule, tensors)
             for s, schedule in zip(shards, schedules, strict=True)

@@ -18,6 +18,7 @@ from experiments import mahjong_wu_bench_jax as reference
 from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
 from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_args import EVENT_RATES, LEGACY_EVIDENCE
 from experiments.run_storage import atomic, digest
 
 
@@ -41,7 +42,12 @@ def reserve_report(requested):
         return candidate
 
 
-def saved_probe(path, arch, gpus):
+def _evidence(manifest):
+    defaults = LEGACY_EVIDENCE | dict.fromkeys(EVENT_RATES, 0.0)
+    return {key: manifest.get(key, default) for key, default in defaults.items()}
+
+
+def saved_probe(path, arch, gpus, evidence=None):
     """A partial comparison can contain valid WU timings but no CUDA probe."""
     previous = json.loads(path.read_text())
     if not isinstance(previous, dict):
@@ -51,6 +57,8 @@ def saved_probe(path, arch, gpus):
     if not isinstance(meta, dict) or not isinstance(rows, list):
         reason = previous.get("graph_probe_error") or "그래프 측정 기록 없음"
         raise TypeError(f"{path}  재사용할 수 있는 그래프 결과 없음  ({reason})")
+    if evidence is not None and meta.get("evidence", _evidence({})) != evidence:
+        raise ValueError(f"{path}  그래프 측정 예측기 설정이 다릅니다.")
     if meta.get("arch") != arch or meta.get("gpus") != gpus:
         raise ValueError(f"{path}  그래프 측정 모델 구조 또는 GPU 수가 다릅니다.")
     if len(rows) != gpus or not all(isinstance(row, dict) and row for row in rows):
@@ -158,6 +166,8 @@ def probe(args, folder, manifest):
             str(args.gpus),
             "--arch",
             json.dumps(manifest.get("arch") or {}),
+            "--evidence",
+            json.dumps(_evidence(manifest)),
             *(["--weights", str(folder / "probe.pt")] if args.probe_latest else []),
         ],
         env=env,
@@ -719,12 +729,16 @@ def main():
             try:
                 if args.probe_result:
                     meta, rows = saved_probe(
-                        args.probe_result, info.get("arch", {}), args.gpus
+                        args.probe_result,
+                        info.get("arch", {}),
+                        args.gpus,
+                        _evidence(info),
                     )
                 else:
                     meta = {
                         "node": socket.gethostname(),
                         "arch": info.get("arch", {}),
+                        "evidence": _evidence(info),
                         "rows": args.probe_rows,
                         "gpus": args.gpus,
                     }

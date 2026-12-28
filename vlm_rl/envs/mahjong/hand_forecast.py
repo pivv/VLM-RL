@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from . import (
     action_payments,
+    event_forecast,
     extra_routes,
     placement,
     rank_risk,
@@ -113,6 +114,7 @@ class Target(NamedTuple):
     own_score: tuple = ()
     payments: tuple = ()
     yaku_review: tuple = ()  # relative seat and goal from a natural near-route decision
+    meld_goals: tuple = ()  # one settled yaku bitset per relative seat, self first
 
 
 class RoundLabels:
@@ -169,12 +171,16 @@ class RoundLabels:
             )
         )
 
-    def settle(self, winners, remaining, supervision, *, final_scores=None):
+    def settle(self, winners, remaining, supervision, *, final_scores=None, board=None):
         by_seat = {win["seat"]: win for win in winners}
         outcomes = [
             (1, *goals(by_seat[s])) if s in by_seat else (0,) + (-1,) * len(GOALS)
             for s in range(4)
         ]
+        meld_goals = tuple(
+            event_forecast.settled(by_seat.get(s), outcomes[s][1:], board)
+            for s in range(4)
+        )
         released = [0] * 4
         offered = [()] * 4
         following = [FACES] * 4  # no more discard this hand
@@ -257,6 +263,7 @@ class RoundLabels:
                 action_payments.target(by_seat, seat, others)
                 if self.timeline is not None
                 else (),
+                meld_goals=meld_goals[seat:] + meld_goals[:seat],
             )
         self.called_by.clear()
         self.pending.clear()
@@ -266,13 +273,13 @@ class RoundLabels:
             self.timeline = tf.Timeline()
 
 
-def possible_yaku(events):
+def possible_yaku(events, *, include_self=False):
     """Rule out only contradictions with fixed tiles in expanded public events."""
     # OFFSET marks actual meld pieces, unlike GROUP which links claimed discards too.
     seat = events[..., 5]
     offset = events[..., OFFSET]
     fixed = (offset > 0)[..., None] & (
-        seat[..., None] == torch.arange(1, 4, device=seat.device)
+        seat[..., None] == torch.arange(0 if include_self else 1, 4, device=seat.device)
     )
     suit = ((events[..., 1] - 1) % FACES) // 9
     has = (
@@ -306,6 +313,7 @@ class Players(NamedTuple):
     yaku_mask: torch.Tensor | None = None
     scores: score_forecast.Scores | None = None
     later_calls: torch.Tensor | None = None
+    meld: event_forecast.MeldPrediction | None = None
 
     def evidence(self):
         # WJ keeps P(win) separate from the yaku mix among winners.
@@ -390,6 +398,10 @@ class PlayerForecast(nn.Module):
         rank_context=None,
         yaku_mask=None,
         public_ready=None,
+        seat_latent=True,
+        meld=None,
+        yaku_scale=None,
+        actor_ready=None,
     ):
         others = memory[:, 1:]
         raw = self.discard(others)
@@ -399,8 +411,13 @@ class PlayerForecast(nn.Module):
         future = mask_time(self.future(others), remaining)
         p = raw.detach().softmax(-1)
         times = time_distribution(ready_logits.detach().sigmoid(), future.detach())
+        actor_times = (
+            times
+            if actor_ready is None
+            else time_distribution(actor_ready, future.detach())
+        )
         evidence = seat_projection(
-            self.project, p, times, self.face_memory, public_ready
+            self.project, p, actor_times, self.face_memory, public_ready
         )
         # Read before private hand correction. Only the training targets know
         # how this hand will actually end, including multiple ron winners.
@@ -412,13 +429,22 @@ class PlayerForecast(nn.Module):
         if self.tsumo is not None:
             left = remaining[:, None, None].expand(-1, 3, 1) / 70
             tsumo = self.tsumo(torch.cat((others, rank_context, left), -1))
-        players = Players(raw, future, p, times, yaku, tsumo, yaku_mask)
+        players = Players(raw, future, p, times, yaku, tsumo, yaku_mask, meld=meld)
         if yaku is not None:
-            evidence = evidence + F.pad(
-                self.yaku_project(players.evidence()), (0, 0, 1, 0)
-            )
+            signals = players.evidence()
+            if yaku_scale is not None:
+                signals = torch.cat(
+                    (
+                        signals[..., :1],
+                        event_forecast.adjust(signals[..., 1:], yaku_scale[:, 1:]),
+                    ),
+                    -1,
+                )
+            evidence = evidence + F.pad(self.yaku_project(signals), (0, 0, 1, 0))
         # Prediction losses still train the observer. Policy gradients can
         # train the projections and decoder, without changing the observer.
+        if not seat_latent:
+            return evidence, players
         base = memory.detach() if self.separate_public else memory
         if public_ready is not None:
             # The shared face keys carry the individual wait and count distributions.
@@ -977,6 +1003,27 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
         )
         raw_yaku = players.yaku_logits
         results = results[..., : raw_yaku.size(-1)]
+        if players.meld is not None:
+            if linked is None:
+                codes = chosen.new_tensor(
+                    [t.meld_goals or (-1,) * 4 for t in labels], dtype=torch.long
+                )
+            elif linked.size(1) >= event_forecast.LABELS.stop:
+                codes = linked[:, event_forecast.LABELS].masked_fill(
+                    ~observed[:, None], -1
+                )
+            else:
+                codes = linked.new_full((len(linked), 4), -1)
+            labels_meld, family, pattern = players.meld.targets(codes)
+            parts["forecast_meld_yaku"] = binary(
+                players.meld.logits, labels_meld, labels_meld >= 0
+            )
+            parts["forecast_pattern_yaku"] = category(
+                players.meld.pattern, pattern.clamp_min(0), pattern >= 0
+            )
+            parts["forecast_honor_yaku"] = category(
+                players.meld.honors, family.clamp_min(0), family >= 0
+            )
         parts["forecast_opponent_win"] = binary(
             raw_yaku[..., 0], results[..., 0], results[..., 0] >= 0
         )

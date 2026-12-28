@@ -12,11 +12,40 @@ struct Event {
 struct Truth {
     int16_t seats[4][205], open[3], rank, shapes[4][34],
             next[3], moves[3], release[4][34], win, tsumo[3][3],
-            result[3][11], prices[3][17], own[3], valid;
+            result[3][11], prices[3][17], own[3], valid, meld_goals[4];
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==99*4);
-static_assert(sizeof(Truth)==1200*2);
+static_assert(sizeof(Truth)==1204*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
+// A scored three-set pattern leaves just one free set and one pair.
+// They cannot supply an extra rank in all three suits. Hence the rank
+// (or straight's suit) is unique even with an unrelated fourth chi.
+inline int pattern(const Win& w,const Output& post) {
+    if(!(yaku(w,24)||yaku(w,25)||yaku(w,26))) return 0;
+    const auto& p=post.p[w.seat];
+    Bits once=0,twice=0,three=0;
+    for(int i=0;i<p.size+(w.seat!=w.source);++i) {
+        Bits bit=one<<((i<p.size?p.hand[i]:post.tile)/4);
+        three|=twice&bit;twice|=once&bit;once|=bit;
+    }
+    for(int i=0;i<p.n;++i) {
+        int f=p.sets[i].tile()/4;
+        if(p.sets[i].kind()==Chi) once|=Bits(7)<<f;
+        else three|=one<<f;
+    }
+    if(yaku(w,24)) {
+        for(int i=0;i<3;++i) if(((once>>(9*i))&511)==511) return 17+i;
+    } else {
+        Bits mask=yaku(w,25)?once:three;
+        mask=mask&(mask>>9)&(mask>>18);
+        if(yaku(w,25)) {
+            for(int i=0;i<7;++i) if(((mask>>i)&7)==7) return 1+i;
+        } else {
+            for(int i=0;i<9;++i) if((mask>>i)&1) return 8+i;
+        }
+    }
+    return 31; // No inferred shape label if not identifiable.
+}
 inline void won(Event& e,const Output& pre,const Output& post,int j) {
     const auto& w=post.wins[j];
     int s=w.seat;
@@ -35,6 +64,10 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
     for(int k=0;k<13;++k) {p[3+k]=groups[k];han-=groups[k];}
     p[16]=han;
     if(yaku(w,47)||yaku(w,48)) e.winner[s]|=4;
+    // Preserve the win/tsumo and kokushi bits. Store the actual scored yaku,
+    // including stacked yakuman, independently of han, dora and fu.
+    e.winner[s]|=yaku(w,30)<<3 | yaku(w,39)<<4 | yaku(w,50)<<5 | yaku(w,49)<<6;
+    e.winner[s]|=pattern(w,post)<<7;
 }
 inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output& post,
                    int action,const wu_resident::Labels* raw,Truth* y,
@@ -111,6 +144,13 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
         y->win=end.winner[s]!=0;
         if(k>=Chi && k<=Open && e.value!=1) y->open[2]=f.yaku[s];
         for(int j=0;j<4;++j) {
+            int seat=(s+j)%4;
+            if(end.winner[seat]) {
+                const auto* price=end.price[seat];
+                // event_forecast.settled, relative self first. -1 for non-winners.
+                y->meld_goals[j]=(price[7]>0) | (price[8]>0)<<1 | (price[10]>0)<<2 |
+                    (price[11]>0)<<3 | (price[12]>0)<<4 | (end.winner[seat]>>3)<<5;
+            }
             if(j<3) y->own[j]=f.held[s][j];
             for(int b=0;b<34;++b) y->release[j][b]=(f.later[s][j]>>b)&1;
             if(j==3) break;

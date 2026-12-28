@@ -150,6 +150,7 @@ class LabeledTable(Table):
                 self.board.remain_tile_num,
                 self.supervision,
                 final_scores=self.board.player_scores,
+                board=self.board,
             )
             for obs, a, who in self.active:
                 target = self.supervision["forecast", id(obs)]

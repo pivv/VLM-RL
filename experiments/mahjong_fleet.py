@@ -332,6 +332,7 @@ class Runtime:
         plan = {
             "config": self.config,
             "policy": policy.state_dict(),
+            "event_training": getattr(policy, "event_training", None),
             "rival": None if rival is None else rival.state_dict(),
             "groups": groups,
             "device_rows": getattr(self, "device_rows", False),
@@ -561,6 +562,9 @@ def execute(ticket, device, models, native):
                         policy_from_config(cfg).to(device).eval().requires_grad_(False)
                     )
                 models[name].load_state_dict(weights)
+        from vlm_rl.envs.mahjong.event_forecast import configure
+
+        configure(models["policy"], plan.get("event_training"))
         models.update(plan, job=ticket.meta["job"])
     cfg = models["config"]
     kw = dict(models["options"])

@@ -93,6 +93,8 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "wu_lr",
             "wu_lr_horizon",
             "wu_curriculum",
+            *options.LEGACY_EVIDENCE,
+            *options.EVENT_RATES,
             "aux_replay",
         ):
             assert getattr(actual, key) == getattr(expected, key)

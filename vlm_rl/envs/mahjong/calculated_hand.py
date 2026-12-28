@@ -13,8 +13,11 @@ from .hand_observer import route_options
 SCALES = (4, 1, 1, 3, 1, 17, 68, 8, 32, 8, 32, 1, 4, 1, 8)
 # Fixed discard, quote available, weighted han and points, legal wait overlap
 # with each rival's discard distribution, per-rival ron and two pao exposures.
-FACTS = len(SCALES) + 4 + 3 + 9 + wp.WIDTH + overtake.FIELDS
+QUOTE_END = len(SCALES) + 4
+EXPOSURE = slice(QUOTE_END + 3, QUOTE_END + 3 + 9)
+FACTS = EXPOSURE.stop + wp.WIDTH + overtake.FIELDS
 INPUTS = FACTS + 1  # calibrated probability, on discards only
+ORACLE_FIELDS = QUOTE_END + FACTS - EXPOSURE.stop
 
 
 @torch.no_grad()
@@ -103,19 +106,29 @@ def calculate(
     return fields, active, cut, possible, han, points
 
 
+def oracle_fields(values):
+    """Shape, quotes, waits and score thresholds, without learned probabilities."""
+    return torch.cat((values[..., :QUOTE_END], values[..., EXPOSURE.stop : FACTS]), -1)
+
+
 class CalculatedInput(nn.Module):
     """Each tower projects the same frozen inputs using its own weights."""
 
-    def __init__(self, width):
+    def __init__(self, width, *, oracle=False):
         super().__init__()
-        self.project = nn.Linear(INPUTS + placement.FEATURES + 3, width, bias=False)
-        self.reach = nn.Linear(width, width, bias=False)
+        self.oracle = oracle
+        inputs = ORACLE_FIELDS if oracle else INPUTS + placement.FEATURES + 3
+        self.project = nn.Linear(inputs, width, bias=False)
+        self.reach = None if oracle else nn.Linear(width, width, bias=False)
         nn.init.xavier_uniform_(self.project.weight, gain=0.2)
 
     def forward(self, values, ranks, opened, choices, inventory):
-        call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
-        ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
-        inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
+        if self.oracle:
+            inputs = oracle_fields(values)
+        else:
+            call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
+            ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
+            inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
         delta = self.project(inputs.detach())
         if self.reach is None:
             # WU keeps pass and riichi on their own decision rows.

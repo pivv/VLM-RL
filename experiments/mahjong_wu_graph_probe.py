@@ -33,11 +33,11 @@ def played_lanes():
             turn += 1
 
 
-def fixture(arch=None, *, played=False):
+def fixture(arch=None, *, played=False, evidence=None):
     from experiments import mahjong_ppo as ppo
     from experiments import mahjong_recipe as recipe
     from experiments.mahjong_mixed import policy_from_config
-    from experiments.mahjong_wu_args import architecture
+    from experiments.mahjong_wu_args import architecture, evidence_settings
     from experiments.mahjong_wu_compat import fixtures
     from vlm_rl.envs.mahjong import vrpo, wt_batch, wu_resident, wu_table, wu_wall
 
@@ -46,6 +46,10 @@ def fixture(arch=None, *, played=False):
     args.oracle_forecast = args.reader_ffn = args.oracle_risk = True
     args.reader_layers = 2
     args.wu_arch = architecture(arch or {})
+    vars(args).update(evidence_settings(None, "vrpo", evidence))
+    args.oracle_risk = args.oracle_predictor and (evidence or {}).get(
+        "oracle_risk", True
+    )
     torch.manual_seed(args.seed)
     model = policy_from_config(ppo.training_config(args)).eval()
     tables = [wu_table.Lane.from_table(t) for t in fixtures()]
@@ -238,12 +242,28 @@ def worker(index, args):
 def _measure_worker(index, args, stats, save):
     torch.cuda.set_device(index)
     graph.collector_precision()
-    model, batch = fixture(args.arch, played=bool(args.weights))
+    model, batch = fixture(args.arch, played=bool(args.weights), evidence=args.evidence)
     if args.weights:
         state = torch.load(args.weights, map_location="cpu", weights_only=True)
         model.load_state_dict(state["policy"], strict=True)
         del state
     model.cuda().requires_grad_(False)
+    if (
+        args.evidence.get("event_mask")
+        or args.evidence.get("event_noise")
+        or args.evidence.get("event_shuffle")
+    ):
+        from vlm_rl.envs.mahjong.event_forecast import configure
+
+        configure(
+            model,
+            (
+                args.evidence["event_mask"],
+                args.evidence["event_noise"],
+                args.evidence["event_shuffle"],
+                1222,
+            ),
+        )
     batch = tuple(
         x.index_select(0, torch.arange(args.rows) % len(x)).cuda() for x in batch
     )
@@ -382,6 +402,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--gpus", type=int, default=2)
     p.add_argument("--arch", type=json.loads, default={})
+    p.add_argument("--evidence", type=json.loads, default={})
     p.add_argument("--rows", type=int, default=512)
     p.add_argument("--repeats", type=int, default=20)
     p.add_argument("--result", type=Path, required=True)

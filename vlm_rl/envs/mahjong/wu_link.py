@@ -3,9 +3,9 @@
 import numpy as np
 import torch
 
-from . import wu_resident, yaku_distance
+from . import event_forecast, wu_resident, yaku_distance
 
-WIDTH = 1200
+WIDTH = event_forecast.LABELS.stop
 
 
 class Timeline:
@@ -161,3 +161,4 @@ def validate(data, paths, supervision):
         price[:, 2] = np.where(price[:, 2] < 0, -1, price[:, 2] * 100)
         np.testing.assert_array_equal(price, t.opponent_scores)
         np.testing.assert_array_equal(row[1196:1199], t.turns)
+        np.testing.assert_array_equal(row[event_forecast.LABELS], t.meld_goals)

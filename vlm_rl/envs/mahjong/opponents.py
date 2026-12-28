@@ -530,6 +530,8 @@ class OpponentHeads(nn.Module):
                 nn.Linear(2 * width + 5 + extra, width), nn.GELU()
             )
         self.ready_wait = nn.Linear(width, 1 + FACES)
+        self.river_risk = None
+        self.meld_yaku = None
         if structured:
             # Shared across faces and seats, with separate public counts per seat.
             self.wait_evidence = nn.Sequential(
@@ -678,6 +680,14 @@ class OpponentHeads(nn.Module):
             evidence = self.wait_evidence(local).squeeze(-1)
             if count_logits is not None:
                 evidence = evidence + adjustment
+            if self.river_risk is not None:
+                # Public table prefix = round and four players. Corrections
+                # use public events, never the opponent's hidden hand.
+                correction = self.river_risk(
+                    tile_inputs[0][:, 5:], t[:, PAD_HAND:], self.tiles
+                )
+                evidence = evidence + correction[:, 1:]
+                public_logits = public_logits + F.pad(correction, (1, 0))
             pred = torch.cat((pred[:, :, :1], pred[:, :, 1:] + evidence), -1)
         # Red and ordinary fives share the same structural wait. Own river
         # matches also make a discard safe against that particular opponent.
@@ -738,7 +748,13 @@ class OpponentHeads(nn.Module):
                         if t.size(-1) > CARDINALITY
                         else (t[:, PAD_HAND:, 4] != 0)
                     ).sum(1)
-                    calls, influence = self.calls(pair, state, t[:, :PAD_HAND, 1], kans)
+                    calls, influence = self.calls(
+                        pair,
+                        state,
+                        t[:, :PAD_HAND, 1],
+                        kans,
+                        reader=self.tiles if self.river_risk is not None else None,
+                    )
                     if self.tiles is not None:
                         predictions = torch.cat(
                             (predictions, self.tiles.routes(player[:, 1:])), -1

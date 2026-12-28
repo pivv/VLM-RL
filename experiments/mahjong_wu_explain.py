@@ -12,10 +12,13 @@ from experiments import mahjong_grp
 from experiments.mahjong_mixed import load
 from experiments.mahjong_parallel import infer
 from play.mahjong.table import Table
+from vlm_rl.envs.mahjong import discard_calls, event_forecast, hand_forecast, ron_prices
 from vlm_rl.envs.mahjong import opponents as opp
-from vlm_rl.envs.mahjong import ron_prices
 from vlm_rl.envs.mahjong import yaku_distance as yd
+from vlm_rl.envs.mahjong.constants import PAD_HAND
+from vlm_rl.envs.mahjong.open_yaku import CALLS
 from vlm_rl.envs.mahjong.policy import FACE, PLAIN_FACE
+from vlm_rl.envs.mahjong.safety import durable_reads
 
 
 def tile(code):
@@ -48,6 +51,87 @@ def facts(encoded, action):
     }
 
 
+def event_report(model, seat, inputs, pred, public, players):
+    """Clean estimates in absolute seat order, including our public view."""
+    report = {}
+    events = inputs[1][:, PAD_HAND:].long()
+    if players is not None and players.meld is not None:
+        estimates = players.meld.inputs()
+        # The public outcome head predicts wins for the three rivals only.
+        # Do not substitute our private estimate into the public self view.
+        wins = [None, *players.conditional()[0, :, 0].tolist()]
+        ids = event_forecast.groups(events)[0]
+        names = tuple(hand_forecast.SINGLE_GOALS[i] for i in event_forecast.MELD_GOALS)
+        report["public_yaku_given_win"] = []
+        for who in range(4):
+            offset = (who - seat) % 4
+            groups = []
+            for i, values in enumerate(estimates.members[0, offset]):
+                tiles = events[0, ids == 1 + 4 * offset + i, 1].tolist()
+                if tiles:
+                    related = dict(
+                        zip(
+                            names + event_forecast.FAMILIES,
+                            values.tolist(),
+                            strict=True,
+                        )
+                    )
+                    group = {"tiles": [tile(k) for k in tiles], "related": related}
+                    if offset:
+                        group["p_win_and_related"] = {
+                            name: wins[offset] * p for name, p in related.items()
+                        }
+                    groups.append(group)
+            report["public_yaku_given_win"].append(
+                {
+                    "seat": who,
+                    "p_win": wins[offset],
+                    "families": dict(
+                        zip(
+                            event_forecast.FAMILIES,
+                            estimates.seats[0, offset].tolist(),
+                            strict=True,
+                        )
+                    ),
+                    "sets": groups,
+                }
+            )
+    if public is not None:
+        reader = model.opponents.tiles
+        ids = inputs[1][:, :PAD_HAND, 1].long()
+        safe = durable_reads(
+            events,
+            ids,
+            ids,
+            reader.indices,
+            reader.discard,
+            reader.riichi,
+            current=True,
+        )[-1]
+        keys = event_forecast.neighbors(events, reader)[0].tolist()
+        risks = event_forecast.river_fields(events, reader, public, pred, safe)[
+            0
+        ].tolist()
+        report["river_neighbors"] = [
+            {
+                "seat": (seat + event[5]) % 4,
+                "discard": tile(event[1]),
+                "nearby": [
+                    {
+                        "tile": tile(key % 34 + 1),
+                        "safe_now": bool(row[4 + j]),
+                        "wait_risk": row[8 + j],
+                    }
+                    for j, key in enumerate(faces)
+                    if row[j]
+                ],
+            }
+            for event, faces, row in zip(events[0].tolist(), keys, risks, strict=True)
+            if any(row[:4])
+        ]
+    return report
+
+
 @torch.inference_mode()
 def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
     if not model.decision_tokens:
@@ -73,13 +157,30 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
         inputs = (*inputs, hidden)
     # A VRPO value is defined on the full table. No oracle in public reports.
     use_q = oracle or model.central is None
-    logits, value, pred, waits, *q = model(
+    river = model.opponents.river_risk is not None
+    sets = model.opponents.meld_yaku is not None
+    logits, value, pred, *q = model(
         inputs,
         predictions=True,
+        public_predictions=river,
+        forecast_predictions=sets,
         wait_predictions=True,
         actor_only=not use_q,
         action_values=use_q,
         vector_q=oracle,
+    )
+    public = q.pop(0) if river else None
+    waits = q.pop(0)
+    players = q.pop(0).players if sets else None
+    calls = discard_calls.probabilities(pred[..., -discard_calls.SIZE :])[0].unflatten(
+        -1, (3, 3)
+    )
+    later = (
+        event_forecast.later_call_fields(
+            inputs[1][:, :PAD_HAND, 1].long(), pred, waits.later_calls
+        )[0]
+        if waits.later_calls is not None
+        else None
     )
     probability = logits[0].softmax(-1)
     ranked = [
@@ -92,11 +193,14 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
         "round_index": view.round_index,
         "hand": [tile(codes[t]) for t in view.hand],
         "mode": model.critic_mode,
+        "actor_later_calls": model.actor_later_calls,
         "oracle": oracle,
         "choices": [],
     }
     if use_q:
         report["value"] = float(value[0])
+    if sets or river:
+        report.update(event_report(model, view.seat, inputs, pred, public, players))
     distribution = None
     if waits.ron_prices is not None:
         report["ron_anchors"] = ron_prices.ANCHORS
@@ -132,10 +236,33 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
                     "seat": (view.seat + j + 1) % 4,
                     "safe_now": safe,
                     "p_tenpai": ready,
+                    "p_call": float(calls[slot, j].sum()),
+                    "p_call_by_kind": dict(
+                        zip(CALLS, calls[slot, j].tolist(), strict=True)
+                    ),
                     "p_ron_legal": risk,
                     "conditional_points": round(amount),
                     "risk_times_points": round(risk * amount),
                 }
+                if later is not None:
+                    estimate["p_call_if_discarded_later"] = float(later[slot, 3 + j])
+                if players is not None and players.tsumo_logits is not None:
+                    tsumo, passed, drop = players.tsumo_logits[0, j].sigmoid().tolist()
+                    estimate.update(
+                        p_tsumo=tsumo,
+                        p_overtaken_given_tsumo=passed,
+                        p_rank_drop_given_tsumo=drop,
+                    )
+                    passed, drop = (
+                        row[opp.RISK_COLUMNS]
+                        .reshape(PAD_HAND, 2)[slot]
+                        .sigmoid()
+                        .tolist()
+                    )
+                    if risk > 0:
+                        estimate.update(
+                            p_overtaken_given_ron=passed, p_rank_drop_given_ron=drop
+                        )
                 if distribution is not None:
                     estimate["conditional_probabilities"] = distribution[
                         j, slot

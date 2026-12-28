@@ -66,6 +66,15 @@ def walls(window):
 
 
 FIELDS = 6 + 3 * 5
+KNOWN_FIELDS = 6 + 3 * 3
+
+
+def known_tiles(x):
+    """Keep visible walls and pao quotes, excluding call-weighted costs."""
+    import torch
+
+    quotes = x[..., 6:].unflatten(-1, (3, 5))[..., :3]
+    return torch.cat((x[..., :6], quotes.flatten(2)), -1)
 
 
 def tiles(window, ids, quotes, call_probs):
