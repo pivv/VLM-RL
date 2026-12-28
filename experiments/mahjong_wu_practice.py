@@ -2,10 +2,32 @@
 
 import os
 import time
+from bisect import bisect_left
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
+
+
+def groups(seeds, count, coverage=None):
+    """Split consecutive drill cases and any extra yaku curriculum separately.
+
+    A stride of eight pins each GPU to a single wait/pressure case. Contiguous
+    slices cover complete case cycles. Put remainders at opposite ends to
+    keep the total sizes balanced too.
+    """
+    n = len(seeds)
+    base = bisect_left(seeds, coverage[0]) if coverage else n
+    width, spare = divmod(base, count)
+    bonus, remainder = divmod(n - base, count)
+    result = []
+    start, extra = 0, base
+    for i in range(count):
+        stop = start + width + (i < spare)
+        end = extra + bonus + (i >= count - remainder)
+        result.append(list(seeds[start:stop]) + list(seeds[extra:end]))
+        start, extra = stop, end
+    return result
 
 
 def cpu_count(workers):

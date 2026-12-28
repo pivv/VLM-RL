@@ -1,5 +1,6 @@
 """WU's large, seed-stable curriculum. Budgets count hands and matches, not updates."""
 
+import os
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -14,6 +15,7 @@ FTT_LR = 2e-4
 FTT_CLIP = 0.2
 WINDOW = 256
 PPO_BATCH = 2048
+PRACTICE_BATCHES = (PPO_BATCH, 4096, 8192)
 MICRO_BATCH = 256
 PRISM_BATCH = 1024
 PHASES = (
@@ -481,9 +483,23 @@ def learning_rate(args, i):
     return (1 - t) * args.lr + t * args.final_lr
 
 
-def optimizer_batch(mode, start, epochs, minibatch):
-    """Only adopt MahJax's PPO pass count and global batch for autonomous games."""
-    if mode == "mahjax" and start == "normal":
+def use_ddp(devices, start, critic_mode):
+    """VRPO's DDP wrapper handles the heads unused by single-seat drills."""
+    return (
+        devices > 1
+        and os.getenv("WU_DDP") == "1"
+        and (
+            start == "normal"
+            or (critic_mode == "vrpo" and os.getenv("WU_PRACTICE_DDP", "1") == "1")
+        )
+    )
+
+
+def optimizer_batch(mode, start, epochs, minibatch, practice_minibatch=None):
+    """Keep practice optimizer steps independent of the per-forward limit."""
+    if start != "normal":
+        return epochs, practice_minibatch or minibatch
+    if mode == "mahjax":
         return 1, 8192
     return epochs, minibatch
 

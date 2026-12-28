@@ -359,20 +359,30 @@ def preview_text(stats):
 
 
 def ppo_text(stats):
+    def span(bounds):
+        low, high = bounds
+        return f"{low:,}~{high:,}" if low != high else f"{low:,}"
+
     peaks = stats.get("peak_mib", [])
-    rows = stats["microbatch"]
-    parts = [
-        f"PPO 초당 {stats['rows_per_second']:,.0f}행",
-        f"순전파 전체 최대 {rows:,}행",
-    ]
+    parts = [f"PPO 초당 {stats['rows_per_second']:,.0f}행"]
+    if size := stats.get("optimizer_minibatch"):
+        parts.append(f"optimizer 배치 상한 {size:,}행")
+    if bounds := stats.get("batch_range"):
+        parts.append(f"순전파 전체 {span(bounds)}행")
+    parts.append(f"순전파 상한 {stats['microbatch']:,}행")
     if counts := stats.get("rank_rows"):
         parts.append(f"DDP 장치별 결정 {counts}")
+    if local := stats.get("rank_batch_range"):
+        parts.append(f"DDP 장치당 순전파 {span(local)}행")
+    elif bounds and (counts or peaks):
+        parts.append(f"GPU당 평균 최대 {bounds[1] / len(counts or peaks):,.1f}행")
+    if stats.get("ddp_skipped") == "sparse_practice":
+        parts.append("장치별 연습 행 부족으로 기본 학습기 사용")
     if peaks:
-        parts += [
-            f"GPU당 평균 최대 {rows / len(counts or peaks):,.1f}행",
+        parts.append(
             "학습기 최대 할당 "
-            + "  ".join(f"GPU{i} {m:,} MiB" for i, m in enumerate(peaks)),
-        ]
+            + "  ".join(f"GPU{i} {m:,} MiB" for i, m in enumerate(peaks))
+        )
     if stats.get("token_capacity"):
         parts.append(
             f"토큰 슬롯 절감 {1 - stats['token_slots'] / stats['token_capacity']:.1%}"
@@ -423,9 +433,17 @@ def summarize(rows):
     # workers, the background practice pool, or overlapping PRISM branches.
     grouped = defaultdict(list)
     for r in rows:
-        grouped[r.get("wu_phase"), r["start"]].append(r)
+        # Keep drill experiments separate across resumes, including older
+        # local-only updates whose timings predate optimizer_minibatch.
+        rounds = batch = backend = None
+        if r["start"] != "normal":
+            rounds = r.get("practice_rounds")
+            timing = r.get("ppo_timing") or {}
+            batch = r.get("ppo_minibatch", timing.get("optimizer_minibatch"))
+            backend = timing.get("backend", "local") if timing else None
+        grouped[r.get("wu_phase"), r["start"], rounds, batch, backend].append(r)
     result = []
-    for (phase, start), group in grouped.items():
+    for (phase, start, rounds, batch, backend), group in grouped.items():
         timings = defaultdict(list)
         stages = defaultdict(Counter)
         previews = defaultdict(list)
@@ -508,6 +526,10 @@ def summarize(rows):
                 "phase": phase,
                 "start": start,
                 "updates": len(group),
+                "latest_update": group[-1].get("iteration"),
+                "practice_rounds": rounds,
+                "practice_minibatch": batch,
+                "practice_backend": backend,
                 "prism": review.prism_metrics(group)
                 if any("prism_rollin_share" in r for r in group)
                 else None,
@@ -639,9 +661,16 @@ def show(out, last, as_json):
         )
     print("구간별 중앙값 / p95 (초)   병렬 작업과 하위 구간은 중복될 수 있습니다.")
     for section in report:
-        print(
-            f"단계 {section['phase'] or '-'}  {section['start']}  {section['updates']}회"
-        )
+        title = f"단계 {section['phase'] or '-'}  {section['start']}  {section['updates']}회"
+        if step := section["latest_update"]:
+            title += f"  최근 {step:,}회차"
+        if rounds := section["practice_rounds"]:
+            title += f"  {rounds:,}국/회"
+        if batch := section["practice_minibatch"]:
+            title += f"  연습 PPO 최대 {batch:,}행"
+        if backend := section["practice_backend"]:
+            title += "  DDP" if backend == "ddp" else "  기본 학습기"
+        print(title)
         if section["prism"]:
             print("  " + review.prism_text(section["prism"]))
         times = section["seconds"]

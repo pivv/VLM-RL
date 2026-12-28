@@ -121,7 +121,7 @@ bash scripts/mahjong_wu.sh compat --device cuda --tables 2 --compare-prism
 
 ### PPO 학습량과 장치별 메모리
 
-- 새 대규모 실행은 일반 대국에 [MahJax 예제](https://github.com/nissymori/mahjax/blob/main/examples/ppo/ppo.py)의 1회 학습과 8,192행 미니배치를 적용한다. 연습과 기존 실행은 2회, 2,048행을 유지한다. 수집은 반장이 끝날 때까지 진행하며 PRISM, GRP, 라벨, 모델은 WU 그대로다. MahJax의 고정 길이 수집과는 다르다.
+- 새 대규모 실행은 일반 대국에 [MahJax 예제](https://github.com/nissymori/mahjax/blob/main/examples/ppo/ppo.py)의 1회 학습과 8,192행 미니배치를 적용한다. 연습은 기본 2회, 2,048행이다. `--practice-minibatch`로 연습 배치만 4,096행이나 8,192행으로 바꿀 수 있다. 수집은 반장이 끝날 때까지 진행하며 PRISM, GRP, 라벨, 모델은 WU 그대로다. MahJax의 고정 길이 수집과는 다르다.
 - 기존 저장본에서 다음 갱신부터 바꾸려면 실행 인수에 `--normal-ppo mahjax --ppo-microbatch 512`를 추가한다. `--normal-ppo original`은 기존 설정이다. 선택한 설정은 run.json에 남는다. 학습량과 보조 손실의 마스크별 평균, 기울기 합산 순서가 달라질 수 있어 성능은 별도 검증한다.
 - 수집 탁 수와 학습 시 처리하는 행 수는 별개다. PPO 진행률의 분모는 정책이 선택한 결정 수 × epoch다. `--ppo-microbatch`는 순전파 한 번의 전체 상한이며 기본 256이다. 두 장에 균등하게 나누면 한 장당 약 128행이다. 512부터 실측해 GPU별 최대 할당량과 처리량을 함께 확인한다. 최대 할당량은 학습기 PyTorch 기준으로 다른 프로세스와 IPC 원본은 별도다.
 - 여러 장에서 기울기를 누적할 때 가중치를 갱신하기 직전에 한 번만 복제본의 기울기를 원본으로 합산한다. `WU_ACCUMULATE_REPLICAS=0`으로 매번 복제하는 경로와 대조할 수 있다. 입력 준비, 순전파 및 출력 수집, 손실, 역전파, 기울기 통합, 갱신은 학습기 주 장치에서 측정한 구간이다. 실행 대기와 다른 장치 의존성을 포함한다. `profile`은 저장된 일반 대국 갱신의 실제 벽시계 시간으로 처리량과 예상 기간을 계산한다. 가장 느린 5% 배치의 GC 시간은 중단된 구간과 겹치므로 합산하지 않는다.

@@ -48,7 +48,14 @@ def build(config):
     "switches",
     [
         ["--critic-mode", "vrpo", "--ppo-microbatch", "2048"],
-        ["--critic-mode", "vrpo", "--ppo-microbatch", "4096"],
+        [
+            "--critic-mode",
+            "vrpo",
+            "--ppo-microbatch",
+            "4096",
+            "--practice-minibatch",
+            "8192",
+        ],
         ["--critic-mode", "vrpo", "--ftt-model", "--wu-predictor-lr-factor", "0.5"],
         [
             "--critic-mode",
@@ -82,6 +89,7 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
     def learner(cmd, runtime):
         actual = ppo.parse_args(cmd)[1]
         assert runtime.ppo_microbatch == config["ppo_microbatch"]
+        assert runtime.practice_minibatch == config["practice_minibatch"]
         for key in options.LIMITS:
             assert getattr(runtime.opts, key) == config[key]
         for key in (
@@ -129,6 +137,8 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "cpu",
             "--ppo-microbatch",
             str(config["ppo_microbatch"]),
+            "--practice-minibatch",
+            str(config["practice_minibatch"]),
             *(
                 item
                 for key in options.LIMITS
@@ -211,6 +221,68 @@ def test_normal_ppo_is_independent_of_gpu_and_drill_count():
     assert options.settings(cli(), 1, active) == active
     assert options.flags(active) == options.flags(old)
     assert len(list(ppo.batches(2172888, 8192, 512))) == 266 * 16
+
+
+def test_practice_prefetch_matches_live_dispatch(tmp_path):
+    from unittest.mock import Mock
+
+    opts = SimpleNamespace(shards=8, check_features=False, lease=60)
+    seeds = list(range(1222, 1222 + 128))
+    receivers = {i: Mock() for i in range(opts.shards)}
+    pool = Mock()
+    runtime = SimpleNamespace(
+        opts=opts, links=receivers, config={"wu_tables": 8192}, pool=pool
+    )
+    kw = {"single_round": True, "coverage": (seeds[96], 0, 1222)}
+    fleet.Runtime.queue_practice(runtime, (seeds, kw, False))
+    queued = [pipe.send.call_args.args[0][0] for pipe in receivers.values()]
+
+    class Published(Exception):
+        pass
+
+    def capture(write, count, lease):
+        write(tmp_path / "plan.pt")
+        raise Published
+
+    pool.publish.side_effect = capture
+
+    def dispatch(options):
+        with pytest.raises(Published):
+            fleet.Runtime.collect(
+                runtime,
+                torch.nn.Linear(1, 1),
+                seeds,
+                supervision=None,
+                rival=None,
+                **options,
+            )
+        return torch.load(tmp_path / "plan.pt", weights_only=True)["groups"]
+
+    assert queued == dispatch(kw)
+    assert all(len(g) == 16 and len({s % 8 for s in g}) == 8 for g in queued)
+    assert dispatch({"single_round": False}) == [seeds[i::8] for i in range(8)]
+
+
+def test_practice_batch_resume_and_ddp(monkeypatch):
+    legacy = options.settings(cli("--critic-mode", "vrpo"), 8)
+    assert legacy.pop("practice_minibatch") == 2048
+    assert options.settings(cli(), 8, legacy)["practice_minibatch"] == 2048
+    active = options.settings(cli("--practice-minibatch", "4096"), 8, legacy)
+    assert active == dict(legacy, practice_minibatch=4096)
+    assert options.settings(cli(), 8, active) == active
+    assert options.flags(active) == options.flags(legacy)
+    assert scale.optimizer_batch("mahjax", "normal", 2, 2048, 4096) == (1, 8192)
+    assert scale.optimizer_batch("mahjax", "wait_drill", 2, 2048, 4096) == (2, 4096)
+    monkeypatch.setenv("WU_DDP", "1")
+    monkeypatch.delenv("WU_PRACTICE_DDP", raising=False)
+    assert scale.use_ddp(8, "wait_drill", "vrpo")
+    assert not scale.use_ddp(1, "wait_drill", "vrpo")
+    assert not scale.use_ddp(8, "wait_drill", "ppo")
+    monkeypatch.setenv("WU_PRACTICE_DDP", "0")
+    assert not scale.use_ddp(8, "wait_drill", "vrpo")
+    assert scale.use_ddp(8, "normal", "vrpo")
+    monkeypatch.setenv("WU_DDP", "0")
+    assert not scale.use_ddp(8, "normal", "vrpo")
 
 
 def test_rules():

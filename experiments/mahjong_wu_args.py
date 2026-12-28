@@ -257,6 +257,12 @@ def options(parser):
         help="normal self-play only: one pass at 8192 or two passes at 2048",
     )
     parser.add_argument(
+        "--practice-minibatch",
+        type=int,
+        choices=scale.PRACTICE_BATCHES,
+        help="global PPO rows per practice optimizer step (default 2048, retained on resume)",
+    )
+    parser.add_argument(
         "--ppo-microbatch",
         type=int,
         choices=MICRO_BATCHES,
@@ -374,6 +380,7 @@ def settings(args, count, saved=None, *, completed=0):
         or any(getattr(args, key, None) is not None for key in LIMITS)
         or getattr(args, "ppo_microbatch", None)
         or getattr(args, "normal_ppo", None)
+        or getattr(args, "practice_minibatch", None)
         or args.drill_multiplier
         or args.replay_capacity is not None
         or args.replay_half_life is not None
@@ -534,6 +541,11 @@ def settings(args, count, saved=None, *, completed=0):
         )
         if config["normal_ppo"] not in ("original", "mahjax"):
             raise ValueError("invalid normal PPO schedule")
+        config["practice_minibatch"] = getattr(
+            args, "practice_minibatch", None
+        ) or saved.get("practice_minibatch", scale.PPO_BATCH)
+        if config["practice_minibatch"] not in scale.PRACTICE_BATCHES:
+            raise ValueError("invalid practice PPO minibatch")
         # This is a runtime limit. Keep the logical optimizer batch and
         # rollout schedule unchanged, including across checkpoint resumes.
         config["ppo_microbatch"] = getattr(args, "ppo_microbatch", None) or (

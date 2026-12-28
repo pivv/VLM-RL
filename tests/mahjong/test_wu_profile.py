@@ -151,6 +151,70 @@ def test_device_rewards_excluded_from_file():
     torch.testing.assert_close(wr.payments(paths[0].steps, "cpu"), bank.rewards)
 
 
+@pytest.mark.parametrize("workers", [2, 8])
+def test_practice_shards_balance_cases_and_keep_coverage(workers):
+    first = 1222
+    seeds = list(range(first, first + 16384))
+    groups = practice.groups(seeds, workers)
+    assert [s for g in groups for s in g] == seeds
+    for group in groups:
+        assert [sum((s - first) % 8 == i for s in group) for i in range(8)] == [
+            2048 // workers
+        ] * 8
+    for base, extra in [(10, 1), (11, 7), (31, 18)]:
+        subset = seeds[: base + extra]
+        groups = practice.groups(subset, workers, (first + base, 0, 1222))
+        assert sorted(s for g in groups for s in g) == subset
+        assert all(group == sorted(group) for group in groups)
+        for counts in [
+            list(map(len, groups)),
+            [sum(s >= first + base for s in g) for g in groups],
+        ]:
+            assert max(counts) - min(counts) <= 1
+
+
+def test_profile_reports_forward_sizes_and_separates_practice_experiments():
+    old = {
+        "microbatch": 8192,
+        "batch_range": [2032, 2033],
+        "peak_mib": [6000] * 8,
+        "rows_per_second": 2937,
+        "measured_steps": 0,
+    }
+    text = profile.ppo_text(old)
+    assert "순전파 전체 2,032~2,033행" in text and "순전파 상한 8,192행" in text
+    assert "254.1행" in text and "1,024.0행" not in text
+    new = dict(
+        old, backend="ddp", rank_batch_range=[250, 260], optimizer_minibatch=2048
+    )
+    assert "DDP 장치당 순전파 250~260행" in profile.ppo_text(new)
+    latest = dict(new, optimizer_minibatch=4096)
+    records = [
+        {
+            "start": "wait_drill",
+            "practice_rounds": 16384,
+            "ppo_minibatch": t.get("optimizer_minibatch", 2048),
+            "ppo_timing": t,
+        }
+        for t in (old, new, latest, latest)
+    ]
+    records.append(dict(records[-1], practice_rounds=2816))
+    assert [
+        (
+            s["practice_minibatch"],
+            s["practice_backend"],
+            s["practice_rounds"],
+            s["updates"],
+        )
+        for s in profile.summarize(records)
+    ] == [
+        (2048, "local", 16384, 1),
+        (2048, "ddp", 16384, 1),
+        (4096, "ddp", 16384, 2),
+        (4096, "ddp", 2816, 1),
+    ]
+
+
 def test_practice_chunks_keep_seed_order_and_time(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

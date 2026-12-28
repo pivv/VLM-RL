@@ -1,4 +1,4 @@
-"""One DDP process per WU collection bank, on normal match updates only.
+"""One DDP process per WU collection bank for matches and VRPO practice.
 
 GAE, PPO normalization and PRISM alignment run once in the coordinator. Only
 the small targets are redistributed. The learner process owns the underlying
@@ -25,6 +25,10 @@ from vlm_rl.envs.mahjong import wu_fast
 from vlm_rl.envs.mahjong.wu_minibatch import _splits
 
 
+class SparsePartition(ValueError):
+    """A collective would lack a real training row on at least one rank."""
+
+
 def partitions(counts, size, microbatch):
     """Same proportional sampling as DeviceBatches.batches, without dummy rows."""
     remaining = list(counts)
@@ -36,7 +40,7 @@ def partitions(counts, size, microbatch):
             for i, available in enumerate(remaining):
                 take = (left * available + total // 2) // total if total else 0
                 if not 0 < take <= available:
-                    raise ValueError(
+                    raise SparsePartition(
                         "WU DDP needs at least one decision per rank per microbatch. Use WU_DDP=0 for small runs."
                     )
                 schedules[i].append((take, logical, first, last))
@@ -90,8 +94,8 @@ def _learn(
     from experiments import mahjong_ppo as ppo
     from experiments.mahjong_wu_progress import Progress
 
-    # Practice updates can run on the coordinator in between two normal ones.
-    # Always import both Adam and the model. Never persist a rollout/graph.
+    # Some updates may run locally between distributed ones. Always import
+    # both Adam and the model. Never persist a rollout or an autograd graph.
     model = parallel.module.train(training)
     from vlm_rl.envs.mahjong.event_forecast import configure
 
@@ -280,11 +284,21 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
     shards = plan.shards
     devices = [s.bank.data.device for s in shards]
     world = len(shards)
-    validate_devices(devices, plan.replica_devices)
+    # Tiny drills (including the pipeline check) can leave a GPU without
+    # a decision. Fall back only before dispatch. Never retry a failed rank.
+    practice = config.get("critic_mode") == "vrpo" and tensors["vector_targets"] is None
     counts = [len(s.rows) for s in shards]
     if sum(counts) != options["n"]:
         raise RuntimeError("WU DDP row count mismatch")
-    schedules = partitions(counts, options["size"], options["microbatch"])
+    if practice and (world < 2 or world < len(plan.replica_devices)):
+        return None
+    validate_devices(devices, plan.replica_devices)
+    try:
+        schedules = partitions(counts, options["size"], options["microbatch"])
+    except SparsePartition:
+        if practice:
+            return None
+        raise
     if progress:
         progress(f"PPO DDP {world}개 장치 준비  결정 {counts}")
     with TemporaryDirectory(prefix="wu-ddp-") as tmp:
@@ -321,7 +335,9 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
     for key in wu_fast.TOTALS:
         if key in timing:
             timing[key] = sum(r["ppo_timing"].get(key, 0) for r in results)
+    widths = [step[0] for rank in schedules for step in rank]
     timing.update(
+        rank_batch_range=[min(widths), max(widths)],
         backend="ddp",
         rank_rows=counts,
         reused_ranks=reused,

@@ -43,6 +43,31 @@ def test_pipeline_probe_passes_learner_devices_to_ddp(monkeypatch):
         ddp.validate_devices([devices[0]] * 2, plan.replica_devices)
 
 
+def test_only_sparse_drills_fall_back_before_dispatch():
+    plan = SimpleNamespace(
+        shards=[
+            SimpleNamespace(bank=SimpleNamespace(data=torch.zeros(1)), rows=range(n))
+            for n in (1, 500)
+        ],
+        replica_devices=(),
+    )
+
+    def run(targets):
+        return ddp.update(
+            None,
+            None,
+            {"critic_mode": "vrpo"},
+            plan,
+            {"vector_targets": targets},
+            {"n": 501, "size": 128, "microbatch": 64},
+            None,
+        )
+
+    assert run(None) is None
+    with pytest.raises(ddp.SparsePartition):
+        run(torch.zeros(501, 4))
+
+
 def test_shares_are_balanced_without_loss():
     counts = [1083000, 1089888]
     schedules = ddp.partitions(counts, 8192, 4096)
@@ -77,6 +102,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             "evidence": SimpleNamespace(
                 reader_passage=True,
                 reader_counts_only=True,
+                canonical_suits=True,
                 reader_discard_sources=True,
             ),
         }
@@ -138,7 +164,49 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
         assert not result["ppo_timing"]["reused_ranks"]
         assert {float(v["step"]) for v in opt.state.values()} == {2}
         if mode == "vrpo":
-            # Simulate an intervening practice update on the coordinator.
+            # Use the same banks as single-seat practice, without other-seat
+            # targets, roll-ins, or supervised updates. Predictor Adam state
+            # from normal play must also stay frozen through both epochs.
+            drills = []
+            labels = {}
+            for n in (13, 17):
+                rows = speed.repeated(paths, bank, torch.device("cpu"), n, {}, labels)
+                local = rows[0].steps[0].obs.bank
+                local.frozen = local.frozen[:, :3].contiguous()
+                local.truth = None
+                drills.extend(rows)
+            labels["branch", id(drills[0].steps[0].obs)] = Comparison(0, 1, 1200)
+            predictor = policy.opponents.ron[0].weight
+            old = predictor.detach().clone()
+            critic = policy.central.action.weight.detach().clone()
+            practice = ppo.minibatch_update(
+                policy,
+                opt,
+                drills,
+                2,
+                32,
+                args.gae_lambda,
+                supervision=labels,
+                branch_weight=args.branch_weight,
+                q_weight=args.q_weight,
+                microbatch=8,
+                ddp_config=config,
+                progress=lambda *_a, **_kw: None,
+            )
+            timing = practice["ppo_timing"]
+            assert timing["rank_pids"] == result["ppo_timing"]["rank_pids"]
+            assert timing["batch_range"] == [7, 8]
+            assert timing["rank_batch_range"] == [3, 5]
+            assert (
+                not timing["predictor_training"] and "predictor_metrics" not in practice
+            )
+            assert practice["ppo_prism_pairs"] == 1
+            assert practice["vrpo_practice_critic_lr_factor"] == 0.1
+            assert practice["vrpo_practice_own_mse"] > 0
+            assert torch.equal(predictor, old)
+            assert opt.state[predictor]["step"] == 2
+            assert not torch.equal(policy.central.action.weight, critic)
+            # Simulate an intervening change on the coordinator.
             with torch.no_grad():
                 policy.central.action.weight.add_(0.1)
             opt.param_groups[0]["lr"] = 0
@@ -148,7 +216,8 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             assert (
                 second["ppo_timing"]["rank_pids"] == result["ppo_timing"]["rank_pids"]
             )
-            assert {float(v["step"]) for v in opt.state.values()} == {4}
+            assert opt.state[predictor]["step"] == 4
+            assert opt.state[policy.central.action.weight]["step"] == 6
             assert torch.equal(expected, policy.central.action.weight)
     assert result["ppo_steps"] == 30 and result["ppo_prism_pairs"] == 1
     if mode == "vrpo":

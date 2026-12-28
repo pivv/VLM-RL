@@ -19,6 +19,7 @@ from experiments import mahjong_wu_display as display
 from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_progress as progress
 from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_scale as scale
 from experiments.run_storage import write_json
 
 DEFAULT = Path("runs/wu-01")
@@ -205,7 +206,6 @@ def preflight(args, mark=print):
         raise ValueError("--until-matches requires --profile large")
     pause = None
     if plan.wu_tables:
-        from experiments import mahjong_wu_scale as scale
         from experiments.mahjong_wu_evaluation import suite_for
 
         if verbose:
@@ -259,7 +259,7 @@ def preflight(args, mark=print):
             config["normal_ppo"], "normal", plan.epochs, plan.minibatch
         )
         print(
-            f"일반 PPO {epochs}회 × {batch:,}행  연습 PPO {plan.epochs}회 × {plan.minibatch:,}행"
+            f"일반 PPO {epochs}회 × {batch:,}행  연습 PPO {plan.epochs}회 × {config['practice_minibatch']:,}행"
         )
         if plan.normal_only_predictors:
             print(
@@ -267,7 +267,9 @@ def preflight(args, mark=print):
             )
     print(
         "일반 PPO",
-        "DDP" if os.getenv("WU_DDP") == "1" and count > 1 else "기본 학습기",
+        "DDP" if scale.use_ddp(count, "normal", plan.critic_mode) else "기본 학습기",
+        "연습 PPO",
+        "DDP" if scale.use_ddp(count, "practice", plan.critic_mode) else "기본 학습기",
         "후속 타패 동시 진행",
         "요청" if os.getenv("WU_ROLLING_PREVIEW") == "1" else "끔",
     )
@@ -841,6 +843,8 @@ def fleet_command(args, info, role="train"):
                 str(info["ppo_microbatch"]),
                 "--normal-ppo",
                 info["normal_ppo"],
+                "--practice-minibatch",
+                str(info.get("practice_minibatch", scale.PPO_BATCH)),
             ]
         )
     if args.until is not None:
@@ -891,6 +895,8 @@ def watch(args, info):
             "gpus",
             "collection",
             "ppo_microbatch",
+            "practice_minibatch",
+            "practice_ddp",
             "prism_actions",
             "prism_keep",
             "prediction_prism_rate",
@@ -1116,6 +1122,10 @@ def train(args):
                 "ppo_microbatch": info.get("ppo_microbatch"),
                 **{k: info[k] for k in (*options.LIMITS, "wu_packing") if k in info},
                 "normal_ppo": info.get("normal_ppo"),
+                "practice_minibatch": info.get("practice_minibatch"),
+                "practice_ddp": scale.use_ddp(
+                    len(info["gpus"]), "practice", info.get("critic_mode")
+                ),
                 "ddp": os.getenv("WU_DDP") == "1" and len(info["gpus"]) > 1,
                 "optimizations": info.get("optimizations"),
                 "collection": info.get("collection"),
@@ -1440,8 +1450,6 @@ def _main():
     elif args.action == "prepare-arena":
         arena.prepare(args.check_only, args.with_mortal, args.arena_suite)
     elif args.action == "plan":
-        from experiments import mahjong_wu_scale as scale
-
         config = options.settings(args, args.gpus or 2)
         print(config)
         if config["profile"] == "large":

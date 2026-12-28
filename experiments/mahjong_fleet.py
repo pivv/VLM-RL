@@ -187,6 +187,7 @@ class Runtime:
         self.progress = Progress(options.out / "learner-progress.json", publish=publish)
         self.ppo_microbatch = getattr(options, "ppo_microbatch", MICRO_BATCH)
         self.normal_ppo = getattr(options, "normal_ppo", "original")
+        self.practice_minibatch = getattr(options, "practice_minibatch", None)
 
     def configure(self, policy, config, begin):
         self.config = config
@@ -228,8 +229,7 @@ class Runtime:
             )
         self.forward = None
         if self.opts.learner_gpus > 1:
-            # LocalParallel provides the device list for DDP on normal updates
-            # and runs the forward pass on drills and local-backend updates.
+            # LocalParallel provides DDP's device list and runs local updates.
             if (
                 config.get("wu_tables")
                 and os.getenv("WU_DDP") == "1"
@@ -320,20 +320,25 @@ class Runtime:
         count = min(len(seeds), self.opts.shards)
         if count != len(self.links):
             return
+        groups = practice.groups(seeds, count, options.get("coverage"))
         for i, pipe in self.links.items():
-            group = seeds[i::count]
+            group = groups[i]
             pipe.send((group, practice_options(options, group), league))
 
     def collect(self, policy, seeds, *, supervision, rival, **kwargs):
         seeds = list(seeds)
         count = min(self.opts.shards, len(seeds))
-        groups = [seeds[i::count] for i in range(count)]
+        drill = self.config.get("wu_tables") and kwargs.get("single_round")
+        groups = (
+            practice.groups(seeds, count, kwargs.get("coverage"))
+            if drill
+            else [seeds[i::count] for i in range(count)]
+        )
         if self.config.get("wu_tables"):
-            practice = kwargs.get("single_round")
-            key = "practice_prism_batch" if practice else "prism_batch"
+            key = "practice_prism_batch" if drill else "prism_batch"
             if width := getattr(self.opts, key, None):
                 kwargs["prism_batch"] = width
-            stage = "practice" if practice else "normal"
+            stage = "practice" if drill else "normal"
             if cap := getattr(self.opts, f"{stage}_tables_per_gpu", None):
                 kwargs[f"{stage}_limit"] = cap
         # All workers use one immutable policy and rival snapshot. No league
@@ -959,6 +964,7 @@ def main():
     ap.add_argument("--replay-half-life", type=int, default=0)
     ap.add_argument("--wu-tables", type=int, default=0)
     ap.add_argument("--normal-ppo", choices=("mahjax", "original"), default="original")
+    ap.add_argument("--practice-minibatch", type=int, choices=scale.PRACTICE_BATCHES)
     ap.add_argument(
         "--ppo-microbatch", type=int, choices=MICRO_BATCHES, default=MICRO_BATCH
     )

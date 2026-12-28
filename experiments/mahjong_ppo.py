@@ -2454,8 +2454,8 @@ def minibatch_update(
         "with_heads": with_heads,
         "resident": resident,
     }
-    distributed = ddp_config is not None
-    if distributed:
+    result = None
+    if ddp_config is not None:
         from experiments import mahjong_wu_ddp
 
         if plan is None:
@@ -2463,7 +2463,7 @@ def minibatch_update(
         result = mahjong_wu_ddp.update(
             policy, optimizer, ddp_config, plan, tensors, options, progress
         )
-    else:
+    if result is None:
         result = _optimize(
             policy,
             optimizer,
@@ -2476,6 +2476,8 @@ def minibatch_update(
             **tensors,
             **options,
         )
+        if ddp_config is not None and "ppo_timing" in result:
+            result["ppo_timing"]["ddp_skipped"] = "sparse_practice"
     # Variance and clipping are properties of the entire frozen rollout.
     var = targets.var(unbiased=False)
     diagnostics = {
@@ -2553,6 +2555,7 @@ def _optimize(
             **timing.report(processed),
             **wu_fast.measurements(before, plan),
             "batch_range": batch_rows,
+            "optimizer_minibatch": size,
             "predictor_training": bool(aux_weight or call_weight),
         }
 
@@ -4578,9 +4581,16 @@ def main(argv=None, *, runtime=None):
                         start_mode,
                         args.epochs,
                         args.minibatch,
+                        getattr(runtime, "practice_minibatch", None) if job else None,
                     )
                     if job:
                         stats.update(ppo_epochs=epochs, ppo_minibatch=minibatch)
+                    forward = getattr(runtime, "forward", None)
+                    distributed = job and wu.use_ddp(
+                        len(getattr(forward, "device_ids", ())),
+                        start_mode,
+                        args.critic_mode,
+                    )
                     losses = (
                         minibatch_update(
                             policy,
@@ -4612,19 +4622,8 @@ def main(argv=None, *, runtime=None):
                             if job
                             else 0,
                             progress=progress,
-                            ddp_config=config
-                            if (
-                                job
-                                and start_mode == "normal"
-                                and os.getenv("WU_DDP") == "1"
-                                and len(getattr(runtime.forward, "device_ids", ())) > 1
-                            )
-                            else None,
-                            **(
-                                {"forward": runtime.forward}
-                                if runtime is not None
-                                else {}
-                            ),
+                            ddp_config=config if distributed else None,
+                            forward=forward,
                             branch_weight=args.branch_weight
                             if args.branches_per_match
                             else 0.0,
