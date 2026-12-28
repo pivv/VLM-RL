@@ -151,7 +151,9 @@ def preflight(args, mark=print):
         if plan.reader_layers
         else "기존 34패 1층 · 상대 손패 보정 1회"
     )
-    print(f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}")
+    print(
+        f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}  34패 통과·울기 이력 {plan.reader_passage}  마지막 층 전체 버림패 {plan.reader_all_rivers}"
+    )
     print(
         f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
         f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  "

@@ -57,7 +57,11 @@ def saved_probe(path, arch, gpus, evidence=None):
     if not isinstance(meta, dict) or not isinstance(rows, list):
         reason = previous.get("graph_probe_error") or "그래프 측정 기록 없음"
         raise TypeError(f"{path}  재사용할 수 있는 그래프 결과 없음  ({reason})")
-    if evidence is not None and meta.get("evidence", _evidence({})) != evidence:
+    # Older probes predate the opt-in river and passage features.
+    recorded = meta.get("evidence", {})
+    if evidence is not None and (
+        not isinstance(recorded, dict) or (_evidence({}) | recorded) != evidence
+    ):
         raise ValueError(f"{path}  그래프 측정 예측기 설정이 다릅니다.")
     if meta.get("arch") != arch or meta.get("gpus") != gpus:
         raise ValueError(f"{path}  그래프 측정 모델 구조 또는 GPU 수가 다릅니다.")

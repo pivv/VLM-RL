@@ -72,7 +72,15 @@ from .opponents import (
     shanten_distribution,
     turn_distribution,
 )
-from .safety import NEAR_SAFETY, RIVER_CONTEXT, SAFETY_WIDTH, WAIT_SAFETY, durable_reads
+from .safety import (
+    NEAR_SAFETY,
+    PASSAGE_FIELDS,
+    RIVER_CONTEXT,
+    SAFETY_WIDTH,
+    WAIT_SAFETY,
+    durable_reads,
+    passage_fields,
+)
 from .safety import discard_context as river_features
 from .safety import tile_safety as public_safety
 from .shape import FEATURES, hand_features
@@ -547,6 +555,8 @@ class MahjongPolicy(DiscreteActorCritic):
         critic_mode="ppo",
         reader_layers=None,
         reader_ffn=False,
+        reader_passage=False,
+        reader_all_rivers=False,
         actor_seat_latent=True,
         actor_later_calls=False,
         oracle_predictor=True,
@@ -601,9 +611,16 @@ class MahjongPolicy(DiscreteActorCritic):
         self.decision_tokens = decision_tokens
         self.actor_seat_latent = actor_seat_latent
         self.actor_later_calls = actor_later_calls
+        self.reader_passage = reader_passage
         if actor_later_calls and not (decision_tokens and whole_waits):
             raise ValueError("later call evidence requires WU per-face forecasts")
-        if (river_risk or meld_yaku or not actor_seat_latent) and not (
+        if (
+            reader_all_rivers
+            or reader_passage
+            or river_risk
+            or meld_yaku
+            or not actor_seat_latent
+        ) and not (
             decision_tokens
             and table_details
             and opponent_tiles
@@ -1437,6 +1454,10 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("central critic requires WU")
         if reader_ffn and reader_layers is None:
             raise ValueError("reader FFN requires joint reader layers")
+        if reader_all_rivers and (not reader_ffn or (reader_layers or 0) < 2):
+            raise ValueError("all rivers requires at least two joint FFN layers")
+        if reader_passage and reader_layers is None:
+            raise ValueError("passage evidence requires joint reader layers")
         if reader_layers is not None:
             if reader_layers < 1 or not decision_tokens:
                 raise ValueError(
@@ -1450,6 +1471,18 @@ class MahjongPolicy(DiscreteActorCritic):
                     else None
                 )
                 reader.join_hand(reader_layers, encoder=encoder)
+                reader.all_rivers = reader_all_rivers
+                if reader_passage:
+                    reader.passage = nn.Linear(
+                        PASSAGE_FIELDS, reader.local.out_features, bias=False
+                    )
+                    nn.init.zeros_(reader.passage.weight)
+                    # Separate policy weights. Only the public facts are shared.
+                    draw_dim = self.actions.draw_encoder.face.size(-1)
+                    self.actor_passage = nn.Linear(
+                        3 * PASSAGE_FIELDS, width + draw_dim, bias=False
+                    )
+                    nn.init.zeros_(self.actor_passage.weight)
         if (
             oracle_forecast or not oracle_risk or not oracle_predictor
         ) and critic_mode != "vrpo":
@@ -2037,6 +2070,7 @@ class MahjongPolicy(DiscreteActorCritic):
         seat_memory,
         actor_only,
         river_fields=None,
+        passage=None,
     ):
         public = tile_inputs = None
         rank_context = targets = None
@@ -2077,6 +2111,7 @@ class MahjongPolicy(DiscreteActorCritic):
             previous,
             public=public,
             tile_inputs=tile_inputs,
+            passage=passage,
             wait_codes=wait_codes[:, :4] if self.wait_profiles else None,
             rank_context=rank_context,
             safety=safety,
@@ -2315,6 +2350,11 @@ class MahjongPolicy(DiscreteActorCritic):
                 else tc.summarize(hand, mask[:, 1:])
             )
         public_ready = river_fields = meld = None
+        passage = (
+            passage_fields(t[:, PAD_HAND:], self.opponents.tiles)
+            if self.reader_passage
+            else None
+        )
         current_safe = ()
         river_scale, yaku_scale, river_swap, call_scale = event_forecast.scales(
             self, state, t[:, PAD_HAND:]
@@ -2352,6 +2392,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 seat_memory,
                 actor_only,
                 river_fields,
+                passage,
             )
             estimates = (
                 self._opponent_outputs(*observer_args)
@@ -2501,6 +2542,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     KINDS.index("discard"),
                     KINDS.index("riichi"),
                     current=self.opponents.river_risk is not None,
+                    passage=passage,
                 )
                 near_safe = near_safe.to(state.dtype)
                 wait_safety = wait_safety.to(state.dtype)
@@ -2829,6 +2871,18 @@ class MahjongPolicy(DiscreteActorCritic):
                 return hand
 
             h = add_local(h, self, getattr(self, "actor_near_safe", None))
+            face_passage = draw_passage = None
+            if passage is not None:
+                facts = passage[:, 1:].transpose(1, 2).flatten(2).to(state.dtype)
+                encoded = self.actor_passage(facts)
+                face_passage, draw_passage = encoded.split(
+                    (h.size(-1), self.actions.draw_encoder.face.size(-1)), -1
+                )
+                ids = t[:, :PAD_HAND, 1]
+                held = face_passage.gather(
+                    1, ((ids - 1) % 34)[..., None].expand(-1, -1, h.size(-1))
+                ).masked_fill((ids == 0)[..., None], 0)
+                h = h + F.pad(held, (0, 0, 1, h.size(1) - 1 - PAD_HAND))
             if self.opponents.points is not None:
                 advice = memory[1]
                 if actor_beliefs is not None:
@@ -3046,6 +3100,8 @@ class MahjongPolicy(DiscreteActorCritic):
                             face_input = (
                                 self.central.stock(stock) if stock is not None else None
                             )
+                            if not critic:
+                                face_input = face_passage
                             if critic and standing is not None:
                                 seat_delta, face_delta, hand = self.central.forecast(
                                     standing, stock, hand
@@ -3119,6 +3175,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                     take(state),
                                     central=critic and self.central is not None,
                                     stock=stock[..., -1] if stock is not None else None,
+                                    passage=None if critic else draw_passage,
                                 )
                             result = call_heads.read_with_players(
                                 decoder,

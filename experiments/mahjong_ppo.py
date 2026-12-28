@@ -3252,6 +3252,12 @@ def parse_args(argv=None):
         )
     if args.reader_ffn and args.reader_layers is None:
         ap.error("--reader-ffn requires --reader-layers")
+    if args.reader_passage and args.reader_layers is None:
+        ap.error("--reader-passage requires --reader-layers")
+    if args.reader_all_rivers and (
+        not args.reader_ffn or (args.reader_layers or 0) < 2
+    ):
+        ap.error("--reader-all-rivers requires at least two joint FFN layers")
     if args.wu_tables:
         vars(args).update(wu.schedule_config(args, args.critic_mode))
         wu.configure(args)
@@ -4113,6 +4119,8 @@ def main(argv=None, *, runtime=None):
         critic_mode=args.critic_mode,
         reader_layers=args.reader_layers,
         reader_ffn=args.reader_ffn,
+        reader_passage=args.reader_passage,
+        reader_all_rivers=args.reader_all_rivers,
         actor_seat_latent=args.actor_seat_latent,
         actor_later_calls=args.actor_later_calls,
         oracle_predictor=args.oracle_predictor,

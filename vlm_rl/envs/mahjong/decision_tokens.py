@@ -181,7 +181,7 @@ class DrawEncoder(nn.Module):
         prior = mass / mass.sum(-1, keepdim=True).clamp_min(0.25)
         return prior * torch.sigmoid(scores + q[..., -1:])
 
-    def forward(self, tokens, plans, slots, state, *, stock=None):
+    def forward(self, tokens, plans, slots, state, *, stock=None, passage=None):
         facts = draw_recovery.unpack(plans, state.dtype)
         # Same candidate outcomes in both towers. Only the central critic
         # can remove draws fully accounted for by the other concealed hands.
@@ -211,7 +211,11 @@ class DrawEncoder(nn.Module):
             ),
             -1,
         )
-        x = self.mix(self.project(x) + self.face)
+        x = self.project(x) + self.face
+        if passage is not None:
+            # Present evidence can inform the gate, never the future draw mass.
+            x = x + passage[:, None]
+        x = self.mix(x)
         index = (slots - 1).clamp_min(0)[..., None].expand(-1, -1, tokens.size(-1))
         weights = self.weights(tokens.gather(1, index), x, mass)
         update = self.out((x * weights[..., None]).sum(-2)).to(tokens.dtype)
@@ -264,6 +268,7 @@ class Selection(NamedTuple):
     state: torch.Tensor
     central: bool = False
     stock: torch.Tensor | None = None
+    passage: torch.Tensor | None = None
 
 
 def member_links(indices, pointers, slots):
@@ -302,6 +307,7 @@ class Alternatives(nn.Module):
             state,
             central,
             stock,
+            passage,
         ) = selection
         # Run the adapter *after* local safety, neighbor counts, opponent
         # forecasts and per-discard evidence have joined the physical rows.
@@ -359,7 +365,9 @@ class Alternatives(nn.Module):
         x = first.norm(x)
         for completed, layer in enumerate(decoder.layers, start=1):
             if completed == draws.layer:
-                decisions = draws(x[:, : n + k], plans, slots, state, stock=stock)
+                decisions = draws(
+                    x[:, : n + k], plans, slots, state, stock=stock, passage=passage
+                )
                 x = torch.cat((decisions, x[:, n + k :]), 1)
             # The extra queries are already present. Only keep their final
             # outputs for the shared, seat-conditioned Q readout.

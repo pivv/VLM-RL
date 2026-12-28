@@ -35,6 +35,8 @@ MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
 LEGACY_EVIDENCE = {
+    "reader_passage": False,
+    "reader_all_rivers": False,
     "actor_seat_latent": True,
     "river_risk": False,
     "meld_yaku": False,
@@ -44,6 +46,8 @@ LEGACY_EVIDENCE = {
 
 
 VRPO_EVIDENCE = {
+    "reader_passage": False,
+    "reader_all_rivers": False,
     "actor_seat_latent": False,
     "river_risk": True,
     "meld_yaku": True,
@@ -104,6 +108,14 @@ def evidence_options(parser):
         help="perturb one rival prediction group during normal play",
     )
     for key, help_text in (
+        (
+            "reader_passage",
+            "add per-seat public safety, tsumogiri and claim evidence to 34 face queries",
+        ),
+        (
+            "reader_all_rivers",
+            "allow all public discards as keys in the final joint reader layer",
+        ),
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
         ("meld_yaku", "predict yaku participation for each opponent meld"),
@@ -317,6 +329,8 @@ def settings(args, count, saved=None, *, completed=0):
         depth = saved.get("reader_layers", None if saved else 2)
     if depth is not None and depth < 1:
         raise ValueError("reader layers must be positive")
+    if evidence["reader_passage"] and depth is None:
+        raise ValueError("--reader-passage requires a joint reader")
     if saved and saved.get("reader_layers") != depth:
         raise ValueError("changing the seat-and-face reader depth requires a new run")
     ffn = getattr(args, "reader_ffn", None)
@@ -324,6 +338,8 @@ def settings(args, count, saved=None, *, completed=0):
         ffn = depth is not None and saved.get("reader_ffn", not saved)
     if ffn and depth is None:
         raise ValueError("--reader-ffn requires a joint reader")
+    if evidence["reader_all_rivers"] and (not ffn or (depth or 0) < 2):
+        raise ValueError("--reader-all-rivers requires at least two joint FFN layers")
     if saved and depth is not None and ffn != saved.get("reader_ffn", False):
         raise ValueError("changing the seat-and-face FFN requires a new run")
     oracle = getattr(args, "oracle_forecast", None)

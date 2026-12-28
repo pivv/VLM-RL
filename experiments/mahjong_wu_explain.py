@@ -7,6 +7,7 @@ from pathlib import Path
 
 import torch
 
+from experiments import mahjong_arena_discards as discards
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_grp
 from experiments.mahjong_mixed import load
@@ -194,6 +195,8 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
         "hand": [tile(codes[t]) for t in view.hand],
         "mode": model.critic_mode,
         "actor_later_calls": model.actor_later_calls,
+        "reader_passage": model.opponents.tiles.passage is not None,
+        "reader_all_rivers": model.opponents.tiles.all_rivers,
         "oracle": oracle,
         "choices": [],
     }
@@ -205,6 +208,9 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
     if waits.ron_prices is not None:
         report["ron_anchors"] = ron_prices.ANCHORS
         distribution = ron_prices.held(waits.ron_prices, waits.ron_codes)[0].softmax(-1)
+    passage_history = [
+        discards.previous_passes(view, (view.seat + j + 1) % 4) for j in range(3)
+    ]
     for i in ranked[:top]:
         choice = view.choices[i]
         item = {
@@ -226,7 +232,8 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
             item["opponents"] = []
             for j in range(3):
                 row = pred[0, j]
-                safe = bool(encoded.safety[slot, j])
+                reason = discards.REASONS.get(encoded.safety[slot, j])
+                safe = reason is not None
                 ready = float(row[0].sigmoid())
                 risk = 0.0 if safe else ready * float(row[35 + slot].sigmoid())
                 amount = 8000 * float(
@@ -235,6 +242,10 @@ def explain(model, table, *, oracle=False, repeats=0, top=3, seed=0):
                 estimate = {
                     "seat": (view.seat + j + 1) % 4,
                     "safe_now": safe,
+                    "safety_reason": reason,
+                    "prior_passage": None
+                    if safe
+                    else passage_history[j].get(choice.tiles[0] // 4),
                     "p_tenpai": ready,
                     "p_call": float(calls[slot, j].sum()),
                     "p_call_by_kind": dict(

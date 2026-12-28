@@ -612,6 +612,7 @@ class OpponentHeads(nn.Module):
         *,
         public=None,
         tile_inputs=None,
+        passage=None,
         safety=None,
         return_tile_estimates=False,
         rank_context=None,
@@ -668,6 +669,7 @@ class OpponentHeads(nn.Module):
                 state,
                 t,
                 *tile_inputs,
+                passage=passage,
                 return_queries=self.wait_head is not None,
             )
             player = player + estimate

@@ -73,6 +73,8 @@ def policy_from_config(cfg):
                 "critic_mode",
                 "reader_layers",
                 "reader_ffn",
+                "reader_passage",
+                "reader_all_rivers",
                 "actor_seat_latent",
                 "actor_later_calls",
                 "oracle_predictor",

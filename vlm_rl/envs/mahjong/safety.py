@@ -10,31 +10,82 @@ RIVER, AFTER_RIICHI, SAME_CYCLE = 1, 2, 3
 SAFETY_WIDTH = 3 * 3
 WAIT_SAFETY = 3 * 2  # river and post-riichi passage, per rival
 NEAR_SAFETY = 4 * (1 + WAIT_SAFETY)  # own river as well, offsets -2,-1,+1,+2
+PASSAGE_FIELDS = 8  # river, post-riichi, cycle, one/many tsumogiri, chi/pon/daiminkan
 
 
-def durable_reads(events, ids, waits, indices, discard, riichi, *, current=False):
+def _river_timeline(events, discard, riichi):
+    """Ages of visible discards by seat and face. Smaller means more recent."""
+    role, seat, age = events[..., 0], events[..., 5], events[..., 6]
+    face = (events[..., 1] - 1) % 34
+    move = (role == discard) | (role == riichi)
+    last = age.new_full((len(events), 4 * 34), 256)
+    last.scatter_reduce_(
+        1, seat * 34 + face, age.masked_fill(~move, 256), reduce="amin"
+    )
+    declared = age.new_zeros((len(events), 4))
+    declared.scatter_reduce_(1, seat, age.masked_fill(role != riichi, 0), reduce="amax")
+    return last.view(-1, 4, 34), declared
+
+
+def _last_turn(seat, age):
+    latest = age.new_full((len(age), 4), 256)
+    latest.scatter_reduce_(1, seat, age.masked_fill(age == 0, 256), reduce="amin")
+    return latest
+
+
+def passage_fields(events, reader):
+    """Public [batch, seat, face, evidence] for the 34 queries of each seat.
+
+    No private pass decisions or hidden waits. A tsumogiri renews the turn
+    but preserves the standing hand. Its earlier passages are weak evidence
+    only. A declaration can change yaku even on a drawn discard.
+    """
+    role, seat, age, flag = (events[..., i] for i in (0, 5, 6, 7))
+    last, declared = _river_timeline(events, reader.discard, reader.riichi)
+    newest = last.amin(1, keepdim=True)
+    latest = _last_turn(seat, age)
+    river = last < 256
+    after = (newest < declared[..., None]) & ~river
+    cycle = (newest < latest[..., None]) & ~river & ~after
+
+    drawn = (role == reader.discard) & (flag == 1)
+    changed = _last_turn(seat, age.masked_fill(drawn, 0))
+    prior = _last_turn(seat, age.masked_fill(age == latest.gather(1, seat), 0))
+    unchanged = (
+        (newest > latest[..., None]) & (newest < changed[..., None]) & ~river & ~after
+    )
+    once = newest < prior[..., None]
+
+    # Expanded meld rows mark only the claimed tile with flag 2. The
+    # original pon remains visible after a kakan, with no second claim.
+    face = (events[..., 1] - 1) % 34
+    taken = (role >= reader.chi) & (role <= reader.daiminkan) & (flag == 2)
+    key = (seat * 34 + face) * 3 + (role - reader.chi)
+    claims = age.new_zeros((len(age), 4 * 34 * 3 + 1))
+    claims.scatter_(1, key.masked_fill(~taken, 4 * 34 * 3), 1)
+    facts = torch.stack((river, after, cycle, unchanged & once, unchanged & ~once), -1)
+    return torch.cat((facts, claims[:, :-1].view(-1, 4, 34, 3).bool()), -1)
+
+
+def durable_reads(
+    events, ids, waits, indices, discard, riichi, *, current=False, passage=None
+):
     """Public facts for neighbors and quoted waits, including faces not held.
 
     Use the full river even after riichi. A tile another player can safely
     discard against a third party may still win for us. These are features,
     never a mask on our own ron. Temporary safety expires on a later turn.
     """
-    role, seat = events[..., 0], events[..., 5]
-    face = (events[..., 1] - 1) % 34
-    move = (role == discard) | (role == riichi)
-    # Age 1 is the newest public event. Padding and indicators are not moves.
-    age = events[..., 6]
-    last = age.new_full((len(events), 4 * 34), 256)
-    last.scatter_reduce_(
-        1, seat * 34 + face, age.masked_fill(~move, 256), reduce="amin"
-    )
-    last = last.view(-1, 4, 34)
-    river = last < 256
-    declared = age.new_zeros((len(events), 4))
-    declared.scatter_reduce_(1, seat, age.masked_fill(role != riichi, 0), reduce="amax")
-    passed = (last.amin(1, keepdim=True) < declared[:, 1:, None]) & ~river[:, 1:]
-    rival = torch.stack((river[:, 1:], passed), -1).transpose(1, 2).flatten(2)
-    table = torch.cat((river[:, :1].transpose(1, 2), rival), -1)
+    if passage is None:
+        last, declared = _river_timeline(events, discard, riichi)
+        river = last < 256
+        passed = (last.amin(1, keepdim=True) < declared[:, 1:, None]) & ~river[:, 1:]
+        rival = torch.stack((river[:, 1:], passed), -1).transpose(1, 2).flatten(2)
+        own = river[:, 0, :, None]
+    else:
+        rival = passage[:, 1:, :, :2].transpose(1, 2).flatten(2)
+        own = passage[:, 0, :, :1]
+    table = torch.cat((own, rival), -1)
     batch = torch.arange(len(events), device=events.device)[:, None]
     offsets = indices[(ids - 1) % 34]
     offsets = torch.cat((offsets[..., :2], offsets[..., 3:]), -1)
@@ -43,10 +94,11 @@ def durable_reads(events, ids, waits, indices, discard, riichi, *, current=False
     result = near & (ids > 0)[..., None], quoted & (waits > 0)[..., None], table
     if not current:
         return result
+    if passage is not None:
+        return (*result, passage[..., :3].any(-1))
     # The river prediction describes the present turn only. Age decreases
     # towards the newest play. Melds restart the caller's temporary safety.
-    latest = age.new_full((len(events), 4), 256)
-    latest.scatter_reduce_(1, seat, age.masked_fill(age == 0, 256), reduce="amin")
+    latest = _last_turn(events[..., 5], events[..., 6])
     latest_discard = last.amin(1, keepdim=True)
     cycle = latest_discard < latest[..., None]
     return (*result, river | (latest_discard < declared[..., None]) | cycle)

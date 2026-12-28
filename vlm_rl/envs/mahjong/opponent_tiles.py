@@ -10,9 +10,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import safety, wu_fast
 from . import table_context as tc
 from . import turn_forecast as tf
-from . import wu_fast
 from .constants import PAD_HAND
 from .prospects import GOALS
 from .response_decoder import CARDINALITY
@@ -121,6 +121,8 @@ class TileReader(nn.Module):
         self.face = nn.Linear(width, dim)
         self.player = nn.Linear(width, dim)
         self.local = nn.Linear(5 + 3 + 2, dim, bias=False)
+        self.passage = None
+        self.all_rivers = False
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
         self.more_reads = nn.ModuleList()
@@ -207,7 +209,8 @@ class TileReader(nn.Module):
         """Self attention over faces, history and optionally the concealed hand.
 
         Public rows never read any 34-face block. Each face block can read
-        itself and its own history. In particular, our public projection
+        itself and its own history, optionally all rivers at the last read.
+        In particular, our public projection
         cannot see private counts through a rival block or a shared event.
         """
         encoder = self.joint_encoder
@@ -255,24 +258,35 @@ class TileReader(nn.Module):
                 mask[:, n:-hand_keys, -hand_keys:] = True
             mask |= F.pad(padding, (n, 0))[:, None, :]
             mask = mask.repeat_interleave(heads, 0)
-        # Share the mask, never the weights. Reapply seat isolation on
-        # every layer, including public keys that could relay private facts.
+        # Only face and summary queries survive the last layer. They may read
+        # other rivers then, after those keys have been isolated from private
+        # tiles, face estimates and other seats throughout the public encoder.
+        shared = None
+        if self.all_rivers:
+            discard = (events[..., 0] == self.discard) | (events[..., 0] == self.riichi)
+            shared = F.pad(discard, (n + 5, hand_keys)) & ~F.pad(padding, (n, 0))
         encoded = tokens
         if encoder is not None:
             for i, layer in enumerate(encoder.layers):
                 previous = encoded
                 # Only the 4 x (34 faces + summary) rows feed output heads.
                 # Retain all public and private K/V and their gradients.
-                count = n if i == len(encoder.layers) - 1 else tokens.size(1)
+                last = i == len(encoder.layers) - 1
+                count = n if last else tokens.size(1)
                 if flash:
                     q, k = factors
+                    if last and shared is not None:
+                        k = k & ~shared[:, None, :, None]
                     encoded = wu_fast.block(
                         layer, encoded, prior, count, (q[:, :, :count], k)
                     )
                 else:
+                    blocked = mask[:, :count]
+                    if last and shared is not None:
+                        blocked = blocked & ~shared.repeat_interleave(heads, 0)[:, None]
                     with wu_fast.precision(encoded):
                         encoded = tc.read_prefix(
-                            layer, encoded, None, count, mask=mask[:, :count]
+                            layer, encoded, None, count, mask=blocked
                         )
             encoded = encoder.norm(encoded)
             # The auxiliary heads see the penultimate representation only.
@@ -436,6 +450,7 @@ class TileReader(nn.Module):
         face_embedding,
         roles=None,
         *,
+        passage=None,
         return_queries=False,
     ):
         if self.early_hand and self.final_read is not None:
@@ -512,6 +527,10 @@ class TileReader(nn.Module):
         # Isolate the public self prediction at every attention layer.
         if self.final_read == "unified":
             q = face_tokens(players, public_seen)
+            if self.passage is not None:
+                if passage is None:
+                    passage = safety.passage_fields(tokens[:, PAD_HAND:], self)
+                q = q + self.passage(passage.to(q.dtype))
             if self.seat_summary is not None:
                 # Same learned seed for every seat. The public seat identifies
                 # the speaker. The last row has no face ID or tile count prior.

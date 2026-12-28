@@ -1,10 +1,11 @@
-"""Read verified paired arena records. Optionally replay WU's own discard decisions."""
+"""Replay verified arena discards for either side and optionally probe WU."""
 
 import argparse
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from experiments import mahjong_arena_discards as tiles
 from experiments.mahjong_arena_stats import CALLS, ron_style
 from experiments.mahjong_wu_display import cells
 
@@ -18,8 +19,8 @@ SOURCES = {
 }
 
 
-def scan(data, candidate, counts):
-    """Return the WU decisions to replay. Group multiple winners by source event."""
+def scan(data, candidate, counts, *, both=False):
+    """Select discard decisions. Group multiple winners by source event."""
     game = data["match"]
     moves = defaultdict(list)
     for i, row in enumerate(data["moves"]):
@@ -75,7 +76,11 @@ def scan(data, candidate, counts):
                 c["with_threat" if threats else "no_threat"] += 1
                 if threats and not any(w["seat"] in ready for w in wins):
                     c["other_winner"] += 1
-            if side == "WU" and state in ("choice", "declare") and not row["forced"]:
+            if (
+                (both or side == "WU")
+                and state in ("choice", "declare")
+                and not row["forced"]
+            ):
                 samples[i] = (
                     ready - {s},
                     style if hit else None,
@@ -133,7 +138,7 @@ def record_rank(c, risk, legal, shape, actual, hit):
         )
 
 
-def replay(data, model, selected, stats):
+def replay(data, model, selected, stats, *, discards=None, candidate=None):
     from experiments.mahjong_pairs import play_match
     from play.mahjong.table import Table
     from vlm_rl.envs.mahjong import opponents
@@ -147,11 +152,19 @@ def replay(data, model, selected, stats):
         obs = t.observation
         if obs.choices[0].kind != "discard":
             return
+        threats, style, winners = wanted[id(row)]
+        if discards is not None:
+            side = candidate(obs.seat)
+            tiles.record(discards[side], obs, row["action"][1] // 4, threats, winners)
+            if side != "WU":
+                return
+        if model is None:
+            return
         # Pre-discard legal ron labels include furiten and yaku checks.
         target = opponents.discard_targets(t.board, obs)
-        cases.append((row, obs, target, *wanted[id(row)]))
+        cases.append((row, obs, target, threats, style, winners))
         if len(cases) == 256:
-            probe(model, cases, stats)
+            probe(model, cases, stats, candidate)
             cases.clear()
 
     seed = data["match"]["seed"]
@@ -161,10 +174,55 @@ def replay(data, model, selected, stats):
     if game["scores"] != data["match"]["scores"]:
         raise ValueError("replay settlement mismatch")
     if cases:
-        probe(model, cases, stats)
+        probe(model, cases, stats, candidate)
 
 
-def probe(model, cases, stats):
+def record_target(c, risk, legal, actual, shape, hit, suji):
+    """One target seat at a time, excluding publicly safe faces.
+
+    Within the same hand, compare every ron face with every non-ron face.
+    This avoids credit for merely distinguishing riichi from a quiet hand.
+    """
+    danger = [f for f in risk if legal[f]]
+    safe = [f for f in risk if not legal[f]]
+    c["faces"] += len(risk)
+    c["ron"] += len(danger)
+    c["predicted"] += sum(risk.values())
+    c["brier_sum"] += sum((p - legal[f]) ** 2 for f, p in risk.items())
+    c["pairs"] += len(danger) * len(safe)
+    for d in danger:
+        for s in safe:
+            c["ordered"] += (risk[d] > risk[s]) + 0.5 * (risk[d] == risk[s])
+    if len(risk) > 1:
+        # Same hand and target for all baselines. Tied minima share a vote.
+        c["decisions"] += 1
+        c["uniform_sum"] += len(danger) / len(risk)
+        for prefix, scores in (("minimum", risk), ("suji", suji)):
+            lowest = min(scores.values())
+            minima = [f for f in scores if scores[f] <= lowest + 1e-6]
+            c[prefix + "_sum"] += sum(legal[f] for f in minima) / len(minima)
+    if actual not in risk:
+        return
+    c["picked"] += 1
+    c["picked_prediction"] += risk[actual]
+    c["picked_ron"] += legal[actual]
+    c["hits"] += hit
+    if hit and safe:
+        c["avoidable_hits"] += 1
+        delta = min(risk[f] for f in safe) - risk[actual]
+        c[
+            "safer_scored_higher"
+            if delta > 1e-6
+            else "lower_available"
+            if delta < -1e-6
+            else "tied"
+        ] += 1
+        c["same_lower_available"] += any(
+            shape[f] == shape[actual] and risk[f] < risk[actual] - 1e-6 for f in safe
+        )
+
+
+def probe(model, cases, stats, candidate):
     import torch
 
     from experiments.mahjong_vs_sl import choose_greedy
@@ -189,11 +247,45 @@ def probe(model, cases, stats):
         if not slots:
             continue
         actual = row["action"][1] // 4
+        safety = face_safety(obs)
+        shape = {f: enc.shape[j, 0] for f, j in slots.items()}
         if threats:
-            known = face_safety(obs)[list(threats)].all(0)
+            known = safety[list(threats)].all(0)
             group = "safe" if any(known[f] for f in slots) else "no_safe"
         else:
             group = "quiet"
+        # Check every legal face, including the ones WU chose not to discard.
+        # Labels are legal ron offers rather than observed wins after selection.
+        for j in range(3):
+            seat = (obs.seat + j + 1) % 4
+            # A paired arena game can have several WU seats. Attribute each
+            # prediction to the model actually sitting at the target seat.
+            by_model = stats.setdefault("by_model", {}).setdefault(candidate(seat), {})
+            reason = group if seat in threats else "non_riichi"
+            risk = {
+                f: float(p[i, j, 0] * p[i, j, 35 + slot])
+                for f, slot in slots.items()
+                if not safety[seat, f]
+            }
+            ron = {f: bool(target[j, 35 + slots[f]] == 1) for f in risk}
+            record_target(
+                by_model.setdefault(reason, Counter()),
+                risk,
+                ron,
+                actual,
+                shape,
+                seat in winners,
+                tiles.suji_order(obs, seat, risk),
+            )
+            if seat in threats:
+                continue
+            tags = tiles.evidence(obs, seat, safety[seat])
+            for f, value in risk.items():
+                tag = tags.get(f, "unknown")
+                passage = stats["passage"]
+                passage[tag + ".n"] += 1
+                passage[tag + ".predicted"] += value
+                passage[tag + ".legal"] += ron[f]
         c = stats[group]
         c["replayed"] += 1
         c["matched"] += (
@@ -209,7 +301,6 @@ def probe(model, cases, stats):
             for f, j in slots.items()
         }
         legal = {f: bool((target[:, 35 + j] == 1).any()) for f, j in slots.items()}
-        shape = {f: enc.shape[j, 0] for f, j in slots.items()}
         record_rank(c, risks, legal, shape, actual, bool(style))
         if style:
             c["loss_" + style] += 1
@@ -300,9 +391,45 @@ def show(name, counts, probes):
         ):
             if key in probes:
                 show_rank(label, probes[key])
+        if "by_model" in probes:
+            print(
+                "  WU 예측기  대상 모델별 미확인 패종  같은 국면의 론 가능패가 더 위험하다고 본 비율 (동점 0.5)"
+            )
+            for rival, groups in probes["by_model"].items():
+                for key, label in (
+                    ("no_safe", "리치·공통 안전패 없음"),
+                    ("safe", "리치·공통 안전패 있음"),
+                    ("non_riichi", "비리치"),
+                ):
+                    c = groups.get(key)
+                    if not c or not c["faces"]:
+                        continue
+                    n, pairs = c["faces"], c["pairs"]
+                    rate = f"{c['ordered'] / pairs:.1%}" if pairs else "-"
+                    print(
+                        f"    {rival}  {label}  {n:,}패  예측 {c['predicted'] / n:.2%}  론 가능 {c['ron'] / n:.2%}  Brier {c['brier_sum'] / n:.4f}  순서 적중 {rate} ({pairs:,}쌍)"
+                    )
+                    if c["decisions"]:
+                        m = c["decisions"]
+                        print(
+                            f"      미확인 후보 2종 이상 {m:,}건  론 가능패 선택률  균등 {c['uniform_sum'] / m:.2%}  스지·자패 {c['suji_sum'] / m:.2%}  예측 최저 {c['minimum_sum'] / m:.2%}"
+                        )
+                    if c["picked"]:
+                        print(
+                            f"      해당 자리 방총 {fraction(c['hits'], c['picked'])}  미확인 대안 중 회피 가능 {c['avoidable_hits']}건  예측이 대안을 더 위험하게 봄 {c['safer_scored_higher']}건  동률 {c['tied']}건  더 낮게 봄 {c['lower_available']}건 (같은 샨텐 {c['same_lower_available']}건)"
+                        )
+        if "passage" in probes:
+            c = probes["passage"]
+            print("  WU 예측기  비리치 상대별 미확인 후보 패종  선택하지 않은 패 포함")
+            for tag, label in tiles.PASSAGE.items():
+                n = c[tag + ".n"]
+                if n:
+                    print(
+                        f"    {label} {n:,}건  예측 론 {c[tag + '.predicted'] / n:.3%}  실제 론 가능 {c[tag + '.legal'] / n:.3%}"
+                    )
 
 
-def analyze(folder, name, model=None, pairs=0):
+def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
     def read(file):
         return json.loads((folder / file).read_text())
 
@@ -310,25 +437,36 @@ def analyze(folder, name, model=None, pairs=0):
     bot = read("config.json")["opponent"]
     counts = {"WU": Counter(), name: Counter()}
     probes = defaultdict(Counter)
+    discards = {side: tiles.new_stats() for side in counts}
+    n_discard = (
+        min(discard_pairs or meta["pairs"], meta["pairs"])
+        if discard_pairs is not None
+        else 0
+    )
+    n_probe = min(pairs, meta["pairs"]) if model is not None else 0
+    n_replay = max(n_probe, n_discard)
     for i, item in enumerate(meta["seeds"]):
         for side in ("ppo", bot):
             game = read(f"{item['seed']}-{side}.json")
             focal = item["focal"]
             if game["match"]["focal"] != focal or game["match"]["seed"] != item["seed"]:
                 raise ValueError("paired seed or focal seat mismatch")
-            samples = scan(
-                game,
-                lambda seat, focal=focal, side=side: (
-                    "WU" if (seat == focal) == (side == "ppo") else name
-                ),
-                counts,
-            )
-            if model is not None and i < pairs:
-                replay(game, model, samples, probes)
-        if model is not None and i < pairs and (i + 1) % 8 == 0:
-            print(
-                f"{name}  예측기 대조 {i + 1}/{min(pairs, meta['pairs'])}쌍", flush=True
-            )
+
+            def candidate(seat, focal=focal, side=side):
+                return "WU" if (seat == focal) == (side == "ppo") else name
+
+            samples = scan(game, candidate, counts, both=i < n_discard)
+            if i < n_replay:
+                replay(
+                    game,
+                    model if i < n_probe else None,
+                    samples,
+                    probes,
+                    discards=discards if i < n_discard else None,
+                    candidate=candidate,
+                )
+        if i < n_replay and (i + 1) % 8 == 0:
+            print(f"{name}  패보 재생 {i + 1}/{n_replay}쌍", flush=True)
     for side, key in (("WU", "A"), (name, "B")):
         original = read("comparison.json")[key]
         if (counts[side]["hands"], counts[side]["dealt"]) != (
@@ -337,12 +475,20 @@ def analyze(folder, name, model=None, pairs=0):
         ):
             raise ValueError("arena totals mismatch")
     show(name, counts, probes)
-    return {
+    result = {
         "counts": counts,
         "probe": probes,
         "pairs": meta["pairs"],
-        "probe_pairs": min(pairs, meta["pairs"]),
+        "probe_pairs": n_probe,
     }
+    if n_discard:
+        print(
+            f"타패 분석  {n_discard}쌍  리치 후·강제 타패 제외  균등은 국면별 후보 패종 기준"
+        )
+        for side, stats in discards.items():
+            tiles.show(side, stats)
+        result.update(discard_pairs=n_discard, discards=discards)
+    return result
 
 
 def main():
@@ -361,9 +507,17 @@ def main():
         help="number of paired seeds to replay for each opponent",
     )
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument(
+        "--discards",
+        type=int,
+        nargs="?",
+        const=0,
+        metavar="N",
+        help="compare both players' discards on the first N paired seeds (default all)",
+    )
     p.add_argument("--report", type=Path)
     args = p.parse_args()
-    if args.probe_pairs < 0:
+    if args.probe_pairs < 0 or (args.discards or 0) < 0:
         p.error("negative pair count")
     if args.report and args.report.exists():
         p.error(f"{args.report} already exists")
@@ -399,7 +553,9 @@ def main():
             if path is None:
                 p.error(f"{name} 대결 당시의 model.pt가 필요합니다")
             model = load(path).to(args.device)
-        report[name] = analyze(folder, name, model, args.probe_pairs)
+        report[name] = analyze(
+            folder, name, model, args.probe_pairs, discard_pairs=args.discards
+        )
         report[name]["step"] = args.step
         if model is not None:
             report[name]["sha256"] = info["sha256"]
