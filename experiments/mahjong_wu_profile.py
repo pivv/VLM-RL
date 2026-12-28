@@ -170,7 +170,7 @@ def device_samples(sample):
             yield phase, logical, int(used)
 
 
-def read(out):
+def read(out, *, samples=True):
     pointer = review.latest(out)
     if pointer:
         step = review.read(pointer)["step"]
@@ -181,7 +181,7 @@ def read(out):
     path = out / "metrics.jsonl"
     rows = review.committed(path if path.exists() else out / "metrics.jsonl.gz", step)
     devices = out / "devices.jsonl"
-    if devices.is_file():
+    if samples and devices.is_file():
         with devices.open("rb") as f:
             for line in f:
                 if not line.endswith(b"\n"):
@@ -627,9 +627,13 @@ def summarize(rows):
     return result
 
 
-def show(out, last, as_json):
+def show(out, last, as_json, *, brief=False):
     if last < 0:
         raise ValueError("--last must be non-negative")
+    if brief:
+        from experiments.mahjong_wu_display import show_brief
+
+        return show_brief(out, read(out, samples=False), last)
     rows = read(out)[-last:]
     report = summarize(rows)
     if as_json:

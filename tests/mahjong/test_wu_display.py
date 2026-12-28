@@ -512,6 +512,82 @@ def test_predictor_status_uses_last_measured_normal_before_commit(
     assert not (out / "devices.jsonl").exists()
 
 
+def test_profile_brief_is_bounded_and_uses_committed_measurements(
+    out, monkeypatch, capsys
+):
+    rows = []
+    for i in range(1, 102):
+        r = {
+            "iteration": i,
+            "start": "yaku",
+            "practice_rounds": 4096,
+            "update_seconds": 255.2,
+            "collect_seconds": 102.5,
+            "ppo_update_seconds": 145.8,
+            "collector_finish_spread_seconds": 67.8,
+            "prism_after_play_seconds": 52.4,
+            "ppo_minibatch": 4096,
+            "ppo_timing": {
+                "backend": "ddp",
+                "rows_per_second": 12345,
+                "rank_batch_range": [503, 504],
+            },
+        }
+        if i in (4, 19, 25, 40):
+            r.update(
+                start="wait_drill", practice_rounds=2816 if i in (19, 40) else 16384
+            )
+        if i in (1, 98, 101):
+            r.update(
+                start="normal",
+                matches=8192,
+                practice_rounds=0,
+                predictor_metrics={
+                    "tenpai": {"auc": 0.942},
+                    "wait_ready": {"auc": 0.549},
+                    "ron_ready": {"auc": 0.764},
+                    "win_points": {"mae": 2870},
+                    "ron_quiet": {"auc": 0.696, "n": 15392, "positive": 191},
+                    "ron_riichi": {"auc": 0.561, "n": 893, "positive": 48},
+                    "no_safe_riichi": {"n": 8, "wait_auc": 0.665, "ron_auc": 0.557},
+                    "hand_ron": {"n": 228, "wait_auc": 0.571, "ron_auc": 0.642},
+                },
+            )
+        rows.append(r)
+    write_json(out / "commit-0100.json", {"step": 100})
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (out / "arena.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "type": "arena",
+                    "step": i,
+                    "opponent": "wh",
+                    "result": {"pairs": 16, "rank_gap": -0.125},
+                }
+            )
+            + "\n"
+            for i in [21, 44, 85, 101]
+        )
+    )
+    cmd = ["wu", "profile", "--out", str(out), "--brief"]
+    monkeypatch.setattr(sys, "argv", cmd)
+    wu.main()
+    text = capsys.readouterr().out
+    assert len(text.splitlines()) <= 15
+    assert max(map(display.cells, text.splitlines())) < 80
+    assert "저장 100회" in text and "101회" not in text
+    assert text.count("다면대기 16,384국") == 2 and "2,816국" not in text
+    assert "98회 AUC" in text and "론 AUC 0.557  8건" in text
+    assert "GPU당 503~504행" in text and "시차 67.8초" in text
+    assert "85회 wh" in text and "21회 wh" not in text
+    monkeypatch.setattr(sys, "argv", [*cmd, "--last", "1"])
+    wu.main()
+    short = capsys.readouterr().out
+    assert "일반 16,384반장" in short and "다면대기" not in short
+    assert "측정값 없음" in short and "85회 wh" in short
+
+
 def test_predictor_empty_and_old_metrics(out, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["wu", "status", "--predictor", "--out", str(out)])
     wu.main()

@@ -101,6 +101,112 @@ def predictor_summary(rows):
     return fields
 
 
+def _brief_updates(rows):
+    """Latest match and practice, plus a like-sized wait drill before/after."""
+    latest = {}
+    waits = []
+    for r in rows:
+        if r.get("metrics_incomplete"):
+            continue
+        latest["normal" if r["start"] == "normal" else "practice"] = r
+        if r["start"] == "wait_drill" and r.get("practice_rounds"):
+            waits.append(r)
+    if waits:
+        size = max(r["practice_rounds"] for r in waits)
+        same = [r for r in waits if r["practice_rounds"] == size]
+        latest["wait"] = same[-1]
+        if len(same) > 1:
+            latest["prior"] = same[-2]
+    return sorted({r["iteration"]: r for r in latest.values()}.items())
+
+
+def show_brief(out, rows, last):
+    """One screen for sharing results, without device samples or training imports."""
+    from experiments.mahjong_wu_evaluation import arena_lines, arena_status
+
+    if not rows:
+        print("저장 완료된 갱신이 없습니다.")
+        return
+    step = rows[-1]["iteration"]
+    panel = Panel(columns=80)
+    panel.add(
+        "WU",
+        f"저장 {step:,}회",
+        f"일반 {sum(r.get('matches', 0) for r in rows):,}반장",
+        f"연습 {sum(r.get('practice_rounds', 0) for r in rows):,}국",
+    )
+    window = rows[-last:]
+    for i, r in _brief_updates(window):
+        normal = r["start"] == "normal"
+        name = "일반" if normal else TASKS.get(r["start"], r["start"])
+        count = (
+            f"{r.get('matches', 0):,}반장"
+            if normal
+            else f"{r.get('practice_rounds', 0):,}국"
+        )
+        times = [
+            f"{label}{r[key]:.1f}초"
+            for key, label in (
+                ("update_seconds", ""),
+                ("collect_seconds", "수집 "),
+                ("ppo_update_seconds", "PPO "),
+                ("collector_finish_spread_seconds", "시차 "),
+            )
+            if r.get(key) is not None
+        ]
+        panel.add(f"{i}회", f"{name} {count}", *times)
+        t = r.get("ppo_timing") or {}
+        detail = []
+        if t:
+            mode = "DDP" if t.get("backend") == "ddp" else "기본"
+            size = r.get("ppo_minibatch") or t.get("optimizer_minibatch")
+            detail.append(f"{mode} 최대 {size:,}행" if size else mode)
+            if speed := t.get("rows_per_second"):
+                detail.append(f"{speed:,.0f}행/s")
+            if bounds := t.get("rank_batch_range"):
+                detail.append(f"GPU당 {bounds[0]:,}~{bounds[1]:,}행")
+        if r.get("prism_after_play_seconds") is not None:
+            detail.append(f"잔여분기 {r['prism_after_play_seconds']:.1f}초")
+        if detail:
+            panel.add("", *detail)
+    if summary := predictor_summary(window):
+        panel.add("예측기", *summary)
+        _, metrics = next(predictor_rows(window))
+        fields = []
+        for key, label in (("ron_quiet", "비리치"), ("ron_riichi", "리치")):
+            item = metrics.get(key, {})
+            if item.get("auc") is not None:
+                fields.append(
+                    f"{label} {item['auc']:.3f} ({item['positive']:,}/{item['n']:,})"
+                )
+        if fields:
+            panel.add("미확인", "론 AUC", *fields)
+        for key, label in (
+            ("hand_ron", "텐파이 상대"),
+            ("no_safe_riichi", "안전패 없는 리치"),
+        ):
+            item = metrics.get(key, {})
+            if item.get("n"):
+                panel.add(
+                    "손패",
+                    label,
+                    f"대기 AUC {item['wait_auc']:.3f}",
+                    f"론 AUC {item['ron_auc']:.3f}",
+                    f"{item['n']:,}건",
+                )
+    else:
+        panel.add("예측기", "구간 내 측정값 없음")
+    manifest = out / "run.json"
+    status = arena_status(
+        out, review.read(manifest) if manifest.is_file() else {}, step
+    )
+    for line in arena_lines(status, 2):
+        panel.add("아레나", line)
+    if not status["results"] and not status["next"]:
+        panel.add("아레나", "결과 없음")
+    print(panel)
+
+
 def show_predictor(rows):
     samples = predictor_rows(rows)
     latest = next(samples, None)

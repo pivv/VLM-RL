@@ -1274,7 +1274,13 @@ def _main():
     profile.add_argument(
         "--last", type=int, default=0, help="last N committed updates (default all)"
     )
-    profile.add_argument("--json", action="store_true")
+    output = profile.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument(
+        "--brief",
+        action="store_true",
+        help="copyable speed, predictor and arena summary",
+    )
     plan = commands.add_parser("plan")
     options.options(plan)
     plan.add_argument("--until-matches", type=int)
@@ -1405,7 +1411,7 @@ def _main():
     elif args.action == "profile":
         from experiments.mahjong_wu_profile import show
 
-        show(args.out, args.last, args.json)
+        show(args.out, args.last, args.json, brief=args.brief)
     elif args.action == "compare":
         arena.compare(args)
     elif args.action == "arena-test":
