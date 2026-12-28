@@ -660,7 +660,21 @@ def main():
                             f"WU 검사용 가중치  저장 {meta['checkpoint_step']}회",
                             flush=True,
                         )
-                    rows = probe(args, Path(tmp), info)
+                    result["probe_info"] = meta
+                    try:
+                        rows = probe(args, Path(tmp), info)
+                    except (OSError, ValueError, subprocess.CalledProcessError):
+                        partial = {}
+                        for i in range(args.gpus):
+                            entry = Path(tmp) / f"{i}.json"
+                            if entry.exists():
+                                partial[str(i)] = json.loads(entry.read_text())
+                        if partial:
+                            result["graph_probe_partial"] = partial
+                            print(
+                                "GPU별 중간 결과 저장  graph_probe_partial", flush=True
+                            )
+                        raise
                 if len(rows) != args.gpus:
                     raise ValueError("WU graph probe missing worker output")
                 result.update(probe_info=meta, graph_probe=rows)

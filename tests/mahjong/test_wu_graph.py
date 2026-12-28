@@ -111,9 +111,16 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
             q[:, 0, 1] += 0.004523
         return x, x[:, 0], x, q
 
+    released = []
+
+    class Capture:
+        def reset(self):
+            released.append(True)
+
     class SimulatedSlot(graph.Slot):
         def __init__(self, model, batch, vis, shape, flags):
             self.shape = shape
+            self.graph = Capture()
             self.inputs = graph.static_inputs(batch, shape)
             self.vis = vis.new_empty(shape[0], shape[3], vis.size(-1))
 
@@ -130,6 +137,7 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     if bad_replay:
         with pytest.raises(AssertionError, match="동일 크기 그래프 재생 불일치"):
             capture(model, batch, kw, "normal")
+        assert len(released) == 1
         return
     # A bad padded Q must never be returned, timed, or used by the learner.
     cache = graph.Graphs()
@@ -143,7 +151,9 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
         assert timer.native["eager_calls"] == 1 and timer.native["eager_rows"] == 3
         assert not timer.native["graph_calls"]
     assert not cache.slots and len(cache.padding_errors) == 1
+    assert len(released) == 1
     cache = capture(model, batch, kw, "normal")
+    assert len(released) == 2
     assert len(cache.padding_errors) == 1
     assert not cache.disabled
     for shift in (0, 1):
@@ -156,6 +166,9 @@ def test_padding_drift_recaptures_only_verified_shapes(monkeypatch, bad_replay):
     shorter = tuple(x[:-1] for x in batch)
     torch.testing.assert_close(cache.infer(model, shorter, kw), model(shorter))
     assert len(cache.slots) == 2
+    cache.clear()
+    cache.clear()
+    assert len(released) == 4
 
     # A full live cache must not starve the actor-only drain. Once a
     # padding mismatch is rejected, the next hot shape runs at exact size.
@@ -415,3 +428,35 @@ def test_graph_draw_repeatability(sample, monkeypatch):
     for pair in report.values():
         assert pair["draws"]["changed"] == 0
         assert pair["actor"]["outside_tolerance"] == 0
+
+
+@pytest.mark.parametrize("gc_enabled", [True, False])
+def test_capture_preserves_first_exception_and_restores_gc(gc_enabled):
+    import gc
+    from unittest.mock import Mock
+
+    cuda_graph = Mock()
+    cuda_graph.capture_end.side_effect = RuntimeError("capture invalidated")
+    original = ValueError("forward error")
+
+    def forward(inputs):
+        assert not gc.isenabled()
+        raise original
+
+    was_enabled = gc.isenabled()
+    try:
+        (gc.enable if gc_enabled else gc.disable)()
+        with pytest.raises(ValueError, match="forward error") as info:
+            graph._record(cuda_graph, forward, (), {})
+        assert gc.isenabled() == gc_enabled
+        cuda_graph.capture_end.assert_called_once()
+        assert info.value is original
+        assert "capture invalidated" in original.__notes__[0]
+        with pytest.raises(RuntimeError, match="capture invalidated"):
+            graph._record(cuda_graph, lambda x: x, (), {})
+        assert gc.isenabled() == gc_enabled
+        cuda_graph.capture_end.side_effect = None
+        assert graph._record(cuda_graph, lambda x: x, 7, {}) == 7
+        assert gc.isenabled() == gc_enabled
+    finally:
+        (gc.enable if was_enabled else gc.disable)()

@@ -417,3 +417,67 @@ def test_probe_preserves_latest_committed_snapshot(tmp_path):
     weights.write_bytes(b"incomplete")
     with pytest.raises(ValueError, match="무결성"):
         bench.snapshot_for_probe(run, tmp_path)
+
+
+def test_failed_capture_keeps_each_workers_draw_comparison(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from experiments import mahjong_wu_graph_probe as gpu
+
+    row = {
+        "iteration": 1,
+        "start": "normal",
+        "matches": 2,
+        "env_steps": 200,
+        "branch_steps": 50,
+        "ppo_steps": 190,
+        "update_seconds": 7,
+        "collect_seconds": 5,
+        "ppo_update_seconds": 1.9,
+    }
+    (tmp_path / "metrics.jsonl").write_text(json.dumps(row) + "\n")
+    (tmp_path / "commit-0001.json").write_text('{"step":1}')
+    report = tmp_path / "failed.json"
+
+    def measure(index, args, stats, save):
+        stats["draw_comparison"] = {"direct": index}
+        save()
+        assert json.loads((args.result / f"{index}.json").read_text()) == stats
+        if index:
+            raise RuntimeError("before capture_end")
+
+    def probe(args, folder, manifest):
+        local = SimpleNamespace(result=folder)
+        gpu.worker(0, local)
+        with pytest.raises(RuntimeError, match="before capture_end"):
+            gpu.worker(1, local)
+        raise bench.subprocess.CalledProcessError(1, "probe")
+
+    monkeypatch.setattr(gpu, "_measure_worker", measure)
+    monkeypatch.setattr(bench, "probe", probe)
+    monkeypatch.setattr(bench, "snapshot_for_probe", lambda *args: 1)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "compare-speed",
+            "--out",
+            str(tmp_path),
+            "--wu-only",
+            "--probe-latest",
+            "--report",
+            str(report),
+            "--gpus",
+            "2",
+        ],
+    )
+    with pytest.raises(SystemExit, match="미완료 graph_probe"):
+        bench.main()
+    data = json.loads(report.read_text())
+    assert "graph_probe" not in data
+    assert data["probe_info"]["checkpoint_step"] == 1
+    partial = data["graph_probe_partial"]
+    assert partial["0"]["draw_comparison"]["direct"] == 0
+    assert partial["1"]["draw_comparison"]["direct"] == 1
+    assert "before capture_end" in partial["1"]["failed"]
+    with pytest.raises(TypeError, match="exit 1"):
+        bench.saved_probe(report, {}, 2)

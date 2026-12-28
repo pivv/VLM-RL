@@ -47,7 +47,7 @@ def finish_live():
     if cache is not None:
         for key, slot in list(cache.slots.items()):
             if not slot.actor_only:
-                del cache.slots[key]
+                _release(cache.slots.pop(key))
                 count("graph_released")
 
 
@@ -74,7 +74,7 @@ def collection():
             gc.set_threshold(*thresholds)
         if cache:
             # Drop graph-private pools before a DDP worker acquires the bank.
-            cache.slots.clear()
+            cache.clear()
 
 
 @cache
@@ -222,6 +222,39 @@ def trim(output, n, width, flags):
     return tree_map(own, (*result, *heads))
 
 
+def _record(graph, model, inputs, kwargs):
+    """Always end capture, but preserve a forward error if cleanup also fails."""
+    # Failed assert_close tracebacks can keep an earlier capture alive in a
+    # cycle. Its CUDA resources must not be finalized inside a new capture.
+    enabled_gc = gc.isenabled()
+    if enabled_gc:
+        gc.disable()
+    try:
+        graph.capture_begin(capture_error_mode="thread_local")
+        try:
+            output = model(inputs, **kwargs)
+        except BaseException as first:
+            try:
+                graph.capture_end()
+            except RuntimeError as cleanup:
+                first.add_note(f"WU capture_end() 후속 오류  {cleanup}")
+            raise
+        graph.capture_end()
+        return output
+    finally:
+        if enabled_gc:
+            gc.enable()
+
+
+def _release(slot):
+    # Do this outside capture, even if an assertion traceback keeps the slot
+    # alive. Returned results are owned clones, never views into these buffers.
+    recorded = getattr(slot, "graph", None)
+    if recorded is not None:
+        recorded.reset()
+        slot.graph = slot.inputs = slot.outputs = slot.vis = None
+
+
 class Slot:
     def __init__(self, model, batch, vis, shape, flags):
         self.shape = shape
@@ -239,11 +272,7 @@ class Slot:
                 for _ in range(2):
                     model(self.inputs, **kwargs)
                 self.graph = torch.cuda.CUDAGraph()
-                self.graph.capture_begin(capture_error_mode="thread_local")
-                try:
-                    self.outputs = model(self.inputs, **kwargs)
-                finally:
-                    self.graph.capture_end()
+                self.outputs = _record(self.graph, model, self.inputs, kwargs)
         finally:
             main.wait_stream(stream)
 
@@ -351,6 +380,11 @@ class Graphs:
         self.hits = int(os.getenv("WU_GRAPH_HOT", "4"))
         self.disabled = False
 
+    def clear(self):
+        for slot in self.slots.values():
+            _release(slot)
+        self.slots.clear()
+
     def _select(self, family, shape, actual, actor_only):
         # Prefer the smallest verified buffer with the same row bucket and
         # both attention axes. Never reuse an exact retry for padded input.
@@ -439,7 +473,7 @@ class Graphs:
                     for s in ("capture", "out of memory", "capturing")
                 ):
                     raise
-                self.slots.clear()
+                self.clear()
                 self.disabled = True
                 count("graph_fallback")
                 print(
@@ -467,6 +501,7 @@ class Graphs:
                         raise
                     head, message = _failure(exc, flags)
                     reason = _diagnose_padding(slot, model, batch, flags, expected)
+                    _release(slot)
                     self.padding_errors[family] = str(exc)
                     self.rejected[flags["actor_only"]] += 1
                     count("graph_error_" + head)
@@ -481,10 +516,11 @@ class Graphs:
                     )
                     return expected
             except (AssertionError, torch.cuda.OutOfMemoryError) as failure:
+                _release(slot)
                 if enabled("STRICT"):
                     raise
                 self.disabled = True
-                self.slots.clear()
+                self.clear()
                 count("graph_fallback")
                 count("eager_calls")
                 count("eager_rows", len(vis))

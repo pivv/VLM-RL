@@ -1,6 +1,7 @@
 """Compare inference on the same repeating WU action fixtures, outside training."""
 
 import argparse
+import gc
 import json
 import os
 from functools import partial
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import torch
 
 from experiments import mahjong_wu_graph as graph
+from experiments.run_storage import atomic
 
 
 def played_lanes():
@@ -81,6 +83,11 @@ def capture(model, actual, kwargs, label):
             f"{label}  동일 크기 재생 일치  원본 크기로 재검사",
             flush=True,
         )
+        # The rejected graph may still be referenced by an assertion cycle.
+        # Only the standalone probe immediately retries on another stream.
+        gc.collect()
+        if actual[0].is_cuda:
+            torch.cuda.synchronize(actual[0].device)
         cache.infer(model, actual, kwargs)
     if not cache.slots:
         raise RuntimeError(f"{label}: No verified graph captured")
@@ -169,6 +176,7 @@ def repeat_check(model, batch, kwargs):
         eager = slot.reference(model, batch, kwargs)[0]
         eager_draws = draws
         again = slot.reference(model, batch, kwargs)[0]
+        graph._release(slot)
 
     n, width = batch[7].shape[:2]
 
@@ -208,8 +216,26 @@ def draw_comparison(model, batch, index):
     return {"legacy": old, "direct": new}
 
 
+def _write(path, stats):
+    with atomic(path) as f:
+        f.write(json.dumps(stats, allow_nan=False, ensure_ascii=False).encode())
+
+
 @torch.no_grad()
 def worker(index, args):
+    stats = {}
+    path = args.result / f"{index}.json"
+    try:
+        _measure_worker(index, args, stats, partial(_write, path, stats))
+    except Exception as exc:
+        # spawn may terminate the other GPU immediately. Each rank publishes
+        # completed timings independently, before starting its next stage.
+        stats["failed"] = f"{type(exc).__name__}  {str(exc)[:1000]}"
+        _write(path, stats)
+        raise
+
+
+def _measure_worker(index, args, stats, save):
     torch.cuda.set_device(index)
     graph.collector_precision()
     model, batch = fixture(args.arch, played=bool(args.weights))
@@ -221,13 +247,13 @@ def worker(index, args):
     batch = tuple(
         x.index_select(0, torch.arange(args.rows) % len(x)).cuda() for x in batch
     )
-    stats = {}
     if args.weights:
         print(
             f"GPU{index} 대국 이력 포함  {graph.layout(batch)} → {graph.bucket(batch)}",
             flush=True,
         )
         stats["draw_comparison"] = draw_comparison(model, batch, index)
+        save()
 
     def measure(fn):
         torch.cuda.synchronize()
@@ -250,6 +276,7 @@ def worker(index, args):
                 graph.collector_precision()
             new = precision_check(model, actual, kwargs)
             stats[kind + "_precision"] = {"previous": old, "current": new}
+            save()
             print(
                 f"GPU{index} {kind}  패딩 대조  이전 {old.get('head', '통과')}  현재 {new.get('head', '통과')}",
                 flush=True,
@@ -299,7 +326,8 @@ def worker(index, args):
             f"GPU{index} {kind}  {mode}  {eager:.2f} → {fast:.2f} ms  {eager / fast:.2f}배  캡처·대조 {cold:.2f}초",
             flush=True,
         )
-        del cache
+        cache.clear()
+        save()
     from experiments.mahjong_wu_rolling import preview_routes
     from experiments.mahjong_wu_schedule import branch_tick, live_tick
 
@@ -347,7 +375,7 @@ def worker(index, args):
             f"GPU{index} {op.__name__}  {eager:.3f} → {fast:.3f} ms  {eager / fast:.2f}배  첫 실행 {cold:.2f}초",
             flush=True,
         )
-    (args.result / f"{index}.json").write_text(json.dumps(stats, allow_nan=False))
+        save()
 
 
 if __name__ == "__main__":
