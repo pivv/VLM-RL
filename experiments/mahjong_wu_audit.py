@@ -1,0 +1,605 @@
+"""Offline WU arena audit. Keep raw prediction tensors separate from replay labels."""
+
+import argparse
+import hashlib
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import numpy as np
+
+from experiments import mahjong_wu_defense as defense
+
+VERSION = 1
+# Columns in forecast.players.meld.pattern and actual.pattern
+PATTERNS = (
+    "none",
+    *(f"{i}{i + 1}{i + 2}" for i in range(1, 8)),
+    *(f"pung{i}" for i in range(1, 10)),
+    "ittsu_m",
+    "ittsu_p",
+    "ittsu_s",
+)
+
+
+def encoded(obj):
+    return np.frombuffer(
+        json.dumps(
+            obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode(),
+        np.uint8,
+    )
+
+
+def read(archive, name):
+    return json.loads(archive[name].tobytes())
+
+
+def pack(path, **arrays):
+    # Only finished games become visible. Incomplete files are never resumed.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            np.savez_compressed(f, **arrays)
+            f.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def pad(batches, fill=0):
+    """Concatenate variable widths without discarding any action or event."""
+    if len({x.shape[1:] for x in batches}) == 1:
+        return np.concatenate(batches)
+    width = max(x.shape[1] for x in batches)
+    out = np.full(
+        (sum(map(len, batches)), width, *batches[0].shape[2:]), fill, batches[0].dtype
+    )
+    offset = 0
+    for x in batches:
+        out[offset : offset + len(x), : x.shape[1]] = x
+        offset += len(x)
+    return out
+
+
+def predict(model, views, batch, *, oracle=None):
+    """Only the observation enters the predictor. Optional hidden inputs go to VRPO."""
+    import torch
+
+    from experiments.mahjong_vs_sl import choose_greedy
+    from vlm_rl.envs.mahjong import (
+        discard_calls,
+        wt_batch,
+    )
+    from vlm_rl.envs.mahjong import event_forecast as ef
+    from vlm_rl.envs.mahjong import opponents as op
+    from vlm_rl.envs.mahjong.constants import PAD_HAND
+    from vlm_rl.envs.mahjong.safety import durable_reads
+
+    cols = defaultdict(list)
+    greedy = []
+
+    def add(key, tensor):
+        if tensor is None:
+            return
+        if isinstance(tensor, tuple):
+            for field in tensor._fields:
+                add(f"{key}.{field}", getattr(tensor, field))
+            return
+        if tensor.is_floating_point():
+            tensor = tensor.float()
+        cols[key].append(tensor.cpu().numpy())
+
+    with torch.inference_mode(), wt_batch.feature_backend("cpu"):
+        for start in range(0, len(views), batch):
+            part = views[start : start + batch]
+            rows = wt_batch.encode_batch(model, part)
+            inputs = model._inputs(rows)
+            if oracle is not None:
+                hidden, snap = zip(*oracle[start : start + batch])
+                hidden = torch.as_tensor(np.stack(hidden), device=inputs[0].device)
+                if model.oracle_forecast:
+                    from vlm_rl.envs.mahjong import oracle_forecast
+
+                    hidden = oracle_forecast.packet(
+                        torch.as_tensor(np.stack(snap), device=hidden.device), hidden
+                    )
+                inputs = (*inputs, hidden)
+            keys = [
+                "actor",
+                "value",
+                "discard_risks",
+                "opponents",
+                "public",
+                "counts",
+                "wait",
+            ]
+            calls = model.open_hand is not None
+            if calls:
+                keys.append("open")
+            keys.append("forecast")
+            if oracle is not None:
+                keys.append("q")
+            out = model(
+                inputs,
+                actor_only=oracle is None,
+                predictions=True,
+                return_discard_risks=True,
+                public_predictions=True,
+                count_predictions=True,
+                wait_predictions=True,
+                call_predictions=calls,
+                forecast_predictions=True,
+                action_values=oracle is not None,
+                vector_q=oracle is not None,
+            )
+            values = dict(zip(keys, out, strict=True))
+            for key, tensor in values.items():
+                add(key, tensor)
+            logits = values["actor"].float().cpu()
+            greedy.extend(
+                choose_greedy(v.choices, l[: len(v.choices)], model)
+                for v, l in zip(part, logits, strict=True)
+            )
+            cols["shanten"].append(np.stack([x.shape[:, 0] for x in rows]))
+            events = inputs[1][:, PAD_HAND:].long()
+            add("events", events)
+            pred, public = values["opponents"], values["public"]
+            add("p.turn", op.turn_distribution(pred))
+            add("p.call", discard_calls.probabilities(pred[..., -discard_calls.SIZE :]))
+            players = values["forecast"].players
+            add("p.yaku", players.conditional())
+            if players.meld is not None:
+                add("p.meld", players.meld.inputs())
+                add("p.pattern", players.meld.pattern.float().softmax(-1))
+            if model.opponents.river_risk is not None:
+                reader = model.opponents.tiles
+                ids = inputs[1][:, :PAD_HAND, 1].long()
+                safe = durable_reads(
+                    events,
+                    ids,
+                    ids,
+                    reader.indices,
+                    reader.discard,
+                    reader.riichi,
+                    current=True,
+                )[-1]
+                add("river.keys", ef.neighbors(events, reader))
+                add("river.fields", ef.river_fields(events, reader, public, pred, safe))
+    return {
+        key: pad(chunks, -np.inf if key == "actor" else 0)
+        for key, chunks in cols.items()
+    } | {"greedy": np.array(greedy, np.int16)}
+
+
+def oracle_state(t, view, model):
+    from vlm_rl.envs.mahjong import wu_table
+    from vlm_rl.envs.mahjong.policy import FACE, PLAIN_FACE
+
+    codes = PLAIN_FACE if view.game_type & 2 else FACE
+    hidden = np.zeros((3, 14), np.uint8)
+    for j in range(3):
+        hand = t.board.players[(view.seat + j + 1) % 4].hand
+        hidden[j, : len(hand)] = [codes[i] for i in hand]
+    return hidden, np.copy(
+        wu_table.Lane.from_table(t)._snap
+    ) if model.oracle_forecast else None
+
+
+def replay(data, name, side, model, batch, oracle=False):
+    """Rebuild both lineups, including the rival's own public decision problem."""
+    from experiments import mahjong_arena_discards as tiles
+    from experiments.mahjong_pairs import play_match
+    from play.mahjong.table import Table
+    from vlm_rl.envs.mahjong import discard_calls, event_forecast, safety, turn_forecast
+    from vlm_rl.envs.mahjong import hand_forecast as hf
+    from vlm_rl.envs.mahjong import opponents as op
+    from vlm_rl.envs.mahjong.constants import YAKUS
+
+    match = data["match"]
+    seed = match["seed"]
+    wu_seats = [(s == match["focal"]) == (side == "ppo") for s in range(4)]
+
+    def owner(seat):
+        return "WU" if wu_seats[seat] else name
+
+    counts = {s: Counter() for s in ("WU", name)}
+    selected = defense.scan(data, owner, counts, both=True)
+    positions, views, labels, features = [], [], [], defaultdict(list)
+    privileged = [] if oracle else None
+    stats = {s: tiles.new_stats() for s in counts}
+    prior = {}
+
+    # Resolve future targets from the same hand only, including forced moves.
+    class AuditTable(Table):
+        index = 0
+
+        def deal(self):
+            super().deal()
+            self.follow = turn_forecast.Timeline()
+            self.follow.start(self.board)
+            self.pending = None
+            self.first = len(views)
+
+        def play(self, index):
+            i = self.index
+            self.index += 1
+            row = data["moves"][i]
+            seat = self.turn
+            kind = self.choices[index].kind
+            discard = kind in ("discard", "riichi")
+            self.pending = discard_calls.observe(self.pending, seat, kind)
+            if not row["forced"]:
+                v = self.observation
+                key = len(views)
+                views.append(v)
+                if oracle:
+                    privileged.append(oracle_state(self, v, model))
+                self.follow.record(key, seat, discard)
+                order = [(seat + j) % 4 for j in (1, 2, 3, 0)]
+                risks = safety.face_safety(v)[order]
+                features["safe"].append(risks)
+                features["reached"].append([v.seats[s].reached for s in order])
+                features["last_discard"].append(
+                    [
+                        v.seats[s].discards[-1] // 4 if v.seats[s].discards else -1
+                        for s in order
+                    ]
+                )
+                features["open_hand"].append(
+                    [any(m[0] != "ankan" for m in v.seats[s].melds) for s in order]
+                )
+                features["discard_count"].append(
+                    [len(v.seats[s].discards) for s in order]
+                )
+                hand = np.full((4, 14), -1, np.int16)
+                for j, s in enumerate(order):
+                    tiles_s = self.board.players[s].hand
+                    hand[j, : len(tiles_s)] = tiles_s
+                features["actual.hands"].append(hand)
+                y = None
+                yaku = np.zeros((3, 14), np.int64)
+                if v.choices[0].kind == "discard":
+                    y = op.discard_targets(
+                        self.board,
+                        v,
+                        points=True,
+                        public_players=True,
+                        calls=True,
+                        opponent_tiles=True,
+                        rank_changes=True,
+                        turn_forecasts=True,
+                    )
+                    # Include other legal cuts, not only the yaku that ended up
+                    # winning. Match discard_targets' first single-winner offer.
+                    for j, slot in zip(*np.where(y[:3, 35:49] == 1), strict=True):
+                        offer = self.board.compute_agari_availables(
+                            order[j], seat, v.hand[slot], "ron"
+                        )[0]
+                        yaku[j, slot] = sum(1 << int(k) for k in set(offer[4]))
+                    if discard:
+                        tile = row["action"][1]
+                        self.pending = discard_calls.begin(y, seat, v.hand.index(tile))
+                labels.append(y)
+                features["actual.ron_yaku"].append(yaku)
+                winners = []
+                style = None
+                first = np.full((3, 34), -1, np.int8)
+                if i in selected:
+                    threats, style, winners = selected[i]
+                    if y is None or threats != {
+                        s for s in order[:3] if v.seats[s].reached
+                    }:
+                        raise ValueError(f"changed discard or riichi at move {i}")
+                    old = prior.pop((row["deal"], seat), None)
+                    tiles.record(
+                        stats[owner(seat)], v, tile // 4, threats, winners, before=old
+                    )
+                    if not threats and kind == "discard":
+                        prior[row["deal"], seat] = (v, tile)
+                    if old is not None and len(threats) == 1:
+                        target = next(iter(threats))
+                        j = order.index(target)
+                        prev, thrown = old
+                        original = safety.face_safety(prev)[target]
+                        kept = set(prev.hand).difference([thrown]).intersection(v.hand)
+                        faces = {
+                            a.tiles[0] // 4 for a in v.choices if a.kind == "discard"
+                        }
+                        for f in {t // 4 for t in kept} & faces:
+                            if not original[f]:
+                                first[j, f] = risks[j, f]
+                features["actual.new_safe"].append(first)
+                positions.append(
+                    {
+                        "move": i,
+                        "hand": list(map(int, v.hand)),
+                        "choices": [[c.kind, *map(int, c.tiles)] for c in v.choices],
+                        "scores": list(map(int, v.scores)),
+                        "dealer": int(v.dealer),
+                        "indicators": list(map(int, v.indicators)),
+                        "remaining": v.remaining,
+                        "wu": wu_seats[seat],
+                        "voluntary": i in selected,
+                        "style": style,
+                        "winners": winners,
+                    }
+                )
+            super().play(index)
+            if discard:
+                p = self.board.players[seat]
+                self.follow.advance(
+                    seat,
+                    p.waiting_type,
+                    declared=kind == "riichi",
+                    reached=p.is_reached,
+                )
+            if self.phase != "play":
+                by_seat = {w["seat"]: w for w in self.result["wins"]}
+                outcomes = []
+                for s in range(4):
+                    w = by_seat.get(s)
+                    if w is None:
+                        outcomes.append((0, *([-1] * len(hf.SINGLE_GOALS)), -1, -1, -1))
+                        continue
+                    goals = hf.goals(w)
+                    code = event_forecast.settled(w, goals, self.board)
+                    names = {YAKUS[k] for k, _ in w["yaku"]}
+                    outside = bool(names & {"chanta", "junchan", "honroutou"})
+                    suit = -1
+                    if goals[5] or goals[6]:
+                        pl = self.board.players[s]
+                        sets = [
+                            ts
+                            for groups in (
+                                pl.chis,
+                                pl.pons,
+                                pl.ankans,
+                                pl.chakans,
+                                pl.daiminkans,
+                            )
+                            for ts in groups
+                        ]
+                        suits = {
+                            t // 36
+                            for t in [
+                                *w["concealed"],
+                                w["tiles"][0],
+                                *(t for ts in sets for t in ts),
+                            ]
+                            if t < 108
+                        }
+                        if len(suits) == 1:
+                            suit = next(iter(suits))
+                    outcomes.append(
+                        (1, *goals[: len(hf.SINGLE_GOALS)], code, outside, suit)
+                    )
+                for k in range(self.first, len(views)):
+                    s = views[k].seat
+                    order = [(s + j) % 4 for j in (1, 2, 3, 0)]
+                    features["actual.outcomes"].append([outcomes[a] for a in order])
+                    future = [self.follow.future(k, a) for a in order]
+                    features["actual.turn"].append(future)
+                    if labels[k] is not None:
+                        labels[k][:, op.TURNS] = future
+                        labels[k][:, op.STAGE] = [
+                            self.follow.offsets[k][1][a] for a in order
+                        ]
+
+    game = play_match(AuditTable((), seed, 169), seed, 0, data["moves"], None, None)
+    if game["scores"] != match["scores"] or len(game["rounds"]) != len(match["rounds"]):
+        raise ValueError("replay settlement mismatch")
+    for hand, old in zip(game["rounds"], match["rounds"], strict=True):
+        for k in ("wall", "scores", "wins", "delta"):
+            if json.loads(json.dumps(hand[k])) != old[k]:
+                raise ValueError(f"replay mismatch in {k}")
+    missing = np.full_like(next(y for y in labels if y is not None), -1)
+    results = predict(model, views, batch, oracle=privileged)
+    return dict(
+        game=encoded(data),
+        positions=encoded(positions),
+        owners=np.array(wu_seats),
+        labels=np.stack([missing if x is None else x for x in labels]),
+        stats=encoded({"counts": counts, "discards": stats}),
+        **{k: np.array(v) for k, v in features.items()},
+        **results,
+    )
+
+
+def record(args):
+    from experiments import mahjong_wu_review as review
+    from experiments.mahjong_mixed import load
+
+    model = None
+    digest = None
+    for name in args.opponents or ["mahjax", "epsilon"]:
+        folder = args.arena / name
+        cfg = review.read(folder / "config.json")
+        match = review.read(folder / "comparison.json")
+        meta = review.read(folder / "paired.json")
+        info = match["A"]
+        if (
+            cfg.get("checkpoint") != info["sha256"]
+            or cfg.get("game_type", 169) != 169
+            or cfg.get("rules", "tenhou") != "tenhou"
+        ):
+            raise ValueError(f"{name} 아레나 설정 또는 체크포인트 불일치")
+        if (
+            meta["pairs"] != len(meta["seeds"])
+            or match.get("pairs", meta["pairs"]) != meta["pairs"]
+        ):
+            raise ValueError("paired.json and comparison.json disagree")
+        if digest and digest != info["sha256"]:
+            raise ValueError("서로 다른 모델의 대결입니다. 별도 폴더에 저장하세요.")
+        digest = info["sha256"]
+        bot = cfg["opponent"]
+        review.name(bot)
+        if bot == "ppo":
+            raise ValueError("expected a paired WU matchup")
+        items = meta["seeds"][: args.pairs or None]
+        if len({x["seed"] for x in items}) != len(items):
+            raise ValueError("duplicate paired seed")
+        for i, item in enumerate(items, 1):
+            size = 0
+            for side in ("ppo", bot):
+                seed = item["seed"]
+                src = folder / f"{seed}-{side}.json"
+                data = src.read_bytes()
+                identity = {
+                    "version": VERSION,
+                    "model": digest,
+                    "opponent": name,
+                    "side": side,
+                    "bot": bot,
+                    "seed": seed,
+                    "focal": item["focal"],
+                    "oracle": args.oracle,
+                    "game_sha256": hashlib.sha256(data).hexdigest(),
+                }
+                dest = args.out / name / f"{seed}-{side}.npz"
+                if dest.exists():
+                    with np.load(dest, allow_pickle=False) as a:
+                        if read(a, "meta") != identity:
+                            raise ValueError(
+                                f"기존 분석과 입력 불일치  {dest}  다른 --out을 지정하세요."
+                            )
+                else:
+                    if model is None:
+                        paths = (
+                            [args.model]
+                            if args.model
+                            else [Path(info["path"]), args.arena / "model.pt"]
+                        )
+                        for parent in (args.arena.parent, args.arena.parent.parent):
+                            if (parent / "run.json").exists():
+                                paths.extend(
+                                    [
+                                        parent / "models" / Path(info["path"]).name,
+                                        *sorted((parent / "review").glob("*/model.pt")),
+                                    ]
+                                )
+                        path = next(
+                            (
+                                p
+                                for p in paths
+                                if p.is_file() and review.digest(p) == digest
+                            ),
+                            None,
+                        )
+                        if path is None:
+                            raise ValueError(
+                                f"대결 당시 가중치 필요  --model model.pt  SHA256 {digest}"
+                            )
+                        model = load(path).to(args.device)
+                        if not model.decision_tokens or (
+                            args.oracle and model.central is None
+                        ):
+                            raise ValueError(
+                                "WU만 지원합니다. --oracle은 VRPO 전용입니다."
+                            )
+                    game = json.loads(data)
+                    if (
+                        game["match"]["seed"] != seed
+                        or game["match"]["focal"] != item["focal"]
+                    ):
+                        raise ValueError(f"paired seat mismatch in {src}")
+                    result = replay(game, name, side, model, args.batch, args.oracle)
+                    pack(dest, meta=encoded(identity), **result)
+                size += dest.stat().st_size
+            print(
+                f"{name}  {i}/{len(items)}쌍  시드 {seed}  두 반장 {size / 2**20:.1f} MiB",
+                flush=True,
+            )
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__)
+    modes = p.add_subparsers(dest="mode", required=True)
+    rec = modes.add_parser(
+        "record", help="replay paired arena files into one NPZ per hanchan"
+    )
+    rec.add_argument("--arena", type=Path, required=True)
+    rec.add_argument(
+        "--model", type=Path, help="matching .pt if the original checkpoint moved"
+    )
+    rec.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    rec.add_argument("--batch", type=int, default=128)
+    rec.add_argument(
+        "--oracle",
+        action="store_true",
+        help="also save VRPO value and four-seat action Q",
+    )
+    report = modes.add_parser(
+        "summary", help="read complete pairs without re-running the networks"
+    )
+    for cmd in (rec, report):
+        cmd.add_argument("--out", type=Path, required=True, help="archive directory")
+        cmd.add_argument("--opponents", nargs="+")
+        cmd.add_argument(
+            "--pairs",
+            type=int,
+            default=0,
+            help="limit paired seeds per opponent (0 = all)",
+        )
+    report.add_argument(
+        "--section",
+        nargs="+",
+        choices=[
+            "defense",
+            "situations",
+            "safety",
+            "predictor",
+            "river",
+            "meld",
+            "yaku",
+            "all",
+        ],
+        default=["defense"],
+    )
+    report.add_argument(
+        "--group",
+        choices=[
+            "all",
+            "riichi",
+            "unconfirmed",
+            "no_safe",
+            "bypass",
+            "confirmed",
+            "quiet",
+        ],
+        default="all",
+    )
+    report.add_argument(
+        "--target",
+        choices=["all", "rival", "wu", "riichi", "open", "closed"],
+        default="all",
+        help="seat filter for prediction summaries",
+    )
+    report.add_argument("--report", type=Path)
+    args = p.parse_args()
+    if args.pairs < 0 or getattr(args, "batch", 1) < 1:
+        p.error("invalid pair count or batch size")
+    if args.opponents and any(
+        not s or not s.replace("-", "").replace("_", "").isalnum()
+        for s in args.opponents
+    ):
+        p.error("invalid opponent name")
+    if getattr(args, "report", None) and args.report.exists():
+        p.error(f"{args.report} already exists")
+    return args
+
+
+def main():
+    args = parse_args()
+    if args.mode == "record":
+        record(args)
+    else:
+        from experiments.mahjong_wu_audit_report import summarize
+
+        summarize(args, VERSION)
+
+
+if __name__ == "__main__":
+    main()

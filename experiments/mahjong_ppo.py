@@ -187,6 +187,7 @@ def play(
     async_review=None,
     native_prism=None,
     prediction_prism=True,
+    guard_prism=True,
     prism_pipeline=None,
     progress=None,
     timer=None,
@@ -711,9 +712,10 @@ def play(
         if async_review is None
         else async_review
     )
-    wide = (
-        eligible and bool(selectors) and os.getenv("WU_PRISM_ACTIONS", "pair") == "wide"
-    )
+    actions_mode = os.getenv("WU_PRISM_ACTIONS", "pair")
+    wide = eligible and bool(selectors) and actions_mode in ("wide", "six")
+    six = wide and actions_mode == "six"
+    hint_width = wu_contrasts.SIX_HINTS if six else wu_contrasts.HINTS
     hints = defaultdict(dict)
     keep_rates = {}
     if start == "normal" and selectors and os.getenv("WU_PRISM_KEEP"):
@@ -748,6 +750,7 @@ def play(
             yaku_focus,
             rank_utility,
             prediction=prediction_prism,
+            coverage=six and guard_prism,
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -802,7 +805,7 @@ def play(
             if time_selection:
                 started = thread_time_ns()
             if central and selectors and reviews is not None:
-                stop = len(reviews[lane]) - (wu_contrasts.HINTS if wide else 0)
+                stop = len(reviews[lane]) - (hint_width if wide else 0)
                 picks = oracle_picks[seed]
                 for j, kind in enumerate(vrpo.REASONS):
                     score, alternative = reviews[
@@ -818,9 +821,7 @@ def play(
                             31000 + j,
                         )
                         if wide:
-                            wu_contrasts.expand(
-                                root, reviews[lane, -wu_contrasts.HINTS :]
-                            )
+                            wu_contrasts.expand(root, reviews[lane, -hint_width:])
                         picks[kind] = (score, root)
             if (
                 wide
@@ -831,9 +832,9 @@ def play(
                     or (special and reviews[lane, 40])
                 )
             ):
-                # Copy six integers only. Retaining a NumPy row would pin the
+                # Copy only the hint columns. Retaining a NumPy row would pin the
                 # entire report to this match until the last settlement.
-                hints[seed][id(o)] = reviews[lane, -wu_contrasts.HINTS :].copy()
+                hints[seed][id(o)] = reviews[lane, -hint_width:].copy()
             if special is not None and reviews is not None and reviews[lane, 40]:
                 special.remember(seed, t, o)
             if tactics_prism and legacy_reviews:
@@ -1132,6 +1133,14 @@ def play(
                     if wide:
                         wu_contrasts.expand(candidate, options.get(candidate.obs_id))
                     selected[seed][0].append(candidate)
+            if special is not None and (guard := special.guards.pop(seed, None)):
+                if any(
+                    r.obs_id == guard.obs_id for group in selected[seed] for r in group
+                ):
+                    review_counts["defense.mix_collision"] += 1
+                else:
+                    wu_contrasts.expand(guard, options.get(guard.obs_id))
+                    selected[seed][1].append(guard)
             if keep_rates:
                 selected[seed] = mahjong_wu_prism.retain(
                     selected[seed], keep_rates, review_counts
@@ -1298,6 +1307,7 @@ def play(
             dispatch.practice = live_critic and not central
             dispatch.link_previews = True
             dispatch.wide = wide and model is policy
+            dispatch.six = six and model is policy
             dispatch.device_inputs = device_inputs
         if flow is not None and dispatch is not None:
             flow.bind(

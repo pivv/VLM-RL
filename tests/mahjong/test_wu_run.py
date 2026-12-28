@@ -158,7 +158,7 @@ def test_skip_checks_keeps_run_settings_and_skips_model(tmp_path, monkeypatch):
     wu.main()
     info = review.read(out / "run.json")
     assert "WU_PRISM_ACTIONS" not in os.environ
-    assert info["sessions"][-1]["prism_actions"] == "wide"
+    assert info["sessions"][-1]["prism_actions"] == "six"
     assert info["sessions"][-1]["skip_checks"] and info["prism_rollin"]
     assert info["sessions"][-1]["skip_e2e"]
     assert info["critic_mode"] == "vrpo" and info["goals"]["matches"] == 204800

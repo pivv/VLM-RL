@@ -121,6 +121,7 @@ def show(rows, last):
                         "prism_kind.",
                         "prism_filtered.",
                         "prediction_prism.",
+                        "defense.",
                         "review.",
                     )
                 )
@@ -133,6 +134,68 @@ def show(rows, last):
         if k.startswith(("branch_kind.", "prism_filtered."))
     }
     total = sum(r.get("branch_steps", 0) for r in selected)
+    roots = sum(c["branch_kind." + k] for k in names)
+    dedicated = {k for k in names if k.startswith("defense_")}
+    if roots:
+        n = sum(c["branch_kind." + k] for k in dedicated)
+        folds = c["branch_kind.defense_sacrifice"]
+        mix = sum(
+            c["branch_kind." + k] for k in dedicated if k.startswith("defense_mix_")
+        )
+        measured = total and all(
+            not c["branch_kind." + k] or f"prism_kind.{k}.steps" in c for k in names
+        )
+        cost = sum(c[f"prism_kind.{k}.steps"] for k in dedicated)
+        share = f"{cost / total:.1%}" if measured else "기록 없음"
+        print(
+            f"수비 전용  실행 {n:,}/{roots:,}지점 ({n / roots:.1%})  위협 {n - folds - mix:,}  공격 포기 {folds:,}  수비 혼합 {mix:,}  분기 스텝 비중 {share}"
+        )
+        if c["defense.matches"] and "defense.covered" in c:
+            covered, eligible = c["defense.covered"], c["defense.matches"]
+            print(
+                f"유지율·예산 적용 전 수비 선정  {covered:,}/{eligible:,}반장 ({covered / eligible:.1%})"
+            )
+        print(
+            f"별도 집계  기본 수비 {c['branch_kind.defense']:,}  론 오판 {c['branch_kind.prediction_ron_low'] + c['branch_kind.prediction_ron_high']:,}  론 대조 {c['branch_kind.control_ron_low'] + c['branch_kind.control_ron_high']:,}지점"
+        )
+        if c["defense.mix_matches"]:
+            print(
+                f"수비 혼합  대상 {c['defense.mix_matches']:,}반장  선정 {c['defense.mix_nominated']:,}  실행 {mix:,}지점  {c['defense.mix_actions']:,}행동"
+            )
+            print(
+                f"첫 두 행동의 정산 우세  진행 {c['defense.mix_advance']:,}  회피 {c['defense.mix_retreat']:,}  동률 {c['defense.mix_tie']:,}"
+            )
+            from experiments.mahjong_wu_special import GUARDS
+
+            print("해당 국면이 있던 반장 / 실제 실행 지점 (여러 조건에 중복 집계)")
+            for start in range(0, len(GUARDS), 4):
+                print(
+                    "  ".join(
+                        f"{key} {c['defense.offered.' + key]:,}/{c['defense.executed.' + key]:,}"
+                        for key in GUARDS[start : start + 4]
+                    )
+                )
+        if c["defense.cuts"]:
+            print(
+                f"타패 비교 {c['defense.cuts']:,}지점  Q 상위 3개 사용 {c['defense.q_ranked']:,}  무작위 추가 {c['defense.random_added']:,}  6행동 {c['defense.sixth']:,}회"
+            )
+        if c["defense.q_eligible"]:
+            print(
+                f"론·회피 모두 가능한 지점 {c['defense.q_eligible']:,}  내 Q 1위 론 가능 {c['defense.q_hit']:,}/{c['defense.q_known']:,}  Actor 1위와 일치 {c['defense.q_agree']:,}"
+            )
+            print(
+                f"내 Q 상위 3개 중 즉시 론 회피 가능 {c['defense.q3_exit']:,}/{c['defense.q3_known']:,}지점"
+            )
+            print(
+                f"두 1위가 다르고 둘 다 실행  Q 우세 {c['defense.q_win']:,}  Actor 우세 {c['defense.q_loss']:,}  동률 {c['defense.q_tie']:,}"
+            )
+            print(
+                "후보 추첨 지점 / 중복 제외 추가 행동  "
+                + "  ".join(
+                    f"{key} {c['defense.mode.' + key]:,}/{c['defense.extra.' + key]:,}"
+                    for key in ("hand", "safe1", "safe2")
+                )
+            )
     if c["prediction_prism.matches"]:
         print(
             "오판·대조  대상 {:,}반장  추첨 {:,}  후보 {:,}  중복 {:,}  실행 오판 {:,}  대조 {:,}".format(

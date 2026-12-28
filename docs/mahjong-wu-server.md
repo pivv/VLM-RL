@@ -366,6 +366,24 @@ bash scripts/mahjong_wu.sh ftt 204800 --gpus 8 --out "$out" --skip-e2e
 - 두 옵션 모두 생략하면 직전 설정을 유지한다. 유지율 목록을 지정하면 기존 목록 전체를 대체한다. `--prism-keep default --prediction-prism-rate 0.5`로 초기값을 복구한다. 설정은 `run.json`의 `sessions`와 각 확정 갱신의 `learner_session`에 기록된다.
 - `status --prism 10`은 최근 동일 설정의 일반 갱신을 최대 10개 합친다. `--through 100`을 추가하면 100번째 저장까지의 기록을 조회한다. 비용은 분기 전이 수 기준이다. 같은 행동을 여러 대안과 비교한 경우 공통 행동의 전이를 한 번만 센다. 교정은 사후 평가 표본의 첫 비교에서, 갱신 전 최우선 수가 열세였다가 갱신 후 우세한 수로 바뀐 건수다. 표본이 작거나 반복에서 우열이 자주 바뀌면 여러 갱신을 더 모은다. 한 번에 한 설정씩 바꾸고 같은 상대의 아레나 결과로 개선 여부를 확인한다.
 
+#### 수비 후보와 내 Q 확인
+
+`WU_PRISM_ACTIONS=six`가 기본값이다. 실행 중인 수집기는 시작할 때 읽은 설정을 유지한다. 마지막 저장 후 학습을 멈추고 같은 실행 폴더와 같은 모델 옵션으로 재개하면 다음 수집부터 적용된다. 별도 가중치 변환은 필요 없다.
+
+```bash
+out=runs/wu-ftt-events
+bash scripts/mahjong_wu.sh locks --out "$out"
+WU_PRISM_ACTIONS=six bash scripts/mahjong_wu.sh ftt 204800 --out "$out" --gpus 8 --skip-e2e
+```
+
+FTT는 다섯 번째 일반 갱신부터 수비 검토를 켠다. 행동자 Q 상위 세 패종, 원래 비교 쌍, 빈자리의 손패 변화 또는 오라클 회피패, 무작위 한 수로 최대 여섯 타패를 비교한다. [후보 선정과 중복 처리](mahjong-wu-pipeline.md#prism에서-같은-국면의-여러-행동-비교)를 참고한다.
+
+`bash scripts/mahjong_wu.sh status --out "$out" --prism 10`에서 최근 동일 설정의 **일반 갱신**을 확인한다.
+
+- 수비 혼합은 반장당 최대 한 지점을 추가한다. 각 조건이 있었던 반장 수와 실제 분기 지점 수를 함께 본다. 한 지점이 여러 조건에 포함될 수 있다.
+- 실제로 론이 가능한 패와 모두에게 통과하는 패가 모두 있을 때 Q 1위의 론 노출과 Q 상위 세 수의 회피 가능 비율을 확인한다. Q와 Actor의 1순위가 다르고 둘 다 분기했다면 같은 패산에서의 평균 정산을 비교한다. 이 표본에는 후보 선정 편향이 있다.
+- `hand`, `safe1`, `safe2`는 빈자리에 각각 손패 변화, 실제로 통과하는 수 한 개 또는 두 개를 우선 검토하는 방식이다. 실제 추가 수는 중복과 남은 자리에 따라 달라진다. `--prediction-prism-rate`는 별도 오판 검토만 조절한다. `WU_PRISM_ACTIONS=wide`와 `pair`는 수비 혼합 추가 지점과 Q 세 수 확장을 끈다.
+
 ### PRISM 선별 비용 비교
 
 CUDA 수집기는 학습 정답과 PRISM 후보를 별도 스트림에서 호스트로 전송한다. GPU에 남긴 행동 직전 탁은 복수 후보가 공유한다. 최종 후보에서 탈락하고 참조도 모두 사라진 슬롯은 재사용한다. 1,024탁일 때 첫 저장 공간은 12.5 MiB이며 유지할 후보 수에 맞춰 같은 단위로 늘어난다. 수집기마다 단일 CPU 스레드가 제출 순서대로 장치가 선택한 행과 원본 롤아웃을 연결한다. 대기열에 실행 중인 작업까지 두 묶음이 차면 가장 오래된 작업부터 기다린다. 대규모 CUDA 학습에서는 반장이 끝난 순서대로 검토를 마친 후보의 분기를 남은 대국과 겹쳐 실행한다. [측정 방법과 CPU 병렬 준비 설정](mahjong-wu-pipeline.md)을 참고한다. 작업자 오류는 학습기로 전파되며 불완전한 데이터를 게시하지 않는다.
@@ -514,6 +532,26 @@ bash scripts/mahjong_wu.sh arena-defense --out "$out" --discards 8 --probe-pairs
 `--discards`는 모델 없이 양쪽의 패보를 전부 재생한다. 뒤에 숫자를 붙이면 상대별 앞 N쌍만 본다. 리치자 모두에게 안전한 패가 없을 때와 있어도 미확인패를 고른 때를 구분하고, 자패 공개 여부·스지·숫자·선택 패종과 해당 리치자에게 방총한 비율을 비교한다. 여러 명에게 동시에 방총해도 리치자가 포함되면 리치자 방총 한 건이다. 타가만 화료한 경우는 따로 센다. 비리치 상대에게는 동순 통과와 전순 통과 후 쯔모기리·테다시를 구분한다. 타패가 같아도 대상 자리마다 안전 근거가 다르므로 비리치 통계는 상대 자리별로 센다. 같은 패의 적패와 일반패는 한 종류로 묶는다.
 
 `--probe-pairs`는 WU가 보는 각 상대 자리에 실제로 앉은 모델별로도 집계한다. 미확인 후보에 한해 텐파이 확률과 조건부 론 확률의 곱을 실제 론 가능 여부와 비교한다. 순서 적중률은 같은 국면과 같은 상대에 대해 론 가능한 패와 불가능한 패를 한 쌍씩 비교한 결과다. 미확인 후보가 두 종류 이상이면 같은 국면에서 균등 선택, 스지·자패 우선 선택, 예측 최저 위험 선택의 론 가능 비율을 비교한다. 단순 스지 기준은 자패와 양쪽 모두 확인된 스지 또는 한쪽만 있는 바깥 스지를 같은 순위로 두고 반스지와 무스지를 차례로 둔다. 동률이면 균등하게 나눈다. 이 값은 공격 가치와 실제 론 여부를 반영하지 않는다. 실제 방총은 따로 집계하며, 다른 미확인패로 그 자리의 론을 피할 수 있었을 때 예측 위험이 더 낮은 대안이 있었는지도 보여준다.
+
+#### 기존 모델로 예측과 방총을 한 번 기록하고 반복해서 분석하기
+
+`arena-audit`는 대결 패보를 CPU에서 검증하고 예측을 묶어서 실행한다. 예시는 일반 102,400반장 저장본과 MahJax·Epsilon을 각각 128쌍씩 대결시킨다. 이미 대결한 기록이 있으면 첫 명령 대신 `games`에 상대별 폴더의 상위 경로를 지정한다. 폴더에는 각 대결의 `config.json`, `paired.json`, `comparison.json`과 시드별 패보가 필요하다.
+
+```bash
+out=runs/wu-ftt-events
+games="$out/audit-games-102400"
+audit="$out/audit-102400"
+bash scripts/mahjong_wu.sh compare "$out" core --stage 102400 --pairs 128 --arena-gpus 2 --out "$games"
+bash scripts/mahjong_wu.sh arena-audit record --arena "$games" --out "$audit" --device cuda --oracle
+bash scripts/mahjong_wu.sh arena-audit summary --out "$audit" --group no_safe --section defense situations predictor --target rival
+bash scripts/mahjong_wu.sh arena-audit summary --out "$audit" --section all --report "$out/audit-102400.json"
+```
+
+- `record --pairs 4`로 상대별 네 쌍을 먼저 기록해 시간과 용량을 볼 수 있다. 같은 옵션에서 쌍 수 제한만 빼면 이어서 기록한다. `--opponents mahjax` 등으로 상대를 한정할 수 있다. 가중치 경로가 바뀌었으면 `--model`에 대결 당시와 해시가 같은 체크포인트를 지정한다. `--oracle`은 VRPO 모델의 네 자리 Q와 가치를 추가한다. 옵션이나 모델을 바꿀 때는 다른 출력 폴더를 쓴다.
+- 검증된 반장마다 압축 NPZ 한 개에 패보, 의사결정 당시 손패와 합법 행동, WU의 출력, 상대별 대기·론 가능 여부와 예상 실점 정답, 화료·역·점수 결과를 저장한다. 타 모델 차례의 추론은 그 자리에서 WU가 본 값이다. 타 모델의 내부 예측은 얻을 수 없다. 예전 모델에 없는 출력은 사용할 수 없다. 공유할 때는 요약 JSON만 전달하면 된다.
+- `summary`는 좌석을 바꾼 두 반장이 모두 끝난 시드 쌍만 읽는다. `--group unconfirmed`는 리치자 모두에 대해 안전이 확인되지 않은 패를 낸 경우다. `no_safe`는 공통 안전패 자체가 없는 경우, `bypass`는 있었지만 다른 패를 고른 경우다. `quiet`는 리치자가 없는 경우다. `--target`은 예측 대상 필터다. 수비 지표에는 세 상대의 위험을 모두 반영한다.
+- `defense`는 실제 방총과 즉시 론 가능을 구분한다. 위험 합계 최소, 같은 샨텐에서 위험 최소, 예상 실점 최소를 고르면 기존 방총 중 얼마나 피하고 새로 얼마나 노출되는지 본다. `--oracle`로 기록하면 같은 타패 기회에서 Q와 Actor 상위 세 패종에 회피패가 있었는지도 비교한다. 론 가능한 타패가 세 종류 이상인 국면과 최소 샨텐을 유지하는 회피가 가능한 국면은 따로 비교한다. 이후 국 진행이나 최종 순위까지 다시 시뮬레이션한 결과로 해석할 수 없다.
+- `situations`는 타점·역·손패 진행도 등 조건을, `safety`는 전체 대국의 첫 리치 대응과 안전패 확보를 본다. `predictor river meld yaku`로 상대 예측과 버림패·부로·역별 연관성을 본다. 기존 출력에 없는 일부 무늬와 찬타 정보는 실제 화료 결과를 이용한 통계다.
 
 #### 새 실행에서 통과 이력과 전체 버림패 읽기 비교
 
@@ -755,7 +793,7 @@ bash scripts/mahjong_wu.sh profile --out runs/wu-vrpo-01 --last 20
 `WU_DDP=1`은 단일 노드에서 수집기와 학습 GPU가 일대일이고 장치 IPC가 활성일 때 일반 대국의 PPO를 장치별 프로세스에서 실행한다. 연습은 기존 경로다. 재시작할 때도 같은 환경 변수를 지정한다. `WU_ROLLING_PREVIEW=1`은 별개로 조절할 수 있다. 처음에는 새 출력 폴더에서 일반 갱신 한 번을 측정한다.
 
 ```bash
-export WU_DDP=1 WU_ROLLING_PREVIEW=1 WU_CUBIN_REQUIRED=1 WU_PRISM_ACTIONS=wide
+export WU_DDP=1 WU_ROLLING_PREVIEW=1 WU_CUBIN_REQUIRED=1 WU_PRISM_ACTIONS=six
 bash scripts/mahjong_wu.sh launch 2 --out runs/wu-ddp-test --until 1 --normal-ppo mahjax --ppo-microbatch 4096
 bash scripts/mahjong_wu.sh profile --out runs/wu-ddp-test --last 1
 ```
@@ -766,4 +804,4 @@ bash scripts/mahjong_wu.sh profile --out runs/wu-ddp-test --last 1
 - 기본 설정에서는 매 일반 갱신에서 프로세스를 시작한다. 프로세스 재사용 여부와 관계없이 임시 디렉터리로 모델과 Adam 상태를 인계한다. 모든 프로세스가 성공한 뒤 갱신 결과를 반영한다. `ppo_ddp_seconds`에는 이 비용이 포함된다. 큰 수집 뱅크는 GPU에 남는다. 진행 중 최대 할당은 첫 장치 수치이며 최종 기록은 전 장치를 포함한다.
 - H100 두 장에서 한 반장 반복과 GPU당 24 GiB 모사 점유분으로 측정한 4,096행 DDP는 11,631행/초, 최대 예약 60,900 MiB였다. 실제 전체 수집에서는 입력 폭과 사용 중인 메모리가 달라진다. 메모리가 부족하면 `--ppo-microbatch 2048`로 시작할 수 있다.
 
-속도 비교 시 수집 단계와 PPO 단계를 구분한다. 같은 시드와 새 폴더로 `WU_ROLLING_PREVIEW=0`과 1을 비교하고, 같은 수집 설정에서 `WU_DDP=0`과 1을 비교한다. PRISM의 여러 행동을 평가하는 비용까지 분리하려면 `WU_PRISM_ACTIONS=pair`와 `wide`를 비교한다. [후보 선택 방식과 측정 지표](mahjong-wu-pipeline.md#prism에서-같은-국면의-여러-행동-비교)를 참고한다. 각 실행의 요청 설정은 `run.json`의 `sessions`에 남는다.
+속도 비교 시 수집 단계와 PPO 단계를 구분한다. 같은 시드와 새 폴더로 `WU_ROLLING_PREVIEW=0`과 1을 비교하고, 같은 수집 설정에서 `WU_DDP=0`과 1을 비교한다. PRISM의 여러 행동을 평가하는 비용까지 분리하려면 `WU_PRISM_ACTIONS=pair`, `wide`, `six`를 비교한다. [후보 선택 방식과 측정 지표](mahjong-wu-pipeline.md#prism에서-같은-국면의-여러-행동-비교)를 참고한다. 각 실행의 요청 설정은 `run.json`의 `sessions`에 남는다.

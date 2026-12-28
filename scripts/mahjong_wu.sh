@@ -62,7 +62,7 @@ if [[ "${1:-}" == launch ]]; then
             exit 2
         fi
     done
-    export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-wide}"
+    export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-six}"
     if [[ "$skip_checks" == 1 ]]; then
         echo "WU 호환성 검사 1~3 생략"
         exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
@@ -81,9 +81,10 @@ if [[ "${1:-}" == compare-speed ]]; then
     shift
     exec "$py" -u -m experiments.mahjong_wu_benchmark "$@"
 fi
-if [[ "${1:-}" == explain || "${1:-}" == arena-defense ]]; then
+if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audit ]]; then
     mode=explain
     if [[ "$1" == arena-defense ]]; then mode=defense; fi
+    if [[ "$1" == arena-audit ]]; then mode=audit; fi
     shift
     if [[ -z "${PYTHON_BIN:-}" ]]; then
         for candidate in .venv/bin/python .venv-cuda/bin/python python3; do

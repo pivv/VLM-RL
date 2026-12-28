@@ -163,3 +163,127 @@ def test_losses_average_per_decision_including_ties_and_temporal_targets():
         torch.testing.assert_close(actual, loss(values, [pair, None]))
         (grad,) = torch.autograd.grad(actual, values)
         assert grad.isfinite().all() and not grad[1].any() and grad[0, 2] != 0
+
+
+def test_six_uses_own_q_without_leaking_ron_targets_into_its_top_three():
+    choices = torch.zeros(1, 10, 11, dtype=torch.long)
+    choices[0, :, 0] = 1
+    choices[0, :, 2] = torch.arange(1, 11)
+    choices[0, 8, 1] = 1  # riichi
+    choices[0, 9, 0] = 0  # interchangeable copy
+    table = SimpleNamespace(
+        choices=[
+            SimpleNamespace(kind="riichi" if i == 8 else "discard", tiles=[i * 4])
+            for i in range(10)
+        ]
+    )
+    labels = torch.full((1, 926), -1, dtype=torch.int16)
+    row = labels[0, :820].view(4, 205)
+    row[:3, 0] = torch.tensor([1, 0, 1])
+    row[0, 35:43] = 0
+    row[2, 35:43] = 0
+    row[0, 35 + 3] = 1
+    row[2, 35 + 4] = 1
+    row[2, 35 + 7] = -1  # unknown, cannot clear it using just the first opponent
+    q = torch.tensor([[0.0, 0.1, 0.2, 1.0, 0.8, 0.6, 0.5, 0.3, 5.0, 7.0]])
+    logits = torch.tensor([[9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 10.0, 100.0]])
+
+    def hints():
+        return wu_contrasts.hints(
+            choices,
+            torch.zeros(1, 14, 6),
+            torch.zeros(1, 14, 3),
+            torch.zeros(1, 0, 232),
+            torch.tensor([0]),
+            logits,
+            q,
+            labels,
+        )[0].tolist()
+
+    hint = hints()
+    assert hint[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 5, 6, 1, 1]
+    root = cf.Root(1, 1, "discard", (1, 0), table, 16)
+    wu_contrasts.expand(root, hint)
+    assert root.actions[:5] == (1, 0, 3, 4, 5)
+    comparisons = [cf.Comparison(1, i, float(i)) for i in root.actions[1:]]
+    counts = Counter()
+    wu_contrasts.account(root, comparisons, counts)
+    assert counts["defense.q_win"] == counts["defense.q_hit"] == 1
+    assert counts["defense.q3_exit"] == counts["defense.q3_known"] == 1
+
+    # Even if Q's whole shortlist is dangerous, keep all three. If they
+    # overlap the anchor pair, use spare slots to explore actual escapes.
+    row[0, 35 + 5] = 1
+    row[2, 35 + 7] = 0
+    hint = hints()
+    assert hint[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 6, 7, 1, 0]
+    hint[2:6] = [1, 2, 0, -1]
+    modes = set()
+    sizes = Counter()
+    for seed in range(500):
+        root = cf.Root(seed, 1, "discard", (3, 4), table, 16)
+        again = replace(root)
+        wu_contrasts.expand(root, hint)
+        wu_contrasts.expand(again, hint)
+        assert root.actions == again.actions
+        assert root.actions[:3] == (3, 4, 5)
+        assert len(set(root.actions)) == len(root.actions) and max(root.actions) < 8
+        mode, added, *_ = root.sampling
+        modes.add(mode)
+        sizes[len(root.actions)] += 1
+        if mode == "safe2":
+            assert root.actions[3:5] == (6, 7) and added == 2
+        if mode == "safe1":
+            assert root.actions[3] == 6 and added == 1
+    assert set(sizes) == {5, 6} and 20 < sizes[6] < 80
+    assert modes == {"hand", "safe1", "safe2"}
+    # A missing target is never a certified safe pick. It does not affect Q.
+    row[2, 35 + 5] = row[0, 35 + 5] = -1
+    assert hints()[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 6, 7, 1, -1]
+    row[:3, 35:43] = 0
+    assert hints()[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, -1, -1, -1, -1]
+    q[0, 4] = float("nan")
+    assert hints()[wu_contrasts.HINTS :] == [0, 0, 1, 2, 0, -1, -1, -1, -1]
+    q = None
+    assert hints()[wu_contrasts.HINTS :] == [0, 0, 1, 2, 0, -1, -1, -1, -1]
+
+
+def test_six_original_pair_outside_top_three_and_short_hand():
+    table = SimpleNamespace(
+        choices=[SimpleNamespace(kind="discard", tiles=[i * 4]) for i in range(8)]
+    )
+    root = cf.Root(1, 2, "discard", (4, 5), table, 99)
+    for bits, n in ((255, 5), (63, 5), (55, 5), (51, 4)):
+        candidate = replace(root)
+        wu_contrasts.expand(
+            candidate, [bits, 0, 6, 7, 2, 1, 7, 0, 1, 2, 1, -1, -1, -1, -1]
+        )
+        assert candidate.actions[:2] == (4, 5)
+        assert set(candidate.actions[:n]) == {
+            i for i in (0, 1, 2, 4, 5) if bits & (1 << i)
+        }
+        assert all(bits & (1 << i) for i in candidate.actions)
+
+
+def test_q_prefers_drawn_copy_and_looks_up_ron_on_first_legal_copy():
+    choices = torch.zeros(1, 6, 11, dtype=torch.long)
+    choices[0, :, 0] = 1
+    choices[0, :, 2] = torch.arange(1, 7)
+    # A held five, the drawn five, and the red five compete for one spot.
+    tiles = torch.tensor([[5, 5, 39, 6, 7, 8]])
+    labels = torch.zeros(1, 926, dtype=torch.int16)
+    labels[0, 0] = 1
+    labels[0, 35:38] = torch.tensor([1, -1, 1])
+    hint = wu_contrasts.hints(
+        choices,
+        torch.zeros(1, 14, 6),
+        torch.zeros(1, 14, 3),
+        torch.zeros(1, 0, 232),
+        torch.tensor([0]),
+        torch.tensor([[1.0, 2.0, 3.0, 4.0, 5.0, -torch.inf]]),
+        torch.tensor([[5.0, 6.0, 4.0, 3.0, 2.0, 10.0]]),
+        labels,
+        tiles,
+    )[0].tolist()
+    assert hint[wu_contrasts.HINTS :] == [4, 1, 3, 4, 1, 3, 4, 1, 1]
+    assert not hint[0] & (1 << 5)

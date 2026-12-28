@@ -213,6 +213,7 @@ class Targets:
         pool = layout.pool
         n = len(layout.tables)
         labels = zeros(pool, n, 926, dtype=np.int16)
+        self.ron_families = zeros(pool, n, 3, 14, dtype=np.int16)
         if pool.cuda:
             labels.fill_(-1)
         else:
@@ -234,6 +235,7 @@ class Targets:
             draws,
             safety,
             labels,
+            self.ron_families,
         )
         if pool.cuda:
             self.device = labels
@@ -493,6 +495,7 @@ class Dispatch:
                         array(prediction, torch.float32)
                         if prediction is not None
                         else None,
+                        getattr(self.targets, "ron_families", None),
                     )
                 self.review = self.reservoir.advance(
                     self.specs,
@@ -515,7 +518,17 @@ class Dispatch:
             if getattr(self, "wide", False):
                 from . import wu_contrasts
 
-                ranked = wu_contrasts.hints(choices, shape, safety, outcomes, actions)
+                ranked = wu_contrasts.hints(
+                    choices,
+                    shape,
+                    safety,
+                    outcomes,
+                    actions,
+                    getattr(self, "prism_logits", None),
+                    getattr(self, "prism_q", None),
+                    truth if labels else None,
+                    inputs[1][:, :14, 1],
+                )
                 self.review = (
                     torch.cat((self.review, ranked), 1)
                     if pool.cuda

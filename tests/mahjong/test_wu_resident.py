@@ -304,3 +304,112 @@ def test_prediction_reservoir_uses_hidden_labels_only_to_nominate(monkeypatch):
             "control_ron_low",
         ]
         assert report[0, 101:103].tolist() == report[1, 101:103].tolist()
+
+
+def test_guard_slot_stratifies_public_comparison_without_prediction_lottery():
+    from collections import Counter
+    from random import Random
+    from types import SimpleNamespace
+
+    from experiments.mahjong_wu_special import GUARDS, Specialty
+    from play.mahjong.table import Table
+
+    n = 8
+    with wt_batch.feature_backend("cpu"):
+        tables = imported([Table((), 710, 169) for _ in range(n)])
+        pool = tables[0].pool
+        slots = torch.arange(n) * 2
+        pool.states[::2, 38] = 17
+        pool.states[::2, 0] = 7
+        # Simulate a first rival already in riichi on six lanes.
+        pool.states[:12:2, 40 + 28 * ((tables[0].turn + 1) % 4) + 17] |= 4
+        flow = SimpleNamespace(
+            keys=[(i, 0) for i in range(n)], slots=slots, edges=torch.arange(n)
+        )
+        sample = Specialty(
+            SimpleNamespace(pool=pool, budget=2),
+            flow,
+            {i: SimpleNamespace(rng=Random(i)) for i in range(n)},
+            {},
+            {},
+            {},
+            True,
+            None,
+            (),
+            prediction=False,
+            coverage=True,
+        )
+        specs = np.zeros((n, 21), np.int32)
+        specs[:, 0] = slots.numpy()
+        choices = np.zeros((n, len(tables[0].choices), 11), np.int64)
+        seen = set()
+        indices = []
+        for i, c in enumerate(tables[0].choices):
+            if c.kind == "discard" and c.tiles[0] // 4 not in seen:
+                seen.add(c.tiles[0] // 4)
+                indices.append(i)
+                choices[:, i, 0] = 1
+                choices[:, i, 2] = tables[0].observation.hand.index(c.tiles[0]) + 1
+            if len(indices) == 2:
+                break
+        a, b = indices
+        p, q = choices[0, indices, 2] - 1
+        shape = np.zeros((n, 14, 6), np.float32)
+        shape[:, q, 0] = 1
+        shape[1, p, 0] = 2 / 3
+        labels = np.zeros((n, 926), np.int16)
+        labels[:, 0] = labels[:, 1] = labels[:, 35 + p] = 1
+        labels[:, 49 + p] = 80
+        labels[1, 49 + p] = 20
+        labels[1, 2] = 1
+        labels[2, 101 + tables[0].choices[b].tiles[0] // 4] = 3
+        labels[3, 35 + p] = 0  # push passes
+        labels[4, 35 + q] = 1  # neither passes
+        labels[5, 35 + q] = -1  # cannot label unknown as safe
+        labels[7, 35 + p] = 0
+        labels[7, 35 + q] = 1  # inversion
+        labels[7, 49 + q] = 80
+        pred = np.full((n, 80), 0.5, np.float32)
+        pred[1, 17 + p] = 9000
+        risk = np.full((n, 14), 0.2, np.float32)
+        risk[:, q] = 0.01
+        yaku = np.zeros((n, 3, 14), np.int16)
+        yaku[:, 0, p] = 1 << 5
+        review = np.zeros((n, 32), np.int32)
+        review[:, 6:13] = -1
+        keep = sample.step(
+            specs,
+            review,
+            np.zeros((n, 8), np.int32),
+            choices,
+            np.zeros((n, 1, 232), np.int64),
+            shape,
+            labels,
+            np.full((n, 2), a, np.int64),
+            pred,
+            yaku,
+            risk=risk,
+            actions=np.full(n, a, np.int64),
+        )
+        _, report = sample.close(flow, None, [], tables)
+        assert report[:, 107].tolist() == [17, 17, 17, 17, 0, 0, 17, 17]
+        assert not report[:, 99].any()
+        tags = lambda i: {
+            k for j, k in enumerate(GUARDS) if int(report[i, 113]) & (1 << j)
+        }
+        assert {
+            "no_safe_near",
+            "high",
+            "price_miss",
+            "south4",
+            "single_wait",
+            "flush",
+        } <= tags(0)
+        assert {"no_safe_far", "low", "multi_wait", "price_miss"} <= tags(1)
+        assert "confirmed" in tags(2) and tags(3) == {"clean_push"}
+        assert "silent" in tags(6) and "inversion" in tags(7)
+        for i in (0, 1, 2, 3, 6, 7):
+            assert keep[i] and list(report[i, 109:111]) == [a, b]
+            sample.references[i][17] = (1220, tables[i])
+            sample.bind(i, SimpleNamespace(saved=[], finals=[]), report[i], Counter())
+            assert set(sample.guards[i].guard_tags) == tags(i)

@@ -12,7 +12,7 @@ enum Type {
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
     Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
 };
-enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64 };
+enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128 };
 struct Root {
     int version,kind,a,b;
     unsigned lo,hi;
@@ -137,7 +137,94 @@ struct ReadingsBank {
         n=0;
     }
 };
+// Publicly construct the attack and the retreat *before* consulting any
+// hidden waits. Labels stratify review positions, never score either action.
+enum Guard {
+    NoSafeNear, NoSafeFar, Confirmed, CleanPush, Inversion, PriceMiss,
+    Low, High, SingleWait, MultiWait, Silent, OpenHand, SouthFour,
+    Tanyao, Yakuhai, Pairs, Outside, Sequence, Flush, Limit, Guards
+};
+struct GuardBank {
+    struct Sample {Root root; unsigned priority,mask;};
+    Sample top[Guards][2];
+    unsigned key;
+    void observe(const Output& o,int v,int a,const long long* x,const float* shape,
+                 const float* risk,const wu_resident::Labels& labels,const Prediction& pred,
+                 const wu_resident::RonFamilies& yaku,int& keep) {
+        if(v<=0 || o.choices[a].kind()!=Cut || (o.p[o.turn].flags&Reached)) return;
+        int threats=0;
+        for(int j=0;j<3;++j) if(o.p[(o.turn+j+1)%4].flags&Reached) threats|=1<<j;
+        wu_resident::Pick fold,attack;
+        bool common=false;
+        for(int i=0;i<o.n;++i) if(x[11*i] && o.choices[i].kind()==Cut) {
+            int pos=int(x[11*i+2])-1,face=o.choices[i].tile()/4;
+            if(pos<0 || pos>=14) return;
+            bool safe=threats!=0;
+            for(int j=0;j<3;++j) if((threats>>j)&1)
+                safe&=labels.players[j][101+face]>0;
+            common|=safe;
+            // Public safety covers all riichi seats, then use total predicted
+            // ron risk (also includes silent and open hands) as a tie-break.
+            fold.consider(i,safe?0:1,risk[pos],shape[6*pos]);
+            attack.consider(i,shape[6*pos],-shape[6*pos+4],risk[pos]);
+        }
+        int b=fold.index,h=attack.index;
+        if(b<0) return;
+        if(h==b) h=a;
+        if(o.choices[h].tile()/4==o.choices[b].tile()/4) return;
+        int p=int(x[11*h+2])-1,q=int(x[11*b+2])-1;
+        if(p<0 || p>=14) return;
+        int hit=0,other=0;
+        for(int j=0;j<3;++j) {
+            auto row=labels.players[j];
+            if(row[0]<0) return;
+            if(!row[0]) continue;
+            if(row[35+p]<0 || row[35+q]<0) return;
+            if(row[35+p]) hit|=1<<j;
+            if(row[35+q]) other|=1<<j;
+        }
+        if(hit && other) return; // neither arm offers a way out
+        unsigned mask=0;
+        if(!hit && !other) {
+            // A plausible push that happens to pass. Keep the comparison
+            // even if the eventual draw, win or loss favours folding.
+            if(!threats || risk[p]<=risk[q]+.002f ||
+               !(shape[6*p]<shape[6*q] || (shape[6*p]==shape[6*q] &&
+                 shape[6*p+4]>shape[6*q+4]))) return;
+            mask|=1u<<CleanPush;
+        } else {
+            int d=hit?p:q;
+            if(risk[d]+.002f<risk[hit?q:p]) mask|=1u<<Inversion;
+            for(int j=0;j<3;++j) if(((hit|other)>>j)&1) {
+                auto row=labels.players[j];
+                int cost=row[49+d],waits=0;
+                for(int f=0;f<34;++f) waits+=row[1+f]==1;
+                if(waits) mask|=1u<<(waits==1?SingleWait:MultiWait);
+                if(cost>0 && cost<=39) mask|=1u<<Low;
+                if(cost>=80) mask|=1u<<High;
+                if((cost>=80 && pred.prices[j][d]<60.f*cost) ||
+                   (cost>0 && cost<=39 && pred.prices[j][d]>=8000.f)) mask|=1u<<PriceMiss;
+                if(!(threats>>j&1))
+                    mask|=1u<<(o.p[(o.turn+j+1)%4].closed()?Silent:OpenHand);
+                mask|=unsigned(yaku.masks[j][d])<<Tanyao;
+            }
+            if(threats) mask|=1u<<(common?Confirmed:attack.a<=.34?NoSafeNear:NoSafeFar);
+            if(o.round==7) mask|=1u<<SouthFour;
+        }
+        unsigned id=mix_review(key^unsigned(v));
+        for(int k=0;k<Guards;++k) if((mask>>k)&1) {
+            unsigned rank=mix_review(id+unsigned(k));
+            auto s=top[k];
+            if(s[1].root.version && rank<=s[1].priority) continue;
+            int index=!s[0].root.version || rank>s[0].priority?0:1;
+            if(!index) s[1]=s[0];
+            s[index]={{v,Types+1+2*Readings+k,h,b,id,mix_review(id+k+123)},rank,mask};
+            keep=1;
+        }
+    }
+};
 struct State {
+    GuardBank guards;
     ReadingsBank readings;
     Threat recent[4][3];
     Declaration pending[4];
@@ -152,6 +239,8 @@ struct Result {
     int seen[Types],hands[Types-Abort],doubles,failed;
     Root forecast;
     int admitted,control;
+    Root guard;
+    unsigned guard_mask,offered;
 };
 static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)<=512);
 struct Page { alignas(8) int row[2048]; };
@@ -235,13 +324,17 @@ struct Sampler {
     void observe(const Table& t,const Review& r,const wu_select::Pick& pick,
                  int a,int actor,int critic,const long long* x,const long long* outcomes,
                  int count,const float* shape,const float* risk,const wu_resident::Labels* labels,
-                 const int* config,const Prediction* prediction,int& keep) {
+                 const int* config,const Prediction* prediction,const wu_resident::RonFamilies* yaku,int& keep) {
         const Output& o=t.o;
         int s=o.turn,v=pick.tag==8?-o.version:o.version;
         reserve(pick,v);
         bool cut=o.kind==Cut;
         if((flags&Defense) && cut) defense(s,o,v,a,r,actor,critic,x,risk,keep);
         if(o.n<2) return;
+        if((flags&Cover) && cut && prediction && labels && risk && yaku) {
+            st.guards.key=mix_review(unsigned(config[8+lanes+lane])^0xa36495d7u);
+            st.guards.observe(o,v,a,x,shape,risk,*labels,*prediction,*yaku,keep);
+        }
         if((flags&Predict) && cut && prediction && labels && risk) {
             st.readings.key=mix_review(unsigned(config[8+lanes+lane]));
             unsigned draw=mix_review(st.readings.key^0x73656564u)>>8;
@@ -493,6 +586,25 @@ struct Sampler {
                 break;
             }
         }
+        if(flags&Cover) {
+            // Independent seed lottery over available strata. Reserve some
+            // seeds for no-genbutsu cases and clean pushes when available.
+            auto& bank=st.guards;
+            unsigned best=0,draw=mix_review(bank.key)%10;
+            for(int k=0;k<Guards;++k) for(int j=0;j<2;++j) {
+                auto& s=bank.top[k][j];
+                int v=s.root.version;
+                if(blocked(v) || v==out.width.version || v==out.forecast.version) continue;
+                out.offered|=1u<<k;
+                unsigned rank=mix_review(bank.key+unsigned(k)*0x9e3779b9u)>>2;
+                if((draw<3 && k<=NoSafeFar) || (draw==3 && k==CleanPush)) rank|=1u<<31;
+                else if(k!=CleanPush) rank|=1u<<30;
+                if(!out.guard.version || rank>best) {
+                    best=rank; out.guard=s.root; out.guard_mask=s.mask;
+                }
+                break;
+            }
+        }
     }
 };
 } // namespace wu_special
@@ -506,7 +618,7 @@ extern "C" void wu_special_step(
     const wu_resident::Review* reviews,const wu_select::Pick* picks,
     const long long* choices,const long long* outcomes,const float* shape,const float* risk,
     const wu_resident::Labels* labels,const long long* actions,const long long* best,const wu_special::Prediction* prediction,
-    wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
+    const wu_resident::RonFamilies* yaku,wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
     wu_wall::Wall* rng,const int* config,int* keep,
     int lanes,int budget,int cap,int width,int rows,int fields,int count) {
 #ifdef __CUDACC_RTC__
@@ -521,7 +633,7 @@ extern "C" void wu_special_step(
     b.observe(tables[slot],reviews[i],picks[i],int(actions[i]),
         (fields&1)?int(best[2*i]):-1,(fields&1)?int(best[2*i+1]):-1,
         choices+i*11*width,outcomes+i*232*rows,rows,shape+84*i,
-        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,keep[i]);
+        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,(fields&8)?yaku+i:nullptr,keep[i]);
 #ifndef __CUDACC_RTC__
     }
 #endif

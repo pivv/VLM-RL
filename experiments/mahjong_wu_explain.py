@@ -58,6 +58,9 @@ def event_report(model, seat, inputs, pred, public, players):
     events = inputs[1][:, PAD_HAND:].long()
     if players is not None and players.meld is not None:
         estimates = players.meld.inputs()
+        # One shared categorical distribution given a win. Keep the mass of
+        # each family intact rather than normalizing rare patterns to 100%.
+        patterns = players.meld.pattern[0].float().softmax(-1).tolist()
         # The public outcome head predicts wins for the three rivals only.
         # Do not substitute our private estimate into the public self view.
         wins = [None, *players.conditional()[0, :, 0].tolist()]
@@ -66,6 +69,7 @@ def event_report(model, seat, inputs, pred, public, players):
         report["public_yaku_given_win"] = []
         for who in range(4):
             offset = (who - seat) % 4
+            pattern = patterns[offset]
             groups = []
             for i, values in enumerate(estimates.members[0, offset]):
                 tiles = events[0, ids == 1 + 4 * offset + i, 1].tolist()
@@ -87,6 +91,16 @@ def event_report(model, seat, inputs, pred, public, players):
                 {
                     "seat": who,
                     "p_win": wins[offset],
+                    "pattern_details": {
+                        "none": pattern[0],
+                        "sanshoku_doujun": {
+                            f"{r}{r + 1}{r + 2}": pattern[r] for r in range(1, 8)
+                        },
+                        "sanshoku_doukou": {
+                            str(r): pattern[7 + r] for r in range(1, 10)
+                        },
+                        "ittsu": dict(zip("mps", pattern[17:], strict=True)),
+                    },
                     "families": dict(
                         zip(
                             event_forecast.FAMILIES,

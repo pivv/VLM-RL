@@ -196,7 +196,19 @@ inline int place(const Output& o,int seat,const int* delta) {
     }
     return rank;
 }
-inline void targets(const Output& o,const wt::Safety& safety,Labels& out) {
+// Private sampling metadata, never packed into an observation or training target.
+struct RonFamilies { int16_t masks[3][14]; };
+inline int families(Bits m) {
+    // tanyao, yakuhai, pairs/triplets, mixed terminals, straights/three suits,
+    // flush, yakuman. More than one family can apply to the same candidate.
+    Bits groups[]={one<<8,Bits(2047)<<10,(one<<22)|(one<<28)|(one<<29),
+                   (one<<23)|(one<<33)|(one<<31),Bits(7)<<24,
+                   Bits(3)<<34,Bits(32767)<<37};
+    int mask=0;
+    for(int k=0;k<7;++k) if(m&groups[k]) mask|=1<<k;
+    return mask;
+}
+inline void targets(const Output& o,const wt::Safety& safety,Labels& out,RonFamilies& yaku) {
     int s=o.turn;
     const auto& me=o.p[s];
     for(int j=0;j<4;++j) {
@@ -232,6 +244,7 @@ inline void targets(const Output& o,const wt::Safety& safety,Labels& out) {
             if(!quote_win(shadow,who,s,0,0)) continue;
             auto* d=shadow.wins[0].delta;
             row[35+pos]=1;row[49+pos]=-d[s];
+            yaku.masks[j][pos]=families(shadow.wins[0].mask());
             int prev=place(o,s,nullptr),now=place(o,s,d);
             row[135+2*pos]=place(o,who,nullptr)>prev && place(o,who,d)<now;
             row[136+2*pos]=now>prev;
@@ -277,7 +290,7 @@ extern "C" void wu_labels(
     const wu_table::Table* states,const wu_resident::Spec* specs,
     const wu_resident::Form* forms,const int* offsets,const wt::Hand* hands,
     const wt::Bits* results,const wt::Bits* draws,const wt::Safety* safety,
-    wu_resident::Labels* labels,int n
+    wu_resident::Labels* labels,wu_resident::RonFamilies* yaku,int n
 #ifdef __CUDACC_RTC__
     ,const int* live
 #endif
@@ -291,7 +304,7 @@ extern "C" void wu_labels(
 #endif
     auto& out=labels[i];
     const auto& o=states[specs[i].slot].o;
-    if(o.kind==wu_table::Cut && o.n>1) wu_resident::targets(o,safety[i],out);
+    if(o.kind==wu_table::Cut && o.n>1) wu_resident::targets(o,safety[i],out,yaku[i]);
     wu_resident::opened(o,offsets[i],offsets[i+1],forms,hands,results,draws,out);
 #ifndef __CUDACC_RTC__
     }

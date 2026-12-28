@@ -90,7 +90,36 @@ def face_name(face):
     return str(face % 9 + 1) + "mps"[face // 9]
 
 
-def record(stats, obs, actual, threats, winners):
+def first_defense(stats, before, obs, seat, faces, known):
+    """Last voluntary discard before riichi -> first voluntary response.
+
+    Intersect physical tile IDs before collapsing copies. A fresh draw of
+    the same face is not evidence that the old tile was kept.
+    """
+    prior, thrown = before
+    previous = safety.face_safety(prior)[seat]
+    retained = set(prior.hand).difference([thrown]).intersection(obs.hand)
+    held = {tile // 4 for tile in retained} & faces
+    unknown = {f for f in held if not previous[f]}
+    new = {f for f in unknown if known[f]}
+    c = stats["first_defense"]
+    c["n"] += 1
+    c["held_unknown"] += len(unknown)
+    c["became_safe"] += len(new)
+    c["became_river"] += sum(int(known[f] == safety.RIVER) for f in new)
+    c["became_after_riichi"] += sum(int(known[f] == safety.AFTER_RIICHI) for f in new)
+    c["gained_option"] += bool(new)
+    c["only_new"] += bool(new) and not any(known[f] for f in faces - new)
+    if not any(known[f] for f in faces):
+        c["no_safe"] += 1
+        if (
+            previous[thrown // 4] == safety.RIVER
+            and sum(previous[t // 4] == safety.RIVER for t in prior.hand) == 1
+        ):
+            c["spent_last_river"] += 1
+
+
+def record(stats, obs, actual, threats, winners, *, before=None):
     """One row per discard vs riichi, one per target for non-riichi evidence."""
     faces = {m.tiles[0] // 4 for m in obs.choices if m.kind in ("discard", "riichi")}
     known = safety.face_safety(obs)
@@ -106,6 +135,9 @@ def record(stats, obs, actual, threats, winners):
         )
     if not threats:
         return
+    if before is not None and len(threats) == 1:
+        seat = next(iter(threats))
+        first_defense(stats, before, obs, seat, faces, known[seat])
     safe = known[list(threats)].all(0)
     total = stats["riichi"]
     total["n"] += 1
@@ -120,7 +152,6 @@ def record(stats, obs, actual, threats, winners):
         )
         return
     group = "bypass" if any(safe[f] for f in faces) else "no_safe"
-    total[group] += 1
     # Condition the uniform baseline on making the same unconfirmed choice.
     unknown = [f for f in faces if not safe[f]]
     ranks = {s: suji_order(obs, s, unknown) for s in threats}
@@ -133,8 +164,10 @@ def record(stats, obs, actual, threats, winners):
         return wp.POSITIONS[max(r[f] for s, r in ranks.items() if not known[s, f])]
 
     hit = bool(threats.intersection(winners))
-    total[group + ".riichi_hit"] += hit
-    total[group + ".other_hit"] += bool(winners) and not hit
+    for key in ("unconfirmed", group):
+        total[key] += 1
+        total[key + ".riichi_hit"] += hit
+        total[key + ".other_hit"] += bool(winners) and not hit
     _add(stats[group], {f: category(f) for f in unknown}, actual, hit)
     _add(stats[group + "_faces"], {f: face_name(f) for f in unknown}, actual, hit)
     _add(
@@ -146,7 +179,9 @@ def record(stats, obs, actual, threats, winners):
 
 
 def new_stats():
-    return defaultdict(lambda: defaultdict(Counter), riichi=Counter())
+    return defaultdict(
+        lambda: defaultdict(Counter), riichi=Counter(), first_defense=Counter()
+    )
 
 
 def table(rows, labels, n):
@@ -168,16 +203,19 @@ def show(side, stats):
         f"  리치자 방총 {c['confirmed.riichi_hit']}건  타가만 방총 {c['confirmed.other_hit']}건"
     )
     for key, label in (
+        ("unconfirmed", "미확인패 선택 전체"),
         ("no_safe", "공통 안전패 없음"),
         ("bypass", "안전패 있어도 미확인패 선택"),
     ):
         n = c[key]
         hits = c[key + ".riichi_hit"]
+        other = c[key + ".other_hit"]
         rate = f" ({hits / n:.2%})" if n else ""
+        overall = f" ({(hits + other) / n:.2%})" if n else ""
         print(
-            f"  {label} {n:,}타  리치자 방총 {hits:,}건{rate}  타가만 방총 {c[key + '.other_hit']:,}건"
+            f"  {label} {n:,}타  전체 방총 {hits + other:,}건{overall}  리치자 방총 {hits:,}건{rate}  타가만 방총 {other:,}건"
         )
-        if not n:
+        if not n or key == "unconfirmed":
             continue
         print("    패 종류                   선택    비중    균등   리치 방총")
         table(stats[key], CLASSES, n)
@@ -188,6 +226,17 @@ def show(side, stats):
             + "  ".join(
                 f"{tile} {row['picked']:,}타" for tile, row in top if row["picked"]
             )
+        )
+    first = stats["first_defense"]
+    if first["n"]:
+        print(
+            f"  단독 리치 첫 대응 {first['n']:,}건  안전패 없음 {first['no_safe']:,}건"
+            f"  그중 직전 타패로 마지막 현물 소진 {first['spent_last_river']:,}건"
+        )
+        print(
+            f"    보유한 미확인패 중 안전 확정 {first['became_safe']:,}/{first['held_unknown']:,}종"
+            f"  현물 {first['became_river']:,}종  리치 후 통과 {first['became_after_riichi']:,}종"
+            f"  새로 안전해진 패만으로 대응 가능 {first['only_new']:,}건"
         )
     rows = stats["non_riichi"]
     n = sum(row["picked"] for row in rows.values())

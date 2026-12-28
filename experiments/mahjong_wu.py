@@ -1014,9 +1014,9 @@ def _await_previous_learner(out, timeout=15):
 def train(args):
     from experiments.rollout_pool import lock
 
-    prism_actions = os.getenv("WU_PRISM_ACTIONS", "wide")
-    if prism_actions not in ("wide", "pair"):
-        raise ValueError("WU_PRISM_ACTIONS must be wide or pair")
+    prism_actions = os.getenv("WU_PRISM_ACTIONS", "six")
+    if prism_actions not in ("six", "wide", "pair"):
+        raise ValueError("WU_PRISM_ACTIONS must be six, wide or pair")
 
     out = args.out
     review.name(out.name)
@@ -1039,6 +1039,11 @@ def train(args):
             " 일반 유지율",
             prism.describe(sampling["prism_keep"]),
         )
+        if prism_actions == "six":
+            print(
+                "타패 최대 6개  기존 두 수 유지 · 일반 수비 시작 후 내 Q 상위 3개 · 그 외 Actor 상위 3개"
+            )
+            print("일반 수비 PRISM 반장당 최대 1지점 추가 · 무작위 타패 1개 10% 추첨")
         if sampling["prediction_prism_rate"]:
             print(
                 f"일반 대국 GPU 방어 PRISM 시작 후 오판 검토  반장당 최대 1지점 · {sampling['prediction_prism_rate']:.1%} 추첨 · 그중 대조군 10%"

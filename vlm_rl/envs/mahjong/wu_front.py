@@ -173,6 +173,7 @@ class Front:
         self.labels = None
         if labels:
             self.labels = hands.new_full((lanes, 926), -1, dtype=torch.int16)
+            self.ron_families = hands.new_zeros((lanes, 3, 14), dtype=torch.int16)
             launch(
                 "wu_labels",
                 (lanes + 31) // 32,
@@ -185,6 +186,7 @@ class Front:
                 draws,
                 self.safety,
                 self.labels,
+                self.ron_families,
                 lanes,
                 live=live,
             )
@@ -241,6 +243,7 @@ class Front:
         layout = packet.layout
         if targets is not None:
             targets.device = self.labels[: packet.lanes]
+            targets.ron_families = self.ron_families[: packet.lanes]
             timer = latency.current()
             if timer and timer.phase:
                 timer.native["label_rows"] += packet.lanes

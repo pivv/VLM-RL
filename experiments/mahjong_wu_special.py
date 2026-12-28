@@ -54,6 +54,32 @@ NAMES += tuple(
 )
 
 
+# Order matches wu_special::Guard. New types come after the control bank.
+GUARDS = (
+    "no_safe_near",
+    "no_safe_far",
+    "confirmed",
+    "clean_push",
+    "inversion",
+    "price_miss",
+    "low",
+    "high",
+    "single_wait",
+    "multi_wait",
+    "silent",
+    "open",
+    "south4",
+    "tanyao",
+    "yakuhai",
+    "pairs",
+    "outside",
+    "sequence",
+    "flush",
+    "yakuman",
+)
+NAMES += tuple("defense_mix_" + name for name in GUARDS)
+
+
 def enabled():
     return all(
         os.getenv(name, "1") != "0"
@@ -97,6 +123,7 @@ class Specialty:
         utility,
         *,
         prediction=True,
+        coverage=False,
     ):
         self.pool = pool = reservoir.pool
         self.n = len(flow.keys)
@@ -111,6 +138,8 @@ class Specialty:
         self.prediction = bool(
             rate > 0 and prediction and self.defense and focus is not None and enabled()
         )
+        self.coverage = bool(coverage and self.defense)
+        self.guards = {}
         self.nominations = {}
         config = np.zeros(9 + 2 * self.n, np.int32)
         config[-1] = round(rate * (1 << 24))
@@ -121,7 +150,7 @@ class Specialty:
             )
             if x
         )
-        config[0] |= 64 * int(self.prediction)
+        config[0] |= 64 * int(self.prediction) | 128 * int(self.coverage)
         for j, name in enumerate(GOALS):
             if focus and name in focus:
                 config[1 + j] = 29 if focus[name] == "weak" else 36
@@ -152,12 +181,15 @@ class Specialty:
         labels,
         best,
         prediction=None,
+        ron_families=None,
         *,
         risk,
         actions,
     ):
         if prediction is not None and prediction.shape != (len(specs), 80):
             raise ValueError("invalid PRISM prediction layout")
+        if ron_families is not None and ron_families.shape != (len(specs), 3, 14):
+            raise ValueError("invalid PRISM ron family layout")
         pool = self.pool
         keep = zeros(pool, len(specs), 1)
         run(
@@ -175,6 +207,7 @@ class Specialty:
             actions,
             best if best is not None else specs,
             prediction if prediction is not None else specs,
+            ron_families if ron_families is not None else specs,
             self.state,
             self.bank,
             self.pools,
@@ -188,7 +221,8 @@ class Specialty:
             outcomes.shape[1],
             int(best is not None and risk is not None)
             + 2 * int(labels is not None)
-            + 4 * int(prediction is not None),
+            + 4 * int(prediction is not None)
+            + 8 * int(ron_families is not None),
         )
         timer = latency.current()
         if timer and timer.phase:
@@ -265,6 +299,18 @@ class Specialty:
             if candidate := roots(report[99:105]):
                 counts["prediction_prism.nominated"] += 1
                 self.nominations[seed] = candidate[0]
+        if self.coverage:
+            counts["defense.mix_matches"] += 1
+            for j, name in enumerate(GUARDS):
+                if int(report[114]) & (1 << j):
+                    counts["defense.offered." + name] += 1
+            if candidate := roots(report[107:113]):
+                root = candidate[0]
+                root.guard_tags = tuple(
+                    name for j, name in enumerate(GUARDS) if int(report[113]) & (1 << j)
+                )
+                self.guards[seed] = root
+                counts["defense.mix_nominated"] += 1
         seen = report[30:73]
         if self.defense:
             counts["defense.matches"] += 1
@@ -273,7 +319,9 @@ class Specialty:
                 if seen[j] or (self.split and name == "sacrifice"):
                     counts["defense.candidates." + name] += int(seen[j])
             if self.split:
-                counts["defense.covered"] += int(bool(threats or folds))
+                counts["defense.covered"] += int(
+                    bool(threats or folds or seed in self.guards)
+                )
                 if folds:
                     counts["defense.sacrifice_added"] += 1
         extra = width + declaration

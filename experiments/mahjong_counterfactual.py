@@ -132,6 +132,8 @@ class Root:
     actions: tuple[int, ...]
     table: object
     nonce: int
+    guard_tags: tuple[str, ...] = ()
+    sampling: tuple = ()
 
 
 def risk_contrast(view, encoded, played, risk, proposal=None):
@@ -902,6 +904,18 @@ def trial_batches(
             counts["branch_wall_trials"] += len(trials)
             counts["branch_wall_reversals"] += int(min(trials) < 0 < max(trials))
         counts["branch_kind." + root.kind] += 1
+        if root.sampling:
+            from vlm_rl.envs.mahjong.wu_contrasts import account
+
+            account(root, comparisons, counts)
+        if root.guard_tags:
+            for tag in root.guard_tags:
+                counts["defense.executed." + tag] += 1
+            counts["defense.mix_actions"] += len(root.actions)
+            counts[
+                "defense.mix_"
+                + ("retreat" if gap > 0 else "advance" if gap < 0 else "tie")
+            ] += 1
         prefix = "prism_kind." + root.kind + "."
         counts[prefix + "steps"] += root_steps[i]
         counts[prefix + "trials"] += len(root.actions) * repeats

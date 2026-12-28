@@ -441,6 +441,24 @@ def test_clean_reports_and_oracle_q_remain_separate_from_actor_augmentation():
     assert report["public_yaku_given_win"][1]["sets"][0]["related"]["daisangen"] == 0
     own = report["public_yaku_given_win"][1]
     assert own["p_win"] is None and "p_win_and_related" not in own["sets"][0]
+    for player in report["public_yaku_given_win"]:
+        detail = player["pattern_details"]
+        assert list(detail["sanshoku_doujun"]) == [
+            "123",
+            "234",
+            "345",
+            "456",
+            "567",
+            "678",
+            "789",
+        ]
+        assert list(detail["sanshoku_doukou"]) == list("123456789")
+        assert list(detail["ittsu"]) == list("mps")
+        for name in ef.PATTERNS:
+            assert sum(detail[name].values()) == pytest.approx(player["families"][name])
+        assert detail["none"] + sum(
+            player["families"][k] for k in ef.PATTERNS
+        ) == pytest.approx(1)
     other_turn = chi_table()
     other_turn.play(1)
     other_turn.play(0)

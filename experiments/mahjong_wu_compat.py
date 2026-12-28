@@ -829,6 +829,7 @@ def compare_selection(model, device, seed, tables, *, branches_only=False):
                 # Serial Python has no device-only prediction reservoir.
                 # Compare its historical families separately from native scheduling.
                 prediction_prism=branches_only,
+                guard_prism=branches_only,
                 prism_pipeline=name == "interleaved",
                 prism_batch=width,
             )
@@ -1444,7 +1445,7 @@ def main():
     args = parser.parse_args()
     if vars(args).pop("rollin"):
         os.environ.setdefault("WU_DEVICE_INPUTS", "1")
-        os.environ.setdefault("WU_PRISM_ACTIONS", "wide")
+        os.environ.setdefault("WU_PRISM_ACTIONS", "six")
         print(json.dumps(check_rollin(args.device, args.seed, args.tables)))
         return
     trace = vars(args).pop("trace_ops")

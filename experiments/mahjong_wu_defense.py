@@ -145,6 +145,7 @@ def replay(data, model, selected, stats, *, discards=None, candidate=None):
 
     wanted = {id(data["moves"][i]): info for i, info in selected.items()}
     cases = []
+    last_quiet = {}
 
     def inspect(t, row):
         if id(row) not in wanted:
@@ -155,7 +156,18 @@ def replay(data, model, selected, stats, *, discards=None, candidate=None):
         threats, style, winners = wanted[id(row)]
         if discards is not None:
             side = candidate(obs.seat)
-            tiles.record(discards[side], obs, row["action"][1] // 4, threats, winners)
+            seat = (row["deal"], obs.seat)
+            tile = row["action"][1]
+            tiles.record(
+                discards[side],
+                obs,
+                tile // 4,
+                threats,
+                winners,
+                before=last_quiet.pop(seat, None),
+            )
+            if not threats and row["action"][0] == "discard":
+                last_quiet[seat] = (obs, tile)
             if side != "WU":
                 return
         if model is None:
@@ -416,7 +428,11 @@ def show(name, counts, probes):
                         )
                     if c["picked"]:
                         print(
-                            f"      해당 자리 방총 {fraction(c['hits'], c['picked'])}  미확인 대안 중 회피 가능 {c['avoidable_hits']}건  예측이 대안을 더 위험하게 봄 {c['safer_scored_higher']}건  동률 {c['tied']}건  더 낮게 봄 {c['lower_available']}건 (같은 샨텐 {c['same_lower_available']}건)"
+                            f"      실제로 낸 미확인패 {c['picked']:,}타  평균 예측 론 {c['picked_prediction'] / c['picked']:.2%}"
+                            f"  실제 론 가능 {c['picked_ron'] / c['picked']:.2%}  해당 자리 방총 {fraction(c['hits'], c['picked'])}"
+                        )
+                        print(
+                            f"      미확인 대안 중 회피 가능 {c['avoidable_hits']}건  예측이 대안을 더 위험하게 봄 {c['safer_scored_higher']}건  동률 {c['tied']}건  더 낮게 봄 {c['lower_available']}건 (같은 샨텐 {c['same_lower_available']}건)"
                         )
         if "passage" in probes:
             c = probes["passage"]

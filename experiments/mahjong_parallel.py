@@ -158,7 +158,7 @@ def infer(
             policy_best = logits.argmax(-1)
             q_best = q.argmax(-1)
             special = getattr(getattr(dispatch, "reservoir", None), "special", None)
-            if special is not None and special.prediction:
+            if special is not None and (special.prediction or special.coverage):
                 from experiments.mahjong_wu_special import readings
 
                 dispatch.prediction_reviews = readings(p, output[-2].players)
@@ -168,6 +168,9 @@ def infer(
             dispatch.preview.capture = capture[0]
         if getattr(dispatch, "standing_source", None) is not None:
             oracle_forecast.remember(dispatch, inputs, actions)
+        if getattr(dispatch, "six", False):
+            dispatch.prism_logits = logits
+            dispatch.prism_q = output[-1] if forecast == "defense" else None
         dispatch.submit(
             actions,
             inputs[:21] if central or getattr(dispatch, "practice", False) else inputs,

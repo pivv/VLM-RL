@@ -113,6 +113,44 @@ def test_discard_stats_collapse_red_and_require_common_safety():
     audit.record(stats, replace(obs, choices=obs.choices[:-1]), 1, {1, 2}, [3])
     assert stats["riichi"]["no_safe"] == 1
     assert stats["no_safe_faces"]["2m"]["hits"] == 0
+    assert stats["riichi"]["unconfirmed"] == 2
+    assert stats["riichi"]["unconfirmed.riichi_hit"] == 1
+    assert stats["riichi"]["unconfirmed.other_hit"] == 1
+
+
+def test_first_riichi_response_tracks_kept_copies_and_new_public_evidence():
+    prior = replace(view(()), hand=(16, 17, 24, 28, 32))
+    obs = replace(
+        view((PublicMove(1, "riichi", (18,)), PublicMove(2, "discard", (25,)))),
+        hand=(16, 17, 24, 28, 36),
+        choices=tuple(Choice("discard", (t,)) for t in (16, 17, 24, 28, 36)),
+    )
+    stats = audit.new_stats()
+    audit.record(stats, obs, 4, {1}, [], before=(prior, 32))
+    c = stats["first_defense"]
+    assert c["held_unknown"] == 3 and c["became_safe"] == 2
+    assert c["became_river"] == c["became_after_riichi"] == c["only_new"] == 1
+    # Drawing another copy after throwing the last copy does not count as keeping it.
+    prior = replace(prior, hand=(19, 28))
+    audit.record(stats, obs, 4, {1}, [], before=(prior, 19))
+    assert c["held_unknown"] == 4 and c["became_safe"] == 2
+    assert c["only_new"] == 1
+
+
+def test_first_riichi_response_separates_spent_genbutsu_from_unknown():
+    old = (PublicMove(1, "discard", (16,)),)
+    prior = replace(view(old), hand=(17, 28))
+    obs = replace(
+        view(old + (PublicMove(1, "riichi", (24,)),)),
+        hand=(28, 36),
+        choices=(Choice("discard", (28,)), Choice("discard", (36,))),
+    )
+    stats = audit.new_stats()
+    audit.record(stats, obs, 7, {1}, [1, 2], before=(prior, 17))
+    c = stats["first_defense"]
+    assert c["n"] == c["no_safe"] == c["spent_last_river"] == 1
+    assert stats["riichi"]["unconfirmed.riichi_hit"] == 1
+    assert stats["riichi"]["unconfirmed.other_hit"] == 0
 
 
 def test_model_is_opt_in_and_public_before_face_merge():
