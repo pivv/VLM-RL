@@ -25,7 +25,8 @@ def load_web(device):
     if not path.is_file():
         raise SystemExit(
             f"웹 AI 가중치 없음  {path}\n"
-            "MAHJONG_MODEL_DIR을 설정하거나 --web-device 없이 --section diagnosis로 실행하세요."
+            "bash scripts/mahjong_wu.sh prepare-web 으로 받은 뒤 다시 실행하세요.\n"
+            "다른 경로에 있다면 MAHJONG_MODEL_DIR을 설정하세요."
         )
     if device == "cpu":
         torch.set_num_threads(min(2, torch.get_num_threads()))
