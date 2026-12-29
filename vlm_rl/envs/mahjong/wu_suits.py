@@ -10,6 +10,7 @@ from . import draw_belief, draw_recovery
 from . import yaku_distance as yd
 from .constants import PAD_HAND
 from .prospects import GOALS
+from .response_decoder import token_faces
 
 _GREEN = sum(1 << f for f in (19, 20, 21, 23, 25, 32))
 
@@ -96,7 +97,10 @@ class View:
         )
 
     def tokens(self, x):
-        return torch.cat((x[..., :1], self.codes(x[..., 1:5]), x[..., 5:]), -1)
+        faces = token_faces(x)
+        return torch.cat(
+            (x[..., :1], self.codes(faces), x[..., 1 + faces.size(-1) :]), -1
+        )
 
     def state(self, state):
         inventory = state[:, 20:88].reshape(-1, 2, 34)

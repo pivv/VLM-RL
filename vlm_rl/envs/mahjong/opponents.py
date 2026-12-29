@@ -13,7 +13,7 @@ from .hands import waits
 from .history import FEATURES, WINDOW
 from .opponent_tiles import BINS, COPIES, ROUTE_LOGITS, SHANTEN_BINS, route_targets
 from .prospects import GOALS
-from .response_decoder import CARDINALITY
+from .response_decoder import CARDINALITY, token_faces
 from .safety import face_safety
 from .shape import distance
 
@@ -605,12 +605,12 @@ class OpponentHeads(nn.Module):
 
     def public_queries(self, state, t, public_h, previous, riichi_info):
         visible = t[:, PAD_HAND:]
-        seats = torch.arange(4, device=t.device)[None, :, None]
-        events = (visible[:, None, :, 5] == seats) & (visible[:, None, :, 6] > 0)
-        padding = F.pad(visible[..., 0] == 0, (1, 0), value=False)
         if isinstance(self.player, PublicSeats):
             queries = public_h[:, 1:5]
         else:
+            seats = torch.arange(4, device=t.device)[None, :, None]
+            events = (visible[:, None, :, 5] == seats) & (visible[:, None, :, 6] > 0)
+            padding = F.pad(visible[..., 0] == 0, (1, 0), value=False)
             queries = self.player(
                 state, public_h, events, padding, previous, riichi_info
             )
@@ -649,7 +649,7 @@ class OpponentHeads(nn.Module):
             2, idx_all, throw.to(ref.dtype)
         )
         if self.structured:
-            tiles = t[..., 1:5]
+            tiles = token_faces(t)
             meld_mask = (moves & ~throw)[..., None] & (tiles[:, None] > 0)
             meld = torch.zeros_like(river).scatter_add_(
                 2,

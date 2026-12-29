@@ -241,3 +241,43 @@ def test_all_suit_orders_except_green_signal(model):
     )
     for x, y in zip(short, (act, value, q), strict=True):
         torch.testing.assert_close(x, y[: len(x)])
+
+
+def test_expanded_tile_path_matches_four_face_lookup(model, monkeypatch):
+    from vlm_rl.envs.mahjong import opponent_tiles, opponents, response_decoder
+
+    from .test_riichi_kan import added_kan
+
+    chi = chi_table()
+    chi.play(3)
+    kan = added_kan()
+    kan.play(1)
+    inputs = model._inputs([sample(), chi.observation, kan.observation])
+    tokens = inputs[1]
+    assert not tokens[..., 2:5].any()
+    assert response_decoder.token_faces(tokens).size(-1) == 1
+    # Legacy encoders retain their entire chi/pon/kan in a single row.
+    legacy = torch.tensor([[[6, 3, 4, 39, 5, 0, 1, 2, 3]]])
+    assert response_decoder.token_faces(legacy).tolist() == [[[3, 4, 39, 5]]]
+    oracle = torch.zeros(3, 4, 78, dtype=torch.uint8)
+
+    def run():
+        model.zero_grad(set_to_none=True)
+        act, value, pred, public, q = model(
+            (*inputs, oracle),
+            action_values=True,
+            vector_q=True,
+            predictions=True,
+            public_predictions=True,
+        )
+        signals = act.softmax(-1), value, pred.sigmoid(), public, q
+        sum(x.square().mean() for x in signals).backward()
+        return tuple(x.detach() for x in signals), {
+            name: p.grad for name, p in model.named_parameters() if p.grad is not None
+        }
+
+    fast = run()
+    for module in (response_decoder, opponent_tiles, opponents, wu_suits):
+        monkeypatch.setattr(module, "token_faces", lambda t: t[..., 1:5])
+    torch.testing.assert_close(fast, run(), atol=0, rtol=0)
+    model.zero_grad(set_to_none=True)

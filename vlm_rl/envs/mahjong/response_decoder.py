@@ -19,6 +19,11 @@ CHANGE = 12
 OPTION = 4 + CHANGE
 
 
+def token_faces(tokens):
+    """Grouped inputs store one face per row, legacy melds pack up to four."""
+    return tokens[..., 1:2] if tokens.size(-1) == OFFSET + 1 else tokens[..., 1:5]
+
+
 def expand_events(tokens, history):
     """One tile per row. Keep the original timing and source of every tile."""
     first = len(tokens) - len(history)

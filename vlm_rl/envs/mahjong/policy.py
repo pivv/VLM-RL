@@ -383,9 +383,16 @@ def _embeddings(width, match_format):
 
 def _tile_embeddings(module, t):
     # Only public history has temporal positions. No hand sorting order.
+    # In expanded inputs the three unused face columns are zero padding.
+    faces = response_decoder.token_faces(t)
+    face = (
+        module.face(faces[..., 0])
+        if faces.size(-1) == 1
+        else module.face(faces).sum(-2)
+    )
     x = (
         module.role(t[..., 0])
-        + module.face(t[..., 1:5]).sum(-2)
+        + face
         + module.seat(t[..., 5])
         + module.age(t[..., 6])
         + module.flag(t[..., 7])

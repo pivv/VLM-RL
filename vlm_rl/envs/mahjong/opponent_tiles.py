@@ -15,7 +15,7 @@ from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import PAD_HAND
 from .prospects import GOALS
-from .response_decoder import CARDINALITY
+from .response_decoder import CARDINALITY, token_faces
 from .scoring import Scoring
 from .yaku_distance import ROUTES, _counts, distances, suit_routes
 
@@ -379,14 +379,17 @@ class TileReader(nn.Module):
     def public_fields(self, events):
         """Rebuild public counts even for a hypothetical post-discard view."""
         role, seat = events[..., 0], events[..., 5]
-        ids = events[..., 1:5]
+        ids = token_faces(events)
         thrown = (role == self.discard) | (role == self.riichi)
         calls = (role >= self.chi) & (role <= self.daiminkan)
         # A claimed discard stays in its original river. Count only new tiles
         # of the meld. An added kan contributes just the fourth copy.
-        pos = torch.arange(4, device=ids.device)
-        duplicate = calls[..., None] & (pos == events[..., 7:8] - 2)
-        duplicate |= (role[..., None] == self.chakan) & (pos > 0)
+        if ids.size(-1) == 1:
+            duplicate = (calls & (events[..., 7] == 2))[..., None]
+        else:
+            pos = torch.arange(4, device=ids.device)
+            duplicate = calls[..., None] & (pos == events[..., 7:8] - 2)
+            duplicate |= (role[..., None] == self.chakan) & (pos > 0)
         include = (ids != 0) & ~duplicate
         face = (ids - 1) % FACES
         counts = self.suits.new_zeros(len(ids), FACES)
@@ -400,7 +403,8 @@ class TileReader(nn.Module):
         index = ((seat[..., None] == seats) & thrown[..., None]).cumsum(1)
         ordinal = index.gather(-1, seat[..., None]).squeeze(-1) * thrown
         facts = self.facts(ids.flatten(1), counts / 4, dora)
-        facts = facts.reshape(*ids.shape, -1).sum(2)
+        if ids.size(-1) > 1:
+            facts = facts.reshape(*ids.shape, -1).sum(2)
         return torch.cat(
             (facts, (ordinal / 24).unsqueeze(-1), called.unsqueeze(-1)), -1
         ), (dora, counts / 4)
