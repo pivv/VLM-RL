@@ -763,7 +763,26 @@ bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit" \
   --report "$out/no-safe-$(date +%Y%m%d-%H%M%S).json"
 ```
 
-웹 예측까지 비교하려면 인터넷에 연결된 노드에서 `prepare-web`을 한 번 실행한다. [공개 릴리스](https://github.com/pivv/VLM-RL/releases/tag/mahjong-web-thrown0-v2)에서 Thrown 0 가중치 한 개(약 191 MiB)를 받아 [SHA-256 목록](mahjong-web-thrown0.sha256)과 대조한다. 이미 검증을 통과한 파일이 있으면 오프라인에서도 재사용한다. 웹 AI로 대국을 진행하려면 추가 가중치가 필요하다.
+웹 예측까지 비교하려면 인터넷에 연결된 노드에서 `prepare-web`을 한 번 실행한다. [공개 릴리스](https://github.com/pivv/VLM-RL/releases/tag/mahjong-web-thrown0-v2)에서 Thrown 0 가중치 한 개(약 191 MiB)를 받아 [SHA-256 목록](mahjong-web-thrown0.sha256)과 대조한다. 이미 검증을 통과한 파일이 있으면 오프라인에서도 재사용한다. 웹 AI 대국은 아래 명령이 [손패 모델과 Thrown 1](https://github.com/pivv/VLM-RL/releases/tag/mahjong-web-player-v1)도 내려받아 [체크섬](mahjong-web-player.sha256)을 검사한다.
+
+### 두 모델을 같은 패산에서 비교하기
+
+`duel`은 각 모델이 두 자리씩 맡아 자리를 바꾸는 네 명 대국이다. 기본 32쌍은 64반장이다. 첫 인수는 A, 둘째는 B며 평균순위 차이 A−B가 음수면 A가 우세하다. 결과는 기본적으로 `runs/wu-arena/` 아래에 저장된다. 같은 설정으로 재실행하면 완료한 대국을 재사용한다.
+
+```bash
+new=runs/wu-ftt-outcomes
+old=runs/wu-ftt-192-suits
+bash scripts/mahjong_wu.sh duel "$new" "$old@176"
+bash scripts/mahjong_wu.sh duel "$new@176" "$old@176"
+bash scripts/mahjong_wu.sh duel "$new" core
+bash scripts/mahjong_wu.sh duel "$old@176" web --pairs 4
+```
+
+실행 폴더는 마지막 저장본, `폴더@회차`는 해당 중간 아레나에 보존된 `model.pt`를 사용한다. 독립 모델 파일도 지정할 수 있다. `core`는 mahjax와 epsilon이다. 각 상대를 따로 지정하거나 wh, wt, miai-c, mortal도 지정할 수 있다. 처음에는 시작 좌석이 균형을 이루는 4쌍으로 확인할 수 있다.
+
+기본 대국은 CPU에서 진행한다. 웹 AI는 CPU 전용이며 기존 웹 대국의 자동 선택 정책을 쓴다. GPU 대국이 필요하면 학습과 겹치지 않는 장치만 보이도록 하고 `--arena-gpus 1`을 붙인다. 웹 가중치는 인터넷이 되는 노드에서 `bash scripts/mahjong_wu.sh prepare-web --player`로 미리 받아도 된다. 오프라인 노드에서는 `hand_model`과 `thrown_model`을 함께 옮기고 `prepare-web --player /복사본/상위폴더`를 실행한다.
+
+### 기존 패보로 웹 예측 대조
 
 ```bash
 bash scripts/mahjong_wu.sh prepare-web

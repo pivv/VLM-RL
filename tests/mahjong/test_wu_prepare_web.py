@@ -43,6 +43,17 @@ def test_prepare_web_offline(tmp_path):
     assert legacy.read_bytes() == b"legacy"
     assert target.read_bytes() == src.read_bytes()
     assert install() == 0
+    extra = ["hand_model/hand.pt", "thrown_model/1/other.pt"]
+    (manifest.parent / "mahjong-web-player.sha256").write_text(
+        "".join(f"{digest}  {name}\n" for name in extra)
+    )
+    bundle = tmp_path / "bundle"
+    for name in extra:
+        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, bundle / name)
+    assert install("--player", bundle) == 0
+    assert install("--player") == 0
+    assert all((model_dir / name).read_bytes() == src.read_bytes() for name in extra)
     target.write_bytes(b"existing")
     assert install(src) != 0
     assert target.read_bytes() == b"existing"
@@ -79,3 +90,17 @@ def test_web_audit_prefers_zip_and_never_disables_weights_only(tmp_path, monkeyp
     torch.save(reference.state_dict(), archive)
     actual = load_web("cpu")
     torch.testing.assert_close(actual.state_dict(), reference.state_dict())
+
+
+def test_duel_resolves_independent_arena_snapshots(tmp_path):
+    import pytest
+
+    from experiments import mahjong_wu_compare as arena
+
+    file = tmp_path / "arena-progress/0176/model.pt"
+    file.parent.mkdir(parents=True)
+    file.touch()
+    assert arena.resolve(Path(f"{tmp_path}@176"), "latest") == file
+    assert arena.resolve(file.parent, "latest") == file
+    with pytest.raises(FileNotFoundError, match="0177"):
+        arena.resolve(Path(f"{tmp_path}@177"), "latest")

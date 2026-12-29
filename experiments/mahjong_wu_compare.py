@@ -46,7 +46,9 @@ def resources(p):
 def options(p):
     resources(p)
     p.add_argument(
-        "a", type=Path, help="run, review, .pt, wh, wt, web or external player"
+        "a",
+        type=Path,
+        help="run, run@update, review, .pt, wh, wt, web or external player",
     )
     p.add_argument(
         "b",
@@ -70,6 +72,12 @@ def options(p):
 def resolve(path, stage):
     if path.is_file():
         return path
+    run, marker, update = str(path).rpartition("@")
+    if marker and run and update.isdecimal() and not path.exists():
+        checkpoint = Path(run) / "arena-progress" / f"{int(update):04d}" / "model.pt"
+        if not checkpoint.is_file():
+            raise FileNotFoundError(f"중간 아레나 모델이 없습니다  {checkpoint}")
+        return checkpoint
     name = str(path).lower()
     if name == "best":
         name = "wh"
@@ -125,6 +133,8 @@ def compare(args):
         raise ValueError("invalid arena resources")
     if args.verify_only:
         devices = 0
+    if devices and ("web" in (candidate, adapter(args.b))):
+        raise ValueError("웹 AI는 CPU 대국만 지원합니다. --arena-gpus를 빼세요.")
     if devices:
         import torch
 

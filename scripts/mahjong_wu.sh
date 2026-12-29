@@ -2,45 +2,57 @@
 # Server training and cross-PC result handoff. Run from anywhere in this checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == duel ]]; then
+    shift
+    if [[ ( "${1:-}" == web || "${2:-}" == web ) && " $* " != *" --verify-only "* && " $* " != *" --help "* ]]; then
+        bash scripts/mahjong_wu.sh prepare-web --player
+    fi
+    set -- compare --stage latest --pairs 32 "$@"
+fi
 if [[ "${1:-}" == prepare-web ]]; then
-    # Thrown 0 is the only web checkpoint used by arena-audit.
-    if (( $# > 2 )); then echo 'Usage: bash scripts/mahjong_wu.sh prepare-web [FILE]' >&2; exit 2; fi
-    rel=thrown_model/0/netThrown_epoch_25_single.pt
-    dest="${MAHJONG_MODEL_DIR:-model}/$rel"
-    hash=$(awk -v key="$rel" '$2 == key {print $1}' docs/mahjong-web-thrown0.sha256)
-    [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing SHA-256 for $rel" >&2; exit 1; }
-    verify_thrown_checkpoint() {
-        [[ -f "$1" ]] && [[ "$(sha256sum < "$1")" == "$hash  -" ]]
-    }
-    if verify_thrown_checkpoint "$dest"; then
-        echo "웹 AI Thrown 0  SHA-256 검증 완료  $dest"
-        exit 0
-    fi
-    if [[ -e "$dest" || -L "$dest" ]]; then
-        echo "기존 파일의 SHA-256 불일치  $dest  기존 파일을 보존했습니다." >&2
-        exit 1
-    fi
-    mkdir -p "$(dirname "$dest")"
-    part=$(mktemp "$dest.XXXXXXXX")
-    trap 'rm -f -- "$part"' EXIT
-    if [[ -n "${2:-}" ]]; then
-        cp -- "$2" "$part"
+    install_web_weight() (
+        local rel="$1" hash="$2" src="$3" tag="$4"
+        local dest="${MAHJONG_MODEL_DIR:-model}/$rel" part
+        [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing SHA-256 for $rel" >&2; exit 1; }
+        verify_web_weight() {
+            [[ -f "$1" ]] && [[ "$(sha256sum < "$1")" == "$hash  -" ]]
+        }
+        if ! verify_web_weight "$dest"; then
+            if [[ -e "$dest" || -L "$dest" ]]; then
+                echo "기존 파일의 SHA-256 불일치  $dest  기존 파일을 보존했습니다." >&2
+                exit 1
+            fi
+            mkdir -p "$(dirname "$dest")"
+            part=$(mktemp "$dest.XXXXXXXX")
+            trap 'rm -f -- "$part"' EXIT
+            if [[ -n "$src" ]]; then
+                cp -- "$src" "$part"
+            elif [[ "${WU_ARENA_OFFLINE:-0}" != 1 && -n "$tag" ]]; then
+                curl -fL --retry 2 --connect-timeout 15 -o "$part" "https://github.com/pivv/VLM-RL/releases/download/$tag/${rel##*/}"
+            else
+                echo "웹 AI 가중치를 복사한 경로를 지정하세요  $rel" >&2
+                exit 1
+            fi
+            verify_web_weight "$part" || { echo "웹 AI SHA-256 불일치  $rel" >&2; exit 1; }
+            mv -nT -- "$part" "$dest"
+            verify_web_weight "$dest" || exit 1
+        fi
+        echo "웹 AI  SHA-256 검증 완료  $dest"
+    )
+    if [[ "${2:-}" == --player ]]; then
+        (( $# <= 3 )) || exit 2
+        for manifest in thrown0 player; do
+            tag=mahjong-web-thrown0-v2
+            if [[ "$manifest" == player ]]; then tag=mahjong-web-player-v1; fi
+            while read -r hash rel; do
+                install_web_weight "$rel" "$hash" "${3:+$3/$rel}" "$tag"
+            done < "docs/mahjong-web-$manifest.sha256"
+        done
     else
-        if [[ "${WU_ARENA_OFFLINE:-0}" == 1 ]]; then
-            echo "오프라인 실행  prepare-web 다음에 직접 복사한 가중치 경로를 지정하세요." >&2
-            exit 1
-        fi
-        url="https://github.com/pivv/VLM-RL/releases/download/mahjong-web-thrown0-v2/${rel##*/}"
-        if ! curl -fL --retry 2 --connect-timeout 15 -o "$part" "$url"; then
-            echo "다운로드 실패  $url" >&2
-            echo "인터넷 연결 노드에서 prepare-web을 실행하거나, 파일을 옮긴 뒤 prepare-web FILE을 실행하세요." >&2
-            exit 1
-        fi
+        if (( $# > 2 )); then echo 'Usage: bash scripts/mahjong_wu.sh prepare-web [FILE | --player [DIR]]' >&2; exit 2; fi
+        read -r hash rel < docs/mahjong-web-thrown0.sha256
+        install_web_weight "$rel" "$hash" "${2:-}" mahjong-web-thrown0-v2
     fi
-    verify_thrown_checkpoint "$part" || { echo "웹 AI Thrown 0  SHA-256 불일치" >&2; exit 1; }
-    mv -nT -- "$part" "$dest"
-    verify_thrown_checkpoint "$dest" || exit 1
-    echo "웹 AI Thrown 0  설치 및 SHA-256 검증 완료  $dest"
     exit 0
 fi
 

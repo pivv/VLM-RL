@@ -41,6 +41,10 @@ def load_models(directory=None, *, check_rank=False, device="cpu"):
         if not check_rank and make is RankModel:
             break
         path = (directory or model_dir()) / name
+        if path.with_suffix(".pt").is_file():
+            path = path.with_suffix(".pt")
+        if not path.is_file():
+            raise FileNotFoundError(f"웹 AI 가중치 없음  {path} (또는 .pt)")
         model = make()
         state = torch.load(path, map_location="cpu", weights_only=True)
         model.load_state_dict(state, strict=True)
