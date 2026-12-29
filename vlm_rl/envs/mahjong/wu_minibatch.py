@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from . import hand_forecast, wu_fast
+from .constants import PAD_HAND
 from .wu_rollout import WIDTH, decode_field
 
 
@@ -132,12 +133,43 @@ class _Shard:
             return torch.from_numpy(x).to(device, non_blocking=True)
 
         slots = np.asarray(indices, dtype=np.int64)
-        self.rows = upload(np.column_stack((slots, bank.rows[slots[:, 1], :2])))
+        self.rows = upload(
+            np.column_stack((slots, bank.rows[slots[:, 1], :2]))
+        ).contiguous()
+        # These are conservative input extents, even when the CUDA collector
+        # knows only the dimensions of a whole dispatch. Keep action width
+        # fixed for Q targets, PRISM labels and the distribution over actions.
+        self.extents = None
+        if len(bank.schema) in (21, 22) and wu_fast.enabled("TRIM_BATCHES"):
+            dims = bank.rows[slots[:, 1], 2:]
+            self.extents = upload(dims[:, (0, 2, 3, 4)].astype(np.int32))
         self.column = upload(columns)
         self.local = upload(local)
-        sizes = upload(bank.layouts)
+        sizes = upload(bank.layouts).contiguous()
         self.offset = sizes.cumsum(1) - sizes
         self.sizes = sizes
+        self.fused = (
+            device.type == "cuda"
+            and bank.data.dtype == torch.int32
+            and bank.data.is_contiguous()
+            and wu_fast.enabled("FUSED_GATHER")
+            and wu_fast.cuda_kernels() is not None
+        )
+        if (
+            self.fused
+            and self.extents is not None
+            and all(
+                bank.schema[i][1:] == (torch.int16, shape)
+                for i, shape in ((1, (12,)), (7, (232,)), (16, ()), (18, ()))
+            )
+        ):
+            # Native captures store a common width per dispatch. Read the
+            # actual last token, quote parent, option index and draw slot
+            # once. Do not use these finer bounds to change shuffle buckets.
+            exact = wu_fast.cuda_kernels().lengths(
+                bank.data, self.rows, self.offset, sizes, PAD_HAND
+            )
+            self.extents = torch.minimum(self.extents, exact)
         self.groups = None
         if wu_fast.enabled("BUCKETS") and len(bank.schema) > 1:
             # Metadata already lives on the host. Upload just the per-row key.
@@ -162,8 +194,44 @@ class _Shard:
             widths[perm] = np.minimum(maximum, 16 * self.ends.searchsorted(ends))
         return order, starts, widths
 
+    def batch_extents(self, order, starts, sizes):
+        """Reduce the original shuffled segments once, outside the PPO loop."""
+        # starts are in optimizer order, not necessarily in storage order.
+        # A compacted roll-in can have empty segments with equal starts.
+        sizes = np.asarray(sizes)
+        active = np.flatnonzero(sizes)
+        segments = active[starts[active].argsort()]
+        group = torch.from_numpy(np.repeat(segments, sizes[segments])).to(
+            order.device, non_blocking=True
+        )
+        values = self.extents.index_select(0, order[: len(group)])
+        bounds = values.new_zeros(len(sizes), 4)
+        bounds.scatter_reduce_(0, group[:, None].expand_as(values), values, "amax")
+        # Only four lengths per microbatch cross to the host. No reshuffle,
+        # change to optimizer boundaries, or readback on each forward.
+        return bounds.cpu().tolist()
+
     def take(self, selection, labels):
-        ids, rows, base, layout = self.rows.index_select(0, selection).unbind(1)
+        selected = self.rows.index_select(0, selection)
+        ids, rows, base, layout = selected.unbind(1)
+        if self.fused and len(selected) <= 65535:
+            packet = wu_fast.cuda_kernels().gather(
+                self.bank.data,
+                selected,
+                self.offset,
+                self.sizes,
+                self.column,
+                self.local,
+            )
+            wu_fast.gathered(len(selected))
+        else:
+            packet = self._packet(base, layout)
+        result = (ids, packet)
+        if labels:
+            result += (self.bank.truth.index_select(0, rows),)
+        return result
+
+    def _packet(self, base, layout):
         # Offsets into the complete bank can exceed 2**31 words. Never
         # index a short row's padding past the end of the final allocation.
         start = self.offset.index_select(0, layout).index_select(1, self.column)
@@ -171,10 +239,7 @@ class _Shard:
         padding = self.local >= used
         index = start.add_(base[:, None]).add_(self.local).masked_fill_(padding, 0)
         packet = self.bank.data.index_select(0, index.flatten()).view_as(index)
-        result = (ids, packet.masked_fill_(padding, 0))
-        if labels:
-            result += (self.bank.truth.index_select(0, rows),)
-        return result
+        return packet.masked_fill_(padding, 0)
 
 
 class DeviceBatches:
@@ -240,12 +305,15 @@ class DeviceBatches:
         self.shards = [_Shard(b, rows, columns, local) for b, rows in by_bank.items()]
 
         self.max_tokens = int(need[0])
+        self.extents = tuple(int(need[i]) for i in (0, 2, 3, 4))
+        self.trim_slots = np.zeros(4, dtype=np.int64)
+        self.trim_capacity = np.zeros(4, dtype=np.int64)
         self.token_slots = 0
         self.token_capacity = 0
 
     def batches(self, sizes, *, nonzero=None):
         # Determine the same proportional counts before the epoch, including
-        # uneven final microbatches. Never download a permutation or a width.
+        # uneven final microbatches. Never download a permutation.
         remaining = np.array([len(s.rows) for s in self.shards])
         counts = np.zeros((len(self.shards), len(sizes)), dtype=np.int64)
         total = self.n
@@ -289,6 +357,10 @@ class DeviceBatches:
             sizes[perm] = np.diff(host[perm], prepend=0)
             orders = [(compact, host - sizes, widths)]
             wu_fast.skip_rollin_ties(int(self.n - sizes.sum()))
+        bounds = None
+        if len(self.shards) == 1 and self.shards[0].extents is not None:
+            order, starts, _ = orders[0]
+            bounds = self.shards[0].batch_extents(order, starts, sizes)
         for j, k in enumerate(sizes):
             if not k:
                 yield None
@@ -302,22 +374,32 @@ class DeviceBatches:
                         self.shards[i].take(order[start : start + count], self.labels)
                     )
                     width = max(width, int(widths[j]))
+            dims = None
+            if bounds is not None:
+                # Preserve nonempty dimensions when a particular piece has
+                # no special actions but other DDP ranks use the projection.
+                limits = (width, *self.extents[1:])
+                used = tuple(min(cap, max(1, n)) for cap, n in zip(limits, bounds[j]))
+                self.trim_slots += np.multiply(k, used)
+                self.trim_capacity += np.multiply(k, limits)
+                width, quotes, options, draws = used
+                dims = (width, None, quotes, options, draws)
             self.token_slots += k * width
             self.token_capacity += k * self.max_tokens
-            yield self._assemble(parts, k, width)
+            yield self._assemble(parts, k, width, dims)
 
-    def _assemble(self, parts, k, width):
+    def _assemble(self, parts, k, width, dims=None):
         # A replica on every collection device is the common case. Only
         # send small row IDs and supervision to the loss reduction device.
         # An empty worker, partial update or different number of learners
         # can use ordinary DataParallel scatter without dummy observations.
         local = tuple(t[1].device for t in parts) == self.replica_devices
         if local:
-            inputs = LocalInputs(self._decode(part[1], width) for part in parts)
+            inputs = LocalInputs(self._decode(part[1], width, dims) for part in parts)
             self.local_rows += k
             self.local_bytes += sum(p[1].nbytes for p in parts[1:])
         else:
-            inputs = self._decode(self._join(parts, 1), width)
+            inputs = self._decode(self._join(parts, 1), width, dims)
         return (
             self._join(parts, 0),
             inputs,
@@ -328,16 +410,17 @@ class DeviceBatches:
         tensors = [p[index].to(self.device, non_blocking=True) for p in parts]
         return torch.cat(tensors) if len(tensors) > 1 else tensors[0]
 
-    def _decode(self, packed, width):
+    def _decode(self, packed, width, dims=None):
         result = []
         for i, (field, spec) in enumerate(
             zip(packed.split(self.words, dim=1), self.fields, strict=True)
         ):
-            # Only the token stream is shortened. Action/branch IDs, truth
-            # columns, oracle hands and relative positions remain unchanged.
-            if i == 1 and width < self.max_tokens:
+            extent = width if i == 1 else None
+            if dims is not None and i in WIDTH:
+                extent = dims[WIDTH[i]]
+            if extent is not None and extent < spec[2][0]:
                 logical, stored, shape, _ = spec
-                shape = (width, *shape[1:])
+                shape = (extent, *shape[1:])
                 spec = logical, stored, shape, prod(shape)
             result.append(decode_field(field, *spec))
         return tuple(result)

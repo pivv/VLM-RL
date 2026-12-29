@@ -6,7 +6,14 @@ import numpy as np
 import torch
 from torch import nn
 
-from . import call_preview, draw_recovery, table_context, wu_fast, yaku_distance
+from . import (
+    call_preview,
+    draw_recovery,
+    latency,
+    table_context,
+    wu_fast,
+    yaku_distance,
+)
 from .constants import PAD_HAND
 
 
@@ -186,6 +193,7 @@ class DrawEncoder(nn.Module):
         prior = mass / mass.sum(-1, keepdim=True).clamp_min(0.25)
         return prior * torch.sigmoid(scores + q[..., -1:])
 
+    @latency.component("draw_encoder")
     def forward(self, tokens, plans, slots, state, *, stock=None, passage=None):
         # Same candidate outcomes in both towers. Only the central critic
         # can remove draws fully accounted for by the other concealed hands.

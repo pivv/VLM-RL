@@ -2668,7 +2668,9 @@ def _optimize(
     def timings():
         return {
             **timing.report(processed),
-            **wu_fast.measurements(before, plan),
+            **wu_fast.measurements(
+                before, plan, suffix[0] if suffix is not None else None
+            ),
             "batch_range": batch_rows,
             "optimizer_minibatch": size,
             "predictor_training": bool(aux_weight or call_weight),

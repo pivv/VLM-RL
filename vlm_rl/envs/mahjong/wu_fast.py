@@ -12,10 +12,13 @@ import torch
 from torch.nn import functional as F
 
 _calls = Counter()
+TRIM_FIELDS = ("history", "quotes", "options", "draws")
 TOTALS = (
     "token_slots",
     "token_capacity",
     "flash_calls",
+    "fused_draw_faces",
+    "fused_gather_rows",
     "compiled_ffn_calls",
     "observer_rows",
     "public_extra_rows",
@@ -26,6 +29,12 @@ TOTALS = (
     "rollin_disabled_rows",
     "rollin_unsupported_rows",
     "rollin_no_reader_grad_rows",
+    *(
+        f"{group}trim_{name}_{unit}"
+        for group in ("", "rollin_")
+        for name in TRIM_FIELDS
+        for unit in ("slots", "capacity")
+    ),
 )
 _dispatch = Lock()
 
@@ -76,12 +85,50 @@ def settings():
         "compact_visibility": enabled("COMPACT_VISIBILITY"),
         "shared_mask": enabled("SHARED_MASK"),
         "packed_qkv": enabled("PACKED_QKV"),
+        "trim_batches": enabled("TRIM_BATCHES"),
+        "fused_draws": enabled("FUSED_DRAWS"),
+        "fused_gather": enabled("FUSED_GATHER"),
+        "compact_pairs": enabled("COMPACT_PAIRS"),
     }
 
 
 def observe(rows, *, extra=False):
     # Tensor shape only. No device reads, including on the visibility branch.
     _calls["public_extra_rows" if extra else "observer_rows"] += rows
+
+
+@lru_cache(maxsize=1)
+def cuda_kernels():
+    try:
+        from . import wu_fast_kernels
+    except ImportError:
+        return None
+    return wu_fast_kernels
+
+
+def expand_draws(plans, mass):
+    """Optional CUDA path for frozen observation fields only."""
+    if (
+        not enabled("FUSED_DRAWS")
+        or plans.dtype != torch.int16
+        or mass.dtype != torch.float32
+        or mass.requires_grad
+        or plans.shape != (*mass.shape, 4)
+        or plans.device != mass.device
+        or not plans.is_contiguous()
+        or not mass.is_contiguous()
+    ):
+        return None
+    kernels = cuda_kernels()
+    if kernels is None or not hasattr(kernels.tl, "div_rn"):
+        return None
+    result = kernels.expand(plans, mass)
+    _calls["fused_draw_faces"] += mass.numel()
+    return result
+
+
+def gathered(rows):
+    _calls["fused_gather_rows"] += rows
 
 
 def skip_rollin_ties(n):
@@ -102,10 +149,16 @@ def stats():
     return dict(_calls)
 
 
-def measurements(before, plan):
+def measurements(before, plan, rollin=None):
     result = {key: value - before.get(key, 0) for key, value in _calls.items()}
     if getattr(plan, "token_capacity", 0):
         result.update(token_slots=plan.token_slots, token_capacity=plan.token_capacity)
+    for group, batch in (("", plan), ("rollin_", rollin)):
+        if not hasattr(batch, "trim_capacity") or not batch.trim_capacity.any():
+            continue
+        for i, name in enumerate(TRIM_FIELDS):
+            result[f"{group}trim_{name}_capacity"] = int(batch.trim_capacity[i])
+            result[f"{group}trim_{name}_slots"] = int(batch.trim_slots[i])
     return result
 
 
@@ -239,6 +292,33 @@ def private_factors(tokens, group):
     return (~face)[None, None], F.pad(face, (0, 0, 0, tokens.size(1) - len(face)))[
         None, None
     ]
+
+
+def pair_readout(factors):
+    """Seven coordinates for the opening public mask or final face read.
+
+    Every non-private query rejects at least three of the four seat bits.
+    Marking private keys with all four thus blocks them without a dedicated
+    coordinate. Private queries have zero seat bits and keep their own three
+    scope coordinates. At final readout there are no history queries left.
+    """
+    q, k = factors
+    seats = k[..., :4] | k[..., -4:-3]
+    return torch.cat((q[..., :4], q[..., -3:]), -1), torch.cat((seats, k[..., -3:]), -1)
+
+
+def pair_history(factors):
+    """Six coordinates when each rival pair sees its own faces and river.
+
+    Rival ownership of a public key is identical in the two masks. Only
+    private queries use the last three columns. Fold them into seats 1-3
+    and retain both one-way restrictions on face and private keys.
+    """
+    q, k = factors
+    return (
+        torch.cat((q[..., :1], q[..., 1:4] | q[..., -3:], q[..., 4:6]), -1),
+        torch.cat((k[..., :1], k[..., -3:], k[..., 4:6]), -1),
+    )
 
 
 def member_factors(links, heads, length):

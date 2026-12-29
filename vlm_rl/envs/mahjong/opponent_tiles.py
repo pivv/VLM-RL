@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import safety, wu_fast
+from . import latency, safety, wu_fast
 from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import PAD_HAND
@@ -287,7 +287,8 @@ class TileReader(nn.Module):
 
         def insert(x, old, new):
             prefix = F.pad(x, (0, 1), value=old)
-            extra = F.pad(torch.zeros_like(x[:, :, :length]), (0, 1), value=new)
+            empty = x.new_zeros(*x.shape[:2], length, x.size(-1))
+            extra = F.pad(empty, (0, 1), value=new)
             return torch.cat((prefix[:, :, :n], extra, prefix[:, :, n:]), 2)
 
         q, k = insert(q, True, False), insert(k, False, True)
@@ -313,6 +314,7 @@ class TileReader(nn.Module):
         owners = torch.cat((fixed, wu_fast.owners(events)), 1)
         return private[:, None] != seats, owners[..., None] == seats
 
+    @latency.component("joint_faces")
     def joint_faces(
         self, query, public, padding, events, hand, hand_padding, personal=None
     ):
@@ -401,6 +403,13 @@ class TileReader(nn.Module):
                     mask = self._personal_mask(mask, n, hidden, heads, padding, scope)
                 if shared is not None:
                     shared = F.pad(shared[:, n:], (n + length, 0))
+            compact = (
+                flash
+                and scope is not None
+                and not hand_keys
+                and wu_fast.enabled("COMPACT_PAIRS")
+            )
+            history = wu_fast.pair_history(factors) if compact else None
             suffixes = {}
             for i, layer in enumerate(encoder.layers):
                 seat_only = limited is not None and i == 0
@@ -419,6 +428,10 @@ class TileReader(nn.Module):
                                 (k[..., :-3] & ~shared[:, None, :, None], k[..., -3:]),
                                 -1,
                             )
+                        if compact:
+                            q, k = wu_fast.pair_readout((q, k))
+                    elif compact and not seat_only:
+                        q, k = history
                     encoded = wu_fast.block(
                         layer, encoded, prior, count, (q, k), suffixes=suffixes
                     )

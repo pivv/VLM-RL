@@ -2199,6 +2199,8 @@ class MahjongPolicy(DiscreteActorCritic):
             )
             if personal is not None:
                 factors = reader._personal_factors(factors, 0, hidden.size(1), scope)
+                if wu_fast.enabled("COMPACT_PAIRS"):
+                    factors = wu_fast.pair_readout(factors)
             suffixes = {}
             for layer in self.public_encoder.layers:
                 # Visibility consumes only public history. The announcement

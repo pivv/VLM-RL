@@ -154,10 +154,8 @@ def preview_group(requests, timer):
     return prepared, picks.split([len(c[0]) for c in chunks])
 
 
-def bounded(jobs, field, cap=1024, live_cap=None):
-    """Fill gaps beside live tables with smaller ready waves, without splitting jobs."""
+def _pack(jobs, field, cap, live_cap, pack):
     bins = []
-    pack = os.getenv("WU_PRISM_OVERLAP", "1") != "0"
     for job in jobs:
         size = field(job)
         for pos in range(0 if pack else max(0, len(bins) - 1), len(bins)):
@@ -169,6 +167,63 @@ def bounded(jobs, field, cap=1024, live_cap=None):
                 break
         else:
             bins.append((size, [job]))
+    return bins
+
+
+def _widths(job, preview):
+    # Builder already received the dispatch dimensions in the schedule
+    # report. Never wait on the device to choose a grouping.
+    if preview or job.draft:
+        routing = getattr(job.builder, "routing", None)
+        if routing is None:
+            return None
+        actions, quotes, options, draws, history = routing[0][5:10]
+    else:
+        inputs = getattr(job.obs, "linked_inputs", None)
+        if inputs is None or len(inputs) < 18:
+            return None
+        actions, quotes, options, draws, history = (
+            inputs[i].size(1) for i in (2, 7, 16, 17, 1)
+        )
+    return history, draws, quotes, options, actions
+
+
+def _work(bins, widths):
+    """Padded slots per axis, including the action by quote mask."""
+    work = []
+    for rows, group in bins:
+        columns = zip(*(widths[id(job)] for job in group), strict=True)
+        dims = tuple(map(max, columns))
+        work.append(tuple(rows * n for n in (*dims, dims[2] * dims[4], 1)))
+    return tuple((sum(axis), max(axis)) for axis in zip(*work, strict=True))
+
+
+def bounded(jobs, field, cap=1024, live_cap=None, *, preview=False):
+    """Fill gaps beside live tables without splitting or delaying any job."""
+    pack = os.getenv("WU_PRISM_OVERLAP", "1") != "0"
+    bins = _pack(jobs, field, cap, live_cap, pack)
+    if (
+        pack
+        and 1 < len(bins) < len(jobs)
+        and accel.enabled("SHAPE_PACK")
+        and not accel.enabled("GRAPH")
+        and all(isinstance(j, Request) for j in jobs)
+    ):
+        widths = {id(j): _widths(j, preview) for j in jobs}
+        if None not in widths.values():
+            ordered = sorted(jobs, key=lambda j: (j.live, widths[id(j)]), reverse=True)
+            candidate = _pack(ordered, field, cap, live_cap, True)
+            if len(candidate) <= len(bins):
+                old, new = _work(bins, widths), _work(candidate, widths)
+                # No increase in calls, total slots or peak slots on ANY
+                # axis. Keep the original grouping unless work decreases.
+                if all(
+                    b <= a and y <= x for (a, x), (b, y) in zip(old, new, strict=True)
+                ) and any(b < a for (a, _), (b, _) in zip(old, new, strict=True)):
+                    accel.count("shape_packs")
+                    accel.count("shape_history_saved", old[0][0] - new[0][0])
+                    accel.count("shape_draws_saved", old[1][0] - new[1][0])
+                    bins = candidate
     for _, group in bins:
         yield group
 
@@ -196,7 +251,7 @@ def resolve(requests):
                 job.obs = job.builder.resolve()
             else:
                 needs.append(job)
-        for group in bounded(needs, lambda j: j.builder.preview_rows):
+        for group in bounded(needs, lambda j: j.builder.preview_rows, preview=True):
             if measure:
                 key = group[0].builder.starts
                 start = timer.stamp(key)

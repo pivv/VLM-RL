@@ -17,6 +17,33 @@ def forward_timer():
     return _forward.get() or current()
 
 
+def component(name):
+    """Measure part of a tower without advancing the enclosing timer."""
+
+    def decorate(fn):
+        @wraps(fn)
+        def call(self, *args, **kwargs):
+            detail = _forward.get()
+            timer = current()
+            if not args or (
+                detail is None and not (timer and timer.phase and args[0].is_cuda)
+            ):
+                return fn(self, *args, **kwargs)
+            tensor = args[0]
+            begin = Timer.stamp(tensor)
+            value = fn(self, *args, **kwargs)
+            end = Timer.stamp(tensor)
+            if detail is not None:
+                detail.events.append(("detail." + name, begin, end))
+            else:
+                timer.spans.append((name, begin, end))
+            return value
+
+        return call
+
+    return decorate
+
+
 @contextmanager
 def unmeasured():
     """Do not capture reusable CUDA graphs with single-use timing events."""

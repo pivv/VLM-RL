@@ -49,6 +49,18 @@ def draw_features(plans, mass):
     """Expand the four packed fields into the DrawEncoder input in one pass."""
     import torch
 
+    if (
+        plans.is_cuda
+        and len(prospects.GOALS) == 11
+        and len(er.FAMILIES) == 9
+        and RINSHAN == 64
+    ):
+        from . import wu_fast
+
+        features = wu_fast.expand_draws(plans, mass)
+        if features is not None:
+            return features
+
     replacement = (plans[..., 3] & RINSHAN) != 0
     # Replacement draws reuse the same shorts for scores. Clear their four
     # source fields before expanding, instead of masking 26 float features.

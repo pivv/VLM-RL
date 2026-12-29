@@ -648,6 +648,8 @@ def restart_summary(rows, info, args):
         )
         if detail := profile.learner_detail(timing):
             print(f"PPO 학습 표본  {detail}")
+        if trimmed := profile.trim_text(timing):
+            print(trimmed)
     usage = [
         v
         for r in current

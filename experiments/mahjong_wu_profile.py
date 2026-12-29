@@ -17,7 +17,16 @@ def tower_ms(samples):
         return {}
     return {
         k: seconds * 1000 / batches
-        for k in ("observer", "actor", "critic", "visibility", "graph", "graph_setup")
+        for k in (
+            "observer",
+            "actor",
+            "critic",
+            "visibility",
+            "graph",
+            "graph_setup",
+            "joint_faces",
+            "draw_encoder",
+        )
         if (seconds := sum(s.get("towers", {}).get(k, 0) for s in samples))
     }
 
@@ -32,6 +41,8 @@ def tower_text(costs):
             ("visibility", "공개 재평가"),
             ("graph", "그래프 추론"),
             ("graph_setup", "그래프 준비"),
+            ("joint_faces", "예측기 중 34패·상대쌍"),
+            ("draw_encoder", "Actor·Critic 중 쯔모 전망"),
         )
         if k in costs
     )
@@ -59,6 +70,9 @@ def acceleration(samples):
                     "prism_report_bytes_saved",
                     "critic_rows",
                     "critic_rows_skipped",
+                    "shape_packs",
+                    "shape_history_saved",
+                    "shape_draws_saved",
                 )
             }
         )
@@ -130,6 +144,11 @@ def acceleration_text(stats):
         text += f"  분기 묶음 처리 {waves:,}회 (배정당 {waves / ticks:.1f}개)"
     if skipped := stats.get("critic_rows_skipped"):
         text += f"  Critic {stats.get('critic_rows', 0):,}행 처리 · {skipped:,}행 생략"
+    if packs := stats.get("shape_packs"):
+        text += (
+            f"  묶음 재배치 {packs:,}회  이력 {stats.get('shape_history_saved', 0):,}칸"
+            f"  쯔모 전망 {stats.get('shape_draws_saved', 0):,}칸 절감"
+        )
     if roots := stats.get("prism_sorted_roots"):
         text += f"  잔여 패산별 정렬 {roots:,}지점"
     if not text and total:
@@ -367,6 +386,29 @@ ROLLIN_REASONS = {
 }
 
 
+def trim_text(stats):
+    parts = []
+    for group, source in (("", "원본"), ("rollin_", "롤인")):
+        savings = []
+        for name, label in (
+            ("history", "이력"),
+            ("quotes", "화료 전망"),
+            ("options", "특수 행동"),
+            ("draws", "34패 전망"),
+        ):
+            capacity = stats.get(f"{group}trim_{name}_capacity")
+            if capacity:
+                used = stats[f"{group}trim_{name}_slots"]
+                savings.append(f"{label} {1 - used / capacity:.1%}")
+        if savings:
+            parts.append(f"{source} 슬롯 절감  " + "  ".join(savings))
+    if slots := stats.get("fused_draw_faces"):
+        parts.append(f"쯔모 전망 커널 {slots:,}패")
+    if rows := stats.get("fused_gather_rows"):
+        parts.append(f"입력 수집 커널 {rows:,}행")
+    return "PPO 입력  " + " / ".join(parts) if parts else ""
+
+
 def separate_rollin_text(stats, *, separate=None):
     """Report only observed routing decisions. Old metrics had no reason codes."""
     fields = [
@@ -412,6 +454,8 @@ def ppo_text(stats):
         parts.append(
             f"토큰 슬롯 절감 {1 - stats['token_slots'] / stats['token_capacity']:.1%}"
         )
+    if trimmed := trim_text(stats):
+        parts.append(trimmed)
     if stats.get("observer_rows"):
         parts.append(
             f"상대 예측 {stats['observer_rows']:,}행  공개 정보 재평가 +{stats.get('public_extra_rows', 0):,}행"
