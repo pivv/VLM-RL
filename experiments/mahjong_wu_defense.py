@@ -76,6 +76,7 @@ def scan(data, candidate, counts, *, both=False):
                 c["paid"] += paid
                 c[f"paid.{style}"] += paid
                 c[f"hits.{state}"] += 1
+                c[f"loss.{state}"] += paid
                 c[f"{style}.{state}"] += 1
                 c["with_threat" if threats else "no_threat"] += 1
                 if threats and not any(w["seat"] in ready for w in wins):
@@ -142,7 +143,7 @@ def record_rank(c, risk, legal, shape, actual, hit):
         )
 
 
-def replay(data, model, selected, stats, *, discards=None, candidate=None):
+def replay(data, model, selected, stats, *, discards=None, candidate=None, riichi=None):
     from experiments.mahjong_pairs import play_match
     from play.mahjong.table import Table
     from vlm_rl.envs.mahjong import opponents
@@ -152,6 +153,8 @@ def replay(data, model, selected, stats, *, discards=None, candidate=None):
     last_quiet = {}
 
     def inspect(t, row):
+        if riichi is not None:
+            riichi(t, row)
         if id(row) not in wanted:
             return
         obs = t.observation
@@ -467,11 +470,57 @@ def show(name, counts, probes):
                     )
 
 
-def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
+def free_comparison(name, samples):
+    """Resample complete seed pairs, keeping the two lineups together."""
+    import numpy as np
+
+    if len(samples) < 2:
+        return {}
+    x = np.asarray(samples)
+    total = x.sum(0)
+    if min(total[:, 0]) == 0:
+        return {}
+    weights = np.random.default_rng(1222).multinomial(
+        len(x), np.full(len(x), 1 / len(x)), 2000
+    )
+    totals = (weights @ x.reshape(len(x), -1)).reshape(-1, 2, 3)
+    totals = totals[(totals[:, :, 0] > 0).all(1)]
+    if not len(totals):
+        return {}
+    result = {}
+    for i, label, factor, unit in (
+        (1, "방총률", 100, "%p"),
+        (2, "방총 실점/타", 1, "점"),
+    ):
+        a, b = factor * total[:, i] / total[:, 0]
+        rates = factor * totals[:, :, i] / totals[:, :, 0]
+        lo, hi = np.percentile(rates[:, 0] - rates[:, 1], [2.5, 97.5])
+        result["rate_pp" if i == 1 else "points"] = {
+            "wu": float(a),
+            "opponent": float(b),
+            "ci": [float(lo), float(hi)],
+        }
+        suffix = "%" if i == 1 else "점"
+        print(
+            f"자유 선택 {label}  WU {a:.3f}{suffix}  {name} {b:.3f}{suffix}  차이 {a - b:+.3f}{unit}  시드 쌍 95% CI [{lo:+.3f}, {hi:+.3f}]{unit}"
+        )
+    return result
+
+
+def analyze(
+    folder, name, model=None, pairs=0, *, discard_pairs=None, riichi_pairs=None
+):
+    from experiments.mahjong_wu_riichi import RiichiAudit
+
     def read(file):
         return json.loads((folder / file).read_text())
 
     meta = read("paired.json")
+    if (
+        len({item["seed"] for item in meta["seeds"]}) != len(meta["seeds"])
+        or len(meta["seeds"]) != meta["pairs"]
+    ):
+        raise ValueError("paired seed count mismatch or duplicate")
     bot = read("config.json")["opponent"]
     counts = {"WU": Counter(), name: Counter()}
     probes = defaultdict(Counter)
@@ -482,8 +531,25 @@ def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
         else 0
     )
     n_probe = min(pairs, meta["pairs"]) if model is not None else 0
-    n_replay = max(n_probe, n_discard)
+    n_riichi = (
+        min(riichi_pairs or meta["pairs"], meta["pairs"])
+        if riichi_pairs is not None
+        else 0
+    )
+    riichi = RiichiAudit(predict=model is not None)
+    if n_riichi:
+        print(f"{name}  리치 점검 패보 재생 시작  {n_riichi}쌍", flush=True)
+    n_replay = max(n_probe, n_discard, n_riichi)
+    free = []
+
+    def snapshot():
+        return [
+            [c[k] for k in ("offers.choice", "hits.choice", "loss.choice")]
+            for c in counts.values()
+        ]
+
     for i, item in enumerate(meta["seeds"]):
+        before = snapshot()
         for side in ("ppo", bot):
             game = read(f"{item['seed']}-{side}.json")
             focal = item["focal"]
@@ -502,7 +568,16 @@ def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
                     probes,
                     discards=discards if i < n_discard else None,
                     candidate=candidate,
+                    riichi=riichi.observer(game, candidate) if i < n_riichi else None,
                 )
+                if len(riichi.pending) >= 128:
+                    riichi.flush(model)
+        free.append(
+            [
+                [x - y for x, y in zip(a, b, strict=True)]
+                for a, b in zip(snapshot(), before, strict=True)
+            ]
+        )
         if i < n_replay and (i + 1) % 8 == 0:
             print(f"{name}  패보 재생 {i + 1}/{n_replay}쌍", flush=True)
     for side, key in (("WU", "A"), (name, "B")):
@@ -515,6 +590,7 @@ def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
     show(name, counts, probes)
     result = {
         "counts": counts,
+        "free_comparison": free_comparison(name, free),
         "probe": probes,
         "pairs": meta["pairs"],
         "probe_pairs": n_probe,
@@ -526,6 +602,9 @@ def analyze(folder, name, model=None, pairs=0, *, discard_pairs=None):
         for side, stats in discards.items():
             tiles.show(side, stats)
         result.update(discard_pairs=n_discard, discards=discards)
+    if n_riichi:
+        riichi.flush(model)
+        result["riichi"] = riichi.show(name, n_riichi)
     return result
 
 
@@ -546,6 +625,14 @@ def main():
     )
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     p.add_argument(
+        "--riichi",
+        type=int,
+        nargs="?",
+        const=0,
+        metavar="N",
+        help="audit opposing open and closed threats on N paired seeds (default all)",
+    )
+    p.add_argument(
         "--discards",
         type=int,
         nargs="?",
@@ -555,7 +642,7 @@ def main():
     )
     p.add_argument("--report", type=Path)
     args = p.parse_args()
-    if args.probe_pairs < 0 or (args.discards or 0) < 0:
+    if min(args.probe_pairs, args.discards or 0, args.riichi or 0) < 0:
         p.error("negative pair count")
     if args.report and args.report.exists():
         p.error(f"{args.report} already exists")
@@ -570,16 +657,16 @@ def main():
         if not (folder / "comparison.json").is_file():
             p.error(f"저장된 결과 없음  {folder / 'comparison.json'}")
         model = None
-        if args.probe_pairs:
+        if args.probe_pairs or args.riichi is not None:
             from experiments import mahjong_wu_review as review
             from experiments.mahjong_mixed import load
 
             info = review.read(folder / "comparison.json")["A"]
-            paths = [
-                args.out / "models" / Path(info["path"]).name,
-                Path(info["path"]),
-                *sorted((args.out / "review").glob("*/model.pt")),
-            ]
+            paths = [parent / "model.pt"]
+            if info.get("path"):
+                original = Path(info["path"])
+                paths.extend([args.out / "models" / original.name, original])
+            paths.extend(sorted((args.out / "review").glob("*/model.pt")))
             path = next(
                 (
                     f
@@ -588,11 +675,19 @@ def main():
                 ),
                 None,
             )
-            if path is None:
+            if path is None and args.probe_pairs:
                 p.error(f"{name} 대결 당시의 model.pt가 필요합니다")
-            model = load(path).to(args.device)
+            if path is None:
+                print(f"{name} 대결 당시 모델 없음  예측 대조만 생략")
+            else:
+                model = load(path).to(args.device).eval()
         report[name] = analyze(
-            folder, name, model, args.probe_pairs, discard_pairs=args.discards
+            folder,
+            name,
+            model,
+            args.probe_pairs,
+            discard_pairs=args.discards,
+            riichi_pairs=args.riichi,
         )
         report[name]["step"] = args.step
         if model is not None:

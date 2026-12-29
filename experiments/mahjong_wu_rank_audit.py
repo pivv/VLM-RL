@@ -72,7 +72,7 @@ def payer_move(moves, deal, seat):
     return defense.discard_source(source, prior)
 
 
-def entries(game, owners, counts, moves=None):
+def entries(game, owners, counts, moves=None, boards=None):
     """One observation per seat at first entry, even after multiple renchan."""
     seen = set()
     scores = [25000] * 4
@@ -85,6 +85,8 @@ def entries(game, owners, counts, moves=None):
         r = hand["round"]
         if r in (6, 7) and r not in seen:
             seen.add(r)
+            if boards is not None:
+                boards.append(([8, r, hand["honba"], *scores], owners, game["ranks"]))
             for s, final in enumerate(game["ranks"]):
                 rank = placement.index(scores, s) + 1
                 counts[owners[s], r, rank, final] += 1
@@ -112,11 +114,18 @@ def fraction(x, n):
     return f"{x}/{n} ({x / n:.1%})" if n else "해당 없음"
 
 
-def actual(jobs):
+def actual(jobs, boards=None):
     by_name = defaultdict(Counter)
     for job in jobs:
         data, owners = read_game(job)
-        entries(data["match"], owners, by_name[job[2]["opponent"]], data.get("moves"))
+        name = job[2]["opponent"]
+        entries(
+            data["match"],
+            owners,
+            by_name[name],
+            data.get("moves"),
+            boards[name] if boards is not None else None,
+        )
     print("실전  각 국 첫 진입 → 반장 최종 순위  연장 중복 제외  도달한 좌석만 집계")
     rows = []
     for name, counts in by_name.items():
@@ -178,9 +187,10 @@ def sample(jobs, n, seed):
     rng = Random(seed)
     order = list(jobs)
     rng.shuffle(order)
-    ranks = (4, 3, 4, 3, 4, 2, 4, 1)
+    ranks = (4, 3, 4, 3, 2, 4, 3, 4, 3, 1)
     remaining = Counter(ranks[i % len(ranks)] for i in range(n))
     chosen = []
+    backup = []
     for job in order:
         if len(chosen) >= n:
             break
@@ -201,7 +211,7 @@ def sample(jobs, n, seed):
             ):
                 return
             rank = placement.index(t.scores(), s) + 1
-            if not remaining[rank]:
+            if not remaining[rank] and (rank < 3 or len(backup) >= n):
                 return
             seen[rank] += 1
             if not rng.randrange(seen[rank]):
@@ -217,8 +227,7 @@ def sample(jobs, n, seed):
         ):
             raise ValueError(f"패보 재생 결과 불일치  {job[0]}")
         if saved:
-            rank = max(saved, key=remaining.get)
-            remaining[rank] -= 1
+            rank = max(saved, key=lambda r: remaining[r])
             t, deal, action = saved[rank]
             info = {
                 "opponent": identity["opponent"],
@@ -233,10 +242,21 @@ def sample(jobs, n, seed):
                 "recorded": action,
                 "nonce": rng.getrandbits(53),
             }
+            if not remaining[rank]:
+                backup.append((t, info))
+                continue
+            remaining[rank] -= 1
             chosen.append((t, info))
             print(
                 f"순위 검증  표본 {len(chosen)}/{n}  {info['opponent']} {key} 남{t.round - 3}국 {rank}위"
             )
+    # With very small arenas one rank can be absent entirely. A decision
+    # from the other side of the 3/4 boundary still tests last-place risk.
+    for t, info in backup[: remaining[3] + remaining[4]]:
+        chosen.append((t, info))
+        print(
+            f"순위 검증  표본 {len(chosen)}/{n}  3·4위 부족분 보충  {info['opponent']} {info['seed']} 남{t.round - 3}국 {info['rank']}위"
+        )
     if not chosen:
         raise ValueError("남3·4국에서 비교할 수 있는 WU 타패가 없습니다.")
     return chosen
@@ -260,6 +280,59 @@ def evaluator(out, step):
     if source and (out / source["file"]).is_file():
         return grp.frozen(str(out / source["file"]), source["sha256"]), source["file"]
     return None, "당시 GRP 없음"
+
+
+@torch.inference_mode()
+def calibration(boards, judge):
+    """Out-of-sample fourth-place forecast at the first South 3/4 boundary."""
+    if judge is None or judge == grp.PROGRESS:
+        print("GRP 실전  학습된 순위 분포가 없어 확률 평가 생략")
+        return []
+    rows = []
+    for name, observed in boards.items():
+        if not observed:
+            continue
+        x = torch.tensor([b for b, _, _ in observed])
+        p4 = judge(x).ranks[:, :, 3]
+        # The linear proxy on a fourth-place indicator mixes the current
+        # standing (averaged across ties) and a uniform 1/4 prior.
+        baseline = grp.proxy(x, (0, 0, 0, 1))[1]
+        groups = defaultdict(Counter)
+        for i, ((_, r, _, *scores), owners, final) in enumerate(observed):
+            for s, place in enumerate(final):
+                rank = placement.index(scores, s) + 1
+                c = groups[r, owners[s], rank]
+                y = int(place == 4)
+                prob = float(p4[i, s])
+                c.update(
+                    n=1,
+                    last=y,
+                    p=prob,
+                    brier=(prob - y) ** 2,
+                    proxy=(float(baseline[i, s]) - y) ** 2,
+                )
+        for (r, wu, rank), c in sorted(groups.items()):
+            n = c["n"]
+            rows.append(
+                {
+                    "opponent": name,
+                    "wu": wu,
+                    "round": r,
+                    "rank": rank,
+                    "n": n,
+                    "last": c["last"],
+                    "p4": c["p"] / n,
+                    "brier": c["brier"] / n,
+                    "progress_brier": c["proxy"] / n,
+                }
+            )
+            if rank in (3, 4):
+                print(
+                    f"GRP 실전  {name} 남{r - 3}국 {'WU' if wu else '상대'} {rank}위  "
+                    f"최종 4위 예상 {c['p'] / n:.1%}  실제 {fraction(c['last'], n)}  "
+                    f"Brier {c['brier'] / n:.4f}  진행도 기준 {c['proxy'] / n:.4f}"
+                )
+    return rows
 
 
 def candidates(tables, model, batch):
@@ -407,6 +480,18 @@ def outcomes(rows):
             c["actor_last"] += int(actor == 4)
             c["better"] += int(q < actor)
             c["worse"] += int(q > actor)
+            if row["q"] != row["actor"]:
+                pair = {a["action"]: a["grp"] for a in arms if "grp" in a}
+                if row["q"] in pair and row["actor"] in pair:
+                    diff = pair[row["q"]] - pair[row["actor"]]
+                    c["paired"] += 1
+                    if not diff:
+                        c["estimate_tie"] += 1
+                    elif q == actor:
+                        c["final_tie"] += 1
+                    else:
+                        c["comparable"] += 1
+                        c["agreement"] += int((diff > 0) == (q < actor))
             if 4 in ranks.values() and min(ranks.values()) < 4:
                 c["pivotal"] += 1
                 c["exit"] += int(any(ranks[j] < 4 for j in row["top"]))
@@ -432,6 +517,12 @@ def outcomes(rows):
                 f"  첫 국 후 순위 보상 추정 {c['predicted']}건  종국 대비 MAE {c['absolute'] / c['predicted']:,.0f}점  "
                 f"편향 {c['signed'] / c['predicted']:+,.0f}점"
             )
+        if c["paired"]:
+            print(
+                f"  Q·Actor 선택이 다르고 양쪽 모두 속행 {c['paired']}패산  "
+                f"추정 동률 {c['estimate_tie']}  추정이 갈리고 최종 동률 {c['final_tie']}  "
+                f"양쪽 차이 시 우열 일치 {fraction(c['agreement'], c['comparable'])}"
+            )
     return stats
 
 
@@ -441,6 +532,9 @@ def main():
     p.add_argument("--step", type=int, required=True)
     p.add_argument("--opponents", nargs="+", default=["mahjax", "epsilon"])
     p.add_argument("--pairs", type=int, default=0)
+    p.add_argument(
+        "--grp", action="store_true", help="check actual arena fourth-place forecasts"
+    )
     p.add_argument(
         "--samples",
         type=int,
@@ -464,18 +558,27 @@ def main():
         jobs = list(audit._games(args))
         if not jobs:
             raise ValueError("완료된 아레나 쌍이 없습니다.")
-        report = {"step": args.step, "model": jobs[0][2]["model"], "real": actual(jobs)}
+        boards = defaultdict(list) if args.grp else None
+        report = {
+            "step": args.step,
+            "model": jobs[0][2]["model"],
+            "real": actual(jobs, boards),
+        }
+        if args.grp or args.samples:
+            judge, source = evaluator(args.out, args.step)
+            print(f"국 정산 후 순위 보상 추정  {source}")
+            report["grp"] = source
+        if args.grp:
+            report["calibration"] = calibration(boards, judge)
         if args.samples:
             print(
                 "가상 분기  첫 수 이후 전원 해당 WU로 진행  Q 상위 3패는 리치 선언 제외 패종 기준"
             )
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, True).eval()
-            judge, source = evaluator(args.out, args.step)
-            print(f"국 정산 후 순위 보상 추정  {source}")
             samples = sample(jobs, args.samples, args.seed)
             rows = evaluate(samples, model, judge, args.trials, args.batch)
-            report.update(grp=source, branches=rows, summary=outcomes(rows))
+            report.update(branches=rows, summary=outcomes(rows))
         if args.report:
             with args.report.open("x") as stream:
                 json.dump(

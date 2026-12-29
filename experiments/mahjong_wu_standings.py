@@ -19,7 +19,8 @@ class Standing:
     actor: int
     critic: int
     gap: int  # hundreds of points between the player and third/last
-    flags: int  # dealer, higher reachable rank, actually fell to last this hand
+    flags: int  # sampler metadata from StandingBank, never a policy input
+    retreat: int = -1
 
     @property
     def rank(self):
@@ -35,6 +36,8 @@ class Standing:
             raise ValueError("missing WU rank PRISM action hints")
         legal = int(hint[0]) | (int(hint[1]) << 27)
         actions = list(dict.fromkeys((*root.actions, self.actor, self.critic)))
+        if self.retreat >= 0 and self.retreat not in actions:
+            actions.append(self.retreat)
         if any(i < 0 or not (legal >> i & 1) for i in actions):
             raise ValueError("invalid WU rank PRISM action")
         if hint[HINTS + 4]:
@@ -60,6 +63,26 @@ class Standing:
         counts[prefix + "dropped"] += int(bool(self.flags & 4))
         counts[prefix + "dealer"] += int(bool(self.flags & 1))
         counts[prefix + "cross"] += int(bool(self.flags & 2))
+        if self.flags & 8:
+            # Normalize the gap to riichi minus dama, irrespective of which
+            # action was sampled by PPO. Context tags can overlap.
+            gap = comparisons[0].gap * (-1 if self.flags & 256 else 1)
+            winner = "riichi" if gap > 0 else "dama" if gap < 0 else "tie"
+            for key, on in (
+                ("all", True),
+                ("third", self.rank == 3),
+                ("thin", self.flags & 16),
+                ("open", self.flags & 32),
+                ("silent_ready", self.flags & 64),
+                ("open_ready", self.flags & 128),
+            ):
+                if on:
+                    counts[f"standing.pair.{key}.{winner}"] += 1
+            if self.retreat >= 0:
+                counts["standing.retreat"] += 1
+                counts["standing.retreat_better"] += int(
+                    gaps[self.retreat] > max(0, comparisons[0].gap)
+                )
         counts[
             prefix
             + ("close" if self.gap <= 39 else "medium" if self.gap < 80 else "far")
@@ -96,6 +119,26 @@ def show(counts, branch_steps):
             ]
             if row[0]:
                 print(f"순위 PRISM  남{s}국 {r}위  " + " ".join(f"{v:8,}" for v in row))
+
+    def pair(key):
+        return [counts[f"standing.pair.{key}.{k}"] for k in ("riichi", "dama", "tie")]
+
+    if sum(pair("all")):
+        for key, label in (
+            ("all", "전체"),
+            ("third", "3위"),
+            ("thin", "잔여 4장 이하"),
+            ("open", "부로 상대 있음"),
+            ("open_ready", "부로 텐파이 있음"),
+            ("silent_ready", "다마 텐파이 있음"),
+        ):
+            riichi, dama, tie = pair(key)
+            print(
+                f"순위 PRISM  동일패 {label}  리치 우세 {riichi:,}  다마 우세 {dama:,}  동률 {tie:,}"
+            )
+        print(
+            f"순위 PRISM  저위험 타패가 양쪽보다 우세 {counts['standing.retreat_better']:,}/{counts['standing.retreat']:,}  조건별 중복 포함"
+        )
     print(
         f"순위 PRISM  4위와의 차이(4위는 3위 기준)  ≤3900 {total('close'):,}  4000~7900 {total('medium'):,}  8000+ {total('far'):,}"
     )

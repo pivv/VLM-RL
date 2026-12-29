@@ -21,16 +21,16 @@ from .test_wu_tables import imported
 @pytest.mark.parametrize("enabled", [True, False])
 def test_native_standings(enabled):
     with wt_batch.feature_backend("cpu"):
-        n = 7
+        n = 8
         tables = imported([Table((), 710, 169) for _ in range(n)])
         pool = tables[0].pool
         slots = torch.arange(n) * 2
         state = pool.states[::2]
         state[:, 38] = 17
-        state[:, 0] = torch.tensor([5, 6, 7, 6, 7, 6, 7])
+        state[:, 0] = torch.tensor([5, 6, 7, 6, 7, 6, 7, 7])
         state[:, 1] = state[:, 0] % 4
         seat = tables[0].turn
-        for i, score in enumerate((100, 100, 100, 140, 200, 350, 100)):
+        for i, score in enumerate((100, 100, 100, 140, 200, 350, 100, 140)):
             state[i, 4:8] = torch.tensor([score, 300, 180, 135]).roll(seat)
         flow = SimpleNamespace(
             keys=[(i, 0) for i in range(n)], slots=slots, edges=torch.arange(n)
@@ -68,6 +68,12 @@ def test_native_standings(enabled):
         outcomes[2, 0, [0, 2, 3, 22, 23]] = (a + 1, 2, 1, 1, 10)
         outcomes[2, 1, [0, 2, 3, 22, 23]] = (b + 1, 3, 1, 1, 10)
         risk = np.zeros((n, 14), np.float32)
+        # Same hand slot, opposite declaration flags, cheaper retreat elsewhere.
+        twin = list(cuts.values())[2]
+        choices[7, a, 1] = 1
+        choices[7, twin, :3] = [1, -1, choices[7, a, 2]]
+        labels = np.zeros((n, 926), np.int16)
+        labels[7, 0] = 1
         risk[:, choices[0, a, 2] - 1] = 0.2
         keep = bank.step(
             specs,
@@ -76,7 +82,7 @@ def test_native_standings(enabled):
             choices,
             outcomes,
             np.zeros((n, 14, 6), np.float32),
-            None,
+            labels,
             np.full((n, 2), a, np.int64),
             None,
             None,
@@ -92,7 +98,7 @@ def test_native_standings(enabled):
         if not enabled:
             assert not bank.placements and not counts["standing.matches"]
             return
-        assert counts["standing.matches"] == 7 and counts["standing.nominated"] == 6
+        assert counts["standing.matches"] == 8 and counts["standing.nominated"] == 7
         assert all(keep[1:])
         assert [bank.placements[i].kind for i in range(1, 7)] == [
             "comeback_value",
@@ -112,9 +118,25 @@ def test_native_standings(enabled):
         ]
         assert bank.placements[1].standing.flags & 2
         for i, r in bank.placements.items():
-            assert r.actions == (a, b)
+            assert r.actions == (a, twin if i == 7 else b)
             assert bool(r.standing.flags & 4) == (i in (3, 4, 5))
         assert bank.placements[3].standing.gap == 5
+        pair = bank.placements[7]
+        assert pair.kind == "escape_third" and pair.standing.retreat == b
+        assert pair.standing.flags & (8 | 16 | 64 | 256) == 8 | 16 | 64 | 256
+        pair.standing.include(pair, [(1 << 27) - 1, *([0] * 14)])
+        assert pair.actions == (a, twin, b)
+        pair.standing.account(
+            pair,
+            [
+                SimpleNamespace(alternative=twin, gap=2),
+                SimpleNamespace(alternative=b, gap=3),
+            ],
+            counts,
+        )
+        assert (
+            counts["standing.pair.third.dama"] == counts["standing.retreat_better"] == 1
+        )
 
 
 def test_standing_keeps_rule_when_favorites_agree_and_separates_settings(capsys):
@@ -152,6 +174,15 @@ def test_standing_keeps_rule_when_favorites_agree_and_separates_settings(capsys)
     log = capsys.readouterr().out
     assert "남4국 3위" in log and "대상 1반장" in log and "2~2회" in log
     assert "분기 스텝 125 (12.5%)" in log
+    latest = dict(
+        row,
+        iteration=3,
+        matches=2,
+        learner_session={"rank_prism": True, "rank_prism_version": 2},
+    )
+    prism.show([row, latest], 10)
+    log = capsys.readouterr().out
+    assert "3~3회" in log and "순위 0.50" in log and "순위 PRISM v2" in log
     assert not prism.retain(([root], []), prism.parse_keep("escape_third=0"), counts)[0]
 
 
@@ -347,6 +378,7 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
     assert updated["sessions"][-1]["rank_prism"]
+    assert updated["sessions"][-1]["rank_prism_version"] == 2
     assert (
         updated["schedule"] == old["schedule"]
         and updated["sessions"][0] == old["sessions"][0]
@@ -354,3 +386,105 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     assert run()["sessions"][-1]["rank_prism"]
     assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
     assert not run()["sessions"][-1]["rank_prism"]
+
+
+def test_grp_boundaries_and_preferences(tmp_path):
+    import json
+
+    from experiments import mahjong_wu_rank_audit as audit
+
+    (tmp_path / "metrics.jsonl").write_text(
+        '{"iteration":1,"placement_source":"progress"}\n'
+        '{"iteration":2,"placement_source":null}\n'
+        '{"iteration":3,"placement_source":{"file":"absent"}}\n'
+    )
+    assert audit.evaluator(tmp_path, 2)[0] == audit.grp.PROGRESS
+    assert audit.evaluator(tmp_path, 3)[0] is None
+    scores = [31000, 28000, 21000, 19000]
+    boards = []
+    game = {
+        "ranks": [1, 2, 4, 3],
+        "rounds": [
+            {"round": 5, "honba": 1, "scores": scores},
+            {"round": 6, "honba": 0, "scores": scores},
+            {"round": 6, "honba": 1, "scores": scores},
+            {
+                "round": 7,
+                "honba": 2,
+                "scores": [31000, 28000, 18000, 22000],
+                "wins": [],
+            },
+        ],
+    }
+    audit.entries(game, [False, False, True, True], Counter(), boards=boards)
+    assert [b[0] for b in boards] == [[8, 6, 0, *scores], [8, 7, 2, *scores]]
+
+    def judge(x):
+        return SimpleNamespace(ranks=torch.full((len(x), 4, 4), 0.25))
+
+    rows = audit.calibration({"test": boards}, judge)
+    third = [row for row in rows if row["rank"] == 3]
+    assert len(third) == 2 and all(r["wu"] and r["brier"] == 0.5625 for r in third)
+    assert audit.calibration({"test": boards}, audit.grp.PROGRESS) == []
+    assert json.dumps(rows, allow_nan=False)
+    arms = [
+        {"action": 0, "rank": 3, "grp": -1, "utility": -2},
+        {"action": 1, "rank": 4, "grp": -8, "utility": -6},
+    ]
+    c = audit.outcomes(
+        [
+            {
+                "rank": 3,
+                "actor": 1,
+                "q": 0,
+                "top": [0, 1],
+                "trials": [
+                    arms,
+                    [arms[0], dict(arms[1], grp=-1)],
+                    [arms[0], {"action": 1, "rank": 4}],
+                    [arms[0], dict(arms[1], rank=3)],
+                    [arms[0], dict(arms[1], grp=1)],
+                ],
+            }
+        ]
+    )[3]
+    assert (
+        c["paired"],
+        c["estimate_tie"],
+        c["final_tie"],
+        c["comparable"],
+        c["agreement"],
+    ) == (4, 1, 1, 2, 1)
+
+
+def test_rank_audit_fills_missing_fourth_only_after_trying_requested_rank(monkeypatch):
+    from experiments import mahjong_wu_rank_audit as audit
+
+    def read(job):
+        seed = job[2]["seed"]
+        return {"match": {"scores": [seed], "ranks": [seed]}, "moves": []}, [True] * 4
+
+    def play(t, seed, *args, inspect_move):
+        inspect_move(t, {"forced": False, "deal": 0, "index": 1})
+        return {"scores": [seed], "ranks": [seed]}
+
+    def table(_, seed, game):
+        return SimpleNamespace(
+            turn=0,
+            round=7,
+            log=[],
+            choices=[SimpleNamespace(kind="discard", tiles=[i]) for i in (0, 4)],
+            observation=SimpleNamespace(seats=[SimpleNamespace(reached=False)]),
+            scores=lambda: [100 if seed == 3 else 50, 300, 200, 80],
+        )
+
+    monkeypatch.setattr(audit, "read_game", read)
+    monkeypatch.setattr(audit, "play_match", play)
+    monkeypatch.setattr(audit, "Table", table)
+    monkeypatch.setattr(audit.cf, "fork_table", lambda t: t)
+    jobs = [
+        (None, None, {"seed": seed, "opponent": "other", "side": "ppo"})
+        for seed in (3, 4)
+    ]
+    assert audit.sample(jobs[:1], 1, 0)[0][1]["rank"] == 3
+    assert audit.sample(jobs, 1, 0)[0][1]["rank"] == 4

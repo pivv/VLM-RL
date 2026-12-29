@@ -96,8 +96,45 @@ def profile(row):
         session.get("prism_actions", "?"),
         session.get("prediction_prism_rate"),
         describe(session.get("prism_keep", {})),
-        session.get("rank_prism", False),
+        session.get("rank_prism_version", int(bool(session.get("rank_prism")))),
     )
+
+
+def show_slots(c, names, matches):
+    from experiments.mahjong_wu_standings import KINDS
+
+    groups = Counter()
+    for kind in sorted(names):
+        if kind in KINDS:
+            group = "순위"
+        else:
+            group = next(
+                (
+                    label
+                    for prefix, label in (
+                        ("defense_mix_", "수비혼합"),
+                        ("defense_sacrifice", "공격포기"),
+                        ("defense_", "위협"),
+                        (
+                            ("tactics_wide", "tactics_narrow", "change_"),
+                            "손패변화·대기폭",
+                        ),
+                        ("tactics_", "리치·다마"),
+                        ("rare_", "희귀"),
+                        ("vrpo_", "Q대조"),
+                        (("prediction_", "control_"), "예측오판·대조"),
+                        ("wait_switch", "대기교체"),
+                        ("final_", "종국화료"),
+                    )
+                    if kind.startswith(prefix)
+                ),
+                "기본",
+            )
+        groups[group] += c["branch_kind." + kind]
+    if matches:
+        items = [f"{label} {n / matches:.2f}" for label, n in groups.items()]
+        for i in range(0, len(items), 6):
+            print("슬롯별 실행 지점/반장  " + "  ".join(items[i : i + 6]))
 
 
 def show(rows, last):
@@ -155,6 +192,7 @@ def show(rows, last):
         )
     }
     if roots:
+        show_slots(c, names, sum(r.get("matches", 0) for r in selected))
         n = sum(c["branch_kind." + k] for k in dedicated)
         folds = c["branch_kind.defense_sacrifice"]
         mix = sum(
@@ -246,6 +284,10 @@ def show(rows, last):
                     )
                 ]
             )
+        )
+    if standings == 2:
+        print(
+            "순위 PRISM v2  반장당 최대 1지점  우선 추첨 4위 40%  3위 40%  2위 10%  1위 10%"
         )
     if c["standing.matches"]:
         from experiments.mahjong_wu_standings import show as show_standings

@@ -905,6 +905,7 @@ def watch(args, info):
             "practice_ddp",
             "prism_actions",
             "rank_prism",
+            "rank_prism_version",
             "prism_keep",
             "prediction_prism_rate",
         )
@@ -1086,7 +1087,7 @@ def train(args):
             rank_prism = False
         if rank_prism:
             print(
-                "순위 PRISM  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 60% · 1~3위 40% 우선"
+                "순위 PRISM  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
             )
         if prism_actions == "six":
             print(
@@ -1162,6 +1163,7 @@ def train(args):
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
                 "rank_prism": rank_prism,
+                "rank_prism_version": 2 if rank_prism else 0,
                 **sampling,
             }
         )

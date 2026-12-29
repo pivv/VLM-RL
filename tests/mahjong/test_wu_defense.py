@@ -173,3 +173,82 @@ def test_deal_in_gap_uses_each_models_own_seat_rounds(capsys):
     msg = capsys.readouterr().out
     assert "선언패·리치 후 방총 2/2회" in msg
     assert "선언패 +25.00  리치 후 +25.00" in msg
+
+
+def test_free_rates_resample_paired_seeds():
+    pairs = [[[100, 1, 8000], [200, 4, 16000]], [[200, 2, 16000], [100, 2, 8000]]]
+    assert not defense.free_comparison("rival", pairs[:1])
+    result = defense.free_comparison("rival", pairs)
+    assert result["rate_pp"]["ci"] == [-1.0, -1.0]
+    assert result["points"]["ci"] == [0.0, 0.0]
+
+
+def test_riichi_separates_early_and_late_threats(monkeypatch):
+    import torch
+
+    from experiments.mahjong_wu_riichi import RiichiAudit
+    from vlm_rl.envs.mahjong import safety, wt_batch
+
+    def move(kind, tile):
+        return {"action": [kind, tile], "seat": 0, "deal": 0, "forced": False}
+
+    hold, declare, locked = move("discard", 4), move("riichi", 4), move("discard", 8)
+    data = {
+        "moves": [hold, declare, locked],
+        "match": {"rounds": [{"wins": [{"seat": 1, "from": 0}]}]},
+    }
+    # One open opponent becomes ready later, the other is closed in tenpai.
+    seats = [SimpleNamespace(reached=False, melds=[]) for _ in range(4)]
+    seats[1].melds = [("pon",)]
+    t = SimpleNamespace(
+        observation=SimpleNamespace(
+            seat=0,
+            seats=seats,
+            hand=[4, 8],
+            choices=[SimpleNamespace(kind="riichi", tiles=[4])],
+        )
+    )
+    ready = {2}
+    player = SimpleNamespace(is_furiten=False, is_temp_furiten=False)
+    t.board = SimpleNamespace(
+        players=[player] * 4,
+        check_player_is_tenpai=ready.__contains__,
+        compute_agari_availables=lambda other, s, tile, kind: [1] if other == 1 else [],
+    )
+    audit = RiichiAudit()
+    inspect = audit.observer(data, lambda s: "WU" if s in (0, 3) else "rival")
+    inspect(t, hold)
+    inspect(t, declare)
+    seats[0].reached = True
+    ready.add(1)
+    inspect(t, locked)
+    monkeypatch.setattr(
+        safety, "face_safety", lambda v: torch.zeros(4, 34, dtype=torch.bool)
+    )
+    monkeypatch.setattr(wt_batch, "encode_batch", lambda m, vs: vs)
+
+    class Dummy:
+        def _inputs(self, rows):
+            return rows
+
+        def __call__(self, rows, **kwargs):
+            return None, None, torch.zeros(len(rows), 3, 49)
+
+    audit.flush(Dummy())
+    c = audit.forecasts["declare"]
+    assert c["n"] == c["later"] == 1 and not c["later_ready"] and not c["legal"]
+    assert (
+        c["ron"] == 0.25
+        and c["predicted"] == 0.5
+        and not audit.forecasts["hold"]["later"]
+    )
+    locked = audit.exposure["WU.locked"]
+    assert (
+        locked["total"] == 2 and locked["closed.ready"] == 1 and locked["open.hit"] == 1
+    )
+    assert locked["open.legal"] == 1 and not locked["closed.legal"]
+    assert (
+        audit.decisions["WU"]["open.declare"] == 1
+        and audit.decisions["WU"]["open.n"] == 2
+    )
+    json.dumps(audit.show("rival", 1), allow_nan=False)
