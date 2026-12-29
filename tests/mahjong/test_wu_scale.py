@@ -285,6 +285,19 @@ def test_practice_batch_resume_and_ddp(monkeypatch):
     assert not scale.use_ddp(8, "normal", "vrpo")
 
 
+def test_review_batch_uses_one_gpu_budget(monkeypatch):
+    monkeypatch.delenv("WU_REVIEW_BATCH", raising=False)
+    assert scale.review_batch(8192, 8) == scale.review_batch(2048, 2) == 1024
+    assert scale.review_batch(8192, 1) == 1024
+    assert scale.review_batch(4096, 8) == 512
+    assert scale.review_batch(512, 2) == 256
+    monkeypatch.setenv("WU_REVIEW_BATCH", "256")
+    assert scale.review_batch(8192, 8) == 256
+    monkeypatch.setenv("WU_REVIEW_BATCH", "0")
+    with pytest.raises(ValueError, match="WU_REVIEW_BATCH"):
+        scale.review_batch(8192, 8)
+
+
 def test_rules():
     assert options.flags(options.settings(cli(), 2)) == options.flags(
         options.settings(cli(), 8)

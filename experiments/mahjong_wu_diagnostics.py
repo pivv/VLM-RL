@@ -358,15 +358,46 @@ class Predictions:
         return result
 
 
-def review_sample(rows, seed):
+class ReviewBatch:
+    """Keep the pre-PPO evidence on CPU until the post-PPO sample is known."""
+
+    def __init__(self, inputs, probs, q_all):
+        state, tiles, choices = inputs[:3]
+        self.actions = torch.cat(
+            (probs[..., None], q_all.float(), choices[..., :6].float()), -1
+        ).cpu()
+        self.hand = tiles[:, :14, 1].cpu()
+        self.state = state[:, :20].cpu()
+        self.public = tiles[:, 14:, :9].cpu()
+
+    def detail(self, i, preferred):
+        return {
+            "hand": self.hand[i].tolist(),
+            "state": self.state[i].tolist(),
+            "public": [t for t in self.public[i].tolist() if t[0]],
+            "actions_p_q_tiles": [
+                [a, *v]
+                for a, v in enumerate(self.actions[i].tolist())
+                if v[0] > 0 or a == preferred
+            ],
+        }
+
+
+def review_sample(rows, seed, batches=()):
     from random import Random
 
     rng = Random(seed)
     chosen = []
     for test in (lambda r: r.get("q_disagrees"), lambda r: r["review"], lambda r: True):
-        group = [r for r in rows if test(r) and id(r) not in chosen]
-        chosen.extend(id(r) for r in rng.sample(group, min(4, len(group))))
-    return [r for r in rows if id(r) in chosen]
+        group = [i for i, r in enumerate(rows) if test(r) and i not in chosen]
+        chosen.extend(rng.sample(group, min(4, len(group))))
+    if batches:
+        # Rows stay in rollout order in both passes. The last batch can be short.
+        width = len(batches[0].actions)
+        for i in chosen:
+            batch, local = divmod(i, width)
+            rows[i].update(batches[batch].detail(local, rows[i]["q_top"]))
+    return [rows[i] for i in sorted(chosen)]
 
 
 def q_outcomes(stats, record, pair):

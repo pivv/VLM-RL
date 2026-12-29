@@ -19,6 +19,7 @@ TOTALS = (
     "observer_rows",
     "public_extra_rows",
     "rollin_ties_skipped",
+    "rollin_joint_rows",
 )
 _dispatch = Lock()
 
@@ -67,6 +68,10 @@ def observe(rows, *, extra=False):
 
 def skip_rollin_ties(n):
     _calls["rollin_ties_skipped"] += n
+
+
+def joint_rollin(rows):
+    _calls["rollin_joint_rows"] += rows
 
 
 def stats():
@@ -122,7 +127,8 @@ class Visibility:
     """
 
     def __init__(self, choices, rows):
-        from . import wu_review, yaku_distance as yd
+        from . import wu_review
+        from . import yaku_distance as yd
 
         parent = self.parent = (rows[..., yd.PARENT] - 1).clamp_min(0)
         mode = rows[..., yd.MODE]

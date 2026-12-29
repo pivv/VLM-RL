@@ -138,6 +138,60 @@ def test_physical_outputs_and_backprop(model):
         assert tower.green.weight.grad.abs().sum() > 0
 
 
+def test_joint_rollin_preserves_actor_critic_and_supervised_gradients(model):
+    from experiments.mahjong_wu_joint import training_forward
+
+    live = (
+        *model._inputs([sample(), sample()]),
+        torch.zeros(2, 4, 78, dtype=torch.uint8),
+    )
+    rollin = model._inputs([chi_table().observation])
+    assert live[2].size(1) != rollin[2].size(1)
+    flags = {
+        "action_values": True,
+        "vector_q": True,
+        "predictions": True,
+        "public_predictions": True,
+        "count_predictions": True,
+        "wait_predictions": True,
+        "forecast_predictions": True,
+    }
+
+    def run(joint):
+        model.zero_grad(set_to_none=True)
+        if joint:
+            heads, extra = training_forward(model, live, rollin, **flags)
+        else:
+            heads = model(live, **flags)
+            extra = model(rollin, actor_only=True)[0]
+        act, value, pred, public, counts, wait, forecast, q = heads
+        signals = (
+            act.softmax(-1),
+            value,
+            pred.sigmoid(),
+            public,
+            counts.exp(),
+            wait.ron_prices,
+            forecast.players.discards,
+            q,
+            extra.softmax(-1),
+        )
+        sum(x.square().mean() for x in signals).backward()
+        return (
+            tuple(x.detach() for x in signals),
+            {
+                name: p.grad
+                for name, p in model.named_parameters()
+                if p.grad is not None
+            },
+        )
+
+    separate = run(False)
+    joined = run(True)
+    torch.testing.assert_close(joined, separate, rtol=1e-4, atol=1e-5)
+    model.zero_grad(set_to_none=True)
+
+
 @torch.no_grad()
 def test_public_view_independent_of_private_suit_order(model):
     obs = sample()

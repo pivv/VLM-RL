@@ -391,6 +391,8 @@ def ppo_text(stats):
         parts.append(
             f"상대 예측 {stats['observer_rows']:,}행  공개 정보 재평가 +{stats.get('public_extra_rows', 0):,}행"
         )
+    if joined := stats.get("rollin_joint_rows"):
+        parts.append(f"본 대국과 함께 학습한 롤인 {joined:,}행")
     if skipped := stats.get("rollin_ties_skipped"):
         parts.append(f"동률 롤인 {skipped:,}행 연산 생략")
     if stats.get("flash_calls"):
@@ -722,6 +724,10 @@ def show(out, last, as_json, *, brief=False):
                 ("PPO", "ppo_update_seconds"),
                 ("GRP 갱신", "grp_refresh_seconds"),
                 ("저장", "checkpoint_seconds"),
+            ],
+            [
+                ("PRISM 사전 평가", "prism_before_seconds"),
+                ("PRISM 사후 평가", "prism_after_seconds"),
             ],
             [
                 ("사전 준비 최대", "prefetch_max_seconds"),

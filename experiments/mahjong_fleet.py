@@ -227,6 +227,10 @@ class Runtime:
                 else "",
                 flush=True,
             )
+        if self.device_rows and self.opts.device == "cuda":
+            self.review_batch = scale.review_batch(
+                self.ppo_microbatch, self.opts.learner_gpus
+            )
         self.forward = None
         if self.opts.learner_gpus > 1:
             # LocalParallel provides DDP's device list and runs local updates.

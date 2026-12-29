@@ -333,7 +333,7 @@ def update(policy, optimizer, config, plan, tensors, options, progress):
     result = min(results, key=lambda r: r["ppo_timing"]["rows_per_second"])
     timing = result["ppo_timing"]
     for key in wu_fast.TOTALS:
-        if key in timing:
+        if any(key in r["ppo_timing"] for r in results):
             timing[key] = sum(r["ppo_timing"].get(key, 0) for r in results)
     widths = [step[0] for rank in schedules for step in rank]
     timing.update(

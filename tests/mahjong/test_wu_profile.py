@@ -54,6 +54,8 @@ def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
             "end_unix": 32,
             "workers_timing": [{"prefetch": "hit", "prism_first_seconds": 3}],
             "prefetch_max_seconds": 7,
+            "prism_before_seconds": 1.0,
+            "prism_after_seconds": 0.5,
             "prefetch_gpu_copy_ms": 12.5,
             "prefetch_gpu_wait_ms": 0.13,
             "prefetch_late_max_seconds": 0,
@@ -95,7 +97,10 @@ def test_profile_reads_committed_times_and_filters_attempts(tmp_path, capsys):
     assert b["host_ms_per_batch"]["practice"]["credit"] == 100
     assert b["seconds"]["prefetch_late_max_seconds"]["max"] == 0
     profile.show(tmp_path, 1, False)
-    assert "tenpai" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "tenpai" in output
+    assert "PRISM 사전 평가 1.000/1.000" in output
+    assert "PRISM 사후 평가 0.500/0.500" in output
     package = tmp_path / "packed"
     package.mkdir()
     (package / "summary.json").write_text('{"step":2}')

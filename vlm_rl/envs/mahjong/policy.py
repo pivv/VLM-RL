@@ -2306,13 +2306,15 @@ class MahjongPolicy(DiscreteActorCritic):
                 standing = private_hands
                 private_hands = standing[:, 1:, :PAD_HAND]
         if _wu_critic_rows is not None and (
-            torch.is_grad_enabled()
-            or self.training
-            or private_hands is None
+            private_hands is None
             or not 0 < _wu_critic_rows == len(private_hands) <= len(inputs[0])
+            or (
+                (torch.is_grad_enabled() or self.training)
+                and not (vector_q and action_values)
+            )
         ):
             raise ValueError(
-                "WU critic prefix needs one private hand set per live row at inference"
+                "WU critic prefix needs one private hand set per live row and vector Q during training"
             )
         if practice and (private_hands is None or vector_q):
             raise ValueError(

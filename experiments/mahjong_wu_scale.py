@@ -495,6 +495,16 @@ def use_ddp(devices, start, critic_mode):
     )
 
 
+def review_batch(microbatch, devices):
+    """Use at most one GPU's usual PPO forward budget for PRISM review."""
+    sizes = (128, 256, 512, 1024)
+    default = max((n for n in sizes if n * devices <= microbatch), default=128)
+    size = int(os.getenv("WU_REVIEW_BATCH", default))
+    if size not in sizes:
+        raise ValueError("WU_REVIEW_BATCH must be 128, 256, 512 or 1024")
+    return size
+
+
 def optimizer_batch(mode, start, epochs, minibatch, practice_minibatch=None):
     """Keep practice optimizer steps independent of the per-forward limit."""
     if start != "normal":

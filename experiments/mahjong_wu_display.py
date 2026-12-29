@@ -120,6 +120,19 @@ def _brief_updates(rows):
     return sorted({r["iteration"]: r for r in latest.values()}.items())
 
 
+def review_times(row):
+    before = row.get("prism_before_seconds")
+    after = row.get("prism_after_seconds")
+    if before is None or after is None:
+        return []
+    fields = [f"PRISM 사전 {before:.1f}초", f"사후 {after:.1f}초"]
+    if size := row.get("prism_review_batch"):
+        fields.append(f"최대 {size:,}행")
+    if row.get("checkpoint_seconds") is not None:
+        fields.append(f"저장 {row['checkpoint_seconds']:.2f}초")
+    return fields
+
+
 def show_brief(out, rows, last):
     """One screen for sharing results, without device samples or training imports."""
     from experiments.mahjong_wu_evaluation import arena_lines, arena_status
@@ -169,6 +182,10 @@ def show_brief(out, rows, last):
             detail.append(f"잔여분기 {r['prism_after_play_seconds']:.1f}초")
         if detail:
             panel.add("", *detail)
+        if normal and (fields := review_times(r)):
+            if r.get("matches") and r.get("update_seconds", 0) > 0:
+                fields.append(f"{r['matches'] / r['update_seconds']:.2f}반장/s")
+            panel.add("", *fields)
     if summary := predictor_summary(window):
         panel.add("예측기", *summary)
         _, metrics = next(predictor_rows(window))
@@ -693,6 +710,8 @@ class Panel:
                 if r.get("collector_finish_spread_seconds", 0) >= 1
                 else "",
             )
+        if fields := review_times(r):
+            self.add("직전 평가", *fields)
         if r.get("branch_steps") and r.get("update_seconds"):
             branches = r["branch_steps"]
             tail = r.get("prism_after_play_seconds")

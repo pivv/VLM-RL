@@ -1225,6 +1225,7 @@ def review_before(
     scale=None,
     batch_size=None,
     practice=False,
+    audit_batches=None,
 ):
     """Re-evaluate only the measured observations. No more environment steps."""
     rows = [
@@ -1235,27 +1236,25 @@ def review_before(
     ]
     if not rows:
         return None
-    if batch_size and len(rows) > batch_size:
-        # Keep TEMPO targets frozen before updating PPO, without materializing
-        # the feature tensors of an entire league generation on a single GPU.
-        from vlm_rl.rollout import Rollout
+    # Keep the original order and freeze every TEMPO target before PPO. Only
+    # the compact, measured rows need batching, not a second rollout lookup.
+    previous, entropy, legal = [], [], []
+    limit = batch_size or len(rows)
+    for start in range(0, len(rows), limit):
+        part = rows[start : start + limit]
+        old, uncertainty, counts = _review_batch(
+            policy, part, supervision, tempo_gain, scale, practice, audit_batches
+        )
+        rows[start : start + limit] = part
+        previous.extend(old)
+        entropy.extend(uncertainty)
+        legal.extend(counts)
+    return rows, previous, entropy, legal
 
-        parts = []
-        for i in range(0, len(rows), batch_size):
-            subset = Rollout(
-                tuple(s for s, _ in rows[i : i + batch_size]), 0.0, True, False
-            )
-            parts.append(
-                review_before(
-                    policy,
-                    [subset],
-                    supervision,
-                    tempo_gain=tempo_gain,
-                    scale=scale,
-                    practice=practice,
-                )
-            )
-        return tuple([x for part in parts for x in part[k]] for k in range(4))
+
+def _review_batch(
+    policy, rows, supervision, tempo_gain, scale, practice, audit_batches
+):
     obs = [s.obs for s, _ in rows]
     if tempo_gain is None:
         logits = policy.action_logits(obs)
@@ -1278,18 +1277,12 @@ def review_before(
             q_all = q if vectors else q.unsqueeze(-1)
             q = q_all[..., 0]
             preferred = q.masked_fill(~logits.isfinite(), -torch.inf).argmax(-1)
-            probs = logits.softmax(-1)
-            audit = (
-                torch.cat(
-                    (probs[..., None], q_all.float(), inputs[2][..., :6].float()), -1
-                )
-                .cpu()
-                .tolist()
-            )
-            hand = inputs[1][:, :14, 1].cpu().tolist()
+            from experiments.mahjong_wu_diagnostics import ReviewBatch
+
+            audit = ReviewBatch(inputs, logits.softmax(-1), q_all)
             preferred = preferred.tolist()
-            context = inputs[0][:, :20].cpu().tolist()
-            public = inputs[1][:, 14:, :9].cpu().tolist()
+            if audit_batches is not None:
+                audit_batches.append(audit)
         indices = [
             (i, c.alternative, c.played)
             for i, (_, pair) in enumerate(rows)
@@ -1306,17 +1299,9 @@ def review_before(
             ]
             updated = replace(updated_group[0], additional=tuple(updated_group[1:]))
             if audit is not None:
-                detail = {
-                    "q_top": preferred[i],
-                    "hand": hand[i],
-                    "state": context[i],
-                    "public": [t for t in public[i] if t[0]],
-                    "actions_p_q_tiles": [
-                        [a, *v]
-                        for a, v in enumerate(audit[i])
-                        if v[0] > 0 or a == preferred[i]
-                    ],
-                }
+                detail = {"q_top": preferred[i]}
+                if audit_batches is None:
+                    detail.update(audit.detail(i, preferred[i]))
                 updated = replace(updated, audit=detail)
             supervision["branch", id(step.obs)] = updated
             rows[i] = (step, updated)
@@ -1325,7 +1310,7 @@ def review_before(
     n = logits.isfinite().sum(-1)
     entropy = torch.distributions.Categorical(logits=logits).entropy()
     normalized = entropy / n.clamp_min(2).log()
-    return rows, logits.argmax(-1).tolist(), normalized.clamp(0, 1).tolist(), n.tolist()
+    return logits.argmax(-1).tolist(), normalized.clamp(0, 1).tolist(), n.tolist()
 
 
 @torch.no_grad()

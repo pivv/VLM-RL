@@ -34,10 +34,17 @@ CUDA 입력 검사에서 `reuse`는 후속 타패의 예측을 재사용하고 `
 ```bash
 bash scripts/mahjong_wu.sh status --out /workspace/runs/wu-01 --sample 30
 bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --last 20
+bash scripts/mahjong_wu.sh compare-speed --out /workspace/runs/wu-01 --wu-only --matches-per-update 8192 --last 3
 bash scripts/mahjong_wu.sh profile --out /workspace/runs/wu-01 --json > wu-profile.json
 ```
 
 `status`는 현재 진행 중인 수집을 확인한다. `profile`은 저장을 마친 최근 N회 또는 전체 갱신을 커리큘럼 단계와 국면 종류별로 나눈다. 갱신 시간의 중앙값과 p95, 초당 처리량, 수집기별 지연을 함께 확인한다. 옛 로그에서 측정하지 않은 시간은 복원할 수 없다.
+
+8장으로 장기 자기대국 속도를 비교할 때는 `--matches-per-update 8192`로 8,192반장씩 완료한 일반 갱신을 고른다. 이 필터를 적용한 뒤 최근 `--last`회만 집계한다. 총 반장 수를 합산 경과 시간으로 나눈 값이 기준이다. 수집 중 본 대국과 겹친 분기와 대국 종료 후 남은 분기는 모두 수집 시간에 들어간다. PPO 전후의 PRISM 사전·사후 평가는 기타 시간에 들어간다. 표본별 손패·공개 이력·행동 값은 사전에 보관한 텐서에서 최종 선정된 사례만 목록으로 변환한다. Q 목표와 통계에는 모든 비교 지점을 쓴다.
+
+CUDA 상주 입력에서 PRISM 평가 한도는 GPU 한 장의 PPO 순전파 예산에 맞춰 128·256·512·1,024행 중 고른다. 이전 한도는 `WU_REVIEW_BATCH=256`으로 지정한다. 평가 묶음의 크기가 바뀌면 BF16 반올림에 따라 Q와 행동 점수에 작은 차이가 생길 수 있다.
+
+`WU_JOIN_ROLLIN=1`은 일반 VRPO DDP 갱신에서 롤인과 본 대국의 Actor 계산을 합치는 실험 옵션이다. 기본은 꺼짐이다. 한 번의 순전파에 들어가는 갱신에서 롤인이 장치별 본 대국 행 수의 1/3 이하인 경우에만 합친다. 롤인은 Actor 손실에만 기여한다. 학습용 Critic과 예측기 정답은 본 대국 행에만 대응한다. 합친 행은 순전파·역전파 시간에 포함되며 순간 메모리 사용량이 늘 수 있다. `compare-speed`에서 합친 롤인 행 수와 전체 갱신 시간을, `profile`에서 GPU별 최대 할당량을 함께 확인한다.
 
 | 확인할 질문 | 확인할 기록과 해석 |
 |---|---|

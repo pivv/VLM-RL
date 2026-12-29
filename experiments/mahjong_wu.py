@@ -273,6 +273,12 @@ def preflight(args, mark=print):
         "후속 타패 동시 진행",
         "요청" if os.getenv("WU_ROLLING_PREVIEW") == "1" else "끔",
     )
+    if device == "cuda" and plan.critic_mode == "vrpo":
+        print(
+            f"PRISM 사전·사후 평가 최대 {scale.review_batch(config['ppo_microbatch'], count):,}행",
+            " 일반 DDP 롤인 합산",
+            "요청" if os.getenv("WU_JOIN_ROLLIN") == "1" else "끔",
+        )
     print(
         f"WU  {plan.updates}회 갱신  연습 {goals['practice_rounds']}국  일반 {goals['matches']}반장  "
         f"seed {plan.seed}"

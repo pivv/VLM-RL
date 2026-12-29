@@ -54,6 +54,20 @@ def combine(batches):
     return tuple(output)
 
 
+def training_forward(forward, inputs, rollin, **kwargs):
+    """VRPO DDP. The actor sees both groups, only live rows have oracle hands."""
+    n, width = inputs[2].shape[:2]
+    combined = (*combine((inputs[:-1], rollin)), inputs[-1])
+    logits, value, *heads, q = forward(combined, _wu_critic_rows=n, **kwargs)
+    # Restrict every supervised head (including nested forecast tuples) to
+    # the live prefix. Each actor loss retains its own original action mask.
+    heads = tree_map(lambda x: x[:n] if torch.is_tensor(x) else x, heads)
+    return (
+        (logits[:n, :width], value, *heads, q[:, :width]),
+        logits[n:, : rollin[2].size(1)],
+    )
+
+
 @latency.timed("inference")
 def main_group(requests):
     """At most one live learner batch. Only return its own auxiliary heads."""

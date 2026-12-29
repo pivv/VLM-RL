@@ -136,7 +136,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     params = [t.detach().clone() for t in policy.parameters()]
 
-    def train():
+    def train(limit=8):
         return ppo.minibatch_update(
             policy,
             opt,
@@ -149,7 +149,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             call_weight=args.call_aux,
             branch_weight=args.branch_weight,
             q_weight=args.q_weight,
-            microbatch=8,
+            microbatch=limit,
             predictor_lr=opt.param_groups[0]["lr"] / 2 if mode == "vrpo" else None,
             ron_pair_weight=0.2 if mode == "vrpo" else 0.0,
             defense_weight=1.5 if mode == "vrpo" else 1.0,
@@ -157,6 +157,8 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             progress=lambda *_a, **_kw: None,
         )
 
+    monkeypatch.setenv("WU_JOIN_ROLLIN", "1")
+    monkeypatch.setenv("WU_SKIP_TIES", "1")
     monkeypatch.setenv("WU_PERSIST_DDP", "1" if mode == "vrpo" else "0")
     monkeypatch.setenv("WU_BUCKETS", "1" if mode == "vrpo" else "0")
     with ddp.session():
@@ -211,7 +213,12 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
                 policy.central.action.weight.add_(0.1)
             opt.param_groups[0]["lr"] = 0
             expected = policy.central.action.weight.detach().clone()
-            second = train()
+            # The first update split each logical step. Now a short roll-in
+            # can join one step on rank zero while the other rank has none.
+            assert result["ppo_timing"].get("rollin_joint_rows", 0) == 0
+            second = train(limit=16)
+            assert second["ppo_timing"]["rollin_joint_rows"] == 2
+            assert second["ppo_timing"]["rollin_ties_skipped"] == 1
             assert second["ppo_timing"]["reused_ranks"]
             assert (
                 second["ppo_timing"]["rank_pids"] == result["ppo_timing"]["rank_pids"]

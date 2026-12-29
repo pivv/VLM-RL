@@ -311,6 +311,8 @@ def wu_summary(rows, last, manifest, *, log=None):
                 "branch_steps": r.get("branch_steps", 0),
                 "main_steps": r["env_steps"],
                 "prism_after_play_seconds": r.get("prism_after_play_seconds"),
+                "prism_review_batch": r.get("prism_review_batch"),
+                "prism_review_rows": r.get("prism_review_rows"),
             }
         )
     return {
@@ -324,6 +326,9 @@ def wu_summary(rows, last, manifest, *, log=None):
         "main_steps": steps,
         "branch_steps": branches,
         "trained_rows": trained,
+        "rollin_joint_rows": sum(
+            r.get("ppo_timing", {}).get("rollin_joint_rows", 0) for r in rows
+        ),
         "rollin_ties_skipped": sum(
             r.get("ppo_timing", {}).get("rollin_ties_skipped", 0) for r in rows
         ),
@@ -334,6 +339,11 @@ def wu_summary(rows, last, manifest, *, log=None):
             "ppo": ppo,
             "other": duration - collection - ppo,
             "prism_tail_within_collection": tail,
+            **{
+                key: total(key + "_seconds")
+                for key in ("prism_before", "prism_after", "checkpoint")
+                if all(r.get(key + "_seconds") is not None for r in rows)
+            },
         },
         "seconds_per_million": {
             "end_to_end": 1e6 * duration / steps,
@@ -475,6 +485,19 @@ def display(wu, ref, diff):
         f"수집 {times['collection']:.1f}초 ({times['collection'] / times['total']:.1%})  "
         f"PPO {times['ppo']:.1f}초 ({times['ppo'] / times['total']:.1%})  기타 {times['other']:.1f}초"
     )
+    if "prism_before" in times and "prism_after" in times:
+        before, after = times["prism_before"], times["prism_after"]
+        fields = [
+            f"기타 중 PRISM 사전 평가 {before:.1f}초",
+            f"사후 평가 {after:.1f}초",
+            f"합계 {before + after:.1f}초 ({(before + after) / times['total']:.1%})",
+        ]
+        sizes = {u.get("prism_review_batch") for u in wu["updates"]}
+        if len(sizes) == 1 and None not in sizes:
+            fields.append(f"최대 {sizes.pop():,}행")
+        if "checkpoint" in times:
+            fields.append(f"저장 {times['checkpoint']:.2f}초")
+        print("  ".join(fields))
     if (tail := times["prism_tail_within_collection"]) is not None:
         print(
             f"수집 중 대국 종료 후 PRISM {tail:.1f}초  전체의 {tail / times['total']:.1%}"
@@ -487,6 +510,8 @@ def display(wu, ref, diff):
         f"수집 {(wu['main_steps'] + wu['branch_steps']) / times['collection']:,.0f}스텝/s  "
         f"PPO {wu['trained_rows'] / times['ppo']:,.0f}행/s"
     )
+    if joined := wu.get("rollin_joint_rows"):
+        print(f"PPO 본 대국과 함께 학습한 롤인 {joined:,}행  순전파·역전파에 포함")
     if skipped := wu.get("rollin_ties_skipped"):
         print(
             f"동률 롤인 {skipped:,}행 연산 생략  원본·롤인 중 실제 처리 {wu['trained_rows'] - skipped:,}행"
@@ -496,6 +521,8 @@ def display(wu, ref, diff):
             print(
                 f"분기 대기열 있을 때 가동 {q['queued_utilization']:.1%}  본 대국 종료 시 미투입 {q['unstarted_pairs']:,}지점"
             )
+        for name, costs in section["inference_ms_per_batch"].items():
+            print(f"{name} 수집 추론/배치  {profile.tower_text(costs)}")
         for name, costs in section["host_ms_per_batch"].items():
             print(
                 f"{name} 배치 상위  "
@@ -561,6 +588,11 @@ def main():
         "--baseline-update",
         type=int,
         help="Compare only subsequent normal updates against this saved normal update",
+    )
+    parser.add_argument(
+        "--matches-per-update",
+        type=int,
+        help="Filter completed normal updates by hanchan count before applying --last",
     )
     parser.add_argument(
         "--through",
@@ -663,6 +695,10 @@ def main():
                 window[step - 1 : step], 1, info, log=args.out / "train.log"
             )
             window = window[step:]
+        if args.matches_per_update is not None:
+            if args.matches_per_update < 1:
+                parser.error("--matches-per-update must be positive")
+            window = [r for r in window if r.get("matches") == args.matches_per_update]
         wu = wu_summary(window, args.last, info, log=args.out / "train.log")
         if baseline:
             wu["baseline"] = compare_update(wu, baseline)

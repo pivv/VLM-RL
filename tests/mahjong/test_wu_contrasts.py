@@ -2,6 +2,7 @@ from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from experiments import mahjong_counterfactual as cf
@@ -65,6 +66,66 @@ def test_tempo_blends_each_gap_with_its_own_frozen_prior():
     cf.review_before(Policy(), [path], labels, tempo_gain=0.25, scale=8000)
     targets = labels["branch", id(obs)].contrasts()
     assert [(c.gap, c.q_target_gap) for c in targets] == [(6000, 0), (-4000, 2000)]
+
+
+@pytest.mark.parametrize("practice", [True, False])
+def test_review_defers_only_sample_details_without_changing_targets(practice):
+    from experiments.mahjong_wu_diagnostics import review_sample
+
+    class Model:
+        central = decision_tokens = True
+
+        def _inputs(self, obs):
+            n = len(obs)
+            tiles = torch.zeros(n, 16, 9, dtype=torch.int64)
+            tiles[:, 14, 0] = torch.tensor(obs)
+            return torch.tensor(obs)[:, None], tiles, torch.ones(n, 3, 6)
+
+        def __call__(self, inputs, *, action_values, **kwargs):
+            assert kwargs == ({"practice": True} if practice else {"vector_q": True})
+            ids = inputs[0][:, 0]
+            logits = torch.tensor([1.0, 0.0, -torch.inf]).repeat(len(ids), 1)
+            q = torch.stack((ids % 2, 1 - ids % 2, ids * 2), dim=1).float()
+            return logits, None, q if practice else q[..., None].expand(-1, -1, 4)
+
+        def action_logits(self, obs):
+            return torch.tensor([1.0, 0.0, -torch.inf]).repeat(len(obs), 1)
+
+    steps = [SimpleNamespace(obs=i, action=0) for i in range(1, 31)]
+    paths = [SimpleNamespace(steps=steps)]
+    model = Model()
+
+    def run(width, batches):
+        labels = {
+            ("branch", id(s.obs)): cf.Comparison(0, 1, 900, "chi", (800, 1000), s.obs)
+            for s in steps
+            if s.obs != 4
+        }
+        before = cf.review_before(
+            model,
+            paths,
+            labels,
+            batch_size=width,
+            tempo_gain=0.25,
+            scale=1000,
+            practice=practice,
+            audit_batches=batches,
+        )
+        stats = cf.review_after(model, before, batch_size=width)
+        records = stats.pop("branch_reviews")
+        if batches is not None:
+            assert [len(b.actions) for b in batches] == [7, 7, 7, 7, 1]
+            assert all("hand" not in r for r in records)
+        sampled = review_sample(records, 6, batches or ())
+        assert len(sampled) == 12
+        for r in sampled:
+            assert r["state"] == [r["seed"]]
+            assert len(r["public"]) == 1 and r["public"][0][0] == r["seed"]
+            assert [a[0] for a in r["actions_p_q_tiles"]] == [0, 1]
+            assert r["q_top"] == 1 - r["seed"] % 2
+        return stats, sampled, [p.q_target_gap for p in labels.values()]
+
+    assert run(7, []) == run(3, None)
 
 
 def test_discard_contrasts_use_public_evidence_and_do_not_expand_riichi():

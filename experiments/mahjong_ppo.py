@@ -2590,6 +2590,17 @@ def _optimize(
 
     probes = Predictions()
     suffix = wu_rollin.learner(plan, device, forward, rollin_scale)
+    distributed = isinstance(forward, torch.nn.parallel.DistributedDataParallel)
+    join_rollin = (
+        suffix is not None
+        and distributed
+        and vector_targets is not None
+        and with_heads
+        and q_weight
+        and not histogram
+        and not gate_balance
+        and os.getenv("WU_JOIN_ROLLIN") == "1"
+    )
     for epoch in range(epochs):
         metrics.clear()
         if suffix is not None:
@@ -2626,25 +2637,26 @@ def _optimize(
                     review = [supervision.get(("review", id(o)), ()) for o in obs]
                 if with_heads:
                     inputs = policy._inputs(obs)
+            joined = None
             if first:
                 optimizer.zero_grad(set_to_none=True)
                 if suffix is not None:
-                    # Accumulate locally before the ordinary synchronized
-                    # backward. No extra optimizer or rank collectives here.
-                    distributed = isinstance(
-                        forward, torch.nn.parallel.DistributedDataParallel
-                    )
-                    with forward.no_sync() if distributed else nullcontext():
-                        total = wu_rollin.accumulate(
-                            rolled,
-                            suffix,
-                            policy if distributed else forward or policy,
-                            cfg.clip,
-                            world / logical,
-                        )
-                    metrics["rollin_actor_loss"] += total / n
-                    if timing:
-                        timing.mark("rollin")
+                    separate = rolled
+                    if join_rollin and last and len(inputs) == 22:
+                        joined, separate = wu_rollin.take_joint(rolled, len(ix) // 3)
+                    if separate:
+                        # Accumulate locally before the synchronized backward.
+                        with forward.no_sync() if distributed else nullcontext():
+                            total = wu_rollin.accumulate(
+                                separate,
+                                suffix,
+                                policy if distributed else forward or policy,
+                                cfg.clip,
+                                world / logical,
+                            )
+                        metrics["rollin_actor_loss"] += total / n
+                        if timing:
+                            timing.mark("rollin")
             auxiliary = {}
             if with_heads:
                 if timing:
@@ -2653,23 +2665,35 @@ def _optimize(
                     local = forward.accumulation()
                     broadcasts += 1
                 detail = timing.detail if timing else None
+                options = dict(
+                    predictions=bool(aux_weight),
+                    public_predictions=bool(aux_weight and policy.public_players),
+                    count_predictions=bool(aux_weight and policy.opponent_tiles),
+                    wait_predictions=bool(
+                        aux_weight and getattr(policy, "wait_profiles", False)
+                    ),
+                    call_predictions=bool(call_weight),
+                    forecast_predictions=forecast,
+                    return_gate=bool(gate_balance),
+                    **({"value_logits": True} if histogram else {}),
+                    **({"action_values": True} if q_weight else {}),
+                    **({"vector_q": True} if vector_targets is not None else {}),
+                    **({"practice": True} if practice else {}),
+                )
                 with timing.forward_detail() if detail else nullcontext():
-                    logits, v, *pred = (local or forward or policy)(
-                        inputs,
-                        predictions=bool(aux_weight),
-                        public_predictions=bool(aux_weight and policy.public_players),
-                        count_predictions=bool(aux_weight and policy.opponent_tiles),
-                        wait_predictions=bool(
-                            aux_weight and getattr(policy, "wait_profiles", False)
-                        ),
-                        call_predictions=bool(call_weight),
-                        forecast_predictions=forecast,
-                        return_gate=bool(gate_balance),
-                        **({"value_logits": True} if histogram else {}),
-                        **({"action_values": True} if q_weight else {}),
-                        **({"vector_q": True} if vector_targets is not None else {}),
-                        **({"practice": True} if practice else {}),
-                    )
+                    if joined is None:
+                        logits, v, *pred = (local or forward or policy)(
+                            inputs, **options
+                        )
+                    else:
+                        from experiments.mahjong_wu_joint import training_forward
+
+                        result, suffix_logits = training_forward(
+                            forward, inputs, joined[1], **options
+                        )
+                        logits, v, *pred = result
+                        del result
+                        wu_fast.joint_rollin(len(joined[0]))
                 if timing:
                     timing.mark("forward")
                 if histogram:
@@ -2854,11 +2878,16 @@ def _optimize(
                         * term
                     )
                     metrics["aux_" + key] += len(ix) / n * term.detach()
+            # DDP averages gradients. Keep the same global denominator
+            # for each roll-in, independent of the number of live rows.
+            scaled = loss * (len(ix) * world / logical)
+            if joined is not None:
+                part = wu_rollin.clipped_sum(suffix_logits, suffix, joined[0], cfg.clip)
+                metrics["rollin_actor_loss"] += part.detach() / n
+                scaled = scaled + part * (world / logical)
             if timing:
                 timing.mark("loss")
-            # DDP averages gradients. Weight each rank by its actual rows,
-            # including the last uneven global batch, without padding.
-            (loss * (len(ix) * world / logical)).backward()
+            scaled.backward()
             if timing:
                 timing.mark("backward")
             if last:
@@ -4538,6 +4567,10 @@ def main(argv=None, *, runtime=None):
                 if gain is not None:
                     stats["tempo_gain"] = gain
                 before_review = perf_counter()
+                review_batch = (
+                    getattr(runtime, "review_batch", wu.MICRO_BATCH) if job else None
+                )
+                audit_batches = [] if job else None
                 review = (
                     cf.review_before(
                         policy,
@@ -4545,12 +4578,16 @@ def main(argv=None, *, runtime=None):
                         supervision,
                         tempo_gain=gain,
                         practice=single_round,
-                        batch_size=wu.MICRO_BATCH if job else None,
+                        batch_size=review_batch,
+                        audit_batches=audit_batches,
                         scale=1000 * POINT_SCALE,
                     )
                     if args.prism_selection
                     else None
                 )
+                if job and review is not None:
+                    stats["prism_review_batch"] = review_batch
+                    stats["prism_review_rows"] = len(review[0])
                 before_update = perf_counter()
                 # Synthetic hidden hands are useful for decisions, not supervision.
                 # Keep both predictions in the forward pass. Omit the loss graphs
@@ -4663,9 +4700,7 @@ def main(argv=None, *, runtime=None):
                 after_replay = perf_counter()
                 if review is not None:
                     stats.update(
-                        cf.review_after(
-                            policy, review, batch_size=wu.MICRO_BATCH if job else None
-                        )
+                        cf.review_after(policy, review, batch_size=review_batch)
                     )
                     del review
                 finished = perf_counter()
@@ -4694,8 +4729,11 @@ def main(argv=None, *, runtime=None):
                         rows = stats.pop("branch_reviews")
                         from experiments.mahjong_wu_diagnostics import review_sample
 
-                        stats["branch_reviews"] = review_sample(rows, first)
+                        stats["branch_reviews"] = review_sample(
+                            rows, first, audit_batches
+                        )
                         del rows
+                del audit_batches
                 if job and runtime is not None:
                     pending_metrics = stats | losses
                     if learner_session:

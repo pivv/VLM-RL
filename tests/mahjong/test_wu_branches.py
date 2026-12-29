@@ -159,6 +159,20 @@ def test_live_prefix_and_visibility(monkeypatch):
         model(batch, _wu_critic_rows=prefix, **flags("normal"))
 
 
+def test_join_fallback_preserves_order_and_optimizer_boundaries():
+    a = (torch.arange(2), (None,) * 21)
+    b = (torch.arange(3), (None,) * 21)
+    stream = iter([None, a, b, None, b, None, a, None])
+    assert wu_rollin.take_joint(stream, 2) == (None, ())
+    for expected in ([a, b], [b]):
+        joint, separate = wu_rollin.take_joint(stream, 2)
+        assert joint is None
+        assert [next(separate) for _ in expected] == expected
+        assert next(separate) is None
+    assert wu_rollin.take_joint(stream, 2) == (a, ())
+    assert list(stream) == []
+
+
 @pytest.mark.parametrize("ties", [False, True])
 def test_rollin_skips_only_zero_loss_rows(monkeypatch, ties):
     n = 37

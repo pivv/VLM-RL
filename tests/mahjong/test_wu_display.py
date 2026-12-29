@@ -542,6 +542,10 @@ def test_profile_brief_is_bounded_and_uses_committed_measurements(
                 start="normal",
                 matches=8192,
                 practice_rounds=0,
+                prism_before_seconds=35.357,
+                prism_after_seconds=17.085,
+                prism_review_batch=1024,
+                checkpoint_seconds=0.216,
                 predictor_metrics={
                     "tenpai": {"auc": 0.942},
                     "wait_ready": {"auc": 0.549},
@@ -574,7 +578,9 @@ def test_profile_brief_is_bounded_and_uses_committed_measurements(
     monkeypatch.setattr(sys, "argv", cmd)
     wu.main()
     text = capsys.readouterr().out
-    assert len(text.splitlines()) <= 15
+    assert len(text.splitlines()) <= 16
+    assert "PRISM 사전 35.4초  사후 17.1초  최대 1,024행" in text
+    assert "저장 0.22초  32.10반장/s" in text
     assert max(map(display.cells, text.splitlines())) < 80
     assert "저장 100회" in text and "101회" not in text
     assert text.count("다면대기 16,384국") == 2 and "2,816국" not in text

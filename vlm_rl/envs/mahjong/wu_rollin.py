@@ -1,5 +1,7 @@
 """One-hand, deviating-seat roll-ins. No new games, PPO paths or predictor targets."""
 
+from itertools import chain
+
 import numpy as np
 import torch
 
@@ -196,20 +198,38 @@ def updates(source, n, size, microbatch):
         yield None
 
 
-def accumulate(stream, source, actor, clip, scale):
+def take_joint(stream, limit):
+    """Share a single small roll-in pass or leave this optimizer step intact."""
+    item = next(stream)
+    if item is None:
+        return None, ()
+    if len(item[0]) > limit or len(item[1]) != 21:
+        return None, chain((item,), stream)
+    other = next(stream)
+    if other is not None:
+        return None, chain((item, other), stream)
+    return item, ()
+
+
+def clipped_sum(logits, source, idx, clip):
     _, actions, old, adv = source
+    logp = logits.float().log_softmax(-1).gather(1, actions[idx, None]).flatten()
+    ratio = (logp - old[idx]).exp()
+    weights = adv[idx]
+    return -torch.minimum(
+        ratio * weights, ratio.clamp(1 - clip, 1 + clip) * weights
+    ).sum()
+
+
+def accumulate(stream, source, actor, clip, scale):
+    _, _, old, _ = source
     total = old.new_zeros(())
     for item in stream:
         if item is None:
             break
         idx, batch = item
         logits = actor(batch, actor_only=True)[0]
-        logp = logits.float().log_softmax(-1).gather(1, actions[idx, None]).flatten()
-        ratio = (logp - old[idx]).exp()
-        weights = adv[idx]
-        loss = -torch.minimum(
-            ratio * weights, ratio.clamp(1 - clip, 1 + clip) * weights
-        ).sum()
+        loss = clipped_sum(logits, source, idx, clip)
         (loss * scale).backward()
         total += loss.detach()
     return total
