@@ -83,7 +83,7 @@ if [[ "${1:-}" == ftt ]]; then
     fi
     export WU_FAST="${WU_FAST:-1}" WU_COMPILE="${WU_COMPILE:-0}"
     export WU_COLLECT_FAST="${WU_COLLECT_FAST:-1}" WU_COLLECT_GRAPH="${WU_COLLECT_GRAPH:-0}"
-    exec bash scripts/mahjong_wu.sh train-arena --out runs/wu-ftt-192-unified \
+    exec bash scripts/mahjong_wu.sh train-arena --out runs/wu-ftt-192-placement \
         "${preset[@]}" --interval 10 "$@"
 fi
 # Apply the preset only to actual training and the PPO benchmark. Keep

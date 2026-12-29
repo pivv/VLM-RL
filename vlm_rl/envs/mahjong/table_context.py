@@ -54,6 +54,11 @@ class TokenRoles(nn.Module):
         return table + self.round, players + self.seat + self.wind(seat_winds(state))
 
 
+class MatchupHand(NamedTuple):
+    tokens: torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+    padding: torch.Tensor
+
+
 class FullHand(NamedTuple):
     """Private attention layout. The original 14 pointer IDs never change."""
 

@@ -54,7 +54,7 @@ def test_private_matchups_never_feed_back(monkeypatch):
         before = read(model, x)
         for handle in handles:
             handle.remove()
-        assert lengths == [4 * 35 + 3 * (1 + 14) + x[1].size(1) - 14 + 5] * 3
+        assert lengths == [4 * 35 + 3 * (1 + 18) + x[1].size(1) - 14 + 5] * 3
         model.opponents.responses.face.weight.normal_(std=10)
         after = read(model, x)
         for i in (0, 2, 3, 4):
@@ -119,8 +119,8 @@ def test_private_groups_see_only_round_and_rival_until_third_layer(monkeypatch, 
     assert len(before) == len(after) == 4
     for i, (src, dst) in enumerate(zip(before, after)):
         n = 0 if i == 0 else 4 * 35
-        public = n + 3 * 15
-        own_hand = n + 3 + (rival - 1) * 14
+        public = n + 3 * 19
+        own_hand = n + 3 + (rival - 1) * 18
         pair = n + rival - 1
         queries = [pair, own_hand] if i < 3 else [pair]
         for query in queries:
@@ -128,13 +128,18 @@ def test_private_groups_see_only_round_and_rival_until_third_layer(monkeypatch, 
             keys = grad[0].abs().sum(-1) > 0
             assert keys[public] and keys[public + 1 + rival]
             assert keys[pair] and keys[own_hand] and keys[own_hand + 1]
+            # A chi's three physical tiles belong to this private hand
+            # immediately. The public record remains unavailable until layer 3.
+            held = int((x[1][0, :14, 0] != 0).sum())
+            assert keys[own_hand + held : own_hand + held + 3].all()
+            assert not keys[own_hand + held + 3 : own_hand + 18].any()
             assert keys[public + 1] == (i >= 2)
             assert keys[public + 5 + cut] == (i >= 2)
             assert keys[public + 5 + meld] == (i >= 2)
             for seat in range(1, 4):
                 assert keys[public + 1 + seat] == (seat == rival)
                 assert keys[n + seat - 1] == (seat == rival)
-                assert keys[n + 3 + (seat - 1) * 14] == (seat == rival)
+                assert keys[n + 3 + (seat - 1) * 18] == (seat == rival)
                 face = 35 * seat if n else src.size(1) - (4 - seat) * 34
                 assert keys[face] == (i >= 2 and seat == rival)
             if i < 2:
@@ -631,7 +636,9 @@ def test_timeline_censors_declaration_discard_and_tracks_both_directions():
     assert y[5, 1211:1220].tolist() == [0, 0, 1, 0, 0, 0, -1, -1, 83]
     assert y[5, 1223] == 1
     assert y[2, 1228:1231].tolist() == [39, -1, -1]
-    assert (y[0, 1228:] == -1).all()
+    assert (y[0, 1228 : wu_link.HAND_RANK] == -1).all()
+    assert y[2, wu_link.HAND_RANK] == 0
+    assert y[3, wu_link.HAND_RANK] == 3
     assert y[2, 1225:1228].tolist() == [1, -1, -1]
     assert y[5, 1225:1228].tolist() == [-1, -1, 1]
     assert (y[0, 1225:1228] == -1).all()
@@ -1032,7 +1039,8 @@ def test_link_draw_amounts_turnaround_and_observed_call():
     assert y[1, 1236:1251:3].tolist() == [40, 1, 1, 80, 1]
     assert y[2, 1231:1236].tolist() == [1, 80, -1, -1, 1]
     assert (y[2, 1236:1248] == -1).all()
-    assert (y[0, 1248:] == -1).all()
+    assert (y[0, 1248 : wu_link.HAND_RANK] == -1).all()
+    assert y[1, wu_link.HAND_RANK] == 1 and y[2, wu_link.HAND_RANK] == 0
 
 
 def test_riichi_report_reads_conditional_forecasts_for_the_same_tile(capsys):
@@ -1162,7 +1170,7 @@ def test_pair_input_mlp_runs_once_before_private_attention(early):
     finally:
         hook.remove()
     ((before, after),) = seen
-    assert before.shape == (1, 3 + 42, 192)
+    assert before.shape == (1, 3 + 54, 192)
     torch.testing.assert_close(before, after, rtol=0, atol=0)
     wait.matchup_logits.square().mean().backward()
     assert layers[-1].weight.grad.abs().sum() > 0

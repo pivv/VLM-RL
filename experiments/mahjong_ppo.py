@@ -415,6 +415,7 @@ def play(
     counts = Counter()
     results = []
     boundaries = defaultdict(list)
+    hand_start = defaultdict(int)
     grp_games = []
     for seed in seeds:
         if progress:
@@ -1262,6 +1263,9 @@ def play(
         "counts": counts,
         "grp": grp if grp_branches else None,
         "paired_walls": paired_walls,
+        "rank_labels": track_forecast
+        and getattr(policy, "placement_outcomes", False)
+        and start == "normal",
         "rank_only": rank_only,
         "rank_utility": rank_utility,
     }
@@ -1811,6 +1815,19 @@ def play(
                         if training
                         else [focus]
                     )
+                    if (
+                        track_forecast
+                        and not use_linked
+                        and getattr(policy, "placement_outcomes", False)
+                        and not single_round
+                    ):
+                        scores = t.scores()
+                        for s in tracked:
+                            steps = paths[seed, s]
+                            rank = placement.index(scores, s)
+                            for step in steps[hand_start[seed, s] :]:
+                                supervision["hand_rank", id(step.obs)] = rank
+                            hand_start[seed, s] = len(steps)
                     counts["seat_rounds"] += len(tracked)
                     if result["draw"] in ("exhaustive", "nm"):
                         counts["draw_seats"] += len(tracked)
@@ -2462,6 +2479,9 @@ def minibatch_update(
     histogram = not central and getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     forecast = bool(aux_weight and policy.has_forecast)
+    rank_index = rank_trials = None
+    if forecast and n_pairs and getattr(policy, "placement_outcomes", False):
+        rank_index, rank_trials = cf.placement_bank(steps, supervision, device)
     with_heads = bool(
         aux_weight
         or call_weight
@@ -2507,6 +2527,8 @@ def minibatch_update(
         "targets": targets,
         "chosen_ids": chosen_ids,
         "pair_bank": pair_bank,
+        "rank_index": rank_index,
+        "rank_trials": rank_trials,
         "vector_targets": frozen[:, 4:].float() if central else None,
     }
     extra = sum(len(b.rows) for b in wu_rollin.banks(plan))
@@ -2624,6 +2646,8 @@ def _optimize(
     targets,
     chosen_ids,
     pair_bank,
+    rank_index=None,
+    rank_trials=None,
     critic_lr=None,
     predictor_lr=None,
     ron_pair_weight=0.0,
@@ -2874,10 +2898,6 @@ def _optimize(
                             linked is not None
                             or any(("rank", id(o)) in supervision for o in obs)
                         ):
-                            chosen = estimates.rank_logits[
-                                torch.arange(len(ix), device=device),
-                                selected,
-                            ]
                             ranks = (
                                 linked[:, 823].long()
                                 if linked is not None
@@ -2889,9 +2909,53 @@ def _optimize(
                                     device=device,
                                 )
                             )
-                            auxiliary["rank_nll"] = torch.nn.functional.cross_entropy(
-                                chosen, ranks
-                            )
+                            if estimates.hand_rank_logits is not None:
+                                from vlm_rl.envs.mahjong import wu_link
+
+                                hand_ranks = (
+                                    linked[:, wu_link.HAND_RANK].long()
+                                    if linked is not None
+                                    else torch.tensor(
+                                        [
+                                            supervision.get(("hand_rank", id(o)), -1)
+                                            for o in obs
+                                        ],
+                                        device=device,
+                                    )
+                                )
+                                trials = None
+                                if rank_index is not None:
+                                    trials = rank_trials.index_select(
+                                        0, rank_index.index_select(0, ix)
+                                    )
+                                final = placement.rank_loss(
+                                    estimates.rank_logits,
+                                    selected,
+                                    ranks,
+                                    trials,
+                                    final=True,
+                                )
+                                settled = placement.rank_loss(
+                                    estimates.hand_rank_logits,
+                                    selected,
+                                    hand_ranks,
+                                    trials,
+                                )
+                                # Keep the existing total placement coefficient.
+                                auxiliary["rank_nll"] = (final + settled) * 0.5
+                                metrics["final_rank_nll"] += (
+                                    len(ix) / n * final.detach()
+                                )
+                                metrics["hand_rank_nll"] += (
+                                    len(ix) / n * settled.detach()
+                                )
+                            else:
+                                chosen = estimates.rank_logits[
+                                    torch.arange(len(ix), device=device), selected
+                                ]
+                                auxiliary["rank_nll"] = (
+                                    torch.nn.functional.cross_entropy(chosen, ranks)
+                                )
                         auxiliary["forecast"] = _loss_vector(
                             vectors, parts, len(ix) / n
                         ).mean()
@@ -4399,6 +4463,8 @@ def main(argv=None, *, runtime=None):
         rival_settlement=args.rival_settlement,
         pair_hands=args.pair_hands,
         pair_input_mlp=args.pair_input_mlp,
+        pair_melds=args.pair_melds,
+        placement_outcomes=args.placement_outcomes,
         early_faces=args.early_faces,
         meld_visibility=args.meld_visibility,
         actor_seat_latent=args.actor_seat_latent,

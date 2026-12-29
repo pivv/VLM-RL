@@ -9,6 +9,7 @@ from . import wait_profiles as wp
 from . import yaku_distance as yd
 from .constants import PAD_HAND, YAKUS
 from .hand_observer import route_options, yaku_distances
+from .response_decoder import CHANGE
 
 # Same 15 fields as the held-out discard probe. No weights from the probe.
 SCALES = (4, 1, 1, 3, 1, 17, 68, 8, 32, 8, 32, 1, 4, 1, 8)
@@ -364,13 +365,74 @@ def oracle_fields(values, extra=()):
     )
 
 
+# kind, commitment, board deltas, reach/hold changes, own next draw,
+# improvement, immediate ron and settlement by rival, then matchup outcomes.
+def placement_width(matchup):
+    return (
+        INPUTS
+        + 10
+        + 1
+        + CHANGE
+        + placement.RIICHI_DELTA
+        + 1
+        + 5
+        + 3 * (SETTLEMENT_FIELDS + matchup)
+    )
+
+
+@torch.no_grad()
+def placement_options(
+    values, choices, facts, delta, draw, hand, risks, settlement, personal, modes, ids
+):
+    """Align class predictions to actions without replaying the predictor.
+
+    The first four private arms are hold, declare, push, fold. A call or
+    pass uses its actual one-based action id. Other decisions have no arm.
+    """
+    kind, flag, slot = choices[..., :3].unbind(-1)
+    cut = kind == 1
+    declared = cut & (flag == 1)
+    hold = cut & ((flag == -1) | (modes == 3))
+    arm = torch.where((modes == 1) | (modes == 2), modes + 2, 0)
+    arm = torch.where(declared, 2, torch.where(hold, 1, arm)).long()
+    if ids.size(1):
+        offered = arm.new_zeros(len(arm), arm.size(1) + 1)
+        offered.scatter_(
+            1,
+            ids.long(),
+            torch.arange(5, 5 + ids.size(1), device=ids.device).expand_as(ids),
+        )
+        arm = torch.where(cut, arm, offered[:, 1:])
+    batch = torch.arange(len(arm), device=arm.device)[:, None]
+    grouped = personal.transpose(1, 2).flatten(2)
+    reaction = grouped[batch, (arm - 1).clamp_min(0)] * (arm > 0)[..., None]
+    changes = hand[batch, (slot - 1).clamp(0, PAD_HAND - 1), -5:]
+    return torch.cat(
+        (
+            values,
+            kind[..., None] == torch.arange(1, 11, device=kind.device),
+            flag[..., None],
+            facts[..., 4:],
+            delta,
+            draw[..., None],
+            changes * (cut & ~declared)[..., None],
+            risks[..., 0],
+            settlement[..., :-1].flatten(2),
+            reaction,
+        ),
+        -1,
+    )
+
+
 class CalculatedInput(nn.Module):
     """Each tower projects the same frozen inputs using its own weights."""
 
-    def __init__(self, width, *, oracle=False, rival_settlement=False):
+    def __init__(self, width, *, oracle=False, rival_settlement=False, hand_end=False):
         super().__init__()
         self.oracle = oracle
         inputs = ORACLE_FIELDS if oracle else INPUTS + placement.FEATURES + 3
+        if hand_end:
+            inputs += 4
         extra = 3 * (SETTLEMENT_FIELDS - 1) if rival_settlement else 0
         self.project = nn.Linear(inputs + extra, width, bias=False)
         self.reach = None if oracle else nn.Linear(width, width, bias=False)

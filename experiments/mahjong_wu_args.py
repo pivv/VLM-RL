@@ -57,6 +57,8 @@ LEGACY_EVIDENCE = {
     "rival_settlement": False,
     "pair_hands": False,
     "pair_input_mlp": False,
+    "pair_melds": False,
+    "placement_outcomes": False,
     "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": True,
@@ -82,6 +84,8 @@ VRPO_EVIDENCE = {
     "rival_settlement": False,
     "pair_hands": False,
     "pair_input_mlp": False,
+    "pair_melds": False,
+    "placement_outcomes": False,
     "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": False,
@@ -194,6 +198,11 @@ def evidence_options(parser):
             "rival_settlement",
             "add rival-specific tsumo payments, gap changes and direct-hit requirements",
         ),
+        ("pair_melds", "include our fixed meld tiles in each private matchup hand"),
+        (
+            "placement_outcomes",
+            "forecast hand-end and final rank from current matchup evidence",
+        ),
         ("pair_hands", "one separately masked view of our hand per rival"),
         ("pair_input_mlp", "adapt private hand and matchup tokens before attention"),
         (
@@ -299,6 +308,8 @@ FTT_MODEL = {
     "rival_settlement": True,
     "pair_hands": True,
     "pair_input_mlp": True,
+    "pair_melds": True,
+    "placement_outcomes": True,
     "early_faces": True,
     "meld_visibility": True,
 }
@@ -440,6 +451,13 @@ def settings(args, count, saved=None, *, completed=0):
             defaults.pop("pair_input_mlp", None)
         if args.matchup_forecast is False or args.pair_hands is False:
             defaults.pop("rival_settlement", None)
+        if not defaults.get("pair_hands", args.pair_hands):
+            defaults.pop("pair_melds", None)
+        if not (
+            defaults.get("rival_settlement", args.rival_settlement)
+            and defaults.get("action_outcomes", args.action_outcomes)
+        ):
+            defaults.pop("placement_outcomes", None)
         args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
@@ -529,6 +547,14 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--early-faces requires --reader-counts-only")
     if evidence["pair_hands"] and not evidence["opponent_style"]:
         raise ValueError("--pair-hands requires --opponent-style")
+    if evidence["pair_melds"] and not evidence["pair_hands"]:
+        raise ValueError("--pair-melds requires --pair-hands")
+    if evidence["placement_outcomes"] and not (
+        evidence["action_outcomes"] and evidence["rival_settlement"]
+    ):
+        raise ValueError(
+            "--placement-outcomes requires --action-outcomes and --rival-settlement"
+        )
     if evidence["pair_input_mlp"] and not evidence["pair_hands"]:
         raise ValueError("--pair-input-mlp requires --pair-hands")
     if evidence["matchup_forecast"] and not evidence["opponent_style"]:

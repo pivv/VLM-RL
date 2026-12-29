@@ -580,6 +580,8 @@ class MahjongPolicy(DiscreteActorCritic):
         rival_settlement=False,
         pair_hands=False,
         pair_input_mlp=False,
+        pair_melds=False,
+        placement_outcomes=False,
         early_faces=False,
         meld_visibility=False,
         actor_seat_latent=True,
@@ -1207,11 +1209,20 @@ class MahjongPolicy(DiscreteActorCritic):
                     self.calibration = nn.Linear(len(calc.SCALES), 1)
                     nn.init.zeros_(self.calibration.weight)
                     nn.init.zeros_(self.calibration.bias)
-                    self.placement_option = nn.Linear(
-                        calc.INPUTS, hand_width, bias=False
-                    )
+                    fields = calc.INPUTS
+                    if placement_outcomes:
+                        self.placement_head = placement.RankForecast(
+                            hand_width, self.rank_utility, hand_end=True
+                        )
+                        response = rival_model.Responses
+                        fields = calc.placement_width(
+                            response.PERSONAL + response.OUTCOMES
+                        )
+                    self.placement_option = nn.Linear(fields, hand_width, bias=False)
                     self.actor_decoder.forecast = calc.CalculatedInput(
-                        width, rival_settlement=rival_settlement
+                        width,
+                        rival_settlement=rival_settlement,
+                        hand_end=placement_outcomes,
                     )
                     # Retain the separate supervised call task with a linear readout.
                     self.open_hand.predict = nn.Linear(
@@ -1666,6 +1677,16 @@ class MahjongPolicy(DiscreteActorCritic):
             )
         if pair_input_mlp and not pair_hands:
             raise ValueError("pair_input_mlp requires pair_hands")
+        if pair_melds and not (pair_hands and self.hand_melds):
+            raise ValueError("pair_melds requires pair_hands and expanded melds")
+        if placement_outcomes and not (
+            action_outcomes and rival_settlement and calculated_hand and rank_forecast
+        ):
+            raise ValueError(
+                "placement_outcomes requires matchup outcomes and settlement forecasts"
+            )
+        self.placement_outcomes = placement_outcomes
+        self.pair_melds = pair_melds
         self.pair_input_mlp = pair_input_mlp
         self.rival_settlement = rival_settlement
         self.matchup_forecast = matchup_forecast
@@ -1705,6 +1726,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         dim,
                         outcomes=action_outcomes,
                         pair_hands=pair_hands,
+                        pair_melds=pair_melds,
                         hand_dim=hand_dim,
                         forecast_fields=calc.MATCHUP_FIELDS if matchup_forecast else 0,
                         settlement_fields=calc.SETTLEMENT_FIELDS
@@ -2095,6 +2117,7 @@ class MahjongPolicy(DiscreteActorCritic):
         green=None,
         self_only=False,
         personal=None,
+        pair_padding=None,
     ):
         # Slice before self-attention. The full CLS and contextualized events
         # already contain private tiles, shape features and the legal offer.
@@ -2162,8 +2185,10 @@ class MahjongPolicy(DiscreteActorCritic):
             # Prefix the private rows for this read only. Public queries
             # never see these keys, including in the fused attention path.
             encoded = reader.opening_pairs(encoded, personal)
-            hidden = F.pad((t[:, :PAD_HAND, 1] == 0).repeat(1, 3), (3, 0))
-            scope = reader.seat_limits(mask_events, 0, PAD_HAND)
+            if pair_padding is None:
+                pair_padding = t[:, :PAD_HAND, 1] == 0
+            hidden = F.pad(pair_padding.repeat(1, 3), (3, 0))
+            scope = reader.seat_limits(mask_events, 0, pair_padding.size(1))
             prior = padding
             padding = torch.cat((hidden, padding), 1)
         if self.decision_tokens and wu_fast.fused(encoded):
@@ -2410,7 +2435,12 @@ class MahjongPolicy(DiscreteActorCritic):
                     if self.canonical_suits
                     else None
                 )
+                pair_padding = layout = None
                 if response_shape is not None:
+                    if self.pair_melds:
+                        # Use the reader's public suit order, not the Actor's.
+                        layout = tc.full_hand(t, self.opponents.tiles)
+                        pair_padding = layout.tokens[..., 0] == 0
                     personal = self.opponents.responses.personal(
                         state,
                         t[:, :PAD_HAND, 1].long(),
@@ -2418,6 +2448,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         safety,
                         response_forecast,
                         response_settlement,
+                        layout=layout,
                     )
                 staged = (
                     personal is not None and self.opponents.tiles.pair_opening_layers
@@ -2433,9 +2464,12 @@ class MahjongPolicy(DiscreteActorCritic):
                     passage=passage,
                     green=green,
                     personal=personal if staged else None,
+                    pair_padding=pair_padding,
                 )
                 if staged:
                     facts, personal = facts[:-1], facts[-1]
+                if pair_padding is not None:
+                    personal = tc.MatchupHand(personal, pair_padding)
             if self.opponent_tiles:
                 tile_inputs = public_h, facts, self.public_inputs.face
                 if hasattr(self.public_inputs, "token_roles"):
@@ -3212,12 +3246,30 @@ class MahjongPolicy(DiscreteActorCritic):
                 raw = self.calibration(fields[..., : len(calc.SCALES)])
                 prob = raw.detach().sigmoid() * cut[..., None]
                 values = torch.cat((fields, prob), -1)
+                rank_inputs = values
+                if self.placement_outcomes:
+                    rank_inputs = calc.placement_options(
+                        values,
+                        c,
+                        option_facts,
+                        riichi_delta,
+                        own_draw,
+                        response_forecast,
+                        discard_risks,
+                        settlement,
+                        personal_fields,
+                        modes,
+                        call_ids,
+                    )
                 rank_logits, ranks = self.placement_head(
-                    self.placement_option(values)
+                    self.placement_option(rank_inputs)
                     + self.placement_state(state[:, :20])[:, None],
                     quotes,
                     c[..., 0] != 0,
                 )
+                hand_rank_logits = None
+                if self.placement_outcomes:
+                    rank_logits, hand_rank_logits = rank_logits.split(4, -1)
                 # Keep the legacy probe offsets for win, han and quoted points.
                 # WS never reports a learned time to win or a future yaku mix.
                 summary = torch.stack(
@@ -3233,6 +3285,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     rank_logits,
                     ranks,
                     calibration_mask=cut,
+                    hand_rank_logits=hand_rank_logits,
                 )
                 if observer_only:
                     return extra_logits, public_logits, counts, seat_wait, forecast

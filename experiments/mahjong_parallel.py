@@ -350,6 +350,7 @@ def keys(obs):
         ("branch", id(obs)),
         ("rank", id(obs)),
         ("risk_error", id(obs)),
+        ("hand_rank", id(obs)),
     )
 
 

@@ -195,6 +195,7 @@ class Responses(nn.Module):
         *,
         outcomes=False,
         pair_hands=False,
+        pair_melds=False,
         hand_dim=None,
         forecast_fields=0,
         settlement_fields=0,
@@ -209,6 +210,8 @@ class Responses(nn.Module):
         self.face = nn.Embedding(69, hand_dim, padding_idx=0)
         self.pair_hands = pair_hands
         tile_fields = 10 if pair_hands else 12
+        if pair_melds:
+            tile_fields += 9
         self.tile = nn.Linear(tile_fields + 2 * settlement_fields, hand_dim)
         hidden = width // 2
         self.context = nn.Linear(width + dim, hidden)
@@ -235,8 +238,33 @@ class Responses(nn.Module):
             self.forecast = nn.Linear(forecast_fields, hand_dim, bias=False)
             nn.init.zeros_(self.forecast.weight)
 
-    def personal(self, state, faces, shape, safety, forecast=None, settlement=None):
-        # Same suit order as the 34-face queries. Melds stay in public history.
+    def personal(
+        self,
+        state,
+        faces,
+        shape,
+        safety,
+        forecast=None,
+        settlement=None,
+        *,
+        layout=None,
+    ):
+        # Melds already contribute to visible counts. Fixed tiles cannot be
+        # discarded and get no safety, settlement or future-cut evidence.
+        if layout is not None:
+            faces = layout.tokens[..., 1].long()
+            pad = tc.HAND_CAPACITY - PAD_HAND
+
+            def expand(x):
+                if x is None:
+                    return None
+                return F.pad(x, (0, 0, 0, pad)).masked_fill(layout.fixed[..., None], 0)
+
+            shape, safety, forecast = map(expand, (shape, safety, forecast))
+            if settlement is not None:
+                settlement = F.pad(settlement, (0, 0, 0, pad)).masked_fill(
+                    layout.fixed[:, None, :, None], 0
+                )
         index = (faces - 1) % 34
         copies = state[:, 20:54].gather(1, index)
         visible = state[:, 54:88].gather(1, index)
@@ -257,6 +285,23 @@ class Responses(nn.Module):
                 flags.transpose(1, 2)[..., None],
                 *(repeat(x) for x in common),
             )
+            if layout is not None:
+                from .response_decoder import GROUP, OFFSET
+
+                tiles = layout.tokens
+                # Contiguous policy.KINDS from chi to chakan, including ankan.
+                roles = tiles[..., :1] == torch.arange(5, 10, device=tiles.device)
+                meld = torch.cat(
+                    (
+                        roles,
+                        (tiles[..., 7:8] == 2),
+                        (tiles[..., 7:8] == tc.ADDED_TILE),
+                        tiles[..., GROUP : GROUP + 1] / 4,
+                        tiles[..., OFFSET : OFFSET + 1] / 5,
+                    ),
+                    -1,
+                )
+                parts += (repeat(meld * layout.fixed[..., None]),)
             if settlement is not None:
                 parts += (settlement,)
             held = self.tile(torch.cat(parts, -1)) + base[:, None]

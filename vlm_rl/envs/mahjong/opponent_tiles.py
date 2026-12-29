@@ -725,13 +725,16 @@ class TileReader(nn.Module):
                 # the speaker. The last row has no face ID or tile count prior.
                 summary = self.player(players)[:, :, None] + self.seat_summary
                 q = torch.cat((q, summary), 2)
+            private_padding = ids == 0
+            if isinstance(personal, tc.MatchupHand):
+                personal, private_padding = personal
             own, local, other, *context = self.joint_faces(
                 q,
                 kv,
                 padding,
                 tokens[:, PAD_HAND:],
                 hand,
-                ids == 0,
+                private_padding,
                 personal,
             )
         elif self.private_read is None:

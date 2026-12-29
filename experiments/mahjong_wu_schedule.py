@@ -783,6 +783,7 @@ class TrialSchedule:
         *,
         deferred=False,
         with_cost=False,
+        rank_labels=False,
     ):
         """Evaluate full native settlement rows and transfer only paired metrics."""
         r = self.states[:, :39].index_select(0, self.slot)
@@ -849,6 +850,23 @@ class TrialSchedule:
         for other in gaps.unbind(1)[1:]:
             score = score + other
         report = torch.cat((totals.double(), (score / repeats)[:, None], gaps), 1)
+        if rank_labels:
+            # Preserve exact seat order on ties, including repeated hands.
+            first = (r[:, 1] - r[:, 0]) % 4
+            tie = (torch.arange(4, device=r.device) - first[:, None]) % 4
+            ours = scores[self.rows, seats, None]
+            ahead = (scores > ours) | (
+                (scores == ours) & (tie < tie[self.rows, seats, None])
+            )
+            code = ahead.sum(1) + 4 * (r[:, 24] != 0)
+            # Only alternatives need new labels. The actual action already
+            # has both ranks from the original match.
+            alt = (
+                code.view(-1, repeats, 2)[:, :, 1]
+                if max(self.arms) == 2
+                else code[indices[..., 1]]
+            )
+            report = torch.cat((report, alt.double()), 1)
         if with_cost:
             moved = r[:, 38] - self.version_at_fork
             cost = moved.view(-1, repeats, 2) if max(self.arms) == 2 else moved[indices]

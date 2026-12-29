@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from experiments import mahjong_grp as grp
 from experiments import mahjong_wu_audit as audit
@@ -49,8 +50,9 @@ def test_masked_copies_use_first_equivalent_preserving_red_drawn_and_declaration
     ]
 
 
+@pytest.mark.parametrize("dual", [False, True])
 def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats(
-    tmp_path, monkeypatch, capsys
+    dual, tmp_path, monkeypatch, capsys
 ):
     folder = tmp_path / "arena-progress" / "0176" / "mahjax"
     folder.mkdir(parents=True)
@@ -121,7 +123,9 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
             for i, cs in enumerate([choices, choices, win])
         ]
         positions.append({"wu": False, "move": 4, "choices": choices})
-        features = np.zeros((4, 2, placement.FEATURES))
+        features = np.zeros((4, 2, placement.FEATURES + (4 if dual else 0)))
+        if dual:
+            features[..., -4:] = [0.1, 0.1, 0.5, 0.3]
         features[:, 0, 9:13] = [0.1, 0.7, 0.1, 0.1]
         features[:, 1, 9:13] = [0.1, 0.1, 0.1, 0.7]
         features[2, 1, placement.EXACT] = 1
@@ -163,9 +167,27 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
     assert groups["남3국 3위"]["n"] == 1
     assert groups["남3국 3위"]["actual"][1] == 1
     assert "GRP" in groups["전체"]["baseline"]
+    assert groups["전체"]["baseline"]["현재 순위"]["brier4"] == 0.5
+    assert ("hand_end" in groups["전체"]) == dual
+    if dual:
+        assert groups["전체"]["hand_end"]["brier4"] == pytest.approx(0.09)
+        assert groups["전체"]["hand_end"]["current_brier4"] == 0
     monkeypatch.setattr(sys, "argv", ["rank-audit", "--from-report", str(report)])
     rank.main()
-    assert "같은 패 보류" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "같은 패 보류" in output
+    assert "현재 Brier4" in output and "고정 Brier4" in output
+    # Before the hard baseline was stored, a fixed starting rank can be
+    # reconstructed for South 3 and 4 from each group's actual distribution.
+    for row in groups.values():
+        del row["baseline"]["현재 순위"]
+        row["baseline"]["GRP"].pop("vs_current_ci", None)
+    forecast.display({"mahjax": info})
+    old = capsys.readouterr().out
+    assert "현재 Brier4" in old and "고정 Brier4" in old
+    assert "0.0%" in next(
+        line for line in old.splitlines() if line.startswith("남3국 3위")
+    )
     game.write_text(game.read_text() + " ")
     monkeypatch.setattr(
         sys,
@@ -184,3 +206,131 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
     with pytest.raises(SystemExit):
         rank.main()
     assert "다른 분석 기록" in capsys.readouterr().err
+
+
+def test_rank_trials_ignore_unfinished_matches_and_do_not_multiply_roots():
+    from experiments import mahjong_counterfactual as cf
+
+    steps = [SimpleNamespace(obs=object()) for _ in range(2)]
+    row = cf.Comparison(
+        0,
+        1,
+        123,
+        rank_trials=(2, 1),
+        additional=(cf.Comparison(0, 2, -400, rank_trials=(4, 7)),),
+    )
+    keys, bank = cf.placement_bank(steps, {("branch", id(steps[1].obs)): row}, "cpu")
+    assert keys.tolist() == [0, 1]
+    trials = bank[keys.long()]
+    chosen, truth = torch.tensor([0, 0]), torch.tensor([1, 3])
+    logits = torch.randn(2, 3, 4, requires_grad=True)
+    loss = placement.rank_loss(logits, chosen, truth, trials, final=True)
+    costs = -logits.log_softmax(-1)
+    expected = (
+        costs[0, 0, 1] + 0.5 * costs[1, 0, 3] + 0.25 * (costs[1, 2, 0] + costs[1, 2, 3])
+    ) / 2
+    torch.testing.assert_close(loss, expected)
+    grad = torch.autograd.grad(loss, logits)[0]
+    assert not grad[0, 1:].any() and not grad[1, 1].any() and grad[1, 2].any()
+    hand = placement.rank_loss(logits, chosen, truth, trials)
+    assert torch.autograd.grad(hand, logits)[0][1, 1].any()
+    doubled = trials.repeat(1, 2, 1)
+    torch.testing.assert_close(
+        hand, placement.rank_loss(logits, chosen, truth, doubled)
+    )
+
+
+def test_rank_heads_share_parameters_but_not_softmax_or_actor_gradients():
+    from vlm_rl.envs.mahjong import wt_batch
+
+    from .test_grouped_responses import chi_table
+    from .test_wu_responses import READY, build_policy, deal
+
+    model = build_policy()
+    with wt_batch.feature_backend("cpu"):
+        views = [t.observation for t in [deal(READY, [33]), chi_table()]]
+        inputs = model._inputs(wt_batch.encode_batch(model, views))
+        actions, _, forecast = model(inputs, actor_only=True, forecast_predictions=True)
+    valid = inputs[2][..., 0] > 0
+    features = forecast.placement_features
+    assert features.shape == (*valid.shape, placement.FEATURES + 4)
+    assert not features.requires_grad
+    assert not features[~valid].any()
+    for p, logits in [
+        (features[..., 9:13], forecast.rank_logits),
+        (features[..., 15:], forecast.hand_rank_logits),
+    ]:
+        torch.testing.assert_close(p[valid], logits[valid].softmax(-1))
+    assert not torch.equal(features[..., 9:13], features[..., 15:])
+    (forecast.rank_logits.sum() + forecast.hand_rank_logits.sum()).backward()
+    assert model.placement_head.readout.weight.grad.abs().sum() > 0
+    assert all(p.grad is None for p in model.opponents.parameters())
+    model.zero_grad(set_to_none=True)
+    actions[valid].sum().backward()
+    assert model.placement_head.readout.weight.grad is None
+
+
+def test_previous_ftt_keeps_four_columns_and_cannot_change_in_place():
+    from .test_wu_ftt import build, cli, mixed, options, ppo, setup
+
+    cfg = setup("--ftt-model")
+    del cfg["placement_outcomes"], cfg["pair_melds"]
+    saved = options.settings(cli("--ftt-model"), 2, cfg, completed=1)
+    model = mixed.policy_from_config(ppo.training_config(build(saved)))
+    assert not model.placement_outcomes and not model.pair_melds
+    assert model.placement_head.readout.out_features == 4
+    with pytest.raises(ValueError, match="new run"):
+        options.settings(
+            cli("--ftt-model", "--placement-outcomes"), 2, cfg, completed=1
+        )
+
+
+def test_placement_aligns_private_arms_with_each_legal_choice():
+    from vlm_rl.envs.mahjong import calculated_hand as calc
+    from vlm_rl.envs.mahjong.constants import PAD_HAND
+    from vlm_rl.envs.mahjong.response_decoder import CHANGE
+
+    # Hold, declare, push, fold, silent tenpai, pass, call, unrelated decision.
+    c = torch.tensor(
+        [
+            [
+                [1, -1, 1],
+                [1, 1, 1],
+                [1, 0, 2],
+                [1, 0, 3],
+                [1, 0, 4],
+                [2, 0, 0],
+                [3, 0, 0],
+                [4, 0, 0],
+            ]
+        ],
+        dtype=torch.int32,
+    )
+    modes = torch.tensor([[3, 0, 1, 2, 3, 0, 0, 0]], dtype=torch.int32)
+    ids = torch.tensor([[7, 6, 0, 0]])
+    arms = torch.arange(3 * 8).reshape(1, 3, 8, 1).float() + 1
+
+    def zeros(*shape):
+        return torch.zeros(1, 8, *shape)
+
+    out = calc.placement_options(
+        zeros(calc.INPUTS),
+        c,
+        zeros(CHANGE + 4),
+        zeros(placement.RIICHI_DELTA),
+        zeros(),
+        torch.ones(1, PAD_HAND, 5),
+        zeros(3, 1),
+        zeros(3, calc.SETTLEMENT_FIELDS),
+        arms,
+        modes,
+        ids,
+    )
+    assert out.shape == (1, 8, calc.placement_width(1))
+    expected = arms[0, :, [0, 1, 2, 3, 0, 5, 4], 0].T
+    torch.testing.assert_close(out[0, :7, -3:], expected)
+    assert not out[0, 7, -3:].any()
+    # Post-discard hand changes are locked for reach.
+    start = calc.INPUTS + 11 + CHANGE + placement.RIICHI_DELTA + 1
+    assert out[0, 0, start : start + 5].all()
+    assert not out[0, 1, start : start + 5].any()

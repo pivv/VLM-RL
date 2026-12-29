@@ -86,6 +86,8 @@ def policy_from_config(cfg):
                 "rival_settlement",
                 "pair_hands",
                 "pair_input_mlp",
+                "pair_melds",
+                "placement_outcomes",
                 "early_faces",
                 "meld_visibility",
                 "actor_seat_latent",

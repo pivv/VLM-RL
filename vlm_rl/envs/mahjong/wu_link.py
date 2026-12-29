@@ -5,7 +5,8 @@ import torch
 
 from . import event_forecast, wu_resident, yaku_distance
 
-WIDTH = event_forecast.LABELS.stop + 47
+HAND_RANK = event_forecast.LABELS.stop + 47
+WIDTH = HAND_RANK + 1
 
 
 class Timeline:
@@ -146,6 +147,8 @@ def validate(data, paths, supervision):
             row[820:823], opened[s.action] if opened is not None else [-1] * 3
         )
         assert row[823] == supervision.get(("rank", key), -1)
+        if ("hand_rank", key) in supervision:
+            assert row[HAND_RANK] == supervision["hand_rank", key]
         t = supervision.get(("forecast", key))
         assert row[1199] == int(t is not None)
         if t is None:

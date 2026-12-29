@@ -223,6 +223,31 @@ def test_branch_arms_final_and_continuation():
     assert sums == [[0, -3000]]
     assert gaps == [[grp.BONUS[-1] / 2 - grp.BONUS[0]]]
     assert list(counts.values()) == [1, 1]
+    _, report = flow.outcomes(
+        grp.PROGRESS,
+        True,
+        grp.BONUS,
+        1,
+        counts,
+        deferred=True,
+        with_cost=True,
+        rank_labels=True,
+    )
+    assert report[0, 4] == 3  # fourth after the hand, match still unfinished
+    state[3, 24] = 1
+    state[3, 4:8] = 250
+    state[3, 1] = 1
+    _, report = flow.outcomes(
+        None,
+        False,
+        grp.BONUS,
+        1,
+        counts,
+        deferred=True,
+        with_cost=True,
+        rank_labels=True,
+    )
+    assert report[0, 4] == 7  # tie resolved by initial dealer order
 
 
 def test_trial_routes_keep_wall_indices_when_forced_and_sampled_arms_mix():

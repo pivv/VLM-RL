@@ -47,6 +47,7 @@ class Comparison:
     additional: tuple["Comparison", ...] = ()
     audit: dict | None = None
     effect_tags: tuple[str, ...] = ()
+    rank_trials: tuple[int, ...] = ()  # alternative seat rank (0..3), +4 at match end
 
     def contrasts(self):
         return (self, *self.additional)
@@ -529,6 +530,7 @@ def trial_batches(
     coalesce=False,
     rollin=None,
     joined=False,
+    rank_labels=False,
 ):
     """Run every arm to settlement, batching by frozen model across tables.
 
@@ -645,6 +647,7 @@ def trial_batches(
         if schedule is not None
         else [[[0.0] * width for _ in range(repeats)] for _ in roots]
     )
+    settled = {} if rank_labels else None
     pending = []
     previous_steps = steps if device_moves else 0
     while active:
@@ -666,6 +669,12 @@ def trial_batches(
                 index, trial, arm, t, streams = row
                 if t.phase != "play":
                     seat = roots[index].table.turn
+                    if rank_labels and arm:
+                        start = (t.board.oya - t.board.current_round) % 4
+                        rank = placement.index(t.scores(), seat, start)
+                        settled[index, arm, trial] = rank + 4 * (
+                            t.result["points"] is not None
+                        )
                     totals[index][arm] += t.result["delta"][seat]
                     scores[index][trial][arm] = t.result["delta"][seat]
                     if grp is not None:
@@ -830,7 +839,14 @@ def trial_batches(
     means = None
     if schedule is not None:
         ready, metrics = schedule.outcomes(
-            grp, rank_only, rank_utility, repeats, counts, deferred=True, with_cost=True
+            grp,
+            rank_only,
+            rank_utility,
+            repeats,
+            counts,
+            deferred=True,
+            with_cost=True,
+            rank_labels=rank_labels,
         )
         if ready is not None:
             # Permit another PRISM wave or a live tick to run while the small
@@ -841,6 +857,8 @@ def trial_batches(
         means = metrics[:, 2].tolist()
         trials_by_root = metrics[:, 3 : 3 + repeats].tolist()
         costs = metrics[:, -2:].long().tolist()
+        if rank_labels:
+            ranks = metrics[:, 3 + repeats : -2].long().tolist()
     else:
         device = backend_settings()[0] or "cpu"
         # Retain float64 subtraction for paired point gaps, including mixed
@@ -861,7 +879,12 @@ def trial_batches(
         totals = [(totals[i][0], totals[i][j]) for i, j in pairs]
         by_root = (rewards[..., 1:] - rewards[..., :1]).transpose(1, 2).tolist()
         trials_by_root = [by_root[i][j - 1] for i, j in pairs]
+        if rank_labels:
+            ranks = [[settled[i, j, t] for t in range(repeats)] for i, j in pairs]
 
+    if rank_labels:
+        counts["prism_hand_rank_trials"] += len(ranks) * repeats
+        counts["prism_final_rank_trials"] += sum(x >= 4 for row in ranks for x in row)
     counts["branch_steps"] += steps
     counts["branch_rollouts"] += sum(len(r.actions) for r in roots) * repeats
     counts["branch_pairs"] += len(roots)
@@ -894,6 +917,7 @@ def trial_batches(
                     trials,
                     root.seed,
                     tuple(wall_seeds[i]),
+                    rank_trials=tuple(ranks[cursor - 1]) if rank_labels else (),
                 )
             )
         first = replace(
@@ -1453,6 +1477,34 @@ def review_after(policy, review, *, batch_size=None, audit_batches=None):
         branch_reviews=records,
         prism_effect_version=effect.VERSION,
         prism_effect_declare_first=bool(audit_batches),
+    )
+
+
+def placement_bank(steps, supervision, device):
+    """Keep repeated rank labels sparse. Only observations with PRISM get trial rows."""
+    roots, trials = [], []
+    for i, step in enumerate(steps):
+        pair = supervision.get(("branch", id(step.obs)))
+        if pair is not None and pair.rank_trials:
+            roots.append(i)
+            trials.append(
+                [
+                    (c.alternative, rank)
+                    for c in pair.contrasts()
+                    for rank in c.rank_trials
+                ]
+            )
+    if not roots:
+        return None, None
+    index = np.zeros(len(steps), dtype=np.int32)
+    index[roots] = np.arange(1, len(roots) + 1)
+    # Index zero is the common empty row. A missing trial is not first place.
+    packed = np.full((len(roots) + 1, max(map(len, trials)), 2), -1, dtype=np.int16)
+    for i, row in enumerate(trials, 1):
+        packed[i, : len(row)] = row
+    return (
+        torch.from_numpy(index).to(device, non_blocking=True),
+        torch.from_numpy(packed).to(device, non_blocking=True),
     )
 
 

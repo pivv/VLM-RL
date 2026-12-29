@@ -495,6 +495,7 @@ class Prediction(NamedTuple):
     wait_profile: torch.Tensor | None = None
     overtake: torch.Tensor | None = None
     calibration_mask: torch.Tensor | None = None
+    hand_rank_logits: torch.Tensor | None = None
 
 
 def evidence(rows, candidates):

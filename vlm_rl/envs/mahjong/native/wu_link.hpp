@@ -13,10 +13,10 @@ struct Truth {
     int16_t seats[4][205], open[3], rank, shapes[4][34],
             next[3], moves[3], release[4][34], win, tsumo[3][3],
             result[3][11], prices[3][17], own[3], valid, meld_goals[4], stance[3], declare[3], branch, later_hit[3], later_ron[3], later_points[3], personal[3], arm, option, reversal[3],
-            ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3];
+            ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3], hand_rank;
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==113*4);
-static_assert(sizeof(Truth)==1251*2);
+static_assert(sizeof(Truth)==1252*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // A scored three-set pattern leaves just one free set and one pair.
 // They cannot supply an extra rank in all three suits. Hence the rank
@@ -247,6 +247,7 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
             y->option=e.offer;
         }
         y->rank=last.rank[s];
+        y->hand_rank=end.after[s];
         y->win=end.winner[s]!=0;
         if(k>=Chi && k<=Open && e.value!=1) y->open[2]=f.yaku[s];
         for(int j=0;j<4;++j) {

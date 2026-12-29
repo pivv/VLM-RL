@@ -174,6 +174,10 @@ def preflight(args, mark=print):
             print(
                 f"손패 묶음은 첫 층부터 판·해당 상대 좌석 참조  {start}층부터 내 자리와 해당 상대의 34패·버림패·부로 참조"
             )
+    if plan.pair_melds:
+        print("예측기 상대별 손패  고정 부로 포함 최대 18장")
+    if plan.placement_outcomes:
+        print("행동별 순위  국 정산·반장 최종 1~4위  PRISM 실측 순위 포함")
     if plan.pair_input_mlp:
         print("예측기 상대별 손패·비교 토큰  첫 어텐션 전 2단 MLP")
     if plan.matchup_forecast:

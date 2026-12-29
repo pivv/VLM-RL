@@ -61,14 +61,14 @@ def quotes(obs, utility=BONUS):
 
 
 class RankForecast(nn.Module):
-    """Forecast final placement for each action. Only realized actions have labels."""
+    """One shared per-option projection for final and optionally hand-end ranks."""
 
-    def __init__(self, width, utility=BONUS):
+    def __init__(self, width, utility=BONUS, *, hand_end=False):
         super().__init__()
         self.predict = nn.Sequential(
             nn.LayerNorm(width), nn.Linear(width, width), nn.GELU()
         )
-        self.readout = nn.Linear(width + WIDTH, 4)
+        self.readout = nn.Linear(width + WIDTH, 8 if hand_end else 4)
         self.register_buffer(
             "utility", torch.tensor(utility, dtype=torch.float32) / SCALE
         )
@@ -80,15 +80,47 @@ class RankForecast(nn.Module):
         # decisions have a point mass. Zero variance is never a missing value.
         known = q[..., EXACT].bool()
         rank = (q[..., AFTER].long() - 1).clamp_min(0)
-        prob = torch.where(
-            known[..., None],
-            (rank[..., None] == torch.arange(4, device=rank.device)).to(tokens.dtype),
-            logits.detach().softmax(-1),
+        exact = (rank[..., None] == torch.arange(4, device=rank.device)).to(
+            tokens.dtype
         )
+        scores = logits.detach().unflatten(-1, (-1, 4)).softmax(-1)
+        probs = torch.where(known[..., None, None], exact[..., None, :], scores)
+        prob = probs[..., 0, :]
         mean = (prob * self.utility).sum(-1, keepdim=True)
         var = (prob * (self.utility - mean).square()).sum(-1, keepdim=True)
         features = torch.cat((q, prob, mean, var), dim=-1)
+        if logits.size(-1) == 8:
+            # Keep the archived final-rank probabilities and moments at their old offsets.
+            features = torch.cat((features, probs[..., 1, :]), -1)
         return logits, features.masked_fill(~valid[..., None], 0)
+
+
+def rank_loss(logits, chosen, targets, alternatives=None, *, final=False):
+    """Same categorical loss for observed actions and PRISM settlements.
+
+    Each real decision contributes once. Split its weight equally between
+    the played action and the mean of valid alternative trials when present.
+    No outcome of an unfinished match stands in for its final placement.
+    """
+    actions, labels = chosen[:, None], targets[:, None]
+    if alternatives is not None:
+        options, code = alternatives.long().unbind(-1)
+        valid = (code >= (4 if final else 0)) & (options != actions)
+        actions = torch.cat((actions, options.clamp_min(0)), 1)
+        labels = torch.cat((labels, (code % 4).masked_fill(~valid, -1)), 1)
+    valid = labels >= 0
+    batch = torch.arange(len(logits), device=logits.device)[:, None]
+    scores = logits[batch, actions].float()
+    loss = (
+        nn.functional.cross_entropy(
+            scores.flatten(0, 1), labels.flatten().clamp_min(0), reduction="none"
+        ).view_as(labels)
+        * valid
+    )
+    count = valid[:, 1:].sum(1)
+    alt = loss[:, 1:].sum(1) / count.clamp_min(1)
+    per_step = (loss[:, 0] + alt) / (valid[:, 0].long() + (count > 0)).clamp_min(1)
+    return per_step.sum() / valid.any(1).sum().clamp_min(1)
 
 
 def defense_ladder():

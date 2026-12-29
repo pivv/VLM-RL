@@ -76,7 +76,14 @@ def local_plan(plan, shard, schedule, tensors):
             return selected.to(local.device, non_blocking=True)
 
     local.reviews = select(plan.reviews)
-    return local, {key: select(value) for key, value in tensors.items()}
+    # Only the per-step index follows the shard permutation. Its compact
+    # lookup table is shared across steps and has no rollout dimension.
+    return local, {
+        key: value.to(local.device, non_blocking=True)
+        if key == "rank_trials" and value is not None
+        else select(value)
+        for key, value in tensors.items()
+    }
 
 
 def _learn(

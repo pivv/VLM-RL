@@ -111,6 +111,13 @@ def extract(data, moves, forecasts):
     if (probs < 0).any() or not np.allclose(mass, 1, atol=0.005):
         raise ValueError(f"순위 확률 오류  {match['seed']}")
     probs /= mass[:, None]
+    hand_probs = None
+    if rows.shape[1] == placement.FEATURES + 4:
+        hand_probs = rows[:, placement.FEATURES :].astype(float)
+        mass = hand_probs.sum(1, keepdims=True)
+        if (hand_probs < 0).any() or not np.allclose(mass, 1, atol=0.005):
+            raise ValueError(f"국 정산 순위 확률 오류  {match['seed']}")
+        hand_probs /= mass
     seen = set()
     for i, move in enumerate(moves.values()):
         if choices[i][move["index"]] != move["action"]:
@@ -144,6 +151,9 @@ def extract(data, moves, forecasts):
             probs[i],
             tags,
             greedy[i] == selected[i],
+            (placement.index(hand["scores"], seat), hand_probs[i])
+            if hand_probs is not None
+            else None,
         )
 
 
@@ -176,12 +186,15 @@ def paired_interval(seeds, differences):
 
 @torch.inference_mode()
 def summarize(observations, judge):
-    seeds, boards, seats, y, p, tags, matched = zip(*observations, strict=True)
+    seeds, boards, seats, y, p, tags, matched, hand = zip(*observations, strict=True)
+    has_hand = np.array([row is not None for row in hand])
     seeds, seats, y, p = map(np.asarray, (seeds, seats, y, p))
     boards, inv = np.unique(boards, axis=0, return_inverse=True)
     x = torch.as_tensor(boards)
+    current = (-x[:, 3:]).argsort(stable=True).argsort()
     estimates = {
-        "진행도": torch.stack([grp.proxy(x, u.tolist())[1] for u in torch.eye(4)], -1)
+        "현재 순위": torch.eye(4)[current],
+        "진행도": torch.stack([grp.proxy(x, u.tolist())[1] for u in torch.eye(4)], -1),
     }
     if judge is not None and judge != grp.PROGRESS:
         estimates["GRP"] = judge(x).ranks
@@ -201,6 +214,19 @@ def summarize(observations, judge):
             ) ** 2
             base["delta4_ci"] = paired_interval(seeds[ix], diff)
             row["baseline"][name] = base
+        now = baseline["현재 순위"][ix, 3]
+        if "GRP" in baseline:
+            gain = (baseline["GRP"][ix, 3] - (y[ix] == 3)) ** 2 - (
+                now - (y[ix] == 3)
+            ) ** 2
+            row["baseline"]["GRP"]["vs_current_ci"] = paired_interval(seeds[ix], gain)
+        if has_hand[ix].any():
+            indices = np.asarray(ix)[has_hand[ix]]
+            truth, pred = zip(*(hand[i] for i in indices), strict=True)
+            row["hand_end"] = metrics(np.asarray(pred), np.asarray(truth))
+            row["hand_end"]["current_brier4"] = metrics(
+                baseline["현재 순위"][indices], np.asarray(truth)
+            )["brier4"]
         result[key] = row
     return {"groups": result, "matched": int(sum(matched)), "pairs": len(set(seeds))}
 
@@ -224,29 +250,58 @@ def display(reports):
             )
         )
         print(f"전체 예상/실제  {rates}")
+        late = {f"남{r}국 {s}위": s for r in (3, 4) for s in (3, 4)}
         print(
-            f"조건              건수   적중률    NLL   4위 예상/실제    AUC4   Brier4  {reference} Brier4"
+            "현재는 국 시작 순위 유지. 고정 Brier4는 각 행의 실제 4위 비율로 고정한 표본 내 최저 오차"
         )
-        for kind in [
-            "전체",
-            "리치 선언",
-            "같은 패 보류",
-            "부로",
-            *[f"남{r}국 {s}위" for r in (3, 4) for s in (3, 4)],
-        ]:
+        print(
+            f"조건              건수  WU적중  현재적중   NLL   4위 예상/실제    AUC4   Brier4  {reference} Brier4  현재 Brier4  고정 Brier4"
+        )
+        for kind in ["전체", "리치 선언", "같은 패 보류", "부로", *late]:
             if kind not in rows:
                 continue
             r = rows[kind]
+            rate = r["actual"][3]
+            current = r["baseline"].get("현재 순위")
+            if current is not None:
+                hit, brier = current["top1"], current["brier4"]
+            elif kind in late:
+                # Also works with archived summaries without per-move boards.
+                hit = r["actual"][late[kind] - 1]
+                brier = 1 - rate if late[kind] == 4 else rate
+            else:
+                hit = brier = None
+            hit_text = "-" if hit is None else f"{hit:.1%}"
+            brier_text = "-" if brier is None else f"{brier:.4f}"
             score = "-" if r["auc4"] is None else f"{r['auc4']:.3f}"
             print(
-                f"{kind}{' ' * (16 - cells(kind))}{r['n']:6,}  {r['top1']:6.1%}  {r['nll']:5.3f}  "
-                f"{r['predicted'][3]:6.1%}/{r['actual'][3]:6.1%}  {score:>5}   "
-                f"{r['brier4']:.4f}   {r['baseline'][reference]['brier4']:.4f}"
+                f"{kind}{' ' * (16 - cells(kind))}{r['n']:6,}  {r['top1']:6.1%}  {hit_text:>7}  {r['nll']:5.3f}  "
+                f"{r['predicted'][3]:6.1%}/{rate:6.1%}  {score:>5}   "
+                f"{r['brier4']:.4f}   {r['baseline'][reference]['brier4']:.4f}   "
+                f"{brier_text:>9}   {rate * (1 - rate):9.4f}"
             )
         base = all_moves["baseline"][reference]
         print(
             f"전체 4분류 Brier  WU {all_moves['brier']:.4f}  {reference} {base['brier']:.4f}"
         )
+        now = all_moves["baseline"].get("현재 순위")
+        if now and now["delta4_ci"] is not None:
+            low, high = now["delta4_ci"]
+            diff = all_moves["brier4"] - now["brier4"]
+            print(
+                f"4위 Brier 차이 WU−현재 순위  {diff:+.4f}  시드 쌍 95% CI [{low:+.4f}, {high:+.4f}]"
+            )
+        if base.get("vs_current_ci") is not None:
+            low, high = base["vs_current_ci"]
+            diff = base["brier4"] - all_moves["baseline"]["현재 순위"]["brier4"]
+            print(
+                f"4위 Brier 차이 GRP−현재 순위  {diff:+.4f}  시드 쌍 95% CI [{low:+.4f}, {high:+.4f}]"
+            )
+        if "hand_end" in all_moves:
+            h = all_moves["hand_end"]
+            print(
+                f"국 정산 직후 순위  {h['n']:,}건  적중률 {h['top1']:.1%}  NLL {h['nll']:.3f}  4위 Brier {h['brier4']:.4f}  국 시작 순위 {h['current_brier4']:.4f}"
+            )
         ci = base["delta4_ci"]
         if ci:
             print(
