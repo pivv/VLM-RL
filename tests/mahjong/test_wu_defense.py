@@ -54,6 +54,35 @@ def test_ron_threat_is_not_necessarily_the_winner(tmp_path):
     json.dumps(report, allow_nan=False)
 
 
+def test_duel_folder_counts_every_winner_without_inference(
+    tmp_path, monkeypatch, capsys
+):
+    data = game()
+    data["match"]["rounds"].append({"wins": [{"seat": 0, "hand_points": 8000}]})
+    files = {
+        "config": {"opponent": "web", "checkpoint": "wu"},
+        "paired": {"pairs": 1, "seeds": [{"focal": 0, "seed": 10}]},
+        "10-ppo": data,
+        "10-web": data,
+        "comparison": {k: {"hands": 20, "deal_in": 4, "agari": 6} for k in "AB"},
+    }
+    for name, value in files.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    report = tmp_path / "result.json"
+    monkeypatch.setattr(
+        "sys.argv", ["arena-defense", "--out", str(tmp_path), "--report", str(report)]
+    )
+    defense.main()
+    counts = json.loads(report.read_text())["web"]["counts"]
+    for totals in counts.values():
+        assert totals["wins"] == 6 and totals["dealt"] == 4
+        assert totals["wins.ron"] == 5 and totals["wins.tsumo"] == 1
+        assert totals["wins.open"] == totals["wins.riichi"] == 1
+        assert totals["wins.dama"] == 4
+    text = capsys.readouterr().out
+    assert "화료율 차이 WU−web  +0.00%p" in text and "평균 화료 8,000점" in text
+
+
 def test_wrong_minimum_is_measured_even_if_policy_avoids_it():
     c = Counter()
     danger = {1: 0.02, 2: 0.1, 3: 0.3}

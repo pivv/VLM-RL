@@ -811,6 +811,15 @@ bash scripts/mahjong_wu.sh duel "$new" core
 bash scripts/mahjong_wu.sh duel "$old@176" web --pairs 4
 ```
 
+저장된 대결에서 A가 WU인 경우 마지막에 표시된 비교 결과 폴더를 그대로 넘기면 패보만으로 화료·방총 격차를 확인할 수 있다.
+
+```bash
+bash scripts/mahjong_wu.sh arena-defense --out runs/wu-arena/2b2ec7e7061b-vs-web-1000570000 \
+  | grep -E '화료 .*국|화료율 차이|방총률 차이'
+```
+
+도중에 출력되는 JSON은 각 모델이 한 자리만 맡은 반장의 해당 좌석 기록이다. 최종 표와 위 분석은 두 배치의 모든 좌석을 집계한다. 화료율 차이는 론·쯔모로 한 번, 리치·멘젠 미리치·부로로 한 번 나눈다. 멘젠 미리치에는 미리치 쯔모도 포함한다. 복수 론은 화료자마다 한 건씩, 방총은 한 건으로 센다.
+
 학습과 분리된 GPU 노드에서 두 WU 모델을 128쌍 대결시키려면 다음처럼 실행한다.
 
 ```bash

@@ -93,6 +93,16 @@ def scan(data, candidate, counts, *, both=False):
                 )
             if kind == "riichi":
                 ready.add(s)
+        for win in hand["wins"]:
+            # Count each winning seat in a double ron, including the non-focal
+            # lineup. All columns use the same seat-round denominator.
+            c = counts[candidate(win["seat"])]
+            c["wins"] += 1
+            c["wins.ron" if "from" in win else "wins.tsumo"] += 1
+            c["wins." + ron_style([win], ready, called)] += 1
+            if win.get("hand_points") is not None:
+                c["win_points"] += win["hand_points"]
+                c["priced_wins"] += 1
         if bool(wins) != found:
             raise ValueError("missing source action in arena record")
     return samples
@@ -401,9 +411,20 @@ def show_rank(label, c):
 
 
 def show(name, counts, probes):
-    print(f"\n{name}  방총자 기준  복수 론은 한 건  실점은 합산")
+    print(f"\n{name}  좌석·국 기준  복수 론은 화료자별 집계, 방총은 한 건  실점은 합산")
     for side, c in counts.items():
         n = c["dealt"]
+        value = (
+            f"  평균 화료 {c['win_points'] / c['priced_wins']:,.0f}점"
+            if c["priced_wins"]
+            else ""
+        )
+        print(
+            f"{side}  화료 {c['wins']:,}/{c['hands']:,}국 ({c['wins'] / c['hands']:.2%})"
+            f"  론 {c['wins.ron']:,}  쯔모 {c['wins.tsumo']:,}"
+            f"  리치 {c['wins.riichi']:,}  멘젠 미리치 {c['wins.dama']:,}  부로 {c['wins.open']:,}"
+            + value
+        )
         print(
             f"{side}  {n:,}/{c['hands']:,}국 ({n / c['hands']:.2%})  실점 {c['paid']:,}점  "
             f"상대 리치 없음 {c['no_threat']:,}건  리치 중 다른 사람에게 방총 {c['other_winner']:,}건"
@@ -441,6 +462,12 @@ def show(name, counts, probes):
         def gap(*keys):
             return 100 * sum(a[k] / a["hands"] - b[k] / b["hands"] for k in keys)
 
+        print(
+            f"화료율 차이 WU−{name}  {gap('wins'):+.2f}%p  "
+            f"론 {gap('wins.ron'):+.2f}  쯔모 {gap('wins.tsumo'):+.2f}%p  /  "
+            f"리치 {gap('wins.riichi'):+.2f}  멘젠 미리치 {gap('wins.dama'):+.2f}  "
+            f"부로 {gap('wins.open'):+.2f}%p"
+        )
         print(
             f"방총률 차이 WU−{name}  {gap('dealt'):+.2f}%p  "
             f"선언패 {gap('hits.declare'):+.2f}  리치 후 {gap('hits.locked'):+.2f}  "
@@ -663,6 +690,8 @@ def analyze(
             original["deal_in"],
         ):
             raise ValueError("arena totals mismatch")
+        if "agari" in original and counts[side]["wins"] != original["agari"]:
+            raise ValueError("arena win count mismatch")
     show(name, counts, probes)
     result = {
         "counts": counts,
@@ -686,8 +715,10 @@ def analyze(
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--opponents", nargs="+", default=["mahjax", "epsilon"])
+    p.add_argument(
+        "--out", type=Path, required=True, help="WU run or a completed duel directory"
+    )
+    p.add_argument("--opponents", nargs="+")
     p.add_argument(
         "--step",
         type=int,
@@ -731,8 +762,18 @@ def main():
         if args.step is None
         else args.out / "arena-progress" / f"{args.step:04}"
     )
-    for name in args.opponents:
-        folder = parent / name
+    duel = (args.out / "comparison.json").is_file()
+    if duel:
+        config = json.loads((args.out / "config.json").read_bytes())
+        if not config.get("checkpoint") or config.get("candidate"):
+            p.error("저장된 대결의 A가 WU 체크포인트여야 합니다.")
+        if args.step is not None or args.opponents:
+            p.error("단일 대결 폴더에서는 --step과 --opponents를 생략하세요.")
+        opponents = [config["opponent"]]
+    else:
+        opponents = args.opponents or ["mahjax", "epsilon"]
+    for name in opponents:
+        folder = args.out if duel else parent / name
         if not (folder / "comparison.json").is_file():
             p.error(f"저장된 결과 없음  {folder / 'comparison.json'}")
         info = json.loads((folder / "comparison.json").read_bytes())["A"]
@@ -741,7 +782,7 @@ def main():
             from experiments import mahjong_wu_review as review
             from experiments.mahjong_mixed import load
 
-            paths = [parent / "model.pt"]
+            paths = [(args.out if duel else parent) / "model.pt"]
             if info.get("path"):
                 original = Path(info["path"])
                 paths.extend([args.out / "models" / original.name, original])
