@@ -7,6 +7,7 @@ from math import ceil
 from statistics import median
 
 from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_scale import MAHJAX_MATCHES
 
 
 def tower_ms(samples):
@@ -476,7 +477,11 @@ def summarize(rows):
                     timings[k].append(v)
             if (duration := r.get("update_seconds", 0)) > 0:
                 units = "matches" if r["start"] == "normal" else "practice_rounds"
-                if units == "matches" and r.get("matches", 0) > 0:
+                if (
+                    units == "matches"
+                    and r.get("matches", 0) > 0
+                    and not r.get("metrics_incomplete")
+                ):
                     normal_updates += 1
                     matches += r["matches"]
                     normal_seconds += duration
@@ -544,6 +549,11 @@ def summarize(rows):
                     "matches": matches,
                     "seconds": normal_seconds,
                     "matches_per_second": matches / normal_seconds,
+                    "days_per_18m_matches": MAHJAX_MATCHES
+                    * normal_seconds
+                    / matches
+                    / 86400,
+                    # Retain the previous field for saved profile readers.
                     "days_per_10m_matches": 10_000_000
                     * normal_seconds
                     / matches
@@ -685,7 +695,7 @@ def show(out, last, as_json, *, brief=False):
         if proj := section["normal_projection"]:
             print(
                 f"  일반 갱신 {proj['updates']:,}회 합계 {proj['matches']:,}반장  초당 {proj['matches_per_second']:.2f}반장"
-                f"  같은 속도에서 1,000만 반장 {proj['days_per_10m_matches']:.1f}일 (연습 제외)"
+                f"  이 구간 속도에서 1,800만 반장 {proj['days_per_18m_matches']:.1f}일 (연습 제외)"
             )
         if rates := section["per_second"]:
             print(

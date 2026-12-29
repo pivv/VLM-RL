@@ -609,3 +609,104 @@ def test_compare_normal_baseline_uses_only_later_commits(tmp_path, monkeypatch, 
         monkeypatch.setattr("sys.argv", cmd + [bad])
         with pytest.raises(SystemExit):
             bench.main()
+
+
+def test_since_restart_projects_only_new_full_normal_updates(
+    tmp_path, monkeypatch, capsys
+):
+    old = {"start_unix": 1, "gpus": ["H100"] * 8, "revision": "original"}
+    new = dict(old, start_unix=100, revision="optimized")
+    manifest = {
+        "sessions": [old, new],
+        "tables_per_gpu": 1024,
+        "goals": {"matches": 18_000_000, "practice_rounds": 912_000},
+    }
+    (tmp_path / "run.json").write_text(json.dumps(manifest))
+    full = {
+        "start": "normal",
+        "learner_session": new,
+        "matches": 8192,
+        "env_steps": 7_171_840,
+        "branch_steps": 13_186_469,
+        "ppo_steps": 7_043_715,
+        "ppo_epochs": 1,
+        "prism_rollin_rows": 300,
+        "ppo_timing": {"rollin_ties_skipped": 50, "rollin_joint_rows": 200},
+        "update_seconds": 350,
+        "collect_seconds": 196,
+        "ppo_update_seconds": 130,
+        "prism_before_seconds": 12,
+        "prism_after_seconds": 8,
+        "prism_review_batch": 1024,
+        "gpu_samples": [{"0": 63}],
+        "device_samples": [["PPO", 0, 61440]],
+    }
+    rows = [
+        dict(full, learner_session=old, update_seconds=716.8),
+        dict(full, learner_session=old, update_seconds=800),
+        dict(full, start="wait_drill", practice_rounds=16_384, update_seconds=9999),
+        dict(full, matches=1408),
+        full,
+        dict(full, update_seconds=366.8),
+        dict(full, update_seconds=9999),
+    ]
+    (tmp_path / "metrics.jsonl").write_text(
+        "".join(json.dumps(dict(r, iteration=i)) + "\n" for i, r in enumerate(rows, 1))
+    )
+    report = tmp_path / "projection.json"
+    argv = ["compare-speed", "--out", str(tmp_path), "--since-restart", "--last", "3"]
+    monkeypatch.setattr(
+        "sys.argv", argv + ["--baseline-update", "1", "--report", str(report)]
+    )
+    (tmp_path / "commit-0004.json").write_text('{"step":4}')
+    bench.main()
+    assert "이번 실행" in capsys.readouterr().out
+    assert not report.exists()
+    (tmp_path / "commit-0006.json").write_text('{"step":6}')
+    bench.main()
+    text = capsys.readouterr().out
+    assert text.startswith(
+        "일반 자기대국 1,800만 반장 예상  18일 5시간 30분 → 9일 2시간 45분"
+    )
+    assert "2.00배" in text and "1,000만" not in text
+    assert "PRISM 사전·사후 평가 평균 20.0초" in text
+    assert "400/500행" in text and "중앙값 63%" in text and "60.0 GiB" in text
+    wu = json.loads(report.read_text())["wu"]
+    assert [u["iteration"] for u in wu["updates"]] == [5, 6]
+    left = 18_000_000 - 4 * 8192 - 1408
+    assert wu["projection"] == pytest.approx(
+        {
+            "matches": 18_000_000,
+            "seconds": 787_500,
+            "baseline_seconds": 1_575_000,
+            "target_matches": 18_000_000,
+            "remaining_matches": left,
+            "remaining_seconds": left * 358.4 / 8192,
+        }
+    )
+    monkeypatch.setattr("sys.argv", argv)
+    bench.main()
+    assert "2회 기준" in capsys.readouterr().out
+
+
+def test_since_restart_rejects_different_hardware_and_incomplete_rows():
+    from argparse import Namespace
+
+    old = {"gpus": ["A100"] * 2, "start_unix": 1}
+    new = {"gpus": ["H100"] * 2, "start_unix": 10}
+    args = Namespace(last=3, matches_per_update=None, baseline_update=1)
+    info = {"tables_per_gpu": 1024, "sessions": [old, new]}
+    row = {
+        "iteration": 1,
+        "learner_session": old,
+        "start": "normal",
+        "matches": 2048,
+        "update_seconds": 200,
+    }
+    current = dict(row, iteration=2, learner_session=new)
+    assert (
+        bench.restart_summary([row, dict(current, metrics_incomplete=True)], info, args)
+        is None
+    )
+    with pytest.raises(ValueError, match="같은 GPU"):
+        bench.restart_summary([row, current], info, args)

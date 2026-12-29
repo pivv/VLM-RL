@@ -12,6 +12,7 @@ import sys
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 
 from experiments import mahjong_wu_bench_jax as reference
@@ -19,6 +20,7 @@ from experiments import mahjong_wu_jax_runtime as runtime
 from experiments import mahjong_wu_profile as profile
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_args import EVENT_RATES, LEGACY_EVIDENCE
+from experiments.mahjong_wu_scale import MAHJAX_MATCHES
 from experiments.run_storage import atomic, digest
 
 
@@ -416,7 +418,7 @@ def compare(wu, ref):
     return result
 
 
-def display(wu, ref, diff):
+def display_rates(wu):
     print(
         "WU 일반 갱신",
         [u["iteration"] for u in wu["updates"]],
@@ -440,6 +442,149 @@ def display(wu, ref, diff):
         )
         if comparison["mixed_sizes"]:
             print("갱신별 반장 수가 다릅니다. 병렬도와 고정 비용이 달라질 수 있습니다.")
+
+
+def project_matches(wu, info, committed):
+    """Extrapolate only the elapsed time of actual self-play updates."""
+    seconds = wu["wall_seconds"]["total"] / wu["matches"]
+    target = info.get("goals", {}).get("matches") or info.get("wu_matches")
+    projection = {"matches": MAHJAX_MATCHES, "seconds": MAHJAX_MATCHES * seconds}
+    if baseline := wu.get("baseline"):
+        previous = baseline["baseline_seconds"]["total"] / baseline["matches"]
+        projection["baseline_seconds"] = MAHJAX_MATCHES * previous
+    if target:
+        projection["target_matches"] = target
+        # All committed normal games contribute to progress, including short
+        # batches and earlier sessions. Never infer it from the update number.
+        normal = [r for r in committed if r.get("start") == "normal"]
+        if normal and all((r.get("matches") or 0) > 0 for r in normal):
+            left = max(0, target - sum(r["matches"] for r in normal))
+            projection.update(remaining_matches=left, remaining_seconds=left * seconds)
+    return projection
+
+
+def show_projection(projection):
+    def elapsed(seconds):
+        days, rem = divmod(round(seconds / 60), 1440)
+        hours, minutes = divmod(rem, 60)
+        return f"{days}일 {hours}시간 {minutes}분"
+
+    new = projection["seconds"]
+    line = f"일반 자기대국 {projection['matches'] // 10_000:,}만 반장 예상  "
+    if previous := projection.get("baseline_seconds"):
+        change = previous - new
+        line += f"{elapsed(previous)} → {elapsed(new)}"
+        if round(change / 60):
+            line += f"  {elapsed(abs(change))} {'단축' if change > 0 else '증가'}"
+    else:
+        line += elapsed(new)
+    print(line)
+    if "remaining_matches" in projection:
+        print(
+            f"저장 기준 일반 {projection['remaining_matches']:,}/{projection['target_matches']:,}반장 남음  약 {elapsed(projection['remaining_seconds'])}"
+        )
+    print(
+        "일반 갱신 속도 유지 가정  PRISM·PPO·저장 포함  연습·별도 대결·중단 시간 제외"
+    )
+
+
+def restart_summary(rows, info, args):
+    """Restrict both sides to full, committed updates on matching hardware."""
+    sessions = info.get("sessions", [])
+    if not sessions or not (start := sessions[-1].get("start_unix")):
+        raise ValueError("run.json에 실행 시각이 없습니다. --wu-only로 확인하세요.")
+    session = sessions[-1]
+    devices = session.get("gpus") or info.get("gpus", [])
+    size = args.matches_per_update or (info.get("tables_per_gpu") or 0) * len(devices)
+    if not devices or size <= 0:
+        raise ValueError(
+            "GPU와 갱신당 반장 수가 필요합니다. --matches-per-update를 확인하세요."
+        )
+    eligible = [
+        row
+        for row in rows
+        if row["start"] == "normal"
+        and row.get("matches") == size
+        and row.get("update_seconds", 0) > 0
+        and not row.get("metrics_incomplete")
+        and (row.get("learner_session") or {}).get("gpus") == devices
+    ]
+    # A launcher entry alone does not establish which learner wrote an update.
+    # In particular, do not fall back to rows from the previous launch.
+    current = [r for r in eligible if r["learner_session"].get("start_unix") == start][
+        -args.last :
+    ]
+    if not current:
+        revision = (session.get("revision") or "-")[:8]
+        print(
+            f"이번 실행 {revision}  저장 완료된 일반 {size:,}반장 갱신 없음  이전 실행 제외"
+        )
+        return None
+    prior = [
+        r
+        for r in eligible
+        if (r["learner_session"].get("start_unix") or start) < start
+        and (args.baseline_update is None or r["iteration"] == args.baseline_update)
+    ]
+    if args.baseline_update is not None and not prior:
+        raise ValueError(
+            f"기준 갱신은 이전 실행의 같은 GPU 구성, 일반 {size:,}반장이어야 합니다."
+        )
+    wu = wu_summary(current, args.last, info)
+    if prior:
+        baseline = wu_summary(prior[-1:], 1, info)
+        wu["baseline"] = compare_update(wu, baseline)
+    wu["projection"] = project_matches(wu, info, rows)
+    show_projection(wu["projection"])
+    display_rates(wu)
+    update = wu["updates"][-1]
+    version = (update["revision"] or "-")[:8]
+    print(
+        f"이번 실행 {version}  GPU {len(devices)}장  일반 {size:,}반장당 {wu['wall_seconds']['total'] / len(current):.1f}초"
+    )
+    seconds = wu["wall_seconds"]
+    if "prism_before" in seconds and "prism_after" in seconds:
+        times = (seconds["prism_before"] + seconds["prism_after"]) / len(current)
+        batch = update["prism_review_batch"]
+        print(
+            f"PRISM 사전·사후 평가 평균 {times:.1f}초"
+            + (f"  최근 최대 {batch:,}행" if batch else "")
+        )
+    suffix = sum(
+        r.get("prism_rollin_rows", 0) * r.get("ppo_epochs", 1) for r in current
+    )
+    processed = suffix - wu["rollin_ties_skipped"]
+    if processed > 0:
+        joined = wu["rollin_joint_rows"]
+        print(
+            f"PPO 롤인 합산 기록 {joined:,}/{processed:,}행 ({joined / processed:.1%})  동률 생략 제외"
+        )
+    for phase in ("normal", "prism"):
+        samples = [
+            w[phase]
+            for r in current
+            for w in r.get("collector_latency", [])
+            if phase in w
+        ]
+        if costs := profile.tower_ms(samples):
+            print(f"{phase} 추론/배치  {profile.tower_text(costs)}")
+    usage = [
+        v
+        for r in current
+        for sample in r.get("gpu_samples", [])
+        for v in sample.values()
+    ]
+    peaks = [mib for r in current for _, _, mib in r.get("device_samples", [])]
+    if usage:
+        print(
+            f"GPU 사용률 중앙값 {median(usage):.0f}%  표본 {len(usage):,}건"
+            + (f"  장치 메모리 표본 최대 {max(peaks) / 1024:.1f} GiB" if peaks else "")
+        )
+    return wu
+
+
+def display(wu, ref, diff):
+    display_rates(wu)
     for s in wu["rejected_launches"]:
         print(f"학습기 잠금 실패로 제외  {s['start']}  {s['revision'][:8]}")
     versions = set()
@@ -585,6 +730,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
     parser.add_argument(
+        "--since-restart",
+        action="store_true",
+        help="Show only full WU updates from the latest launch, against a prior launch. No GPU work.",
+    )
+    parser.add_argument(
         "--baseline-update",
         type=int,
         help="Compare only subsequent normal updates against this saved normal update",
@@ -648,6 +798,16 @@ def main():
     }.items():
         parser.add_argument("--" + name.replace("_", "-"), type=int, default=default)
     args = parser.parse_args()
+    if args.since_restart and (
+        args.prepare
+        or args.check_only
+        or args.jax_result
+        or args.probe
+        or args.probe_result
+        or args.probe_latest
+        or args.through is not None
+    ):
+        parser.error("--since-restart reads the latest WU session only")
     if args.python_version and not args.prepare:
         parser.error("--python-version is only used with --prepare")
     if args.probe_latest:
@@ -679,6 +839,26 @@ def main():
     manifest = args.out / "run.json"
     info = json.loads(manifest.read_text()) if manifest.exists() else {}
     rows = profile.read(args.out)
+    if args.matches_per_update is not None and args.matches_per_update <= 0:
+        parser.error("--matches-per-update must be positive")
+    if args.since_restart:
+        try:
+            wu = restart_summary(rows, info, args)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if wu and args.report:
+            try:
+                path = reserve_report(args.report)
+            except OSError as exc:
+                parser.error(f"보고서 저장 경로 확인  {args.report}  {exc}")
+            with atomic(path) as output:
+                output.write(
+                    json.dumps(
+                        {"wu": wu}, ensure_ascii=False, allow_nan=False, indent=2
+                    ).encode()
+                )
+            print("측정 결과 저장", path)
+        return
     window = rows
     if args.through is not None:
         if not 1 <= args.through <= len(rows):
@@ -696,8 +876,6 @@ def main():
             )
             window = window[step:]
         if args.matches_per_update is not None:
-            if args.matches_per_update < 1:
-                parser.error("--matches-per-update must be positive")
             window = [r for r in window if r.get("matches") == args.matches_per_update]
         wu = wu_summary(window, args.last, info, log=args.out / "train.log")
         if baseline:
