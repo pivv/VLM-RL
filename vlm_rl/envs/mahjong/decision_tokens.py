@@ -182,35 +182,13 @@ class DrawEncoder(nn.Module):
         return prior * torch.sigmoid(scores + q[..., -1:])
 
     def forward(self, tokens, plans, slots, state, *, stock=None, passage=None):
-        facts = draw_recovery.unpack(plans, state.dtype)
         # Same candidate outcomes in both towers. Only the central critic
         # can remove draws fully accounted for by the other concealed hands.
         left = (1 - state[:, 54:88]).clamp(0, 1) if stock is None else stock
         available = left[:, None]
         valid = (plans[..., 3] & 1) != 0
-        useful = (plans[..., 3] & 32) != 0
         mass = available * valid
-        replacement = (plans[..., 3] & draw_recovery.RINSHAN) != 0
-        wins = plans[..., 2].clamp_min(1)
-        conditional = torch.stack(
-            (
-                replacement,
-                plans[..., 2] > 0,
-                plans[..., 0] / wins / 13,
-                plans[..., 1] / wins / 80,
-            ),
-            -1,
-        )
-        facts = facts.masked_fill(replacement[..., None], 0)
-        x = torch.cat(
-            (
-                facts,
-                useful[..., None],
-                mass[..., None],
-                conditional * replacement[..., None],
-            ),
-            -1,
-        )
+        x = draw_recovery.draw_features(plans, mass)
         x = self.project(x) + self.face
         if passage is not None:
             # Present evidence can inform the gate, never the future draw mass.

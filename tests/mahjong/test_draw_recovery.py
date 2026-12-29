@@ -32,6 +32,34 @@ def counts(cards):
     return tuple(cards.count(i) for i in range(34))
 
 
+@pytest.mark.parametrize("dtype", [torch.int16, torch.int32, torch.int64])
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_draw_features_match_wide_unpack_and_replacement_quotes(dtype, device):
+    plans = torch.zeros(2, 4, 34, 4, dtype=dtype, device=device)
+    plans[0, 0] = torch.tensor([2047, 511, 135, 63], device=device)
+    plans[0, 1] = torch.tensor([1025, 257, 1, 17], device=device)
+    plans[1, 0] = torch.tensor([8, 116, 3, dr.RINSHAN | 33], device=device)
+    plans[1, 1] = torch.tensor([0, 0, 0, dr.RINSHAN | 1], device=device)
+    plans = plans[:, :3]  # non-contiguous, including a padding slot
+    mass = torch.rand(plans.shape[:-1], device=device)
+    regular = dr.unpack(plans.long(), torch.float32)
+    regular[1] = 0
+    expected = torch.zeros(*mass.shape, 32, device=device)
+    expected[..., :26] = regular
+    expected[..., 26] = (plans[..., 3] & 32) != 0
+    expected[..., 27] = mass
+    expected[1, :2, :, 28] = 1
+    expected[1, 0, :, 29] = 1
+    expected[1, 0, :, 30:] = (
+        torch.tensor([8, 116], device=device)
+        / 3
+        / torch.tensor([13, 80], device=device)
+    )
+    torch.testing.assert_close(dr.draw_features(plans, mass), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "cards",
     [

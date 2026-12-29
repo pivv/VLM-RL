@@ -22,21 +22,56 @@ FIELDS = ROUTES + 6
 FACE_FIELDS = len(prospects.GOALS) + len(er.FAMILIES) + 6
 
 
-def unpack(codes, dtype):
+def _face_parts(codes):
     import torch
 
     def bits(col, n):
-        return (codes[..., col, None] >> torch.arange(n, device=codes.device)) & 1
+        # Keep the shifts at the storage width. A default int64 arange
+        # widens every bit for every candidate and all 34 possible draws.
+        shifts = torch.arange(n, device=codes.device, dtype=codes.dtype)
+        return (codes[..., col, None] >> shifts) & 1
 
-    return torch.cat(
+    return (
+        bits(0, len(prospects.GOALS)),
+        bits(1, len(er.FAMILIES)),
+        codes[..., 2:3] / 32,
+        bits(3, 5),
+    )
+
+
+def unpack(codes, dtype):
+    import torch
+
+    return torch.cat(_face_parts(codes), -1).to(dtype)
+
+
+def draw_features(plans, mass):
+    """Expand the four packed fields into the DrawEncoder input in one pass."""
+    import torch
+
+    replacement = (plans[..., 3] & RINSHAN) != 0
+    # Replacement draws reuse the same shorts for scores. Clear their four
+    # source fields before expanding, instead of masking 26 float features.
+    ordinary = plans.masked_fill(replacement[..., None], 0)
+    wins = plans[..., 2].clamp_min(1)
+    conditional = torch.stack(
         (
-            bits(0, len(prospects.GOALS)),
-            bits(1, len(er.FAMILIES)),
-            codes[..., 2:3] / 32,
-            bits(3, 5),
+            replacement,
+            plans[..., 2] > 0,
+            plans[..., 0] / wins / 13,
+            plans[..., 1] / wins / 80,
         ),
         -1,
-    ).to(dtype)
+    )
+    return torch.cat(
+        (
+            *_face_parts(ordinary),
+            (plans[..., 3:4] & 32) != 0,
+            mass[..., None],
+            conditional * replacement[..., None],
+        ),
+        -1,
+    )
 
 
 def progress(hand, packed, winds, left, useful, faces=None):
