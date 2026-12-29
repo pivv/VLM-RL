@@ -217,13 +217,17 @@ class Responses(nn.Module):
                 self.future.bias.zero_()
                 self.future.bias[[1, 4, 8, 9, 10]] = -3.0
 
-    def personal(self, state, faces, shape, safety):
+    def personal(self, state, faces, shape, safety, forecast=None):
         # Same suit order as the 34-face queries. Melds stay in public history.
         index = (faces - 1) % 34
         copies = state[:, 20:54].gather(1, index)
         visible = state[:, 54:88].gather(1, index)
         flags = (safety > 0).float()
         common = (copies[..., None], visible[..., None], (faces > 34)[..., None])
+        base = self.face(faces)
+        if forecast is not None:
+            # Project once per hand. Only private rows receive the result.
+            base = base + self.forecast(forecast)
         if self.pair_hands:
             # Share parameters and physical tile IDs, not the contextual
             # representation or any of the other two rivals' safety flags.
@@ -238,10 +242,10 @@ class Responses(nn.Module):
                 ),
                 -1,
             )
-            held = self.tile(fields) + self.face(faces)[:, None]
+            held = self.tile(fields) + base[:, None]
             return self.board(state), held.flatten(1, 2)
         fields = torch.cat((shape, flags, *common), -1)
-        return self.board(state), self.tile(fields) + self.face(faces)
+        return self.board(state), self.tile(fields) + base
 
     @staticmethod
     def board(state):

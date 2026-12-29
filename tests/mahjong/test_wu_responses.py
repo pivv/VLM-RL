@@ -7,8 +7,10 @@ import pytest
 import torch
 
 from experiments.mahjong_wu_diagnostics import Predictions
+from vlm_rl.envs.mahjong import calculated_hand as calc
 from vlm_rl.envs.mahjong import opponents as op
-from vlm_rl.envs.mahjong import wu_fast, wu_link, wu_resident
+from vlm_rl.envs.mahjong import preview_reuse, wu_fast, wu_link, wu_resident
+from vlm_rl.envs.mahjong import yaku_distance as yd
 
 from .test_riichi_kan import READY, deal
 from .test_wu_ftt import build, cli, mixed, options, ppo, setup
@@ -235,18 +237,117 @@ def test_response_gradients_observed_arm_and_metrics():
     assert not duel.grad[0, 1:, 0, 2].any()
 
 
-def test_upgrade_preserves_decision_and_adam_state():
-    old = setup(
-        "--ftt-model",
-        "--no-opponent-style",
-        "--no-meld-visibility",
-        "--reader-width",
-        "32",
-        "--no-early-faces",
-        "--no-oracle-draws",
+def test_matchup_hand_groups_quotes_by_slot_and_action():
+    state = torch.zeros(2, 89)
+    state[0, 19] = 1
+    state[:, 54:88] = 1
+    state[:, 58:60] = 0
+    choices = torch.tensor(
+        [[[1, -1, 2], [1, 1, 2], [1, 0, 3], [3, 0, 2], [0, 0, 0]]] * 2
     )
-    for flag in ("pair_hands", "early_faces", "action_outcomes", "oracle_draws"):
-        old.pop(flag)
+    rows = torch.zeros(2, 6, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = torch.tensor([1, 1, 1, 2, 3, 4])
+    rows[..., yd.KNOWN] = 1
+    rows[..., yd.MODE] = torch.tensor(
+        [yd.TSUMO, yd.TSUMO, yd.RON, yd.TSUMO, 0, yd.TSUMO]
+    )
+    rows[..., yd.WAIT] = torch.tensor([5, 39, 5, 5, 0, 6])
+    rows[..., yd.UNSEEN] = torch.tensor([3, 1, 3, 3, 0, 4])
+    rows[..., yd.POINTS] = torch.tensor([20, 40, 30, 80, 0, 60])
+    rows[:, 1, yd.TYPES + 8] = 1
+    rows[:, 4, yd.FURITEN] = rows[:, 4, yd.POSSIBLE] = 1
+    rows[:, 4, yd.DIST] = 2
+    plans = torch.zeros(2, 3, 34, 4, dtype=torch.int16)
+    plans[:, :, 4, 3] = 3 | 128 | 256
+    plans[:, :, 4, 2] = 2
+    plans[:, :, 5, 3] = 3 | 128
+    slots = torch.tensor([[2, 19, 0]] * 2)
+    f, own = calc.matchup_forecast(state, choices, rows, plans, slots)
+    torch.testing.assert_close(
+        own, calc.draw_chances(state, choices, rows, None, None)[0]
+    )
+    assert f.shape == (2, 14, calc.MATCHUP_FIELDS)
+    assert not f[:, [0, *range(3, 14)]].any()
+    a = f[0, 1]
+    assert a[0] == a[calc.ARM_FIELDS] == 1
+    assert a[2] == 3 / 8 and a[6] == 4 / 8 and a[8] == 25 / 80
+    assert a[9 + 8] == pytest.approx(1 / 7)
+    assert a[calc.ARM_FIELDS + 8] == 1
+    assert f[0, 2, 2 * calc.ARM_FIELDS] == pytest.approx(1 / 3)
+    assert f[0, 2, -6] == 1
+    torch.testing.assert_close(a[-5:], torch.tensor([1.0, 1, 0.5, 0.5, 2 / 32]))
+    assert not f[1, :, -5:].any() and not f[1, :, 6].any()
+
+
+def test_matchup_forecast_is_private_and_trainable():
+    from .test_wu_suits import rename, sample
+
+    model = build_policy()
+    project = model.opponents.responses.forecast
+    assert model.matchup_forecast and not project.weight.count_nonzero()
+    obs = sample()
+    x = model._inputs([obs, rename(obs, (1, 0, 2))])
+    f, _ = calc.matchup_forecast(x[0], x[2], x[7], x[17], x[18])
+    torch.testing.assert_close(f[0], f[1])
+    with torch.no_grad():
+        before = read(model, x)
+        project.weight.normal_(std=0.05)
+        after = read(model, x)
+        for i in (2, 3, 4):
+            torch.testing.assert_close(before[i], after[i], atol=0, rtol=0)
+        torch.testing.assert_close(
+            before[-1].response_logits, after[-1].response_logits, atol=0, rtol=0
+        )
+        assert (
+            (before[-1].matchup_logits != after[-1].matchup_logits)
+            .flatten(2)
+            .any(-1)
+            .all()
+        )
+    read(model, x)[-1].matchup_logits.square().sum().backward()
+    assert project.weight.grad.abs().sum() > 0
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("device_links", [False, True])
+def test_matchup_forecast_preview_only_shares_matching_discards(device_links):
+    from .test_grouped_responses import chi_table
+
+    model = build_policy()
+    model.opponents.responses.forecast.weight.normal_(std=0.1)
+    x = model._inputs(
+        [t.observation for t in (deal(READY, [33]), deal(READY, [20]), chi_table())]
+    )
+    assert list(x.links) == [(0, 0, True), (1, 1, False)]
+    if device_links:
+        links = preview_reuse.DeviceLinks(torch.tensor([1, 2, 0]), 2, 1)
+        x = preview_reuse.Inputs(x, links, x.predictions)
+    a, b = read(model, x), read(model, tuple(x))
+    torch.testing.assert_close(
+        a[-1].matchup_logits, b[-1].matchup_logits, atol=2e-5, rtol=2e-5
+    )
+
+
+@pytest.mark.parametrize("prior", ["suits", "outcomes"])
+def test_upgrade_preserves_decision_and_adam_state(prior):
+    if prior == "suits":
+        old = setup(
+            "--ftt-model",
+            "--no-opponent-style",
+            "--no-meld-visibility",
+            "--reader-width",
+            "32",
+            "--no-early-faces",
+            "--no-oracle-draws",
+        )
+        for flag in ("pair_hands", "early_faces", "action_outcomes", "oracle_draws"):
+            old.pop(flag)
+    else:
+        old = setup("--ftt-model", "--no-matchup-forecast")
+    old.pop("matchup_forecast")
+    assert not options.settings(cli("--ftt-model"), 2, old, completed=176)[
+        "matchup_forecast"
+    ]
     new = options.settings(
         cli(
             "--ftt-model",
@@ -254,14 +355,16 @@ def test_upgrade_preserves_decision_and_adam_state():
             "--meld-visibility",
             "--action-outcomes",
             "--oracle-draws",
+            "--matchup-forecast",
         ),
         2,
         old,
         completed=176,
     )
-    assert new["oracle_draws"]
-    assert new["action_outcomes"] and not new["pair_hands"] and not new["early_faces"]
-    assert new["arch"]["reader_width"] == 32
+    assert new["oracle_draws"] and new["matchup_forecast"] and new["action_outcomes"]
+    assert new["pair_hands"] == new["early_faces"] == (prior == "outcomes")
+    if prior == "suits":
+        assert new["arch"]["reader_width"] == 32
     prev, cfg = (ppo.training_config(build(s)) for s in (old, new))
     assert ppo.compatible_resume(prev, cfg, completed=176)
     assert not ppo.compatible_resume(cfg, prev, completed=176)
@@ -288,6 +391,8 @@ def test_upgrade_preserves_decision_and_adam_state():
         a, b = read(source, x), read(target, x)
         for i in (0, 2, 3, 4):
             torch.testing.assert_close(a[i], b[i], atol=1e-5, rtol=1e-5)
+        if prior == "outcomes":
+            torch.testing.assert_close(a[-1].matchup_logits, b[-1].matchup_logits)
 
 
 def test_timeline_censors_declaration_discard_and_tracks_both_directions():

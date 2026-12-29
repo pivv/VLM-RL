@@ -34,7 +34,13 @@ def collection_options(parser):
 MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
-UPGRADES = ("opponent_style", "meld_visibility", "action_outcomes", "oracle_draws")
+UPGRADES = (
+    "opponent_style",
+    "meld_visibility",
+    "action_outcomes",
+    "oracle_draws",
+    "matchup_forecast",
+)
 LEGACY_EVIDENCE = {
     "reader_passage": False,
     "reader_discard_sources": False,
@@ -45,6 +51,7 @@ LEGACY_EVIDENCE = {
     "opponent_style": False,
     "action_outcomes": False,
     "oracle_draws": False,
+    "matchup_forecast": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -67,6 +74,7 @@ VRPO_EVIDENCE = {
     "opponent_style": False,
     "action_outcomes": False,
     "oracle_draws": False,
+    "matchup_forecast": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -172,6 +180,10 @@ def evidence_options(parser):
             "early_faces",
             "read public 34-face tokens alongside discards and melds from layer one",
         ),
+        (
+            "matchup_forecast",
+            "add calculated discard prospects to private matchup hands",
+        ),
         ("pair_hands", "one separately masked view of our hand per rival"),
         (
             "action_outcomes",
@@ -267,6 +279,7 @@ FTT_MODEL = {
     "opponent_style": True,
     "action_outcomes": True,
     "oracle_draws": True,
+    "matchup_forecast": True,
     "pair_hands": True,
     "early_faces": True,
     "meld_visibility": True,
@@ -402,6 +415,7 @@ def settings(args, count, saved=None, *, completed=0):
         ):
             defaults.pop("action_outcomes", None)
             defaults.pop("pair_hands", None)
+            defaults.pop("matchup_forecast", None)
         args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
@@ -483,6 +497,8 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--early-faces requires --reader-counts-only")
     if evidence["pair_hands"] and not evidence["opponent_style"]:
         raise ValueError("--pair-hands requires --opponent-style")
+    if evidence["matchup_forecast"] and not evidence["opponent_style"]:
+        raise ValueError("--matchup-forecast requires --opponent-style")
     if evidence["action_outcomes"] and not evidence["opponent_style"]:
         raise ValueError("--action-outcomes requires --opponent-style")
     if evidence["opponent_style"] and (

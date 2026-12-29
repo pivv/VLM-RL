@@ -89,11 +89,14 @@ def combine(saved, fresh, index):
     return saved.index_select(0, index)
 
 
-def complete(fn, args, links, source, *, quote_width=None):
+def complete(fn, args, links, source, *, quote_width=None, same_choices=False):
     """Run the predictor on missing rows only, restoring the original order."""
+    # Passing on a draw offer and its hypothetical discard have the same
+    # public history but different private discard features.
+    same_choices = same_choices or quote_width is not None
     if isinstance(links, DeviceLinks):
-        return links.complete(fn, args, source, quote_width)
-    shared = {i: j for i, j, same in links if same or quote_width is None}
+        return links.complete(fn, args, source, quote_width, same_choices)
+    shared = {i: j for i, j, same in links if same or not same_choices}
     if not shared:
         return fn(*args)
     state = args[0]
@@ -123,15 +126,15 @@ class DeviceLinks:
         self.shared = shared
         self.reach = reach
 
-    def complete(self, fn, args, source, quote_width):
+    def complete(self, fn, args, source, quote_width, same_choices):
         scores = quote_width is not None
-        known = self.reach if scores else self.shared
+        known = self.reach if same_choices else self.shared
         if not known:
             return fn(*args)
         saved = source.visibility if scores else source.opponents
         key = self.lookup
         # Declaration previews precede all projected hands in the layout.
-        valid = (key > 0) & (key <= self.reach if scores else True)
+        valid = (key > 0) & (key <= self.reach if same_choices else True)
         missing = len(key) - known
         fresh = None
         if missing:

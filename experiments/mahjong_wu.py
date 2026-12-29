@@ -159,6 +159,10 @@ def preflight(args, mark=print):
             print(
                 f"손패 묶음은 첫 층부터 판·해당 상대 좌석 참조  {start}층부터 내 자리와 해당 상대의 34패·버림패·부로 참조"
             )
+    if plan.matchup_forecast:
+        print(
+            "예측기 손패 전망  타패별 역 거리 · 리치/보류 타점 · 다음 쯔모 · 대기 변경 · 후리텐 회피"
+        )
     if plan.oracle_draws:
         print(
             "Critic  네 자리 잔여패 기준 다음 쯔모 전망 · 대기 변경 · 후리텐 회피  예측기 입력 없음"

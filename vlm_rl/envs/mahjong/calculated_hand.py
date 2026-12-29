@@ -3,11 +3,12 @@
 import torch
 from torch import nn
 
+from . import draw_recovery, extra_routes, overtake, placement, wu_fast
 from . import hand_forecast as hf
-from . import overtake, placement, wu_fast
 from . import wait_profiles as wp
 from . import yaku_distance as yd
-from .hand_observer import route_options
+from .constants import PAD_HAND, YAKUS
+from .hand_observer import route_options, yaku_distances
 
 # Same 15 fields as the held-out discard probe. No weights from the probe.
 SCALES = (4, 1, 1, 3, 1, 17, 68, 8, 32, 8, 32, 1, 4, 1, 8)
@@ -43,7 +44,7 @@ def oracle_draw_chances(state, choices, rows, stock, hands):
 
 
 @torch.no_grad()
-def draw_chances(state, choices, rows, ready, local):
+def draw_chances(state, choices, rows, ready, local, *, own=None):
     """One exchangeable unseen draw, not the probability of winning the round.
 
     The decision reader has resolved each chi/pon to one continuation.
@@ -52,12 +53,112 @@ def draw_chances(state, choices, rows, ready, local):
     """
     unseen = 4 * (1 - state[:, 54:88].float()).clamp_min(0)
     scale = (state[:, 19:20] > 0) / unseen.sum(1, keepdim=True).clamp_min(1)
-    own = _fixed_draw(choices, rows, scale)
+    if own is None:
+        own = _fixed_draw(choices, rows, scale)
     if local is None:
         return own, own.new_zeros(len(rows), 3)
     tenpai = torch.where(state[:, 5:8] > 0, 1.0, ready.float())
     waits = local[..., 1:35].float().sigmoid()
     return own, tenpai * (waits * unseen[:, None]).sum(-1) * scale
+
+
+# Each arm has a legal-cut flag, four fields per win mode and yaku shares.
+# Structural routes and the next-draw recovery table describe the ordinary cut.
+ARM_FIELDS = 1 + 2 * 4 + len(YAKUS)
+ROUTE_FIELDS = len(hf.GOALS) + len(extra_routes.FAMILIES)
+MATCHUP_FIELDS = 2 * ARM_FIELDS + ROUTE_FIELDS + 1 + 5
+
+
+def _draw_changes(plans, slots, unseen, scale):
+    """Fraction of unseen copies allowing each change, in physical hand order."""
+    flags = plans[..., 3]
+    checked = ((flags & 3) == 3) & ((flags & draw_recovery.RINSHAN) == 0)
+    mass = checked * unseen[:, None]
+    gain = plans[..., 2].clamp_min(0)
+    wider = (mass * (gain > 0)).sum(-1)
+    changes = torch.stack(
+        (
+            checked.any(-1) & (scale > 0),
+            (mass * ((flags & 128) != 0)).sum(-1) * scale,
+            (mass * ((flags & 256) != 0)).sum(-1) * scale,
+            wider * scale,
+            (mass * gain).sum(-1) / wider.clamp_min(1) / 32 * (scale > 0),
+        ),
+        -1,
+    )
+    # Special slots include a copy of the chosen decline. It must never
+    # double the mass of the underlying ordinary cut.
+    dest = slots.long().masked_fill(slots > PAD_HAND, 0)
+    out = changes.new_zeros(len(slots), PAD_HAND + 1, changes.size(-1))
+    out.scatter_add_(1, dest[..., None].expand_as(changes), changes)
+    return out[:, 1:]
+
+
+@torch.no_grad()
+def matchup_forecast(state, choices, rows, plans, slots):
+    """Private, pre-choice evidence shared by all three matchup hands.
+
+    Use physical face order before suit remapping. Only exchangeable unseen
+    copies and legal quotes enter, never a hidden hand or a selected action.
+    """
+    unseen = 4 * (1 - state[:, 54:88].float()).clamp_min(0)
+    left = unseen.sum(1, keepdim=True).clamp_min(1)
+    scale = (state[:, 19:20] > 0) / left
+    parent = rows[..., yd.PARENT].long()
+    mode = rows[..., yd.MODE]
+    copies = rows[..., yd.UNSEEN].float() * (rows[..., yd.KNOWN] > 0)
+    ron = copies * (mode == yd.RON)
+    tsumo = copies * (mode == yd.TSUMO)
+    score = wu_fast.columns(rows, yd.HAN, yd.POINTS).float()
+    facts = torch.cat(
+        (
+            ron[..., None],
+            ron[..., None] * score,
+            tsumo[..., None],
+            tsumo[..., None] * score,
+            (ron + tsumo)[..., None] * rows[..., yd.TYPES : yd.WIDTH],
+            rows[..., yd.FURITEN, None],
+        ),
+        -1,
+    )
+    totals = facts.new_zeros(len(rows), choices.size(1) + 1, facts.size(-1))
+    totals.scatter_add_(1, parent[..., None].expand_as(facts), facts)
+    ron, tsumo, yaku, furiten = totals[:, 1:].split((3, 3, len(YAKUS), 1), -1)
+    own = (tsumo[..., 0] * scale).clamp_max(1)
+
+    def quotes(values, fraction):
+        mass, han, points = values.unbind(-1)
+        divisor = mass.clamp_min(1)
+        return torch.stack(
+            (mass > 0, fraction, han / divisor / 13, points / divisor / 80), -1
+        )
+
+    arm = torch.cat(
+        (
+            (choices[..., :1] == 1),
+            quotes(ron, ron[..., 0] / left),
+            quotes(tsumo, own),
+            yaku / (ron[..., :1] + tsumo[..., :1]).clamp_min(1),
+        ),
+        -1,
+    )
+    # The same physical tile may have both ordinary and declaration quotes.
+    # Absent / masked actions are sent to slot zero, including passes and calls.
+    cut = choices[..., 0] == 1
+    reach = choices[..., 1] == 1
+    dest = (choices[..., 2].long() + PAD_HAND * reach).masked_fill(~cut, 0)
+    held = arm.new_zeros(len(rows), 2 * PAD_HAND + 1, ARM_FIELDS)
+    held.scatter_add_(1, dest[..., None].expand_as(arm), arm)
+    plain, declared = held[:, 1:].split(PAD_HAND, 1)
+
+    distance = yaku_distances(rows, choices.size(1))
+    proximity = (distance < 99) / (1 + distance.float())
+    route = torch.cat((proximity, furiten > 0), -1)
+    structural = arm.new_zeros(len(rows), PAD_HAND + 1, route.size(-1))
+    index = dest.masked_fill(reach, 0)
+    structural.scatter_add_(1, index[..., None].expand_as(route), route)
+    changes = _draw_changes(plans, slots, unseen, scale)
+    return torch.cat((plain, declared, structural[:, 1:], changes), -1), own
 
 
 @torch.no_grad()

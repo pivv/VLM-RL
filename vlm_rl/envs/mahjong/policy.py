@@ -576,6 +576,7 @@ class MahjongPolicy(DiscreteActorCritic):
         opponent_style=False,
         action_outcomes=False,
         oracle_draws=False,
+        matchup_forecast=False,
         pair_hands=False,
         early_faces=False,
         meld_visibility=False,
@@ -1650,6 +1651,9 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("action_outcomes requires opponent_style")
         if pair_hands and not opponent_style:
             raise ValueError("pair_hands requires opponent_style")
+        if matchup_forecast and not opponent_style:
+            raise ValueError("matchup_forecast requires opponent_style")
+        self.matchup_forecast = matchup_forecast
         self.action_outcomes = action_outcomes
         self.opponent_style = opponent_style
         self.meld_visibility = meld_visibility
@@ -1719,6 +1723,12 @@ class MahjongPolicy(DiscreteActorCritic):
                 if meld_visibility:
                     self.actor_meld_visibility = nn.Linear(3, width, bias=False)
                     nn.init.zeros_(self.actor_meld_visibility.weight)
+
+            if matchup_forecast:
+                with torch.random.fork_rng(devices=[]):
+                    project = nn.Linear(calc.MATCHUP_FIELDS, hand_dim, bias=False)
+                    nn.init.zeros_(project.weight)
+                    self.opponents.responses.forecast = project
 
     def _build_oracle_inputs(self, width):
         """Keep the centralized tower independent of all learned observer outputs."""
@@ -2329,6 +2339,7 @@ class MahjongPolicy(DiscreteActorCritic):
         public_order=None,
         frozen_reader=False,
         response_shape=None,
+        response_forecast=None,
     ):
         if self.canonical_suits:
             if public_order is None:
@@ -2361,7 +2372,11 @@ class MahjongPolicy(DiscreteActorCritic):
                 )
                 if response_shape is not None:
                     personal = self.opponents.responses.personal(
-                        state, t[:, :PAD_HAND, 1].long(), response_shape, safety
+                        state,
+                        t[:, :PAD_HAND, 1].long(),
+                        response_shape,
+                        safety,
+                        response_forecast,
                     )
                 staged = (
                     personal is not None and self.opponents.tiles.pair_opening_layers
@@ -2558,6 +2573,11 @@ class MahjongPolicy(DiscreteActorCritic):
         # own hand to break symmetry, never the Critic's hidden opponents.
         suits = public_order = None
         model_tokens, model_state = t, state
+        response_forecast = own_draw = None
+        if self.matchup_forecast:
+            response_forecast, own_draw = calc.matchup_forecast(
+                state, c, extra[1], plans, draw_slots
+            )
         if self.canonical_suits:
             public_order = wu_suits.public_order(t)
             suits = wu_suits.View(wu_suits.hand_order(state, t, public_order))
@@ -2735,12 +2755,17 @@ class MahjongPolicy(DiscreteActorCritic):
                 public_order,
                 _wu_rollin,
                 shape if self.opponent_style else None,
+                response_forecast,
             )
             estimates = (
                 self._opponent_outputs(*observer_args)
                 if source is None
                 else preview_reuse.complete(
-                    self._opponent_outputs, observer_args, inputs.links, source
+                    self._opponent_outputs,
+                    observer_args,
+                    inputs.links,
+                    source,
+                    same_choices=self.matchup_forecast,
                 )
             )
             if _capture is not None:
@@ -2832,6 +2857,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         if actor_ready is None
                         else actor_ready[..., 0],
                         seat_wait.local_ready_wait,
+                        own=own_draw,
                     )
                     seat_update = self.actor_style(
                         torch.cat((response_fields, rival_draw[..., None]), -1)
