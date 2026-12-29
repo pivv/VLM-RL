@@ -2583,6 +2583,17 @@ def minibatch_update(
     return result
 
 
+def _loss_vector(totals, terms, fraction, prefix=""):
+    """Keep per-head numerators on device as a single vector per schema."""
+    keys = tuple(prefix + name for name in terms)
+    values = torch.stack(tuple(terms.values()))
+    if keys in totals:
+        totals[keys].add_(values.detach(), alpha=fraction)
+    else:
+        totals[keys] = values.detach() * fraction
+    return values
+
+
 def _optimize(
     policy,
     optimizer,
@@ -2648,6 +2659,7 @@ def _optimize(
         practice=practice,
     )
     metrics = Counter()
+    vectors = {}
     processed = 0
     asynchronous = resident and hasattr(torch, "_assert_async")
     devices = getattr(forward, "device_ids", ()) or (device,)
@@ -2683,6 +2695,7 @@ def _optimize(
     )
     for epoch in range(epochs):
         metrics.clear()
+        vectors.clear()
         if suffix is not None:
             rolled = wu_rollin.updates(suffix, n, size, microbatch)
         # All ranks report the same keys even on a shard without roll-ins.
@@ -2724,12 +2737,12 @@ def _optimize(
                     separate = rolled
                     reason = "unsupported" if request_join else "disabled"
                     if join_rollin and len(inputs) == 22:
-                        if last:
-                            joined, separate, reason = wu_rollin.take_joint(
-                                rolled, len(ix) // 3
-                            )
-                        else:
-                            reason = "split"
+                        # The first microbatch already runs under no_sync
+                        # when accumulating. Charge the suffix exactly once,
+                        # with the same global denominator as a separate pass.
+                        joined, separate, reason = wu_rollin.take_joint(
+                            rolled, len(ix) // 3
+                        )
                     if separate:
                         # Accumulate locally before the synchronized backward.
                         with forward.no_sync() if distributed else nullcontext():
@@ -2878,9 +2891,9 @@ def _optimize(
                             auxiliary["rank_nll"] = torch.nn.functional.cross_entropy(
                                 chosen, ranks
                             )
-                        for key, term in parts.items():
-                            metrics[key] += len(ix) / n * term.detach()
-                        auxiliary["forecast"] = sum(parts.values()) / len(parts)
+                        auxiliary["forecast"] = _loss_vector(
+                            vectors, parts, len(ix) / n
+                        ).mean()
                 if call_weight:
                     auxiliary.update(
                         open_yaku.losses(
@@ -2958,13 +2971,18 @@ def _optimize(
                 loss = loss + gate_balance * penalty
                 metrics["gate_balance"] += len(ix) / n * penalty.detach()
             if auxiliary:
-                for key, term in auxiliary.items():
-                    loss = (
-                        loss
-                        + (call_weight if key.startswith("open_") else aux_weight)
-                        * term
+                values = _loss_vector(vectors, auxiliary, len(ix) / n, "aux_")
+                if call_weight:
+                    weights = wu_fast.constant(
+                        values,
+                        tuple(
+                            call_weight if key.startswith("open_") else aux_weight
+                            for key in auxiliary
+                        ),
                     )
-                    metrics["aux_" + key] += len(ix) / n * term.detach()
+                    loss = loss + (values * weights).sum()
+                else:
+                    loss = loss + aux_weight * values.sum()
             # DDP averages gradients. Keep the same global denominator
             # for each roll-in, independent of the number of live rows.
             scaled = loss * (len(ix) * world / logical)
@@ -3015,6 +3033,9 @@ def _optimize(
                 timing.mark()
     # Transfer logged scalars once per update. Calling item() on each loss
     # inside the minibatch loop forces repeated synchronization on CUDA.
+    for keys, values in vectors.items():
+        for key, term in zip(keys, values.unbind(), strict=True):
+            metrics[key] = term if key not in metrics else metrics[key] + term
     scalars = torch.stack(list(metrics.values()))
     if world > 1:
         # Apart from the common clipped gradient norm, all numerators above

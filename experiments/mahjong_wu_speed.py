@@ -185,6 +185,7 @@ def measure(
             device_ids=[primary.index] if primary.type == "cuda" else None,
             gradient_as_bucket_view=True,
             find_unused_parameters=policy.central is not None,
+            **wu_fast.ddp_options(),
         )
     elif len(devices) > 1:
         parallel = LocalParallel(policy, device_ids=[d.index for d in devices])

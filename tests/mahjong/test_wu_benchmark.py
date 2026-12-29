@@ -641,6 +641,9 @@ def test_since_restart_projects_only_new_full_normal_updates(
             "rollin_limit_rows": 30,
             "rollin_split_rows": 20,
             "rollin_no_reader_grad_rows": 50,
+            "batched_grad_copy": True,
+            "ms_per_step": {"loss": 20.3, "forward": 100.2, "backward": 131.5},
+            "detail_ms_per_step": {"prediction_loss": 17.4},
         },
         "update_seconds": 350,
         "collect_seconds": 196,
@@ -693,6 +696,11 @@ def test_since_restart_projects_only_new_full_normal_updates(
     assert "400/500행" in text and "중앙값 63%" in text and "60.0 GiB" in text
     assert "⅓ 한도 초과 60행  배치 분할 40행" in text
     assert "예측기 역전파용 저장 절감 100행" in text
+    assert (
+        "PPO 6회 optimizer 1회당  forward 100.2ms  loss 20.3ms  backward 131.5ms"
+        in text
+    )
+    assert "DDP 기울기 복사 묶음" in text and "예측 손실·진단 17.4ms" in text
     assert "사유 미기록" not in text
     wu = json.loads(report.read_text())["wu"]
     assert [u["iteration"] for u in wu["updates"]] == [5, 6]

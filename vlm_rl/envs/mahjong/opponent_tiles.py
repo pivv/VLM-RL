@@ -392,6 +392,7 @@ class TileReader(nn.Module):
                     mask = self._personal_mask(mask, n, hidden, heads, padding, scope)
                 if shared is not None:
                     shared = F.pad(shared[:, n:], (n + length, 0))
+            suffixes = {}
             for i, layer in enumerate(encoder.layers):
                 seat_only = limited is not None and i == 0
                 previous = encoded
@@ -410,7 +411,7 @@ class TileReader(nn.Module):
                                 -1,
                             )
                     encoded = wu_fast.block(
-                        layer, encoded, prior, count, (q[:, :, :count], k)
+                        layer, encoded, prior, count, (q, k), suffixes=suffixes
                     )
                 else:
                     blocked = (initial_mask if seat_only else mask)[:, :count]

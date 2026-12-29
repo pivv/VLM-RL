@@ -88,6 +88,7 @@ def test_shares_are_balanced_without_loss():
 )
 @pytest.mark.parametrize("mode", ["ppo", "vrpo"])
 def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
+    monkeypatch.setenv("WU_BATCHED_GRAD_COPY", "1")
     monkeypatch.setenv("WU_DEVICE_MINIBATCH", "1")
     overrides = {}
     if mode == "vrpo":
@@ -163,6 +164,9 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     monkeypatch.setenv("WU_BUCKETS", "1" if mode == "vrpo" else "0")
     with ddp.session():
         result = train()
+        assert result["ppo_timing"]["batched_grad_copy"] == bool(
+            ddp.wu_fast.ddp_options()
+        )
         assert not result["ppo_timing"]["reused_ranks"]
         assert {float(v["step"]) for v in opt.state.values()} == {2}
         if mode == "vrpo":
@@ -213,10 +217,9 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
                 policy.central.action.weight.add_(0.1)
             opt.param_groups[0]["lr"] = 0
             expected = policy.central.action.weight.detach().clone()
-            # The first update split each logical step. Now a short roll-in
-            # can join one step on rank zero while the other rank has none.
+            # The first update has too few live rows per microbatch to join.
             assert result["ppo_timing"].get("rollin_joint_rows", 0) == 0
-            assert result["ppo_timing"]["rollin_split_rows"] == 5
+            assert result["ppo_timing"]["rollin_limit_rows"] == 5
             second = train(limit=16)
             assert second["ppo_timing"]["rollin_joint_rows"] == 2
             assert second["ppo_timing"]["rollin_limit_rows"] == 3
@@ -227,6 +230,15 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             )
             assert opt.state[predictor]["step"] == 4
             assert opt.state[policy.central.action.weight]["step"] == 6
+            assert torch.equal(expected, policy.central.action.weight)
+            # One non-tied suffix row fits in rank zero's first microbatch.
+            # Check accumulation across the no_sync boundary with no suffix
+            # at all on the other rank.
+            b.rollin.frozen[1:5, 2] = 0
+            split = train(limit=8)
+            assert split["ppo_timing"]["rollin_joint_rows"] == 1
+            assert split["ppo_timing"]["rollin_ties_skipped"] == 5
+            assert opt.state[predictor]["step"] == 6
             assert torch.equal(expected, policy.central.action.weight)
     assert result["ppo_steps"] == 30 and result["ppo_prism_pairs"] == 1
     if mode == "vrpo":

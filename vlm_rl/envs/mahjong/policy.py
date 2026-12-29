@@ -2150,9 +2150,22 @@ class MahjongPolicy(DiscreteActorCritic):
             )
             if personal is not None:
                 factors = reader._personal_factors(factors, 0, hidden.size(1), scope)
+            suffixes = {}
             for layer in self.public_encoder.layers:
+                # Visibility consumes only public history. The announcement
+                # and face tokens remain keys and values right to the end.
+                readout = (
+                    self_only
+                    and not details
+                    and layer is self.public_encoder.layers[-1]
+                )
                 encoded = wu_fast.block(
-                    layer, encoded, padding, encoded.size(1), factors
+                    layer,
+                    encoded,
+                    padding,
+                    history_size if readout else encoded.size(1),
+                    factors,
+                    suffixes=suffixes,
                 )
             encoded = self.public_encoder.norm(encoded)
         else:

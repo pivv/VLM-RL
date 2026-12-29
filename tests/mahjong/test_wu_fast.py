@@ -240,6 +240,31 @@ def test_packed_qkv_keeps_gradients(monkeypatch, keep, boolean):
     )
 
 
+@pytest.mark.parametrize("broadcast", [False, True])
+def test_packed_seat_readout_keeps_full_memory_and_scope(monkeypatch, broadcast):
+    torch.manual_seed(112)
+    layer = torch.nn.MultiheadAttention(192, 4, batch_first=True)
+    x = torch.randn(3, 23, 192, requires_grad=True)
+    padding = torch.arange(23)[None] >= torch.tensor([22, 19, 16])[:, None]
+    seats = wu_fast.seat_factors(torch.arange(23).expand(3, -1) % 5 - 1)
+    private = wu_fast.private_factors(x, 4)
+    masks = (seats, private) if broadcast else (seats, (seats[0], seats[1].roll(1, 2)))
+    cache = {}
+    for q, k in masks:
+        count = min(q.size(2), 12)
+        monkeypatch.setenv("WU_PACKED_QKV", "0")
+        ref = wu_fast.attention(layer, x, padding, count, (q[:, :, :count], k))
+        monkeypatch.setenv("WU_PACKED_QKV", "1")
+        out = wu_fast.attention(layer, x, padding, count, (q, k), suffixes=cache)
+        torch.testing.assert_close(out, ref)
+        delta = torch.randn_like(out)
+        args = (x, *layer.parameters())
+        torch.testing.assert_close(
+            torch.autograd.grad(out, args, delta), torch.autograd.grad(ref, args, delta)
+        )
+    assert len(cache) == 2
+
+
 def test_packed_layers_share_only_unchanged_bias(monkeypatch):
     monkeypatch.setenv("WU_PACKED_QKV", "1")
     torch.manual_seed(239)

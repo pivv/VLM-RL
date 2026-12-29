@@ -62,11 +62,24 @@ class Predictions:
         arm = labels[:, 1223].long().clamp_min(0)
         self.noten.scatter_add_(0, arm[:, None, None].expand_as(totals), totals)
 
+    @staticmethod
+    def _accumulate(store, keys, values):
+        # Keep named views for the report, but launch a single vector addition.
+        if all(k in store for k in keys):
+            values = torch.stack([store[key] for key in keys]) + values
+        elif any(k in store for k in keys):
+            values = torch.stack(
+                [store.get(k, 0) + v for k, v in zip(keys, values, strict=True)]
+            )
+        store.update(zip(keys, values.unbind(), strict=True))
+
     @torch.no_grad()
     def binary(self, key, p, y):
-        # A fixed length avoids synchronizing the device to count valid labels.
-        p = p.float().reshape(-1)
-        y = y.reshape(-1).float()
+        self._binary_batch([key], p.reshape(1, -1), y.reshape(1, -1))
+
+    def _binary_batch(self, keys, p, y, active=None):
+        # [metric, observations]. Do not synchronize to select valid labels.
+        p, y = p.float(), y.float()
         valid = (y == 0) | (y == 1)
         # Keep the 16 equal-width calibration buckets. Within the first,
         # use finer ranks near zero for rare hands (e.g. 0.01% vs 0.1%).
@@ -74,16 +87,66 @@ class Predictions:
         rank = torch.where(x < 1, x.sqrt().sqrt(), x)
         bin_id = (rank * (self.BINS // 16)).long().clamp_max(self.BINS - 1)
         index = bin_id + (y == 1).long() * self.BINS
-        if key not in self.counts:
-            self.counts[key] = p.new_zeros(self.BINS * 2)
-        self.counts[key].scatter_add_(0, index, valid.float())
-        errors = torch.stack([p, (p - y).square(), ((p >= 0.5) == (y == 1)).float()])
-        self.errors[key] = self.errors.get(key, 0) + errors.masked_fill(~valid, 0).sum(
-            1
+        errors = torch.stack((p, (p - y).square(), ((p >= 0.5) == (y == 1)).float()), 1)
+        if active is not None:
+            valid = valid & active
+        bins = p.new_zeros(*valid.shape[:-1], self.BINS * 2)
+        bins.scatter_add_(-1, index.expand_as(valid), valid.float())
+        self._accumulate(self.counts, keys, bins.reshape(len(keys), -1))
+        totals = errors.masked_fill(~valid.unsqueeze(-2), 0).sum(-1)
+        self._accumulate(self.errors, keys, totals.reshape(len(keys), 3))
+
+    def _responses(self, arms, observed, events, amounts=()):
+        # Compute each probability once. An arm is a grouping key, never an
+        # extra observation. Pad own draws with two missing seats, not negatives.
+        active = (
+            (
+                observed[None, :, None]
+                == torch.arange(len(arms), device=observed.device)[:, None, None]
+            )
+            .expand(-1, -1, 3)
+            .reshape(len(arms), 1, -1)
         )
+
+        def grouped(tasks):
+            keys = [f"response_{name}_{key}" for name in arms for key, _, _ in tasks]
+
+            def pad(x, value):
+                return (
+                    x
+                    if x.size(1) == 3
+                    else torch.nn.functional.pad(x, (0, 2), value=value)
+                )
+
+            values = torch.stack([pad(x, 0) for _, x, _ in tasks])
+            targets = torch.stack([pad(y, -1) for _, _, y in tasks])
+            return keys, values.flatten(1), targets.flatten(1)
+
+        self._binary_batch(*grouped(events), active)
+        if amounts:
+            keys, delta, target = grouped(amounts)
+            keep = (target >= 0) & active
+            clean = delta.masked_fill(~keep, 0)
+            scores = torch.stack(
+                (keep.float().sum(-1), clean.abs().sum(-1), clean.sum(-1)), -1
+            )
+            self._accumulate(self.errors, keys, scores.reshape(len(keys), 3))
 
     @torch.no_grad()
     def add(self, pred, linked, forecast, inputs, selected, river_reader=None):
+        # Group by label width so a single kernel covers all yaku, for
+        # example, without padding the small heads to the 34-face width.
+        groups = {}
+
+        def binary(key, p, y):
+            groups.setdefault(p.numel(), []).append((key, p.flatten(), y.flatten()))
+
+        self._collect(pred, linked, forecast, inputs, selected, river_reader, binary)
+        for group in groups.values():
+            keys, probs, labels = zip(*group)
+            self._binary_batch(keys, torch.stack(probs), torch.stack(labels))
+
+    def _collect(self, pred, linked, forecast, inputs, selected, river_reader, binary):
         # One sample from every eighth shuffled microbatch, before that
         # minibatch's gradient step. Never feed metrics back to either head.
         y = linked[:256, :820].reshape(-1, 4, 205)
@@ -106,7 +169,7 @@ class Predictions:
         self.defense = counts if self.defense is None else self.defense + counts
         z = pred[0][:256].float()
         p = z.sigmoid()
-        self.binary("tenpai", p[..., 0], y[:, :3, 0])
+        binary("tenpai", p[..., 0], y[:, :3, 0])
         response = getattr(pred[3], "response_logits", None) if len(pred) > 3 else None
         if response is not None and linked.size(1) >= 1228:
             labels = linked[:256]
@@ -129,7 +192,7 @@ class Predictions:
                     ),
                 )
 
-            for key, prob, truth in (
+            public = (
                 *style(raw[..., :5], labels[:, 1204:1207]),
                 (
                     "riichi",
@@ -141,13 +204,8 @@ class Predictions:
                     ready[..., 2],
                     (closed == 2).long().masked_fill(closed < 0, -1),
                 ),
-            ):
-                for arm, name in enumerate(("quiet", "pressure")):
-                    self.binary(
-                        f"response_{name}_{key}",
-                        prob,
-                        truth.masked_fill(labels[:, 1210:1211] != arm, -1),
-                    )
+            )
+            self._responses(("quiet", "pressure"), labels[:, 1210], public)
 
             current, valid = op.Responses.observed_personal(
                 pred[3].matchup_logits[:256], pred[3].call_ids[:256], labels
@@ -181,30 +239,23 @@ class Predictions:
                     (key, torch.nn.functional.softplus(score) * 8000 - y * 100, y)
                     for key, score, y in amounts
                 )
-            for arm, name in enumerate(op.Responses.ARMS):
-                active = valid[:, None] & (labels[:, 1223:1224] == arm)
-                for key, prob, truth in events:
-                    self.binary(
-                        f"response_{name}_{key}", prob, truth.masked_fill(~active, -1)
-                    )
-                for suffix, delta, target in (("points", error, paid), *amounts):
-                    keep = (target >= 0) & active
-                    clean = delta.masked_fill(~keep, 0)
-                    key = f"response_{name}_{suffix}"
-                    self.errors[key] = self.errors.get(key, 0) + torch.stack(
-                        (keep.float().sum(), clean.abs().sum(), clean.sum())
-                    )
-        self.binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
+            self._responses(
+                op.Responses.ARMS,
+                labels[:, 1223].masked_fill(~valid, -1),
+                events,
+                (("points", error, paid), *amounts),
+            )
+        binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
         sl = slice(1, 35)
         waits = y[:, :3, sl]
         unknown = y[:, :3, op.SAFE] == 0
-        self.binary("wait", p[..., sl], waits.masked_fill(~unknown, -1))
-        self.binary(
+        binary("wait", p[..., sl], waits.masked_fill(~unknown, -1))
+        binary(
             "wait_ready",
             p[..., sl],
             waits.masked_fill(~unknown | (y[:, :3, :1] != 1), -1),
         )
-        self.binary(
+        binary(
             "wait_quiet",
             p[..., sl],
             waits.masked_fill(~unknown | declared[..., None] | (y[:, :3, :1] != 1), -1),
@@ -216,7 +267,7 @@ class Predictions:
                 seen.scatter_(1, offsets.flatten(1), 1)
                 near = seen[:, 34:-1].view(-1, 3, 34).bool()
                 valid = near & unknown & (y[:, :3, :1] == 1)
-                self.binary(
+                binary(
                     f"river_near_{distance}", p[..., sl], waits.masked_fill(~valid, -1)
                 )
         sl = slice(35, op.SCORE_START)
@@ -229,42 +280,38 @@ class Predictions:
             (under & ~available)[:, None] & declared,
         )
         self.ranking = ranked if self.ranking is None else self.ranking + ranked
-        self.binary("ron", p[..., sl], y[:, :3, sl])
+        binary("ron", p[..., sl], y[:, :3, sl])
         for key, selected_seat in (("ron_quiet", ~declared), ("ron_riichi", declared)):
-            self.binary(
+            binary(
                 key,
                 p[..., sl],
                 y[:, :3, sl].masked_fill(~eligible | ~selected_seat[..., None], -1),
             )
-        self.binary(
-            "ron_ready", p[..., sl], y[:, :3, sl].masked_fill(y[:, :3, :1] != 1, -1)
-        )
-        self.binary(
-            "public_self_ready", pred[1][:256, 0, 0].float().sigmoid(), y[:, 3, 0]
-        )
-        self.binary(
+        binary("ron_ready", p[..., sl], y[:, :3, sl].masked_fill(y[:, :3, :1] != 1, -1))
+        binary("public_self_ready", pred[1][:256, 0, 0].float().sigmoid(), y[:, 3, 0])
+        binary(
             "public_self_wait",
             pred[1][:256, 0, 1:35].float().sigmoid(),
             y[:, 3, 1:35].masked_fill(y[:, 3, op.SAFE] != 0, -1),
         )
-        self.binary(
+        binary(
             "held",
             1 - pred[2][:256, 1:].float().softmax(-1)[..., 0],
             y[:, :3, op.COUNT_START : op.ROUTE_START].clamp_max(1),
         )
         for j in range(3):
-            self.binary(
+            binary(
                 f"ready_in_{j + 1}",
                 p[..., op.CALL_START + 2 * j + 1],
                 y[:, :3, op.TURNS.start + j],
             )
         calls = discard_calls.probabilities(z[..., -discard_calls.SIZE :])
         truth = discard_calls.joint_scores(y[:, :3, -discard_calls.SIZE :])[..., 1:]
-        self.binary("called", calls.sum(-1), truth.amax(-1))
+        binary("called", calls.sum(-1), truth.amax(-1))
         # Only the actual discard is observed. Sum mutually exclusive seats,
         # and keep unknown actions at -1 rather than treating them as passes.
         for j, kind in enumerate(discard_calls.CALLS):
-            self.binary(
+            binary(
                 "called_" + kind,
                 calls[..., j::3].sum(-1),
                 truth[..., j::3].amax(-1),
@@ -279,7 +326,7 @@ class Predictions:
             later = linked[:256, 966:1102].reshape(-1, 4, 34)
             active = forecast.active[:256].gather(1, selected[:256, None])
             valid = (later[:, :1] == 1) & (active & observed[:, None])[..., None]
-            self.binary(
+            binary(
                 "later_calls",
                 rivals.later_calls[:256].float().sigmoid(),
                 later[:, 1:].masked_fill(~valid, -1),
@@ -289,10 +336,10 @@ class Predictions:
             target = target.masked_fill(~observed[:, None, None], -1)
             prob = rivals.tsumo_logits[:256].float().sigmoid()
             for j, key in enumerate(("tsumo", "tsumo_overtaken", "tsumo_rank_drop")):
-                self.binary(key, prob[..., j], target[..., j])
+                binary(key, prob[..., j], target[..., j])
             # Ron rank changes are conditional on a legal ron at that slot.
             for j, key in enumerate(("ron_overtaken", "ron_rank_drop")):
-                self.binary(
+                binary(
                     key,
                     p[..., op.RISK_COLUMNS][..., j::2],
                     y[:, :3, op.RISK_COLUMNS][..., j::2],
@@ -316,7 +363,7 @@ class Predictions:
                     target = target.masked_fill(
                         rivals.meld.allowed[:256, 1:, :, 1].any(-1), -1
                     )
-                self.binary("rival_" + name, probs[..., j], target)
+                binary("rival_" + name, probs[..., j], target)
         if rivals.meld is not None and linked.size(1) >= event_forecast.LABELS.stop:
             meld = event_forecast.MeldPrediction(
                 *(None if x is None else x[:256] for x in rivals.meld)
@@ -330,19 +377,19 @@ class Predictions:
                 either, pure, suit = event_forecast.flush_targets(codes[:, 1:])
                 p_any, p_pure, p_suit = meld.flush_probs()
                 logits = meld.flush[:, 1:]
-                self.binary(
+                binary(
                     "rival_flush",
                     p_any[:, 1:, 0],
                     either.masked_fill(logits[..., 0] == -1e4, -1),
                 )
-                self.binary(
+                binary(
                     "rival_pure_given_flush",
                     p_pure[:, 1:, 0],
                     pure.masked_fill(logits[..., 1] == -1e4, -1),
                 )
                 unknown = (logits[..., 2:] != -1e4).all(-1)
                 for k, key in enumerate(("man", "pin", "sou")):
-                    self.binary(
+                    binary(
                         "rival_flush_" + key,
                         p_suit[:, 1:, k],
                         (suit == k).long().masked_fill((suit < 0) | ~unknown, -1),
@@ -350,14 +397,14 @@ class Predictions:
                 for j, key in enumerate(("sangen", "suushi")):
                     label = family[:, 1:, j]
                     raw = meld.honors[:, 1:, j]
-                    self.binary(
+                    binary(
                         "rival_" + key,
                         raw[..., 0].sigmoid(),
                         (label > 0)
                         .long()
                         .masked_fill((label < 0) | (raw[..., 0].abs() == 1e4), -1),
                     )
-                    self.binary(
+                    binary(
                         "rival_big_given_" + key,
                         raw[..., 1].sigmoid(),
                         (label == 2)
@@ -368,7 +415,7 @@ class Predictions:
                 if meld.flush is not None and goal == 1:
                     continue
                 name = hand_forecast.SINGLE_GOALS[goal]
-                self.binary(
+                binary(
                     "meld_" + name, probs.members[:, 1:, :, j], ordinary[:, 1:, :, j]
                 )
             # One record per winning seat, regardless of how many calls it made.
@@ -380,7 +427,7 @@ class Predictions:
                     target = pattern[:, 1:]
                     lo, hi = ((1, 8), (8, 17), (17, 20))[j - 4]
                     positive = (target >= lo) & (target < hi)
-                self.binary(
+                binary(
                     "rival_" + name,
                     probs.seats[:, 1:, j],
                     positive.long().masked_fill(target < 0, -1),
@@ -404,7 +451,9 @@ class Predictions:
     def report(self, world=1):
         if not self.counts:
             return {}
-        fields = [*self.counts.values(), *self.errors.values()]
+        # Local shape buckets can differ across ranks. Reduce in name order.
+        names, errors = sorted(self.counts), sorted(self.errors)
+        fields = [self.counts[k] for k in names] + [self.errors[k] for k in errors]
         if self.ranking is not None:
             fields.append(self.ranking.flatten())
         if self.noten is not None:
@@ -445,8 +494,8 @@ class Predictions:
                 }
         bins = x[: len(self.counts) * 2 * self.BINS].reshape(-1, 2, self.BINS)
         values = x[len(self.counts) * 2 * self.BINS :].reshape(-1, 3).tolist()
-        scores = dict(zip(self.errors, values, strict=True))
-        for key, (neg, pos) in zip(self.counts, bins, strict=True):
+        scores = dict(zip(errors, values, strict=True))
+        for key, (neg, pos) in zip(names, bins, strict=True):
             mass, error, correct = scores[key]
             yes, no = pos.sum().item(), neg.sum().item()
             n = yes + no

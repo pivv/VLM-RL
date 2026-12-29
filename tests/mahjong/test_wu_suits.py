@@ -17,6 +17,25 @@ from .test_wu_ftt import setup
 from .test_wu_scale import build
 
 
+def test_cached_views_for_all_suit_orders_and_red_codes():
+    order = torch.tensor(list(permutations(range(3)))).repeat(2, 1)
+    with torch.inference_mode():
+        wu_suits.View(order[:1])
+    view = wu_suits.View(order)
+    inverse = order.argsort(1)
+    torch.testing.assert_close(view.inverse, inverse)
+    torch.testing.assert_close(view.faces, wu_suits.face_ids(order))
+    torch.testing.assert_close(view.back, wu_suits.face_ids(inverse))
+    codes = torch.arange(69).expand(len(order), -1)
+    restored = wu_suits.View(inverse).codes(view.codes(codes))
+    assert torch.equal(restored, codes)
+    assert torch.equal(
+        view.green.squeeze(-1).bool(),
+        torch.isin(view.faces, torch.tensor((19, 20, 21, 23, 25, 32))),
+    )
+    assert wu_suits.View(order[:0]).lookup.shape == (0, 69)
+
+
 @pytest.fixture(scope="module")
 def model():
     with torch.random.fork_rng(devices=[]):

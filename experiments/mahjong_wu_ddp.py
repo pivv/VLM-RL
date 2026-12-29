@@ -111,6 +111,9 @@ def _learn(
         model, optimizer, plan, parallel, report, world=world, **options, **tensors
     )
     result["ppo_timing"]["pid"] = os.getpid()
+    result["ppo_timing"]["batched_grad_copy"] = getattr(
+        parallel, "batched_grad_copy", False
+    )
     if device.type == "cuda":
         result["ppo_timing"]["reserved_mib"] = [
             round(torch.cuda.max_memory_reserved(device) / 2**20)
@@ -144,6 +147,7 @@ def _rank(rank, rendezvous, mailboxes, devices, config):
             device_ids=[device.index] if cuda else None,
             gradient_as_bucket_view=True,
             find_unused_parameters=config.get("critic_mode") == "vrpo",
+            **wu_fast.ddp_options(),
         )
         (rendezvous.parent / f"{rank}.ready").touch()
         while (job := mailboxes[rank].get()) is not None:

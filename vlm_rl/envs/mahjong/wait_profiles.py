@@ -391,9 +391,9 @@ def seat_losses(prediction, targets, count_start, weights=None, *, linked=None):
         truth, mask = seat_targets(prediction, targets, count_start)
     else:
         codes = linked[:, 824:960].reshape(-1, 4, 34)
-        stage = linked[:, :820].reshape(-1, 4, 205)[:, [3, 0, 1, 2], 100]
         mask = codes != 0
         if prediction.whole_logits is not None:
+            stage = linked[:, :820].reshape(-1, 4, 205)[:, :, 100].roll(1, dims=1)
             mask = (
                 mask
                 & ((stage == 1) | (stage == 7) | (stage == 3) | (stage == 4))[..., None]

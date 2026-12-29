@@ -4,6 +4,7 @@ import os
 from collections import Counter
 from contextlib import nullcontext
 from functools import lru_cache
+from inspect import signature
 from math import sqrt
 from threading import Lock
 
@@ -47,6 +48,18 @@ def columns(x, *indices):
 
 def enabled(name):
     return os.getenv("WU_" + name, os.getenv("WU_FAST", "0")) == "1"
+
+
+def ddp_options():
+    # zero_grad(set_to_none=True) breaks the bucket aliases each step.
+    # Newer reducers can fill the buckets in batches, including after no_sync.
+    if (
+        enabled("BATCHED_GRAD_COPY")
+        and "batched_grad_copy"
+        in signature(torch.nn.parallel.DistributedDataParallel).parameters
+    ):
+        return {"batched_grad_copy": True}
+    return {}
 
 
 def settings():
@@ -246,16 +259,33 @@ def _bias(prior, d):
     return (prior.float() * sqrt(d)).masked_fill(prior.isneginf(), -1e6)
 
 
-def _packed(projected, prior, count, suffixes=None):
+def _packed(projected, prior, count, suffixes=None, factors=None):
     # Only shared across layers of one forward. The prefix length changes
     # at readout, but K/V and the per-token padding bias cover the full table.
     d = projected.size(-1)
-    key = (prior, d, projected.dtype)
+    key = (prior, d, projected.dtype, factors)
     suffix = suffixes.get(key) if suffixes is not None else None
     if suffix is None:
         bias = _bias(prior, d).to(projected.dtype)
-        extra = torch.stack((torch.ones_like(bias), bias, torch.zeros_like(bias)), 2)
-        suffix = F.pad(extra[..., None, None], (0, -(d + 1) % 8))
+        if factors is None:
+            extra = torch.stack(
+                (torch.ones_like(bias), bias, torch.zeros_like(bias)), 2
+            )
+            extra = extra[..., None]
+        else:
+            # Seat isolation is identical for every head. Build these narrow
+            # coordinates once before broadcasting, keeping the K/V rows even
+            # when the last layer only reads a prefix of Q.
+            query, keys = factors
+            query = query[:, 0]
+            if query.size(1) < prior.size(1):
+                query = F.pad(query, (0, 0, 0, prior.size(1) - query.size(1)))
+            q = (query * -1e6).to(bias.dtype).expand(len(bias), -1, -1)
+            k = keys[:, 0].to(bias.dtype).expand(len(bias), -1, -1)
+            q = F.pad(q, (1, 0), value=1)
+            k = torch.cat((bias[..., None], k), -1)
+            extra = torch.stack((q, k, torch.zeros_like(k)), 2)
+        suffix = F.pad(extra.unsqueeze(3), (0, -(d + extra.size(-1)) % 8))
         if suffixes is not None:
             suffixes[key] = suffix
     packed = torch.cat(
@@ -315,10 +345,15 @@ def attention(module, tokens, prior, count, factors=None, *, suffixes=None):
     # Unbind along the projection's native dimension so backward stacks
     # gradients directly in linear's [batch, length, 3, heads, d] layout.
     projected = projected.view(b, length, 3, heads, d)
-    if factors is None and enabled("PACKED_QKV"):
-        q, k, v = _packed(projected, prior, count, suffixes)
+    if enabled("PACKED_QKV") and (
+        factors is None
+        or all(f.dtype == torch.bool and f.size(1) == 1 for f in factors)
+    ):
+        q, k, v = _packed(projected, prior, count, suffixes, factors)
     else:
         q, k, v = (x.transpose(1, 2) for x in projected.unbind(2))
+        if factors is not None:
+            factors = factors[0][:, :, :count], factors[1]
         q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
     if tokens.is_cuda:
         result = _flash(q, k, v, 1 / sqrt(d))

@@ -632,6 +632,22 @@ def restart_summary(rows, info, args):
         ]
         if costs := profile.tower_ms(samples):
             print(f"{phase} 추론/배치  {profile.tower_text(costs)}")
+    latest = current[-1]
+    timing = latest.get("ppo_timing", {})
+    if costs := timing.get("ms_per_step"):
+        stages = ("rollin", "inputs", "forward", "loss", "backward", "reduce", "step")
+        copy = ""
+        if "batched_grad_copy" in timing:
+            copy = "  DDP 기울기 복사 " + (
+                "묶음" if timing["batched_grad_copy"] else "개별"
+            )
+        print(
+            f"PPO {latest['iteration']}회 optimizer 1회당  "
+            + "  ".join(f"{k} {costs[k]:.1f}ms" for k in stages if k in costs)
+            + copy
+        )
+        if detail := profile.learner_detail(timing):
+            print(f"PPO 학습 표본  {detail}")
     usage = [
         v
         for r in current

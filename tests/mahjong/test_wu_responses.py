@@ -237,6 +237,66 @@ def test_response_gradients_observed_arm_and_metrics():
     assert not duel.grad[0, 1:, 0, 2].any()
 
 
+def test_response_batch_weights_ignore_missing_arms_and_use_per_task_mass():
+    y = torch.full((4, 1251), -1, dtype=torch.int16)
+    y[:, 1210] = 0
+    y[:, 1223] = torch.tensor([0, 1, 4, -1])
+    y[:, 1224] = 3  # no matching call ID
+    y[:, 1207] = 2
+    y[:, 1231] = torch.tensor([1, 0, 1, 1])
+    y[0, 1211:1214] = torch.tensor([1, 0, -1])
+    y[1:, 1211] = 0
+    y[:, 1232] = torch.tensor([80, -1, 35, 20])
+    logits = torch.randn(4, 3, 5, 23, requires_grad=True)
+    profile = SimpleNamespace(
+        response_logits=torch.randn(4, 3, 2, 8),
+        matchup_logits=logits,
+        call_ids=torch.ones(4, 1),
+    )
+    parts = op.Responses.losses(profile, y, weights=[1, 3, 4, 1])
+    a, b = logits[0, :, 0], logits[1, :, 1]
+    softplus = torch.nn.functional.softplus
+    torch.testing.assert_close(
+        parts["later_hit"],
+        0.1 * (softplus(-a[0, 0]) + softplus(a[1, 0]) + 3 * softplus(b[0, 0])) / 5,
+    )
+    torch.testing.assert_close(
+        parts["self_draw"],
+        0.05 * (softplus(-a[:, 11].mean()) + 3 * softplus(b[:, 11].mean())) / 4,
+    )
+    torch.testing.assert_close(
+        parts["draw_gain"], 0.05 * (softplus(a[:, 12].mean()) - 1).square()
+    )
+    torch.testing.assert_close(
+        parts["personal_declaration"],
+        -0.05 * (a[0, 17:20].log_softmax(0)[2] + 3 * b[0, 17:20].log_softmax(0)[2]) / 4,
+    )
+    assert parts["later_ron"] == 0
+    sum(parts.values()).backward()
+    assert not logits.grad[2:].any()
+
+
+def test_grouped_histograms_match_individual_arms_with_censoring():
+    meter, ref = Predictions(), Predictions()
+    arms = op.Responses.ARMS
+    chosen = torch.arange(-1, len(arms)).repeat(3)
+    events = [
+        (
+            key,
+            torch.rand(len(chosen), width),
+            torch.randint(-1, 2, (len(chosen), width)),
+        )
+        for key, width in (("self_draw", 1), ("later_ron", 3))
+    ]
+    for _ in range(2):
+        meter._responses(arms, chosen, events)
+        for i, arm in enumerate(arms):
+            for key, p, y in events:
+                ref.binary(f"response_{arm}_{key}", p[chosen == i], y[chosen == i])
+    torch.testing.assert_close(meter.counts, ref.counts)
+    torch.testing.assert_close(meter.errors, ref.errors)
+
+
 def test_matchup_hand_groups_quotes_by_slot_and_action():
     state = torch.zeros(2, 89)
     state[0, 19] = 1
@@ -907,6 +967,10 @@ def test_ftt_transformer_widths_and_public_faces_from_first_layer(monkeypatch):
         assert entered[-1].size(1) == start + 34
         torch.testing.assert_close(self_memory[:, 1], memory[:, 1])
         monkeypatch.setattr(wu_fast, "fused", lambda _: True)
+        monkeypatch.setenv("WU_PACKED_QKV", "1")
+        torch.testing.assert_close(
+            first(self_only=True), self_memory, atol=2e-5, rtol=2e-5
+        )
         fast, (_, _, full) = first(details=True)
         torch.testing.assert_close(memory, fast, atol=2e-5, rtol=2e-5)
         torch.testing.assert_close(encoded, full, atol=2e-5, rtol=2e-5)

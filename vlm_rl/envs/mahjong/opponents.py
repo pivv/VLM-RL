@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import discard_calls, rank_risk, ron_prices, wait_profiles
+from . import discard_calls, rank_risk, ron_prices, wait_profiles, wu_fast
 from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import AKADORAS, PAD_HAND
@@ -548,6 +548,95 @@ class Responses(nn.Module):
         )
         return events, amounts
 
+    @staticmethod
+    def losses(profiles, linked, weights=None):
+        """Batch like tasks on the observed arm, preserving per-head denominators."""
+        public = Responses.observed(profiles.response_logits, linked)
+        personal, valid = Responses.observed_personal(
+            profiles.matchup_logits, profiles.call_ids, linked
+        )
+        extended = personal.size(-1) > 10 and linked.size(1) >= 1251
+        parts = {}
+        if weights is not None:
+            weights = public.new_tensor(weights)[:, None, None]
+
+        def reduce(keys, costs, labels, scale):
+            mask = labels >= 0
+            if weights is not None:
+                mask = mask * weights
+            mass = mask.sum((0, 1))
+            means = (costs * mask).sum((0, 1)) / torch.where(mass > 0, mass, 1)
+            values = means * scale
+            parts.update(zip(keys, values.unbind(), strict=True))
+
+        def categories(*tasks):
+            keys, logits, truth, scales = zip(*tasks)
+            scores = torch.stack(logits, -2)
+            labels = torch.stack(truth, -1)
+            cost = F.cross_entropy(
+                scores.flatten(0, -2),
+                labels.flatten().long().clamp_min(0),
+                reduction="none",
+            )
+            reduce(keys, cost.view_as(labels), labels, wu_fast.constant(public, scales))
+
+        categories(
+            ("stance", public[..., :5], linked[:, 1204:1207], 0.1),
+            (
+                "personal_stance",
+                personal[..., 3:8],
+                linked[:, 1220:1223].masked_fill(~valid[:, None], -1),
+                0.1,
+            ),
+        )
+        closed = linked[:, 1207:1210]
+        declaration = ("declaration", public[..., 5:8], closed, 0.1)
+        if extended:
+            categories(
+                declaration,
+                (
+                    "personal_declaration",
+                    personal[..., 17:20],
+                    closed.masked_fill(~valid[:, None], -1),
+                    0.05,
+                ),
+            )
+        else:
+            categories(declaration)
+
+        up, down = Responses.reversals(linked)
+        events = (
+            ("later_hit", personal[..., 0], linked[:, 1211:1214]),
+            ("later_ron", personal[..., 1], linked[:, 1214:1217]),
+            ("ron_overtake", personal[..., 8], up),
+            ("hit_overtaken", personal[..., 9], down),
+        )
+        amounts = (("later_points", personal[..., 2], linked[:, 1217:1220]),)
+        if extended:
+            extra, values = Responses.outcome_targets(personal, linked)
+            events += extra
+            amounts += values
+
+        for tasks, points, original in ((events, False, 4), (amounts, True, 1)):
+            keys, logits, truth = zip(*tasks)
+            # A self draw is supervised once, even when three rivals are visible.
+            scores = torch.stack([x.expand(-1, 3) for x in logits], -1)
+            labels = torch.stack(
+                [y if y.size(1) == 3 else F.pad(y, (0, 2), value=-1) for y in truth], -1
+            )
+            labels = labels.float().masked_fill(~valid[:, None, None], -1)
+            if points:
+                cost = (F.softplus(scores) - labels / 80).square()
+            else:
+                cost = F.binary_cross_entropy_with_logits(
+                    scores, labels.clamp_min(0), reduction="none"
+                )
+            scale = wu_fast.constant(
+                public, (0.1,) * original + (0.05,) * (len(tasks) - original)
+            )
+            reduce(keys, cost, labels, scale)
+        return parts
+
 
 def losses(
     logits,
@@ -613,80 +702,7 @@ def losses(
         and linked is not None
         and linked.size(1) >= 1228
     ):
-        current = Responses.observed(profiles.response_logits, linked)
-        personal, valid = Responses.observed_personal(
-            profiles.matchup_logits, profiles.call_ids, linked
-        )
-        for key, scores, lo in (
-            ("stance", current[..., :5], 1204),
-            ("declaration", current[..., 5:8], 1207),
-            ("personal_stance", personal[..., 3:8], 1220),
-        ):
-            label = linked[:, lo : lo + 3].long()
-            if key == "personal_stance":
-                label = label.masked_fill(~valid[:, None], -1)
-            cost = F.cross_entropy(
-                scores.transpose(1, 2), label.clamp_min(0), reduction="none"
-            )
-            reduce(
-                key, cost[..., None], label[..., None], sample_weights=future_weights
-            )
-            parts[key] = 0.1 * parts[key]
-        up, down = Responses.reversals(linked)
-        for key, index, truth in (
-            ("later_hit", 0, linked[:, 1211:1214]),
-            ("later_ron", 1, linked[:, 1214:1217]),
-            ("ron_overtake", 8, up),
-            ("hit_overtaken", 9, down),
-        ):
-            later = truth.float().masked_fill(~valid[:, None], -1)
-            cost = F.binary_cross_entropy_with_logits(
-                personal[..., index], later.clamp_min(0), reduction="none"
-            )
-            reduce(
-                key, cost[..., None], later[..., None], sample_weights=future_weights
-            )
-            parts[key] *= 0.1
-        paid = linked[:, 1217:1220].float().masked_fill(~valid[:, None], -1)
-        error = F.softplus(personal[..., 2]) - paid / 80
-        reduce(
-            "later_points",
-            error.square()[..., None],
-            paid[..., None],
-            sample_weights=future_weights,
-        )
-        parts["later_points"] *= 0.1
-        if personal.size(-1) > 10 and linked.size(1) >= 1251:
-            events, amounts = Responses.outcome_targets(personal, linked)
-            declaration = linked[:, 1207:1210].long().masked_fill(~valid[:, None], -1)
-            cost = F.cross_entropy(
-                personal[..., 17:20].transpose(1, 2),
-                declaration.clamp_min(0),
-                reduction="none",
-            )
-            reduce(
-                "personal_declaration",
-                cost[..., None],
-                declaration[..., None],
-                sample_weights=future_weights,
-            )
-            parts["personal_declaration"] *= 0.05
-            for tasks, points in ((events, False), (amounts, True)):
-                for key, scores, target in tasks:
-                    label = target.float().masked_fill(~valid[:, None], -1)
-                    if points:
-                        cost = (F.softplus(scores) - label / 80).square()
-                    else:
-                        cost = F.binary_cross_entropy_with_logits(
-                            scores, label.clamp_min(0), reduction="none"
-                        )
-                    reduce(
-                        key,
-                        cost[..., None],
-                        label[..., None],
-                        sample_weights=future_weights,
-                    )
-                    parts[key] *= 0.05
+        parts.update(Responses.losses(profiles, linked, future_weights))
 
     if ron_safety is not None:
         # WU supplies the resident [batch, hand, rival] tensor directly.
@@ -731,7 +747,7 @@ def losses(
         reduce("local_counts", 0.25 * nll.reshape_as(truth), truth)
     if public_logits is not None:
         # Public memory is ordered self, next, opposite, previous.
-        labels = y[:, [3, 0, 1, 2], : 1 + FACES]
+        labels = y[:, :, : 1 + FACES].roll(1, dims=1)
         costs = F.binary_cross_entropy_with_logits(
             public_logits, labels.clamp_min(0), reduction="none"
         )
@@ -739,7 +755,7 @@ def losses(
         reduce("public_wait", costs[..., 1:], labels[..., 1:])
     if count_logits is not None:
         # Logits are observer-first. Targets append self after the three rivals.
-        counts = y[:, [3, 0, 1, 2], CALL_START : CALL_START + FACES]
+        counts = y[:, :, CALL_START : CALL_START + FACES].roll(1, dims=1)
         nll = F.cross_entropy(
             count_logits.reshape(-1, COPIES),
             counts.long().flatten(),
@@ -748,7 +764,8 @@ def losses(
         ).reshape_as(counts)
         reduce("concealed_counts", nll, counts)
         if safe_faces is not None:
-            left, right = [0, 0, 1], [1, 2, 2]
+            left = wu_fast.constant(y, (0, 0, 1), dtype=torch.long)
+            right = wu_fast.constant(y, (1, 2, 2), dtype=torch.long)
             sizes = counts[:, 1:].sum(-1)
 
             def compare(name, z, truth, eligible):

@@ -4,6 +4,9 @@ All gather indices live on the input device. Hand pointers, legal action order
 and seat order never change. Only public evidence may order observer queries.
 """
 
+from functools import cache
+from itertools import permutations
+
 import torch
 
 from . import draw_belief, draw_recovery
@@ -77,19 +80,32 @@ def face_ids(suits):
     return all_suits[:, face // 9] * 9 + face % 9
 
 
+@cache
+def _suit_maps(device):
+    # The same tables are shared by public, preview and hand views. Inference
+    # warm-up may precede the first forward that needs gradients.
+    with torch.inference_mode(False):
+        order = torch.tensor(tuple(permutations(range(3))), device=device)
+        inverse = order.argsort(1)
+        faces, back = face_ids(order), face_ids(inverse)
+        lookup = torch.nn.functional.pad(torch.cat((back + 1, back + 35), 1), (1, 0))
+        # Physical 23468s and green dragon are the exception to suit symmetry.
+        green = (_GREEN >> faces).bitwise_and(1)
+        return torch.cat((inverse, faces, back, lookup, green), 1)
+
+
 class View:
     """order maps network suit -> physical suit. inverse does the reverse."""
 
     def __init__(self, order):
         self.order = order
-        self.inverse = order.argsort(1)
-        self.faces = face_ids(order)
-        self.back = face_ids(self.inverse)
-        self.lookup = torch.nn.functional.pad(
-            torch.cat((self.back + 1, self.back + 35), 1), (1, 0)
+        # Two permutations per first suit, in lexicographic order.
+        index = order[:, 0] * 2 + (order[:, 1] > order[:, 2])
+        maps = _suit_maps(order.device).index_select(0, index)
+        self.inverse, self.faces, self.back, self.lookup, green = maps.split(
+            (3, 34, 34, 69, 34), 1
         )
-        # Physical 23468s and green dragon are the exception to suit symmetry.
-        self.green = (_GREEN >> self.faces).bitwise_and(1).float().unsqueeze(-1)
+        self.green = green.float().unsqueeze(-1)
 
     def codes(self, x):
         return (
