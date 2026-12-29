@@ -564,7 +564,10 @@ class AuxiliaryReplay:
                 state["followup_risk"] = torch.from_numpy(
                     np.concatenate(
                         [
-                            o.followup_risk
+                            np.pad(
+                                o.followup_risk,
+                                ((0, 0), (0, RISK_WIDTH - o.followup_risk.shape[1])),
+                            )
                             if o.followup_risk is not None
                             else np.zeros((len(o.choices), RISK_WIDTH), np.float32)
                             for o in obs

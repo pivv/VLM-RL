@@ -97,7 +97,8 @@ class Plan:
     def pick(inputs, selected, routing):
         b, a, j, slot = routing[:, 0], routing[:, 1], routing[:, 2], routing[:, -1]
         chosen = selected.index_select(0, j)
-        inputs[15][b, a, 1:] = chosen[:, 2:]
+        inputs[15][b, a, 1 : chosen.size(1) - 1] = chosen[:, 2:]
+        inputs[15][b, a, 13:] *= (a > 0)[:, None]
         ids = routing.gather(1, chosen[:, :1].long() + 3).flatten()
         return b, a, slot, ids
 

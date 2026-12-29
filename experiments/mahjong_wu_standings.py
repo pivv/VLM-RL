@@ -25,6 +25,15 @@ CASES = {
     "won": "리치 화료",
     "held": "선언 보류",
     "ordinary": "기타 선언",
+    "first_value": "선제·다마 3900+",
+    "wide": "다면·미지 5장+",
+    "thin": "단면 또는 4장 이하",
+    "gain_small": "론 상승 2000 이하",
+    "gain_large": "론 상승 2000 초과",
+    "unlock": "론 가능패 증가",
+    **{f"s{hand}_{r}": f"남{hand}국 {r}위" for hand in (3, 4) for r in range(1, 5)},
+    "held_then": "보류 뒤 리치",
+    "held_end": "보류 뒤 미선언",
 }
 
 

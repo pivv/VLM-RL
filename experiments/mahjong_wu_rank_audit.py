@@ -493,9 +493,63 @@ def visibility(samples, model):
     if not model.plans or model.opponent_history:
         return
     x = model._inputs([model.encode(t.observation, followups={}) for t, _ in samples])
+    if model.opponent_style:
+        _, _, profile = model(x, actor_only=True, wait_predictions=True)
+        raw = profile.matchup_logits[:, :, :2].float()
+        outcomes = torch.cat(
+            (
+                raw[..., :2].sigmoid(),
+                torch.nn.functional.softplus(raw[..., 2:3]) * 8000,
+                torch.where(
+                    (x[0][:, 5:8] > 0)[..., None, None],
+                    raw.new_tensor([0, 1, 0, 0, 0]),
+                    raw[..., 3:8].softmax(-1),
+                ),
+                raw[..., 8:10].sigmoid(),
+            ),
+            -1,
+        ).cpu()
+        for (_, info), prediction in zip(samples, outcomes, strict=True):
+            # Relative seats. Conditional payment is separate from P(deal in).
+            for arm, action in zip((1, 0), info["actions"], strict=True):
+                action["later_by_seat"] = prediction[:, arm, :2].tolist()
+                action["loss_if_hit"] = prediction[:, arm, 2].tolist()
+                action["stance_by_seat"] = prediction[:, arm, 3:8].tolist()
+                action["overtake_if_ron"] = prediction[:, arm, 8].tolist()
+                action["overtaken_if_hit"] = prediction[:, arm, 9].tolist()
     values = model._visibility(x[0], x[1], x[2], None, x[5], x[7]).cpu()
-    for (_, info), rows, scores in zip(samples, x[7].cpu(), values, strict=True):
+    thresholds = placement.overtake_thresholds(x[0]).cpu()
+    for (_, info), rows, scores, target in zip(
+        samples, x[7].cpu(), values, thresholds, strict=True
+    ):
         for a in info["actions"]:
+            # Keep red copies separate and exclude tsumo-only waits.
+            ron = (rows[:, yd.PARENT] == a["index"] + 1) & (rows[:, yd.MODE] == yd.RON)
+            mass = rows[ron, yd.UNSEEN].float()
+            enough = rows[ron, yd.POINTS, None] >= (target[:, 1] * 80).round()
+            a["fixed_ron_waits"] = [
+                {
+                    "tile_code": int(r[yd.WAIT]),
+                    "unseen": int(r[yd.UNSEEN]),
+                    "points": 100 * int(r[yd.POINTS]),
+                    "overtakes": (ok & (target[:, 0] > 0)).tolist(),
+                }
+                for r, ok in zip(rows[ron], enough, strict=True)
+                if r[yd.UNSEEN] > 0
+            ]
+            a["fixed_ron_overtake"] = [
+                float(p) if gap > 0 and mass.sum() > 0 else None
+                for p, gap in zip(
+                    (mass @ enough.float()) / mass.sum().clamp_min(1),
+                    target[:, 0],
+                    strict=True,
+                )
+            ]
+            if "overtake_if_ron" in a:
+                # A masked direction is inapplicable, not a prediction of zero.
+                for seat, chasing in enumerate(target[:, 0] > 0):
+                    key = "overtaken_if_hit" if chasing else "overtake_if_ron"
+                    a[key][seat] = None
             selected = (rows[:, yd.PARENT] == a["index"] + 1) & scores[:, 0].bool()
             a["waits"] = {
                 int((r[yd.WAIT] - 1) % 34): {
@@ -511,6 +565,15 @@ def branches(samples, trials):
     for t, info in samples:
         root = cf.Root(info["seed"], 0, "rank_audit", (), t, info["nonce"])
         info["trials"] = []
+        if "threat" in info:
+            seat = info["seat"]
+            initial = (t.dealer - t.round) % 4
+            scores = t.scores()
+            ours = placement.index(scores, seat, initial)
+            info["was_ahead"] = [
+                ours < placement.index(scores, (seat + j) % 4, initial)
+                for j in (1, 2, 3)
+            ]
         for trial in range(trials):
             wall, key = cf.trial_wall(root, trial)
             arms = []
@@ -545,9 +608,37 @@ def finish(active, model, evaluator):
                     direct = paid and all(
                         a["kind"] == "ron" for a in t.log[first + 1 :]
                     )
+                    scores = t.scores()
+                    initial = (t.dealer - t.round) % 4
+                    ours = placement.index(scores, s, initial)
                     result.update(
+                        ahead=[
+                            ours < placement.index(scores, (s + j) % 4, initial)
+                            for j in (1, 2, 3)
+                        ],
                         direct=direct,
                         later=paid and not direct,
+                        later_to=[
+                            (w["seat"] - s - 1) % 4 for w in wins if w.get("from") == s
+                        ]
+                        if not direct
+                        else [],
+                        later_payments=[
+                            [(w["seat"] - s - 1) % 4, int(w["payments"][s])]
+                            for w in wins
+                            if w.get("from") == s and "payments" in w and not direct
+                        ],
+                        ron_from=[
+                            (w["from"] - s - 1) % 4
+                            for w in wins
+                            if w["seat"] == s
+                            and w.get("from") in range(4)
+                            and w["from"] != s
+                        ],
+                        redeclared=any(
+                            a["kind"] == "riichi" and a["seat"] == s
+                            for a in t.log[first + 1 :]
+                        ),
                         won=any(w["seat"] == s for w in wins),
                         delta=int(t.result["delta"][s]),
                     )
@@ -643,6 +734,25 @@ def riichi_outcomes(rows):
         for group in groups:
             c = stats[row["opponent"] + " " + group]
             c["roots"] += 1
+            # One observation per decision and rival we trail, independent
+            # of the number of walls. None can also mean no legal silent ron.
+            if "was_ahead" in row:
+                reach, silent = row["actions"]
+                for seat, leading in enumerate(row["was_ahead"]):
+                    if leading or "fixed_ron_overtake" not in reach:
+                        continue
+                    declared = reach["fixed_ron_overtake"][seat]
+                    held = silent["fixed_ron_overtake"][seat]
+                    if declared is None:
+                        continue
+                    c["fixed_n"] += 1
+                    if held is not None and held > 0:
+                        c["held_enough"] += 1
+                    elif declared > 0:
+                        c["reach_only"] += 1
+                        c["unlock"] += held is None
+                    else:
+                        c["neither"] += 1
             for declare, hold in row["trials"]:
                 c["walls"] += 1
                 for name, a in (("declare", declare), ("hold", hold)):
@@ -651,6 +761,55 @@ def riichi_outcomes(rows):
                 if declare["direct"] or hold["direct"]:
                     continue
                 c["passed"] += 1
+                if "ron_from" in hold:
+                    c["tracked"] += 1
+                    c["redeclared"] += int(hold["redeclared"])
+                    for name, a, action in zip(
+                        ("declare", "hold"),
+                        (declare, hold),
+                        row["actions"],
+                        strict=True,
+                    ):
+                        c[name + "_ron"] += bool(a["ron_from"])
+                        for key, result, leading in (
+                            ("overtake_if_ron", "ron_from", False),
+                            ("overtaken_if_hit", "later_to", True),
+                        ):
+                            if "was_ahead" not in row or "ahead" not in a:
+                                continue
+                            for seat in a[result]:
+                                if row["was_ahead"][seat] != leading:
+                                    continue
+                                y = int(a["ahead"][seat] != leading)
+                                field = name + "_" + key
+                                c[field + "_n"] += 1
+                                c[field + "_y"] += y
+                                if key in action and action[key][seat] is not None:
+                                    p = action[key][seat]
+                                    c[field + "_measured"] += 1
+                                    c[field + "_p"] += p
+                                    c[field + "_brier"] += (p - y) ** 2
+                        for seat, points in a.get("later_payments", ()):
+                            c[name + "_paid"] += points
+                            if "loss_if_hit" in action:
+                                error = action["loss_if_hit"][seat] - points
+                                c[name + "_hit_n"] += 1
+                                c[name + "_hit_error"] += abs(error)
+                                c[name + "_hit_bias"] += error
+                        for seat, probs in enumerate(action.get("later_by_seat", ())):
+                            if "loss_if_hit" in action:
+                                c[name + "_expected"] += (
+                                    probs[0] * action["loss_if_hit"][seat]
+                                )
+                            for key, p in zip(
+                                ("later_to", "ron_from"), probs, strict=True
+                            ):
+                                y = int(seat in a[key])
+                                field = name + "_" + key
+                                c[field + "_p"] += p
+                                c[field + "_y"] += y
+                                c[field + "_brier"] += (p - y) ** 2
+                            c[name + "_samples"] += 1
                 c["declare_later"] += int(declare["later"])
                 c["hold_later"] += int(hold["later"])
                 c["declare_only"] += int(declare["later"] and not hold["later"])
@@ -667,6 +826,49 @@ def riichi_outcomes(rows):
             f"국당 {c['declare_delta'] / n:+,.0f} · {c['hold_delta'] / n:+,.0f}점  "
             f"선언 시 차이 {(c['declare_delta'] - c['hold_delta']) / n:+,.0f}점"
         )
+        if label.endswith(" 전체"):
+            if c["fixed_n"]:
+                print(
+                    f"  현재 대기로 직격 시 역전선  앞선 상대 {c['fixed_n']}건  "
+                    f"보류로도 가능 {c['held_enough']}  선언해야 가능 {c['reach_only']} "
+                    f"(보류 론 불가 {c['unlock']})  양쪽 모두 부족 {c['neither']}"
+                )
+            for name, title in (("declare", "선언"), ("hold", "보류")):
+                for key, task in (
+                    ("overtake_if_ron", "내 론 시 역전"),
+                    ("overtaken_if_hit", "방총 시 역전당함"),
+                ):
+                    field = name + "_" + key
+                    size = c[field + "_n"]
+                    if not size:
+                        continue
+                    estimate = ""
+                    if measured := c[field + "_measured"]:
+                        estimate = f"  예측 {c[field + '_p'] / measured:.2%}  Brier {c[field + '_brier'] / measured:.4f}  측정 {measured}건"
+                    print(
+                        f"  {title} 후 {task}  {fraction(c[field + '_y'], size)}{estimate}"
+                    )
+        if c["tracked"] and label.endswith(" 전체"):
+            print(
+                f"  이후 내 론 {fraction(c['declare_ron'], c['tracked'])} · {fraction(c['hold_ron'], c['tracked'])}  보류 후 재선언 {fraction(c['redeclared'], c['tracked'])}"
+            )
+            for name, title in (("declare", "선언"), ("hold", "보류")):
+                count = c[name + "_samples"]
+                if count:
+                    if name + "_expected" in c:
+                        print(
+                            f"  {title} 후 방총 실점/국  예측 {c[name + '_expected'] / k:,.0f}점  분기 결과 {c[name + '_paid'] / k:,.0f}점"
+                        )
+                    hits = c[name + "_hit_n"]
+                    if hits:
+                        print(
+                            f"  {title} 후 방총 시 실점  MAE {c[name + '_hit_error'] / hits:,.0f}점  편향 {c[name + '_hit_bias'] / hits:+,.0f}점  표본 {hits:,}건"
+                        )
+                    for key, task in (("later_to", "이후 방총"), ("ron_from", "내 론")):
+                        field = name + "_" + key
+                        print(
+                            f"  상대 좌석별 {title} {task}  예측 {c[field + '_p'] / count:.2%}  분기 결과 {fraction(c[field + '_y'], count)}  Brier {c[field + '_brier'] / count:.4f}"
+                        )
     pairs = []
     for row in rows:
         a, b = (x.get("waits", {}) for x in row["actions"])

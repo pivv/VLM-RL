@@ -79,6 +79,8 @@ def policy_from_config(cfg):
                 "hand_ron",
                 "reader_counts_only",
                 "canonical_suits",
+                "opponent_style",
+                "meld_visibility",
                 "actor_seat_latent",
                 "actor_later_calls",
                 "oracle_predictor",

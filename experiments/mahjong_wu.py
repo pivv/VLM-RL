@@ -146,6 +146,12 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    if plan.opponent_style:
+        print(
+            "상대별 공수 · 리치 · 다마 텐파이 예측  보류·울기·리치별 론과 방총 시 역전"
+        )
+    if plan.meld_visibility:
+        print("치·퐁 후 공개 텐파이와 대기 예측 사용")
     if plan.canonical_suits:
         print(
             "세 색 정렬  Actor·Critic 손패 우선  예측기 공개 이력 기준  녹일색 구성패 표시"
@@ -1085,17 +1091,17 @@ def train(args):
                     "순위 PRISM은 CUDA VRPO, seven 또는 six 및 native/special PRISM이 필요합니다."
                 )
             rank_prism = False
-        rank_version = (4 if prism_actions == "seven" else 3) if rank_prism else 0
+        rank_version = 5 if rank_prism else 0
         if rank_prism:
             print(
                 f"순위 PRISM v{rank_version}  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
             )
-            if rank_version == 4:
+            if prism_actions == "seven":
                 print(
                     "순위 PRISM  실제 선택 포함 최대 7행동 · 규칙 대안 2개 · 상위 타패 3개 · 남는 패종 중 무작위 1개"
                 )
             print(
-                "리치 PRISM  기존 리치·다마 슬롯에서 선언패·이후 방총, 남4국 선두, 상대 리치·부로·다마와 대조군 검토"
+                "리치 PRISM  1슬롯 유지  기존 위험·결과 50%  선제 고점·대기·타점 상승·남3/4 순위·보류 후 선언 여부 각 10% 우선"
             )
         if prism_actions in ("six", "seven"):
             limit = 7 if prism_actions == "seven" else 6

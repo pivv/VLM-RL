@@ -88,6 +88,73 @@ class Predictions:
         z = pred[0][:256].float()
         p = z.sigmoid()
         self.binary("tenpai", p[..., 0], y[:, :3, 0])
+        response = getattr(pred[3], "response_logits", None) if len(pred) > 3 else None
+        if response is not None and linked.size(1) >= 1228:
+            labels = linked[:256]
+            raw = op.Responses.observed(response[:256], labels)
+            ready = raw[..., 5:8].softmax(-1)
+            closed = labels[:, 1207:1210]
+
+            def style(logits, target):
+                probs = logits.softmax(-1)
+                return (
+                    (
+                        "push",
+                        probs[..., :2].sum(-1),
+                        (target < 2).long().masked_fill(target < 0, -1),
+                    ),
+                    (
+                        "fold",
+                        probs[..., 2],
+                        (target == 2).long().masked_fill(target < 0, -1),
+                    ),
+                )
+
+            for key, prob, truth in (
+                *style(raw[..., :5], labels[:, 1204:1207]),
+                (
+                    "riichi",
+                    ready[..., 1],
+                    (closed == 1).long().masked_fill(closed < 0, -1),
+                ),
+                (
+                    "dama",
+                    ready[..., 2],
+                    (closed == 2).long().masked_fill(closed < 0, -1),
+                ),
+            ):
+                for arm, name in enumerate(("quiet", "pressure")):
+                    self.binary(
+                        f"response_{name}_{key}",
+                        prob,
+                        truth.masked_fill(labels[:, 1210:1211] != arm, -1),
+                    )
+
+            current, valid = op.Responses.observed_personal(
+                pred[3].matchup_logits[:256], pred[3].call_ids[:256], labels
+            )
+            paid = labels[:, 1217:1220].float()
+            error = torch.nn.functional.softplus(current[..., 2]) * 8000 - paid * 100
+            up, down = op.Responses.reversals(labels)
+            events = (
+                *style(current[..., 3:8], labels[:, 1220:1223]),
+                ("later_hit", current[..., 0].sigmoid(), labels[:, 1211:1214]),
+                ("later_ron", current[..., 1].sigmoid(), labels[:, 1214:1217]),
+                ("ron_overtake", current[..., 8].sigmoid(), up),
+                ("hit_overtaken", current[..., 9].sigmoid(), down),
+            )
+            for arm, name in enumerate(op.Responses.ARMS):
+                active = valid[:, None] & (labels[:, 1223:1224] == arm)
+                for key, prob, truth in events:
+                    self.binary(
+                        f"response_{name}_{key}", prob, truth.masked_fill(~active, -1)
+                    )
+                keep = (paid >= 0) & active
+                clean = error.masked_fill(~keep, 0)
+                key = f"response_{name}_points"
+                self.errors[key] = self.errors.get(key, 0) + torch.stack(
+                    (keep.float().sum(), clean.abs().sum(), clean.sum())
+                )
         self.binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
         sl = slice(1, 35)
         waits = y[:, :3, sl]
@@ -323,7 +390,9 @@ class Predictions:
                 }
         bins = x[: len(self.counts) * 2 * self.BINS].reshape(-1, 2, self.BINS)
         values = x[len(self.counts) * 2 * self.BINS :].reshape(-1, 3).tolist()
-        for key, (neg, pos), (mass, error, correct) in zip(self.counts, bins, values):
+        scores = dict(zip(self.errors, values, strict=True))
+        for key, (neg, pos) in zip(self.counts, bins, strict=True):
+            mass, error, correct = scores[key]
             yes, no = pos.sum().item(), neg.sum().item()
             n = yes + no
             auc = (
@@ -342,9 +411,9 @@ class Predictions:
                     v.reshape(16, -1).sum(1).int().tolist() for v in (neg, pos)
                 ],
             }
-        if "win_points" in self.errors:
-            n, mae, bias = values[-1]
-            result["win_points"] = {
+        for key in sorted(scores.keys() - self.counts.keys()):
+            n, mae, bias = scores[key]
+            result[key] = {
                 "n": int(n),
                 "mae": mae / n if n else None,
                 "bias": bias / n if n else None,

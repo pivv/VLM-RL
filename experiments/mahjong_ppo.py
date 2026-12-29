@@ -49,6 +49,7 @@ from experiments.mahjong_wu_args import (
     EVENT_RATES,
     LEGACY_EVIDENCE,
     LEGACY_REPLAY,
+    UPGRADES,
     check_event_rates,
     evidence_options,
 )
@@ -3331,7 +3332,11 @@ def parse_args(argv=None):
         prior = (previous or {}).get(key, legacy)
         if getattr(args, key) is None:
             setattr(args, key, prior)
-        if previous is not None and getattr(args, key) != prior:
+        if (
+            previous is not None
+            and getattr(args, key) != prior
+            and not (key in UPGRADES and getattr(args, key))
+        ):
             ap.error(f"changing {key} requires a new run")
         if not args.decision_tokens and getattr(args, key) != legacy:
             ap.error(f"{key} requires WU decision tokens")
@@ -3974,9 +3979,46 @@ def training_config(args):
     return config
 
 
+def upgrade_opponent_style(policy, saved):
+    """Leave each Adam slot attached to its old parameter, including later towers."""
+    prefixes = ()
+    if policy.opponent_style and not saved["config"].get("opponent_style"):
+        prefixes += (
+            "opponents.responses.",
+            "opponents.tiles.matchup.",
+            "actor_style.",
+            "actor_matchup.",
+            "actor_fixed_draw.",
+        )
+    if policy.meld_visibility and not saved["config"].get("meld_visibility"):
+        prefixes += ("actor_meld_visibility.",)
+    if not prefixes:
+        return
+    names = [name for name, _ in policy.named_parameters()]
+    new = {name for name in names if name.startswith(prefixes)}
+    params = saved["policy"]
+    if set(policy.state_dict()) - set(params) != new:
+        raise ValueError(
+            "unexpected missing WU parameters during opponent style upgrade"
+        )
+    (group,) = saved["optimizer"]["param_groups"]
+    old = group["params"]
+    if len(names) != len(old) + len(new):
+        raise ValueError("incompatible optimizer for opponent style upgrade")
+    ids = iter(old)
+    fresh = iter(range(max(old) + 1, max(old) + 1 + len(new)))
+    group["params"] = [next(fresh if name in new else ids) for name in names]
+    initial = policy.state_dict()
+    params.update({name: initial[name] for name in new})
+
+
 def compatible_resume(previous, config, *, completed=None):
     """Allow a longer run only when every previously scheduled update is unchanged."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
+    if old.get("decision_tokens") and old.get("wu_tables"):
+        for key in UPGRADES:
+            if config.get(key):
+                old[key] = True
     if old.get("wu_packing", "") != config.get("wu_packing", ""):
         if bool(wu.elastic_workers(old.get("wu_packing", ""))) != bool(
             wu.elastic_workers(config.get("wu_packing", ""))
@@ -4237,6 +4279,8 @@ def main(argv=None, *, runtime=None):
         hand_ron=args.hand_ron,
         reader_counts_only=args.reader_counts_only,
         canonical_suits=args.canonical_suits,
+        opponent_style=args.opponent_style,
+        meld_visibility=args.meld_visibility,
         actor_seat_latent=args.actor_seat_latent,
         actor_later_calls=args.actor_later_calls,
         oracle_predictor=args.oracle_predictor,
@@ -4281,6 +4325,7 @@ def main(argv=None, *, runtime=None):
         budget = saved.get("prism_budget", budget)
         if not compatible_resume(saved["config"], config, completed=saved["iteration"]):
             ap.error("resume requires the same configuration")
+        upgrade_opponent_style(policy, saved)
         policy.load_state_dict(saved["policy"])
         opt.load_state_dict(saved["optimizer"])
         torch.set_rng_state(saved["shuffle_rng"])

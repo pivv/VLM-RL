@@ -21,6 +21,28 @@ ORACLE_FIELDS = QUOTE_END + FACTS - EXPOSURE.stop
 
 
 @torch.no_grad()
+def draw_chances(state, choices, rows, ready, local):
+    """One exchangeable unseen draw, not the probability of winning the round.
+
+    The decision reader has resolved each chi/pon to one continuation.
+    Opponents use structural waits before ron safety (furiten can tsumo).
+    Their yaku and the time remaining until their draw are not inferred here.
+    """
+    unseen = 4 * (1 - state[:, 54:88].float()).clamp_min(0)
+    scale = (state[:, 19:20] > 0) / unseen.sum(1, keepdim=True).clamp_min(1)
+    legal = (rows[..., yd.MODE] == yd.TSUMO) & (rows[..., yd.KNOWN] > 0)
+    copies = rows[..., yd.UNSEEN].float() * legal
+    total = copies.new_zeros(len(rows), choices.size(1) + 1)
+    total.scatter_add_(1, rows[..., yd.PARENT].long(), copies)
+    own = (total[:, 1:] * scale).clamp_max(1)
+    if local is None:
+        return own, own.new_zeros(len(rows), 3)
+    tenpai = torch.where(state[:, 5:8] > 0, 1.0, ready.float())
+    waits = local[..., 1:35].float().sigmoid()
+    return own, tenpai * (waits * unseen[:, None]).sum(-1) * scale
+
+
+@torch.no_grad()
 def calculate(
     state,
     choices,

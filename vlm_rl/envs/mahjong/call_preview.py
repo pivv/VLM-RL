@@ -10,7 +10,9 @@ from .preview_reuse import Batch
 
 # One-based hand slot for an unchanged forced discard, otherwise zero.
 # The rest are the selected post-action, pre-discard estimates (3 rivals x 4).
-RISK_WIDTH = 1 + 3 * 4
+# Plus own public readiness after calling, and readiness/wait after the
+# selected follow-up when there is a priced wait. Old archives stop at 13.
+RISK_WIDTH = 1 + 3 * 4 + 3
 
 
 def after_meld(obs, action):
@@ -135,7 +137,9 @@ def resolve(model, views, encode, *, planned=None, pack=None, device_plan=None):
                 )
             else:
                 cuts[b][i] = post.choices[plain].tiles[0]
-                risk_row(b, i)[1:] = risk
+                risk_row(b, i)[1 : 1 + np.size(risk)] = risk
+                if not i:
+                    risk_row(b, i)[13:] = 0
         results = list(previous) if previous is not None else [None] * len(views)
         active = (
             range(len(views))

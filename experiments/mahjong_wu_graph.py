@@ -218,7 +218,7 @@ def trim(output, n, width, flags):
         )
     result = logits[:, :width], value
     if flags["return_discard_risks"]:
-        result = (*result, risk[:, :width])
+        result = (*result, risk if flags.get("_wu_preview") else risk[:, :width])
     return tree_map(own, (*result, *heads))
 
 

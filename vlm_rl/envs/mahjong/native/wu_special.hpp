@@ -23,7 +23,7 @@ struct Declaration {
     Root root;
     Bits waits;
     int start,rank,retreat;
-    unsigned threats[4];
+    unsigned threats[4],profile;
     bool leading;
 };
 // Sample independently of all existing reservoirs and policy/wall RNGs.
@@ -37,8 +37,45 @@ inline unsigned mix_review(unsigned v) {
 // decision time, before a call, win or a change to their tenpai status.
 enum CommitmentCase {
     DirectHit, LaterHit, SouthFourLead, FacingReach, FacingOpen, FacingOpenReady,
-    FacingDama, WonReach, HeldReach, OrdinaryReach, CommitmentCases
+    FacingDama, WonReach, HeldReach, OrdinaryReach,
+    FirstValue, WideReach, ThinReach, SmallGain, LargeGain, UnlockRon,
+    ReachSouth3, ReachSouth4=ReachSouth3+4, HeldThenReach=ReachSouth4+4, HeldToEnd,
+    CommitmentCases
 };
+static_assert(CommitmentCases<=31);
+// Public quotes for the same physical discard. Red and plain fives have
+// separate prices but form one wait. Unseen copies include concealed tiles.
+inline unsigned quote_cases(const Declaration& d,const Output& o,
+                            const long long* rows,int count) {
+    unsigned tags=0;
+    if(o.round==6 || o.round==7)
+        tags|=1u<<((o.round==6?ReachSouth3:ReachSouth4)+d.rank);
+    int reach=d.root.kind?d.root.a:d.root.b;
+    int hold=d.root.kind?d.root.b:d.root.a;
+    int copies=0,base=0,points=0,flat=0;
+    Bits faces=0;
+    for(int j=0;j<count;++j) {
+        auto y=rows+232*j;
+        if(y[3]!=1 || y[2]<=0 || y[22]<=0 || y[23]<=0) continue;
+        if(y[0]==reach+1) {
+            faces|=one<<((y[2]+33)%34);
+            copies+=int(y[22]);
+            points+=int(y[22]*y[23]);
+        } else if(y[0]==hold+1) {
+            base+=int(y[22]);
+            flat+=int(y[22]*y[23]);
+        }
+    }
+    if(!copies) return tags;
+    tags|=1u<<((faces&(faces-1)) && copies>=5?WideReach:ThinReach);
+    // A newly legal ron changes the winning set. Never price it as zero.
+    if(base<copies) tags|=1u<<UnlockRon;
+    else if(base==copies) {
+        if(!d.threats[0] && flat>=39*base) tags|=1u<<FirstValue;
+        tags|=1u<<(points-flat<=20*copies?SmallGain:LargeGain);
+    }
+    return tags;
+}
 struct Commitment {
     int version,kind,a,b,retreat;
     unsigned tags,paid;
@@ -46,9 +83,11 @@ struct Commitment {
 struct CommitmentBank {
     struct Candidate {Commitment choice; unsigned priority;};
     Candidate top[CommitmentCases][4];
+    Declaration first_hold[4];
     unsigned key,offered;
     void observe(Declaration& d,const Output& o,const long long* x,const float* shape,
-                 const float* risk,const wu_resident::Labels* labels,unsigned seed) {
+                 const float* risk,const wu_resident::Labels* labels,unsigned seed,
+                 const long long* rows,int count) {
         key=mix_review(seed^0x7deac13bu);
         d.leading=o.round==7 && d.rank==0;
         for(int j=0;j<3;++j) {
@@ -71,11 +110,23 @@ struct CommitmentBank {
             if(p>=0 && p<14) other.consider(i,risk?risk[p]:0,shape[6*p],-shape[6*p+4]);
         }
         d.retreat=other.index;
+        d.profile=quote_cases(d,o,rows,count);
+        auto& first=first_hold[o.turn];
+        if(d.root.version>0 && !d.root.kind && !first.root.version) first=d;
     }
     void settle(const Declaration& d,int k,int s,int length,int won,int from) {
+        // A later declaration overwrites pending[s]. Retain the original
+        // decision to wait so it can be compared to declaring immediately.
+        auto& first=first_hold[s];
+        if(d.root.kind && first.root.version)
+            submit(first,Dama,s,length,won,from,true);
+        first={};
+        submit(d,k,s,length,won,from,false);
+    }
+    void submit(const Declaration& d,int k,int s,int length,int won,int from,bool later) {
         if(d.root.version<=0) return;
         unsigned tags=0,paid=0;
-        if(!d.root.kind) tags=1u<<HeldReach;
+        if(!d.root.kind) tags=(1u<<HeldReach)|(1u<<(later?HeldThenReach:HeldToEnd));
         else {
             bool hit=(from>>s)&1;
             if(hit) tags|=1u<<(length==d.start?DirectHit:LaterHit);
@@ -88,6 +139,7 @@ struct CommitmentBank {
             }
             if(!tags) tags=1u<<OrdinaryReach;
         }
+        tags|=d.profile;
         offered|=tags;
         unsigned p=mix_review(key^unsigned(d.root.version));
         for(int j=0;j<CommitmentCases;++j) if((tags>>j)&1) {
@@ -576,8 +628,8 @@ struct Result {
     unsigned commitment_offered;
     int rank_support;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==144*4);
-struct Page { alignas(8) int row[2048]; };
+static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==144*4);
+struct Page { alignas(8) int row[3072]; };
 struct Report { int row[144]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
@@ -691,7 +743,7 @@ struct Sampler {
                                     t.length+1,rank_at(o,s,(o.dealer+16-o.round)%4)};
                     if((flags&Standings) && (flags&Split))
                         st.commitments.observe(st.pending[s],o,x,shape,risk,labels,
-                                               unsigned(config[8+lanes+lane]));
+                                               unsigned(config[8+lanes+lane]),outcomes,count);
                     keep=1;
                 }
             } else if(r.width) {
@@ -981,10 +1033,13 @@ struct Sampler {
                 }
                 break;
             }
-            // Draw uniformly among represented cases, independently of
-            // game RNG. Do not displace any other slot, including placement.
+            // Half the seeds request the original risk/outcome cases.
+            // Each new family has 10%, independent of its number of tags.
+            // Fall back to any represented case without taking another slot.
             auto& review=st.commitments;
             out.commitment_offered=review.offered;
+            unsigned case_draw=mix_review(review.key^0x312aee76u)%10;
+            unsigned preferred=case_draw<5?0:case_draw-4;
             unsigned priority=0;
             if(out.declaration.version) for(int j=0;j<CommitmentCases;++j) {
                 for(auto& c:review.top[j]) {
@@ -994,7 +1049,10 @@ struct Sampler {
                        v==out.width.version || v==out.forecast.version ||
                        v==out.guard.version || v==out.wait_pair.version ||
                        v==out.placement.version) continue;
-                    unsigned p=mix_review(review.key+0x9e3779b9u*unsigned(j+1));
+                    unsigned family=j<FirstValue?0:j<WideReach?1:j<SmallGain?2:
+                                    j<ReachSouth3?3:j<HeldThenReach?4:5;
+                    unsigned p=mix_review(review.key+0x9e3779b9u*unsigned(j+1))>>1;
+                    if(family==preferred) p|=1u<<31;
                     if(!out.commitment.version || p>priority) {
                         priority=p;out.commitment=c.choice;
                     }

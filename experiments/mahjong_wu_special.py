@@ -171,7 +171,7 @@ class Specialty:
                 config[8 + i] = changes[seed].mix_common
         self.streams = upload(pool, rng.view(np.int32))
         self.config = upload(pool, config)
-        self.state = zeros(pool, self.n, 2048)
+        self.state = zeros(pool, self.n, 3072)
         self.bank = zeros(pool, self.n, 20, self.budget + 6, 6)
         self.capacity = 16
         self.pools = zeros(pool, self.capacity, self.n, 24, self.budget + 6, 6)

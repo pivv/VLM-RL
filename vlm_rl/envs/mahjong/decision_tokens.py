@@ -91,9 +91,14 @@ def host_pack(batch, host_choices, outcome_count):
             raise ValueError("missing WU ippatsu quotes")
         ippatsu[i, : len(obs.outcomes)] = obs.ippatsu_quotes
         if obs.followup_risk is not None:
-            if obs.followup_risk.shape != (len(obs.choices), call_preview.RISK_WIDTH):
+            if obs.followup_risk.shape not in (
+                (len(obs.choices), call_preview.RISK_WIDTH),
+                (len(obs.choices), 13),
+            ):
                 raise ValueError("invalid WU continuation risks")
-            risks[i, : len(obs.choices)] = obs.followup_risk
+            risks[i, : len(obs.choices), : obs.followup_risk.shape[1]] = (
+                obs.followup_risk
+            )
         if obs.declaration_cuts is not None:
             pair = np.asarray(obs.declaration_cuts, dtype=np.int64) - 1
             if (

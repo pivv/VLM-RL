@@ -34,6 +34,7 @@ def collection_options(parser):
 MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
+UPGRADES = ("opponent_style", "meld_visibility")
 LEGACY_EVIDENCE = {
     "reader_passage": False,
     "reader_discard_sources": False,
@@ -41,6 +42,8 @@ LEGACY_EVIDENCE = {
     "hand_ron": False,
     "reader_counts_only": False,
     "canonical_suits": False,
+    "opponent_style": False,
+    "meld_visibility": False,
     "actor_seat_latent": True,
     "river_risk": False,
     "meld_yaku": False,
@@ -57,6 +60,8 @@ VRPO_EVIDENCE = {
     "hand_ron": False,
     "reader_counts_only": False,
     "canonical_suits": False,
+    "opponent_style": False,
+    "meld_visibility": False,
     "actor_seat_latent": False,
     "river_risk": True,
     "meld_yaku": True,
@@ -74,7 +79,12 @@ def evidence_settings(args, mode, saved=None):
     for key in LEGACY_EVIDENCE:
         value = getattr(args, key, None)
         prior = saved.get(key, defaults[key])
-        if saved and value is not None and value != prior:
+        if (
+            saved
+            and value is not None
+            and value != prior
+            and not (key in UPGRADES and value)
+        ):
             raise ValueError(f"changing {key} requires a new run")
         evidence[key] = prior if value is None else value
     if (
@@ -146,6 +156,11 @@ def evidence_options(parser):
             "hand_ron",
             "refine ron logits with contextual hand and matching opponent face tokens",
         ),
+        (
+            "opponent_style",
+            "predict rival responses and conditional rank reversals after discards, calls and riichi",
+        ),
+        ("meld_visibility", "estimate our public readiness after chi and pon"),
         ("canonical_suits", "canonical suit order with physical green-tile indicators"),
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
@@ -227,6 +242,8 @@ FTT_MODEL = {
     "wu_defense_weight": 1.5,
     "reader_counts_only": True,
     "canonical_suits": True,
+    "opponent_style": True,
+    "meld_visibility": True,
 }
 
 
@@ -345,6 +362,8 @@ def settings(args, count, saved=None, *, completed=0):
             defaults.pop("reader_discard_sources", None)
         if args.hand_ron:
             defaults.pop("reader_counts_only", None)
+        if args.hand_ron or args.reader_counts_only is False:
+            defaults.pop("opponent_style", None)
         args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
@@ -421,6 +440,12 @@ def settings(args, count, saved=None, *, completed=0):
     if evidence["reader_counts_only"] and (depth is None or evidence["hand_ron"]):
         raise ValueError(
             "--reader-counts-only requires a joint reader without --hand-ron"
+        )
+    if evidence["opponent_style"] and (
+        not evidence["reader_counts_only"] or not ffn or (depth or 0) < 2
+    ):
+        raise ValueError(
+            "--opponent-style requires --reader-counts-only and at least two joint FFN layers"
         )
     if evidence["hand_ron"] and (not ffn or (depth or 0) < 2):
         raise ValueError("--hand-ron requires at least two joint FFN layers")
@@ -503,7 +528,7 @@ def settings(args, count, saved=None, *, completed=0):
     if saved and any(
         saved.get(k, v) != v
         for k, v in config.items()
-        if not (elastic and k == "shards")
+        if not (elastic and k == "shards") and k not in UPGRADES
     ):
         raise ValueError(
             "WU settings changed. Choose a new --out or resume without overrides"

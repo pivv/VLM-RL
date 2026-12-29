@@ -80,12 +80,19 @@ def test_native_declaration_review(enabled, capsys):
         picks = np.zeros((n, 8), np.int32)
         picks[6, 0] = 8  # reserved final
         picks[7, :4] = (1, 0, -1, 0)  # ordinary slot already took this observation
+        quotes = np.zeros((n, 4, 232), np.int64)
+        quotes[1:3, :, 0] = [declare + 1, declare + 1, hold + 1, hold + 1]
+        quotes[1:3, :, 2] = [1, 4, 1, 4]
+        quotes[1:3, :, 3] = 1
+        quotes[1:3, :, 22] = [2, 3, 2, 3]
+        quotes[1:3, :, 23] = [58, 58, 39, 39]
+        quotes[2, [1, 2, 3], 22] = 0
         keep = bank.step(
             specs,
             review,
             picks,
             choices,
-            np.zeros((n, 1, 232), np.int64),
+            quotes,
             np.zeros((n, 14, 6), np.float32),
             labels,
             np.full((n, 2), declare, np.int64),
@@ -124,10 +131,10 @@ def test_native_declaration_review(enabled, capsys):
             assert not counts["commitment.all.offered"]
             return
         assert [set(cases(d.commitment.tags)) for d in decisions] == [
-            {"direct", "leader", "reach", "open", "open_ready", "silent"},
-            {"later", "open"},
-            {"won"},
-            {"held"},
+            {"direct", "leader", "reach", "open", "open_ready", "silent", "s4_1"},
+            {"later", "open", "wide", "first_value", "gain_small"},
+            {"won", "thin", "unlock"},
+            {"held", "held_end"},
             {"ordinary"},
             {"silent"},
         ]
@@ -653,14 +660,14 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
     assert updated["sessions"][-1]["rank_prism"]
-    assert updated["sessions"][-1]["rank_prism_version"] == 4
+    assert updated["sessions"][-1]["rank_prism_version"] == 5
     assert (
         updated["schedule"] == old["schedule"]
         and updated["sessions"][0] == old["sessions"][0]
     )
     assert run()["sessions"][-1]["rank_prism"]
     monkeypatch.setenv("WU_PRISM_ACTIONS", "six")
-    assert run()["sessions"][-1]["rank_prism_version"] == 3
+    assert run()["sessions"][-1]["rank_prism_version"] == 5
     assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
     assert not run()["sessions"][-1]["rank_prism"]
 

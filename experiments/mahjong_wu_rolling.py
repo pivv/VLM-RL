@@ -10,7 +10,7 @@ import os
 import torch
 
 from experiments import mahjong_wu_graph as accel
-from vlm_rl.envs.mahjong import wu_jobs
+from vlm_rl.envs.mahjong import call_preview, wu_jobs
 
 
 def enabled():
@@ -31,9 +31,11 @@ class Rolling:
         self.ids = ids
         self.held = torch.zeros_like(ids, dtype=torch.bool)
         # 53 physical actions plus one same-hand riichi choice. Each
-        # continuation stores two indices and twelve safety features.
+        # continuation stores two indices, risks and public visibility.
         self.picks = torch.empty(
-            (len(ids) * 54, 14), device=ids.device, dtype=torch.float32
+            (len(ids) * 54, 1 + call_preview.RISK_WIDTH),
+            device=ids.device,
+            dtype=torch.float32,
         )
         self.valid = torch.zeros_like(self.picks[:, 0], dtype=torch.bool)
         self.columns = torch.arange(53, device=ids.device)

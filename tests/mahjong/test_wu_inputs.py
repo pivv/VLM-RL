@@ -21,9 +21,18 @@ from .test_wu_tables import imported
 
 
 @torch.inference_mode()
-def test_resident_all_actions_no_archive(monkeypatch):
+@pytest.mark.parametrize("extended", [False, True])
+def test_resident_all_actions_no_archive(monkeypatch, extended):
     torch.manual_seed(1222)
-    model = policy("WU").eval()
+    if extended:
+        from .test_wu_ftt import build, mixed, ppo, setup
+
+        model = mixed.policy_from_config(
+            ppo.training_config(build(setup("--ftt-model")))
+        ).eval()
+        assert model.meld_visibility and model.opponent_style
+    else:
+        model = policy("WU").eval()
     with wt_batch.feature_backend("cpu"):
         tables = imported(list(fixtures()))
         reference = model._inputs(
@@ -47,6 +56,10 @@ def test_resident_all_actions_no_archive(monkeypatch):
         assert all(isinstance(o, wu_inputs.Key) for o in rows)
         actual = model._inputs(rows)
         assert len(actual) == 21
+        if extended:
+            calls = (actual[2][..., 0] == 3) | (actual[2][..., 0] == 4)
+            assert (actual[15][..., 13][calls] > 0).all() and calls.any()
+            assert not actual[15][..., 13:][~calls].any()
         for i in (0, 14):
             assert actual[i].is_contiguous()
             assert actual[i].untyped_storage().nbytes() == actual[i].nbytes

@@ -85,10 +85,10 @@ inline void build(int i,int b,int tid,int step,int lanes,const Meta* meta,
     __syncwarp();
 #endif
     int pos=0, ord=0, decline=-1;
-    int plain=main && m.reach ? int(picks[14*(preview[i]-1)]) : -1;
+    int plain=main && m.reach ? int(picks[17*(preview[i]-1)]) : -1;
     if(!tid && plain>=0) {
         flags[3*b+1]=plain+1;
-        flags[3*b+2]=1+int(picks[14*(preview[i]-1)+1]);
+        flags[3*b+2]=1+int(picks[17*(preview[i]-1)+1]);
     }
     for(int j=begin;j<end;) {
         int a=jobs[j].action, k=j+1;
@@ -96,17 +96,17 @@ inline void build(int i,int b,int tid,int step,int lanes,const Meta* meta,
         int dest=b*actions+a, sel=j;
         if(main && first<last && meta[first].post==a) {
             if(extent[first].preview) {
-                const float* pick=picks+14*(preview[first]-1);
+                const float* pick=picks+17*(preview[first]-1);
                 sel+=int(pick[0]);
-                for(int z=tid;z<12;z+=step) risks[dest*13+z+1]=pick[2+z];
+                for(int z=tid;z<(a?15:12);z+=step) risks[dest*16+z+1]=pick[2+z];
             } else {
                 while(sel+1<k && jobs[sel].masked) ++sel;
                 if(!tid) for(int z=0;z<v.size;++z)
-                    if(v.hand[z]==jobs[sel].cut) risks[dest*13]=z+1;
+                    if(v.hand[z]==jobs[sel].cut) risks[dest*16]=z+1;
             }
             ++first;
         }
-        if(m.forced && !a && !tid) risks[dest*13]=v.size;
+        if(m.forced && !a && !tid) risks[dest*16]=v.size;
         const Cut& q=jobs[sel];
         const Detail& x=d[sel];
         const auto* c=direct ? r.choices[a] : x.choice;

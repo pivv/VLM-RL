@@ -52,7 +52,7 @@ def discard_risks(choices, estimates, quotes, wins, previews=None):
     if previews is None:
         return risks.masked_fill(~discard[..., None, None], 0)
     return torch.where(
-        discard[..., None, None], risks, previews[..., 1:].unflatten(-1, (3, 4))
+        discard[..., None, None], risks, previews[..., 1:13].unflatten(-1, (3, 4))
     )
 
 

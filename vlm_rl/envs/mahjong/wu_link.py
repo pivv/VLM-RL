@@ -5,7 +5,7 @@ import torch
 
 from . import event_forecast, wu_resident, yaku_distance
 
-WIDTH = event_forecast.LABELS.stop
+WIDTH = event_forecast.LABELS.stop + 24
 
 
 class Timeline:
@@ -36,7 +36,7 @@ class Timeline:
             labels = targets.host if targets is not None else spec
             actions = actions.numpy()
             rows = inputs[7].long().contiguous().numpy()
-        events = wu_resident.zeros(pool, n, 99)
+        events = wu_resident.zeros(pool, n, 113)
         truth = wu_resident.zeros(pool, n, WIDTH, dtype=np.int16)
         if pool.cuda:
             truth.fill_(-1)

@@ -674,7 +674,9 @@ class Packed:
         plans = x[:, 4902:6820].reshape(b, 14, 137)[:, :k, 1:].reshape(b, k, 34, 4)
         offer = choices.new_full((b,), 3)
         quotes = f.new_zeros((b, a, 33))
-        risks = f.new_zeros((b, a, 13))
+        from .call_preview import RISK_WIDTH
+
+        risks = f.new_zeros((b, a, RISK_WIDTH))
         special = choices.new_zeros((b, 0))
         if self.responses:
             # Upload only indices, risks and physical option metadata.
@@ -683,14 +685,16 @@ class Packed:
 
             width = max(len(ids) for _, ids in self.responses)
             mapping = np.full((len(self.responses), k + 1), -1, np.int64)
-            projected = np.zeros((len(self.responses), a, 29), np.float32)
+            projected = np.zeros((len(self.responses), a, RISK_WIDTH + 16), np.float32)
             for j, (i, ids) in enumerate(self.responses):
                 mapping[j, 0] = i
                 mapping[j, 1 : len(ids) + 1] = ids
                 count = len(host[i].choices)
-                projected[j, :count, 13:] = host[i].rank_quotes[:, -16:]
+                projected[j, :count, RISK_WIDTH:] = host[i].rank_quotes[:, -16:]
                 if host[i].followup_risk is not None:
-                    projected[j, :count, :13] = host[i].followup_risk
+                    projected[j, :count, : host[i].followup_risk.shape[1]] = host[
+                        i
+                    ].followup_risk
             mapping, projected = _transfer((mapping, projected), device)
             loc = mapping[:, 0]
             ids = mapping[:, 1:]
@@ -703,8 +707,8 @@ class Packed:
             plans.index_copy_(
                 0, loc, selected[:, :, 233:369].reshape(len(loc), k, 34, 4)
             )
-            quotes[:, :, -16:].index_copy_(0, loc, projected[:, :, 13:])
-            risks.index_copy_(0, loc, projected[:, :, :13])
+            quotes[:, :, -16:].index_copy_(0, loc, projected[:, :, RISK_WIDTH:])
+            risks.index_copy_(0, loc, projected[:, :, :RISK_WIDTH])
             special = choices.new_zeros((b, width))
             special.index_copy_(0, loc, selected[:, :width, 0].long())
             offer.index_copy_(0, loc, choices.index_select(0, loc)[:, 1, 0] + 2)

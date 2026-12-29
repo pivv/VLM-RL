@@ -187,6 +187,10 @@ def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
     rank.visibility([(t, info)], policy("WU").eval())
     a, b = info["actions"]
     assert a["waits"] and a["waits"].keys() == b["waits"].keys()
+    assert len(a["fixed_ron_overtake"]) == 3
+    assert a["fixed_ron_waits"] and all(
+        x["points"] > 0 and len(x["overtakes"]) == 3 for x in a["fixed_ron_waits"]
+    )
     assert all(v["pending"] is not None for v in a["waits"].values())
     assert all(v["pending"] is None for v in b["waits"].values())
     forks = list(rank.branches([(t, info)], 2))
@@ -196,12 +200,21 @@ def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
         np.testing.assert_array_equal(
             x._state.game.mahjong_tiles, y._state.game.mahjong_tiles
         )
+    for action in info["actions"]:
+        action["later_by_seat"] = [[0.1, 0.2]] * 3
+        action["loss_if_hit"] = [4100, 5200, 6300]
+        action["overtake_if_ron"] = [0.5, 0.6, 0.7]
+        action["overtaken_if_hit"] = [0.2, 0.3, 0.4]
     for j, (table, _, _) in enumerate(forks):
         table.phase = "end" if j == 0 else "round"
         if j >= 2:
             table.log.append({"kind": "discard", "seat": 0})
         table.result = {
-            "wins": [] if j in (1, 3) else [{"seat": 2, "from": 0}],
+            "wins": []
+            if j == 1
+            else [{"seat": 0, "from": 3}]
+            if j == 3
+            else [{"seat": 2, "from": 0, "pot": 1000, "payments": [5500, 0, 0, 0]}],
             "delta": [0] * 4,
         }
     rank.finish(forks, None, None)
@@ -209,3 +222,16 @@ def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
     assert out["walls"] == 2 and out["passed"] == 1
     assert out["declare_direct"] == out["declare_later"] == out["declare_only"] == 1
     assert not out["hold_later"]
+    assert out["declare_paid"] == 5500 and out["declare_hit_error"] == 300
+    assert out["hold_ron"] == 1
+    assert out["declare_overtaken_if_hit_n"] == 1
+    assert out["hold_overtake_if_ron_n"] == 0  # already ahead
+    assert out["declare_overtaken_if_hit_p"] == 0.3
+    info["was_ahead"][2] = False
+    a["fixed_ron_overtake"][2] = 0.5
+    b["fixed_ron_overtake"][2] = None
+    out = rank.riichi_outcomes([info])["test 전체"]
+    assert out["fixed_n"] == out["reach_only"] == out["unlock"] == 1
+    assert out["hold_overtake_if_ron_n"] == out["hold_overtake_if_ron_y"] == 1
+    assert out["hold_overtake_if_ron_p"] == 0.7
+    np.testing.assert_allclose(out["declare_expected"], 1560)

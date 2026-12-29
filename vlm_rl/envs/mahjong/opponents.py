@@ -175,6 +175,272 @@ def discard_targets(
     return targets
 
 
+class Responses(nn.Module):
+    """Board pressure uses public seats. Private outcomes use one token per rival.
+
+    Arms 0-3 are hold, declare, push and fold. The rest follow compact IDs
+    for a pass, chi, pon or open kan. No action is inferred from future labels.
+    """
+
+    ARMS = ("hold", "reach", "pass", "chi", "pon", "open", "push", "fold")
+    PERSONAL = 13  # reactions, ron risks, payment, conditional and joint reversals
+    PUBLIC = 8  # five reactions and three closed-hand states
+
+    def __init__(self, width, dim):
+        super().__init__()
+        self.predict = nn.Sequential(
+            nn.Linear(2 * width + 24, width),
+            nn.GELU(),
+            nn.Linear(width, 2 * self.PUBLIC),
+        )
+        self.face = nn.Embedding(69, dim, padding_idx=0)
+        self.tile = nn.Linear(12, dim)
+        hidden = width // 2
+        self.context = nn.Linear(width + dim, hidden)
+        self.pressure = nn.Linear(self.PUBLIC, hidden, bias=False)
+        self.option = nn.Linear(8 + 3 + 5 + 3 + 3, hidden, bias=False)
+        self.threshold = nn.Linear(4, hidden, bias=False)
+        self.exposure = nn.Sequential(nn.GELU(), nn.Linear(hidden, 10))
+        with torch.no_grad():
+            self.predict[-1].bias.view(2, self.PUBLIC)[:, 6:] = -3.0
+            self.exposure[-1].bias[:2].fill_(-3.0)
+            self.exposure[-1].bias[2] = 0
+
+    def personal(self, state, faces, shape, safety):
+        # Same suit order as the 34-face queries. Melds stay in public history.
+        index = (faces - 1) % 34
+        copies = state[:, 20:54].gather(1, index)
+        visible = state[:, 54:88].gather(1, index)
+        fields = torch.cat(
+            (
+                shape,
+                (safety > 0).float(),
+                copies[..., None],
+                visible[..., None],
+                (faces > 34)[..., None],
+            ),
+            -1,
+        )
+        return self.board(state), self.tile(fields) + self.face(faces)
+
+    @staticmethod
+    def board(state):
+        gaps = state[:, 1:4, None] - state[:, None, :4]
+        return torch.cat((state[:, None, :20].expand(-1, 3, -1), gaps), -1)
+
+    @staticmethod
+    def quotes(choices, rows, targets, ids):
+        from . import yaku_distance as yd
+
+        # Use the same set of eligible physical cuts in both arms. A structural
+        # wait without yaku or in furiten supplies no payable silent ron quote.
+        parent = rows[..., yd.PARENT]
+        idx = (parent - 1).clamp_min(0).long()
+        cut = choices[..., 0] == 1
+        reach = cut & (choices[..., 1] == 1)
+        slot = choices[..., 2].long()
+        eligible = slot.new_zeros(len(slot), PAD_HAND + 1)
+        eligible.scatter_add_(1, slot.clamp(0, PAD_HAND), reach.long())
+        paired = cut & (eligible.gather(1, slot.clamp(0, PAD_HAND)) > 0)
+        ron = (parent > 0) & (rows[..., yd.MODE] == yd.RON) & paired.gather(1, idx)
+        declared = reach.gather(1, idx)
+        mask = torch.stack((ron & ~declared, ron & declared), -1)
+        copies = rows[..., yd.UNSEEN, None].float() * mask
+        points = rows[..., yd.POINTS, None].float() * mask
+        count = reach.sum(1, keepdim=True).clamp_min(1)
+        price = torch.stack(
+            (mask.any(1), copies.sum(1) / (8 * count), points.amax(1) / 80), -1
+        )
+        # The same direct-ron threshold as overtake.waits. Returning our own
+        # stick does not lower the pre-decision gap. Keep the two gates
+        # separate and keep every selected meld continuation distinct.
+        enough = (
+            rows[..., yd.POINTS, None].float() >= (targets[:, None, :, 1] * 80).round()
+        ) & (targets[:, None, :, 0] > 0)
+        weight = rows[..., yd.UNSEEN].float() * (rows[..., yd.MODE] == yd.RON)
+        amounts = torch.cat((weight[..., None], weight[..., None] * enough), -1)
+        gates = mask.transpose(1, 2).float() @ amounts
+        options = amounts.new_zeros(len(rows), choices.size(1) + 1, 4)
+        options.scatter_add_(1, parent[..., None].long().expand_as(amounts), amounts)
+        calls = options.gather(1, ids[..., None].long().expand(-1, -1, 4))
+        totals = torch.cat((F.pad(gates, (0, 0, 0, 2)), calls), 1)
+        mass = totals[:, :, :1]
+        share = totals[:, :, 1:] / mass.clamp_min(1)
+        return price, torch.stack(
+            (
+                (mass > 0).expand_as(share),
+                share,
+                (targets[:, None, :, 0] > 0).expand_as(share),
+                targets[:, None, :, 1].expand_as(share),
+            ),
+            -1,
+        ).transpose(1, 2)
+
+    def forward(
+        self, seats, state, matchups, choices, rows, indices, previews, targets
+    ):
+        x = torch.cat(
+            (seats[:, 1:], seats[:, :1].expand(-1, 3, -1), self.board(state)), -1
+        )
+        behavior = self.predict(x).unflatten(-1, (2, self.PUBLIC))
+        # Special tokens are already compact. Distinguish chi shapes by the
+        # position of the offered tile and use only frozen, public previews.
+        batch = torch.arange(len(seats), device=seats.device)[:, None]
+        idx = (indices - 1).clamp_min(0)
+        special = choices[batch, idx]
+        kind = special[..., 0]
+        calls = (indices > 0) & (kind >= 3) & (kind <= 5)
+        enabled = calls | ((kind == 2) & (indices > 0) & calls.any(1, keepdim=True))
+        ids = indices.masked_fill(~enabled, 0)
+        gate = torch.arange(2, device=kind.device).expand(len(kind), 2)
+        mode = torch.cat((gate, gate + 6, kind), 1)
+        code = (mode[..., None] == torch.arange(8, device=kind.device)).float()
+        price, threshold = self.quotes(choices, rows, targets, ids)
+        price = F.pad(price, (0, 0, 0, idx.size(1) + 2))
+        seen = (
+            previews[batch, idx, 13:16].detach()
+            if previews.size(-1) >= 16
+            else price.new_zeros(*idx.shape, 3)
+        )
+        extra = torch.cat(
+            (special[..., 6:11].float(), (special[..., 2:5] == 0).float(), seen), -1
+        )
+        options = self.option(torch.cat((code, price, F.pad(extra, (0, 0, 4, 0))), -1))
+        context = self.context(torch.cat((seats[:, 1:].detach(), matchups), -1))
+        # Only our declaration can add a new riichi. An already active
+        # riichi remains active for either decision and for every call.
+        active = (state[:, 5:8] > 0).any(1, keepdim=True) | (mode == 1)
+        board = self.pressure(behavior.detach())
+        scene = torch.where(active[:, None, :, None], board[:, :, 1:2], board[:, :, :1])
+        personal = self.exposure(
+            context[:, :, None] + scene + options[:, None] + self.threshold(threshold)
+        )
+        return behavior, personal, ids
+
+    @staticmethod
+    def discard_modes(choices, rows, safety, state):
+        """Same public comparison as wu_link::response. 0 other, 1 push, 2 fold."""
+        from . import yaku_distance as yd
+
+        slot = (choices[..., 2] - 1).long().clamp(0, PAD_HAND - 1)
+        threat = state[:, None, 5:8] > 0
+        known = safety > 0
+        safe = torch.where(threat.any(-1), (known | ~threat).all(-1), known.any(-1))
+        safe = safe.gather(1, slot)
+        cuts = (choices[..., 0] == 1) & (choices[..., 1] != 1) & (state[:, 4:5] == 0)
+        parent = rows[..., yd.PARENT].long()
+        sh = parent.new_full((len(rows), choices.size(1) + 1), 99)
+        sh.scatter_reduce_(1, parent, rows[..., yd.SHANTEN].long(), "amin")
+        sh = sh[:, 1:].masked_fill(~cuts, 99)
+        best = sh.amin(1, keepdim=True)
+        push = cuts & ~safe & (sh == best)
+        fold = cuts & safe & (sh > best)
+        both = push.any(1, keepdim=True) & fold.any(1, keepdim=True)
+        return (push.long() + 2 * fold.long()) * both
+
+    @staticmethod
+    def action_fields(fields):
+        # Relative seat order. Multiple winners can claim one discard.
+        values = fields.transpose(1, 2).flatten(2)
+        gate = values[:, :4].unflatten(1, (2, 2)).flip(2).flatten(1, 2)
+        offered = values[:, 4:]
+        # Pass is the first special token on a call offer.
+        baseline = torch.cat((gate, offered[:, :1].expand_as(offered)), 1)
+        return torch.cat((values, values - baseline), -1)
+
+    @staticmethod
+    def observed(logits, linked):
+        branch = linked[:, 1210].long().clamp_min(0)
+        return logits[
+            torch.arange(len(branch), device=branch.device), :, branch
+        ].float()
+
+    @staticmethod
+    def observed_personal(logits, ids, linked):
+        arm = linked[:, 1223].long()
+        option = linked[:, 1224:1225]
+        chosen = (ids > 0) & (ids == option)
+        position = torch.arange(4, 4 + ids.size(1), device=ids.device)
+        call = (arm >= 2) & (arm <= 5)
+        index = torch.where(
+            call,
+            (chosen * position).sum(1),
+            torch.where(arm >= 6, arm - 4, arm.clamp_min(0)),
+        )
+        valid = (arm >= 0) & (~call | chosen.any(1))
+        return logits[
+            torch.arange(len(index), device=index.device), :, index
+        ].float(), valid
+
+    @staticmethod
+    def reversals(linked):
+        # A single pair cannot ron in both directions. A negative label
+        # excludes non-ron outcomes and already favourable relative ranks.
+        truth = linked[:, 1225:1228]
+        return (
+            truth.masked_fill(linked[:, 1214:1217] != 1, -1),
+            truth.masked_fill(linked[:, 1211:1214] != 1, -1),
+        )
+
+    @staticmethod
+    def evidence(
+        logits, personal, ids, state, events, open_kinds, choices, modes, chasing
+    ):
+        x = logits.detach().float()
+        reached = state[:, 5:8] > 0
+        seats = torch.arange(1, 4, device=x.device)
+        role = events[..., 0]
+        opened = (
+            (role == open_kinds[0])
+            | (role == open_kinds[1])
+            | (role == open_kinds[2])
+            | (role == open_kinds[3])
+        )
+        exposed = (opened[..., None] & (events[..., 5, None] == seats)).any(1)
+        eligible = (
+            ~exposed & ~reached & (state[:, 1:4] >= -0.96) & (state[:, 19:20] >= 4 / 70)
+        )
+        fixed = x.new_zeros(5)
+        fixed[1] = 1
+
+        def stance(z):
+            return torch.where(reached[..., None, None], fixed, z.softmax(-1))
+
+        ready = x[..., 5:8].softmax(-1) * eligible[..., None, None]
+        board = torch.cat((stance(x[..., :5]), ready), -1).flatten(2)
+        can_declare = ((choices[..., 0] == 1) & (choices[..., 1] == 1)).any(
+            1, keepdim=True
+        )
+        enabled = torch.cat(
+            (
+                can_declare.expand(-1, 2),
+                modes.any(1, keepdim=True).expand(-1, 2),
+                ids > 0,
+            ),
+            1,
+        )
+        private = personal.detach().float()
+        probs = private[..., :2].sigmoid()
+        cost = F.softplus(private[..., 2:3])
+        up = private[..., 8:9].sigmoid() * chasing[..., None, None]
+        down = private[..., 9:10].sigmoid() * (~chasing)[..., None, None]
+        later = torch.cat(
+            (
+                stance(private[..., 3:8]),
+                probs,
+                cost,
+                probs[..., :1] * cost,
+                up,
+                down,
+                up * probs[..., 1:2],
+                down * probs[..., :1],
+            ),
+            -1,
+        )
+        later = later * enabled[:, None, :, None]
+        return torch.cat((board, later[:, :, :4].flatten(2)), -1), later
+
+
 def losses(
     logits,
     rows,
@@ -232,6 +498,56 @@ def losses(
             mask = mask * logits.new_tensor(sample_weights)[:, None, None]
         mass = mask.sum()
         parts[name] = (costs * mask).sum() / torch.where(mass > 0, mass, 1)
+
+    if (
+        profiles is not None
+        and profiles.response_logits is not None
+        and linked is not None
+        and linked.size(1) >= 1228
+    ):
+        current = Responses.observed(profiles.response_logits, linked)
+        personal, valid = Responses.observed_personal(
+            profiles.matchup_logits, profiles.call_ids, linked
+        )
+        for key, scores, lo in (
+            ("stance", current[..., :5], 1204),
+            ("declaration", current[..., 5:8], 1207),
+            ("personal_stance", personal[..., 3:8], 1220),
+        ):
+            label = linked[:, lo : lo + 3].long()
+            if key == "personal_stance":
+                label = label.masked_fill(~valid[:, None], -1)
+            cost = F.cross_entropy(
+                scores.transpose(1, 2), label.clamp_min(0), reduction="none"
+            )
+            reduce(
+                key, cost[..., None], label[..., None], sample_weights=future_weights
+            )
+            parts[key] = 0.1 * parts[key]
+        up, down = Responses.reversals(linked)
+        for key, index, truth in (
+            ("later_hit", 0, linked[:, 1211:1214]),
+            ("later_ron", 1, linked[:, 1214:1217]),
+            ("ron_overtake", 8, up),
+            ("hit_overtaken", 9, down),
+        ):
+            later = truth.float().masked_fill(~valid[:, None], -1)
+            cost = F.binary_cross_entropy_with_logits(
+                personal[..., index], later.clamp_min(0), reduction="none"
+            )
+            reduce(
+                key, cost[..., None], later[..., None], sample_weights=future_weights
+            )
+            parts[key] *= 0.1
+        paid = linked[:, 1217:1220].float().masked_fill(~valid[:, None], -1)
+        error = F.softplus(personal[..., 2]) - paid / 80
+        reduce(
+            "later_points",
+            error.square()[..., None],
+            paid[..., None],
+            sample_weights=future_weights,
+        )
+        parts["later_points"] *= 0.1
 
     if ron_safety is not None:
         # WU supplies the resident [batch, hand, rival] tensor directly.
@@ -638,6 +954,7 @@ class OpponentHeads(nn.Module):
         frozen_reader=False,
         rank_context=None,
         wait_codes=None,
+        response_shape=None,
     ):
         if return_tile_estimates and self.calls is None:
             raise ValueError("tile estimates require discard call predictions")
@@ -688,15 +1005,22 @@ class OpponentHeads(nn.Module):
         if self.tiles is not None:
             # Keep trainable action projections below outside this scope.
             with torch.no_grad() if frozen_reader else nullcontext():
+                personal = None
+                if response_shape is not None:
+                    personal = self.responses.personal(
+                        state, t[:, :PAD_HAND, 1].long(), response_shape, safety
+                    )
                 count_logits, adjustment, estimate, *queries = self.tiles(
                     torch.cat((public[:, :1], player), 1),
                     state,
                     t,
                     *tile_inputs,
                     passage=passage,
+                    personal=personal,
                     return_queries=self.wait_head is not None
                     or self.tiles.face_key is not None,
                 )
+            matchups = queries.pop(0) if personal is not None else None
             if self.tiles.hand_ron is not None:
                 ron_delta = queries.pop(0)
             player = player + estimate
@@ -861,6 +1185,6 @@ class OpponentHeads(nn.Module):
                         profile = profile._replace(
                             ron_prices=price_logits, ron_codes=codes
                         )
-                    result = (*result, profile)
+                    result = (*result, profile._replace(matchups=matchups))
                 return (*result, public_logits)
         return result

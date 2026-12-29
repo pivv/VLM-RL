@@ -220,7 +220,7 @@ class Builder:
         masks = buf(a)
         current = buf(3, 34)
         standing = buf(34, 4)
-        risk = buf(a, 13, dtype=torch.float32)
+        risk = buf(a, decision_tokens.call_preview.RISK_WIDTH, dtype=torch.float32)
         rank = buf(a, 33, dtype=torch.float32)
         shape = buf(14, 6, dtype=torch.float32)
         flags = buf(3)
@@ -365,6 +365,10 @@ class Builder:
 
     def main(self, sizes, lookup, targets, picks, links=None, predictions=None):
         lanes = self.lanes
+        if sizes[10] and (
+            picks.ndim != 2 or picks.shape[1] != 17 or picks.shape[0] != sizes[10]
+        ):
+            raise ValueError("invalid WU continuation selection layout")
         tensors = self.assemble(lanes, sizes[:5], lookup, picks)
         if targets is not None:
             targets.device_inputs = True

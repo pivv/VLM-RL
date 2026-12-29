@@ -234,6 +234,16 @@ def show_predictor(rows):
     old_step, previous = next(samples, (None, {}))
     prior = f"직전 측정 {old_step}회" if old_step else "직전 측정 없음"
     print(f"예측기  일반 {step}회 / 저장 {len(rows)}회  {prior}  학습 중 표본")
+    arms = (
+        ("hold", "보류"),
+        ("reach", "선언"),
+        ("pass", "울기 패스"),
+        ("chi", "치"),
+        ("pon", "퐁"),
+        ("open", "대명깡"),
+        ("push", "밀기"),
+        ("fold", "내리기"),
+    )
     print("항목              AUC    이전   Brier       양성/표본")
     for key, name in (
         ("tenpai", "텐파이"),
@@ -252,6 +262,28 @@ def show_predictor(rows):
         ("called_pon", "퐁"),
         ("called_daiminkan", "대명깡"),
         ("later_calls", "이후 울기"),
+        *[
+            (f"response_{arm}_{key}", f"{label} {title}")
+            for arm, label in (("quiet", "리치 없음"), ("pressure", "리치 있음"))
+            for key, title in (
+                ("push", "상대 공격"),
+                ("fold", "상대 수비"),
+                ("riichi", "상대 리치"),
+                ("dama", "상대 다마"),
+            )
+        ],
+        *[
+            (f"response_{arm}_{key}", f"{label} {title}")
+            for arm, label in arms
+            for key, title in (
+                ("push", "내게 공격"),
+                ("fold", "내게 수비"),
+                ("later_hit", "이후 방총"),
+                ("later_ron", "내 론"),
+                ("ron_overtake", "내 론 시 역전"),
+                ("hit_overtaken", "방총 시 역전당함"),
+            )
+        ],
         ("rival_win", "상대 화료"),
         ("tsumo", "상대 쯔모"),
         ("tsumo_overtaken", "쯔모 역전"),
@@ -294,6 +326,8 @@ def show_predictor(rows):
         if key not in metrics:
             continue
         now = metrics[key]
+        if key.startswith("response_") and not now["n"]:
+            continue
         numbers = (now.get("auc"), previous.get(key, {}).get("auc"), now.get("brier"))
         values = "".join(f"{v:8.3f}" if v is not None else "       -" for v in numbers)
         print(
@@ -321,6 +355,12 @@ def show_predictor(rows):
         print(
             f"상대 화료 타점  MAE {points['mae']:,.0f}점{old}  표본 {points['n']:,}건"
         )
+    for arm, title in arms:
+        amount = metrics.get(f"response_{arm}_points", {})
+        if amount.get("mae") is not None:
+            print(
+                f"{title} 후 방총 시 실점  MAE {amount['mae']:,.0f}점  편향 {amount['bias']:+,.0f}점  표본 {amount['n']:,}건"
+            )
     if "rival_win" in metrics:
         print("역은 화료한 자리 기준  ·  울기는 실제 타패 후 성립한 부로 기준")
     if "rival_flush" in metrics:

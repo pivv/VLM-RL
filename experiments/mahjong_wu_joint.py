@@ -103,6 +103,7 @@ def main_group(requests):
         batch,
         actor_only=not active.live,
         return_discard_risks=drafts,
+        _wu_preview=drafts,
         forecast_predictions=bool(forecast),
         predictions=forecast in ("risk", "defense"),
         action_values=central or forecast == "defense",
@@ -118,9 +119,7 @@ def main_group(requests):
         end = start + len(inputs[0])
         logits = output[0][start:end, : inputs[2].size(1)].contiguous()
         if job.draft:
-            picks = model.preview_choices(
-                inputs, logits, risks[start:end, : logits.size(1)]
-            )
+            picks = risks[start:end]
             job.rolling.save(job, picks.float().contiguous())
         elif job.live:
             if start:
@@ -148,8 +147,10 @@ def preview_group(requests, timer):
     chunks = [j.builder.preview_inputs() for j in requests]
     batch = combine(chunks)
     prepared = timer.stamp(batch[0]) if timer else None
-    scores, _, risks = model(batch, actor_only=True, return_discard_risks=True)
-    picks = model.preview_choices(batch, scores, risks).float().contiguous()
+    _, _, picks = model(
+        batch, actor_only=True, return_discard_risks=True, _wu_preview=True
+    )
+    picks = picks.float().contiguous()
     return prepared, picks.split([len(c[0]) for c in chunks])
 
 

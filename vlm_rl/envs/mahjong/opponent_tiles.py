@@ -208,7 +208,47 @@ class TileReader(nn.Module):
                 )
             )
 
-    def joint_faces(self, query, public, padding, events, hand, hand_padding):
+    def _insert_matchups(self, encoded, personal, n, group):
+        # Join the 34-face queries immediately after the public layer.
+        # Pair each rival with our visible seat. Only the new rows can see
+        # the actual hand, including its red fives and per-rival safety.
+        board, held = personal
+        seats = encoded[:, group - 1 : n : group]
+        me = seats[:, :1].expand(-1, 3, -1)
+        pairs = self.matchup(torch.cat((me, seats[:, 1:], board), -1))
+        return torch.cat((encoded[:, :n], pairs, held, encoded[:, n:]), 1)
+
+    @staticmethod
+    def _personal_mask(mask, n, hidden, heads, padding):
+        # Add rows and columns after the face prefix. Old queries cannot
+        # read any inserted key, even via public history at the next layer.
+        length = hidden.size(1)
+        rows = torch.cat(
+            (mask[:, :n], mask.new_zeros(len(mask), length, mask.size(2)), mask[:, n:]),
+            1,
+        )
+        private = rows.new_ones(len(rows), rows.size(1), length)
+        private[:, n : n + length] = hidden.repeat_interleave(heads, 0)[:, None]
+        rows[:, n : n + length] = F.pad(padding, (n, 0)).repeat_interleave(heads, 0)[
+            :, None
+        ]
+        return torch.cat((rows[:, :, :n], private, rows[:, :, n:]), 2)
+
+    @staticmethod
+    def _personal_factors(factors, n, length):
+        # Exact low-rank equivalent of the one-way mask for BF16 Flash.
+        q, k = factors
+
+        def insert(x, old, new):
+            prefix = F.pad(x, (0, 1), value=old)
+            extra = F.pad(torch.zeros_like(x[:, :, :length]), (0, 1), value=new)
+            return torch.cat((prefix[:, :, :n], extra, prefix[:, :, n:]), 2)
+
+        return insert(q, True, False), insert(k, False, True)
+
+    def joint_faces(
+        self, query, public, padding, events, hand, hand_padding, personal=None
+    ):
         """Self attention over faces, history and optionally the concealed hand.
 
         Public rows never read any 34-face block. Each face block can read
@@ -271,11 +311,22 @@ class TileReader(nn.Module):
         encoded = tokens
         if encoder is not None:
             for i, layer in enumerate(encoder.layers):
+                if i == 0 and personal is not None:
+                    encoded = self._insert_matchups(encoded, personal, n, group)
+                    hidden = F.pad(hand_padding, (3, 0))
+                    length = hidden.size(1)
+                    if flash:
+                        prior = torch.cat((prior[:, :n], hidden, prior[:, n:]), 1)
+                        factors = self._personal_factors(factors, n, length)
+                    else:
+                        mask = self._personal_mask(mask, n, hidden, heads, padding)
+                    if shared is not None:
+                        shared = F.pad(shared[:, n:], (n + length, 0))
                 previous = encoded
-                # Only the 4 x (34 faces + summary) rows feed output heads.
-                # Retain all public and private K/V and their gradients.
                 last = i == len(encoder.layers) - 1
-                count = n if last else tokens.size(1)
+                count = (
+                    n + (3 if personal is not None else 0) if last else encoded.size(1)
+                )
                 if flash:
                     q, k = factors
                     if last and shared is not None:
@@ -299,6 +350,8 @@ class TileReader(nn.Module):
                 intermediate.unflatten(1, (3, group)),
                 encoded[:, group:n].unflatten(1, (3, group)),
             )
+            if personal is not None:
+                return (*result, encoded[:, n : n + 3])
             if self.hand_ron is not None:
                 # The final layer updates only face queries. Reuse its hand K/V
                 # inputs after the preceding joint layers; no extra attention.
@@ -466,6 +519,7 @@ class TileReader(nn.Module):
         *,
         passage=None,
         return_queries=False,
+        personal=None,
     ):
         if self.early_hand and self.final_read is not None:
             raise ValueError(
@@ -562,6 +616,7 @@ class TileReader(nn.Module):
                 tokens[:, PAD_HAND:],
                 hand,
                 ids == 0,
+                personal,
             )
         elif self.private_read is None:
             own = read(players[:, :1], public_seen, kv, padding)
@@ -623,6 +678,8 @@ class TileReader(nn.Module):
             matched = other.gather(2, index[:, None, :, None].expand_as(held))
             delta = self.hand_ron(torch.cat((held, matched), -1)).squeeze(-1)
             result = (*result, delta.masked_fill(ids[:, None] == 0, 0))
+        if personal is not None:
+            result = (*result, context[0])
         if self.local_supervision and return_queries:
             # The prior already enforces visible copy limits. Only the local
             # representation can receive gradients from this intermediate loss.
