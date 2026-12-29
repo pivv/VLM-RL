@@ -1092,27 +1092,23 @@ def play(
                 )
             if special is not None:
                 selected[seed] = special.bind(
-                    seed, selectors[seed], rows[i], review_counts
+                    seed,
+                    selectors[seed],
+                    rows[i],
+                    review_counts,
+                    expected=expected if audit_special else None,
                 )
-                if audit_special:
-
-                    def signature(groups):
-                        return [
-                            [(r.obs_id, r.kind, r.actions, r.nonce) for r in group]
-                            for group in groups
-                        ]
-
-                    if signature(expected) != signature(selected[seed]):
-                        raise ValueError(
-                            f"special PRISM selection mismatch seed {seed}: {signature(expected)} vs {signature(selected[seed])}"
-                        )
             else:
                 selected[seed] = expected
             if wide:
                 options = hints.pop(seed, {})
                 for family in selected[seed]:
                     for root in family:
-                        wu_contrasts.expand(root, options.get(root.obs_id))
+                        hint = options.get(root.obs_id)
+                        if root.commitment is not None:
+                            root.commitment.include(root, hint)
+                        else:
+                            wu_contrasts.expand(root, hint)
             if central:
                 taken = {r.obs_id for group in selected[seed] for r in group}
                 picks = oracle_picks.pop(seed, {})

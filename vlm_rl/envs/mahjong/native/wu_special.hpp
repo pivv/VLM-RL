@@ -19,7 +19,13 @@ struct Root {
     void nonce(Wall& rng) {lo=rng.sample();hi=rng.sample();}
 };
 struct Threat { int version,played,safer,push,attack,rank; };
-struct Declaration { Root root; Bits waits; int start,rank; };
+struct Declaration {
+    Root root;
+    Bits waits;
+    int start,rank,retreat;
+    unsigned threats[4];
+    bool leading;
+};
 // Sample independently of all existing reservoirs and policy/wall RNGs.
 // Ten percent of admitted seeds request
 // a correct-reading control of the same kind instead of a surprise.
@@ -27,6 +33,73 @@ enum Reading {ReadyLow, ReadyHigh, RonLow, RonHigh, CallLow, CallHigh, Cheap, Mi
 inline unsigned mix_review(unsigned v) {
     v^=v>>16; v*=0x7feb352du; v^=v>>15; v*=0x846ca68bu; return v^(v>>16);
 }
+// Reuse the existing declaration slot. Keep each opponent's status at
+// decision time, before a call, win or a change to their tenpai status.
+enum CommitmentCase {
+    DirectHit, LaterHit, SouthFourLead, FacingReach, FacingOpen, FacingOpenReady,
+    FacingDama, WonReach, HeldReach, OrdinaryReach, CommitmentCases
+};
+struct Commitment {
+    int version,kind,a,b,retreat;
+    unsigned tags,paid;
+};
+struct CommitmentBank {
+    struct Candidate {Commitment choice; unsigned priority;};
+    Candidate top[CommitmentCases][4];
+    unsigned key,offered;
+    void observe(Declaration& d,const Output& o,const long long* x,const float* shape,
+                 const float* risk,const wu_resident::Labels* labels,unsigned seed) {
+        key=mix_review(seed^0x7deac13bu);
+        d.leading=o.round==7 && d.rank==0;
+        for(int j=0;j<3;++j) {
+            int seat=(o.turn+j+1)%4;
+            auto& p=o.p[seat];
+            bool ready=labels && labels->players[j][0]==1;
+            if(p.flags&Reached) d.threats[0]|=1u<<seat;
+            else if(!p.closed()) {
+                d.threats[1]|=1u<<seat;
+                if(ready) d.threats[2]|=1u<<seat;
+            } else if(ready) d.threats[3]|=1u<<seat;
+        }
+        // Holding on the same tile cannot evade an immediate ron. Also
+        // propose a different discard by public predicted risk, then shape.
+        wu_resident::Pick other;
+        for(int i=0;i<o.n;++i) {
+            if(x[11*i]!=1 || o.choices[i].kind()!=Cut ||
+               o.choices[i].tile()/4==o.choices[d.root.a].tile()/4) continue;
+            int p=int(x[11*i+2])-1;
+            if(p>=0 && p<14) other.consider(i,risk?risk[p]:0,shape[6*p],-shape[6*p+4]);
+        }
+        d.retreat=other.index;
+    }
+    void settle(const Declaration& d,int k,int s,int length,int won,int from) {
+        if(d.root.version<=0) return;
+        unsigned tags=0,paid=0;
+        if(!d.root.kind) tags=1u<<HeldReach;
+        else {
+            bool hit=(from>>s)&1;
+            if(hit) tags|=1u<<(length==d.start?DirectHit:LaterHit);
+            if(d.leading) tags|=1u<<SouthFourLead;
+            if((won>>s)&1) tags|=1u<<WonReach;
+            for(int j=0;j<4;++j) if(d.threats[j]) {
+                unsigned bit=1u<<(FacingReach+j);
+                tags|=bit;
+                if(hit && (d.threats[j]&won)) paid|=bit;
+            }
+            if(!tags) tags=1u<<OrdinaryReach;
+        }
+        offered|=tags;
+        unsigned p=mix_review(key^unsigned(d.root.version));
+        for(int j=0;j<CommitmentCases;++j) if((tags>>j)&1) {
+            auto& pool=top[j];
+            int i=0;
+            while(i<4 && pool[i].choice.version && pool[i].priority>=p) ++i;
+            if(i==4) continue;
+            for(int l=3;l>i;--l) pool[l]=pool[l-1];
+            pool[i]={{d.root.version,k,d.root.a,d.root.b,d.retreat,tags,paid},p};
+        }
+    }
+};
 struct Prediction {
     float ready[3],calls[14],prices[3][14],yaku[3][7];
 };
@@ -406,6 +479,7 @@ struct StandingBank {
     }
 };
 struct State {
+    CommitmentBank commitments;
     StandingBank standings;
     WaitBank waits;
     GuardBank guards;
@@ -429,8 +503,10 @@ struct Result {
     int wait_seen,wait_matched;
     Root placement;
     int rank_bucket,rank_actor,rank_critic,rank_gap,rank_flags,rank_retreat;
+    Commitment commitment;
+    unsigned commitment_offered;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==135*4);
+static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==143*4);
 struct Page { alignas(8) int row[2048]; };
 struct Report { int row[144]; };
 inline int below(Wall& rng,int n) {
@@ -543,6 +619,9 @@ struct Sampler {
                     remember(st.decl,st.ndecl,s);
                     st.pending[s]={{v,o.choices[a].kind()==Reach,a,alt},waits,
                                     t.length+1,rank_at(o,s,(o.dealer+16-o.round)%4)};
+                    if((flags&Standings) && (flags&Split))
+                        st.commitments.observe(st.pending[s],o,x,shape,risk,labels,
+                                               unsigned(config[8+lanes+lane]));
                     keep=1;
                 }
             } else if(r.width) {
@@ -639,6 +718,8 @@ struct Sampler {
                 (!(won>>s&1) && d.waits && discards && !(discards&d.waits)?Quiet:Declare):
                 ((won>>s&1) && same && rank_at(o,s,first)==d.rank?FlatDama:Dama);
             offer(k,d.root);
+            if((flags&Standings) && (flags&Split))
+                st.commitments.settle(d,k,s,t.length,won,from);
         }
         st.ndecl=0;
         if(flags&Rare) {
@@ -828,6 +909,26 @@ struct Sampler {
                     out.rank_retreat=c.retreat;
                 }
                 break;
+            }
+            // Draw uniformly among represented cases, independently of
+            // game RNG. Do not displace any other slot, including placement.
+            auto& review=st.commitments;
+            out.commitment_offered=review.offered;
+            unsigned priority=0;
+            if(out.declaration.version) for(int j=0;j<CommitmentCases;++j) {
+                for(auto& c:review.top[j]) {
+                    int v=c.choice.version;
+                    if(!v) break;
+                    if((v!=out.declaration.version && blocked(v)) ||
+                       v==out.width.version || v==out.forecast.version ||
+                       v==out.guard.version || v==out.wait_pair.version ||
+                       v==out.placement.version) continue;
+                    unsigned p=mix_review(review.key+0x9e3779b9u*unsigned(j+1));
+                    if(!out.commitment.version || p>priority) {
+                        priority=p;out.commitment=c.choice;
+                    }
+                    break;
+                }
             }
         }
     }

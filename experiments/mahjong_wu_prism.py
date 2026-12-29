@@ -168,6 +168,7 @@ def show(rows, last):
                         "prediction_prism.",
                         "wait_switch.",
                         "standing.",
+                        "commitment.",
                         "defense.",
                         "review.",
                     )
@@ -285,10 +286,14 @@ def show(rows, last):
                 ]
             )
         )
-    if standings == 2:
+    if standings >= 2:
         print(
-            "순위 PRISM v2  반장당 최대 1지점  우선 추첨 4위 40%  3위 40%  2위 10%  1위 10%"
+            f"순위 PRISM v{standings}  반장당 최대 1지점  우선 추첨 4위 40%  3위 40%  2위 10%  1위 10%"
         )
+    if c["commitment.all.offered"]:
+        from experiments.mahjong_wu_standings import show_commitments
+
+        show_commitments(c)
     if c["standing.matches"]:
         from experiments.mahjong_wu_standings import show as show_standings
 

@@ -17,7 +17,7 @@ from experiments import mahjong_wu_joint as joint
 from experiments import mahjong_wu_rolling as rolling
 from experiments.mahjong_parallel import infer
 from experiments.mahjong_wu_schedule import TrialSchedule
-from experiments.mahjong_wu_standings import Standing
+from experiments.mahjong_wu_standings import Commitment, Standing
 from vlm_rl.envs.mahjong import (
     latency,
     placement,
@@ -136,6 +136,7 @@ class Root:
     guard_tags: tuple[str, ...] = ()
     sampling: tuple = ()
     standing: Standing | None = None
+    commitment: Commitment | None = None
 
 
 def risk_contrast(view, encoded, played, risk, proposal=None):
@@ -912,6 +913,8 @@ def trial_batches(
             account(root, comparisons, counts)
         if root.standing is not None:
             root.standing.account(root, comparisons, counts)
+        if root.commitment is not None:
+            root.commitment.account(root, comparisons, counts)
         if root.guard_tags:
             for tag in root.guard_tags:
                 counts["defense.executed." + tag] += 1

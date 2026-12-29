@@ -1087,7 +1087,10 @@ def train(args):
             rank_prism = False
         if rank_prism:
             print(
-                "순위 PRISM  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
+                "순위 PRISM v3  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
+            )
+            print(
+                "리치 PRISM  기존 리치·다마 슬롯에서 선언패·이후 방총, 남4국 선두, 상대 리치·부로·다마와 대조군 검토"
             )
         if prism_actions == "six":
             print(
@@ -1163,7 +1166,7 @@ def train(args):
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
                 "rank_prism": rank_prism,
-                "rank_prism_version": 2 if rank_prism else 0,
+                "rank_prism_version": 3 if rank_prism else 0,
                 **sampling,
             }
         )
@@ -1385,7 +1388,7 @@ def _main():
                 "--rank-prism",
                 action=argparse.BooleanOptionalAction,
                 default=None,
-                help="one South 3/4 placement contrast per normal match (FTT default, persists on resume)",
+                help="review South 3/4 placement and stratify the existing riichi slot (FTT default, persists on resume)",
             )
             cmd.add_argument(
                 "--prism-keep",

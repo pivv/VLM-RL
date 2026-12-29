@@ -1,4 +1,4 @@
-"""Selection metadata and paired first-settlement diagnostics for WU endgames."""
+"""Paired first-settlement diagnostics for WU endgames and riichi decisions."""
 
 from dataclasses import dataclass
 
@@ -11,6 +11,101 @@ KINDS = (
     "comeback_value",
     "comeback_wait",
 )
+
+# Same order as wu_special::CommitmentCase. Opponent cases overlap.
+CASES = {
+    "direct": "선언패 방총",
+    "later": "리치 후 방총",
+    "leader": "남4국 선두",
+    "reach": "상대 리치",
+    "open": "상대 부로",
+    "open_ready": "부로 텐파이",
+    "silent": "다마 텐파이",
+    "won": "리치 화료",
+    "held": "선언 보류",
+    "ordinary": "기타 선언",
+}
+
+
+def cases(mask):
+    for j, key in enumerate(CASES):
+        if mask & (1 << j):
+            yield key
+
+
+def _include(root, hint, retreat, *required):
+    # Keep the primary pair first for TEMPO, then required contrasts and
+    # distinct legal Q proposals, up to the existing six-action limit.
+    from vlm_rl.envs.mahjong.wu_contrasts import HINTS, SIX_HINTS
+
+    if hint is None or len(hint) != SIX_HINTS:
+        raise ValueError("missing WU rank PRISM action hints")
+    legal = int(hint[0]) | (int(hint[1]) << 27)
+    actions = list(dict.fromkeys((*root.actions, *required)))
+    if retreat >= 0 and retreat not in actions:
+        actions.append(retreat)
+    if any(i < 0 or not (legal >> i & 1) for i in actions):
+        raise ValueError("invalid WU rank PRISM action")
+    if hint[HINTS + 4]:
+        for i in map(int, hint[HINTS + 1 : HINTS + 4]):
+            if i >= 0 and i not in actions and len(actions) < 6 and legal >> i & 1:
+                actions.append(i)
+    root.actions = tuple(actions)
+
+
+@dataclass(frozen=True)
+class Commitment:
+    retreat: int
+    tags: int
+    paid: int
+
+    def include(self, root, hint):
+        _include(root, hint, self.retreat)
+
+    def account(self, root, comparisons, counts):
+        declared = root.kind.startswith("tactics_riichi")
+        delta = comparisons[0].gap * (-1 if declared else 1)
+        winner = "riichi" if delta > 0 else "dama" if delta < 0 else "tie"
+        other = next(
+            (c.gap for c in comparisons if c.alternative == self.retreat), None
+        )
+        for key in ("all", *cases(self.tags)):
+            prefix = f"commitment.{key}."
+            counts[prefix + winner] += 1
+            if other is not None:
+                counts[prefix + "other"] += 1
+                counts[prefix + "better"] += int(other > max(0, comparisons[0].gap))
+        for key in cases(self.paid):
+            counts[f"commitment.{key}.paid"] += 1
+
+
+def show_commitments(counts):
+    from experiments.mahjong_wu_display import cells
+
+    print(
+        "리치 PRISM  기존 리치·다마 1슬롯  후보 반장    실행  리치우세  보류우세    동률  다른 타패 우세/검토"
+    )
+    for key, name in (("all", "전체"), *CASES.items()):
+        prefix = f"commitment.{key}."
+        riichi, dama, tie, other, better = [
+            counts[prefix + k] for k in ("riichi", "dama", "tie", "other", "better")
+        ]
+        n = riichi + dama + tie
+        if not n and not counts[prefix + "offered"]:
+            continue
+        paid = (
+            f"  해당 상대에게 방총 {counts[prefix + 'paid']:,}건"
+            if key in ("reach", "open", "open_ready", "silent")
+            else ""
+        )
+        label = name + " " * (20 - cells(name))
+        print(
+            f"리치 PRISM  {label}  {counts[prefix + 'offered']:8,}  {n:8,}  "
+            f"{riichi:8,}  {dama:8,}  {tie:6,}  {better:,}/{other:,}{paid}"
+        )
+    print(
+        "리치 PRISM  원국 기준 조건 중복 포함. 우세는 동일 패산 분기 첫 국 정산 기준. 실전 방총률은 아레나에서 확인."
+    )
 
 
 @dataclass(frozen=True)
@@ -30,21 +125,7 @@ class Standing:
         # Leave the original and independent arms first for TEMPO. Compare
         # both full-action favorites (including declarations) on every wall,
         # then fill remaining slots with the usual distinct Q discard types.
-        from vlm_rl.envs.mahjong.wu_contrasts import HINTS, SIX_HINTS
-
-        if hint is None or len(hint) != SIX_HINTS:
-            raise ValueError("missing WU rank PRISM action hints")
-        legal = int(hint[0]) | (int(hint[1]) << 27)
-        actions = list(dict.fromkeys((*root.actions, self.actor, self.critic)))
-        if self.retreat >= 0 and self.retreat not in actions:
-            actions.append(self.retreat)
-        if any(i < 0 or not (legal >> i & 1) for i in actions):
-            raise ValueError("invalid WU rank PRISM action")
-        if hint[HINTS + 4]:
-            for i in map(int, hint[HINTS + 1 : HINTS + 4]):
-                if i >= 0 and i not in actions and len(actions) < 6 and legal >> i & 1:
-                    actions.append(i)
-        root.actions = tuple(actions)
+        _include(root, hint, self.retreat, self.actor, self.critic)
 
     def account(self, root, comparisons, counts):
         gaps = {root.actions[0]: 0, **{c.alternative: c.gap for c in comparisons}}

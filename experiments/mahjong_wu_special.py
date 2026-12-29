@@ -13,7 +13,7 @@ import numpy as np
 
 from experiments import mahjong_counterfactual as cf
 from experiments.mahjong_rare import FAMILY, FLAT
-from experiments.mahjong_wu_standings import KINDS, Standing
+from experiments.mahjong_wu_standings import KINDS, Commitment, Standing, cases
 from experiments.mahjong_yaku_review import GOALS
 from vlm_rl.envs.mahjong import latency, wu_review
 from vlm_rl.envs.mahjong.wu_resident import run, upload, zeros
@@ -285,7 +285,7 @@ class Specialty:
             return None
         return wu_review.stage_report(out) if self.pool.cuda else (None, out)
 
-    def bind(self, seed, selector, report, counts):
+    def bind(self, seed, selector, report, counts, *, expected=None):
         if report[98]:
             raise RuntimeError(f"WU retrospective reservoir failed ({report[98]})")
         refs = self.references.pop(seed, {})
@@ -300,6 +300,20 @@ class Specialty:
             return [cf.Root(seed, oid, NAMES[k], (a, b), table, nonce)]
 
         threats, folds, width, declaration, rare = map(roots, report[:30].reshape(5, 6))
+        if expected is not None:
+            # The reference samplers cover legacy slots before the native
+            # rank/riichi lottery. Verify all of those, including wall nonces.
+            def signature(groups):
+                return [
+                    [(r.obs_id, r.kind, r.actions, r.nonce) for r in group]
+                    for group in groups
+                ]
+
+            actual = signature((base, threats, folds, width + declaration, rare))
+            if signature(expected) != actual:
+                raise ValueError(
+                    f"special PRISM selection mismatch seed {seed}: {signature(expected)} vs {actual}"
+                )
         if self.prediction:
             counts["prediction_prism.matches"] += 1
             counts["prediction_prism.admitted"] += int(report[105])
@@ -335,6 +349,13 @@ class Specialty:
                 counts["standing.nominated"] += 1
                 candidate[0].standing = Standing(*map(int, report[129:135]))
                 self.placements[seed] = candidate[0]
+            if self.tactics and self.split and report[142]:
+                for key in ("all", *cases(int(report[142]))):
+                    counts[f"commitment.{key}.offered"] += 1
+                if report[135]:
+                    # Keep the slot and its wall draw, replace only the decision.
+                    declaration = roots((*report[135:139], *report[22:24]))
+                    declaration[0].commitment = Commitment(*map(int, report[139:142]))
         seen = report[30:73]
         if self.defense:
             counts["defense.matches"] += 1

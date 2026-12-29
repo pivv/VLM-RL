@@ -18,6 +18,156 @@ from vlm_rl.envs.mahjong import wt_batch
 from .test_wu_tables import imported
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_declaration_review(enabled, capsys):
+    from experiments.mahjong_wu_standings import cases
+
+    from .test_riichi_kan import READY, deal
+
+    with wt_batch.feature_backend("cpu"):
+        n = 8
+        tables = imported([deal(READY, [33]) for _ in range(n)])
+        pool = tables[0].pool
+        slots = 2 * torch.arange(n)
+        state = pool.states[::2]
+        state[:, 38] = 17
+        state[0, 0] = 7
+        state[0, 4:8] = torch.tensor([400, 200, 200, 200])
+        # South has declared, West has called and North is silently ready.
+        state[0, 57 + 28] |= 4
+        state[:2, 59 + 56] = 1
+        state[:2, 60 + 56] = 6
+        # A concealed kan remains closed. West round is not South 4.
+        state[5, 59 + 56] = 1
+        state[5, 60 + 56] = 8
+        state[5, 0] = 8
+        sampler = {i: SimpleNamespace(rng=Random(i)) for i in range(n)}
+        flow = SimpleNamespace(
+            keys=[(i, 0) for i in range(n)], slots=slots, edges=torch.arange(n)
+        )
+        bank = Specialty(
+            SimpleNamespace(pool=pool, budget=2),
+            flow,
+            sampler,
+            sampler,
+            {},
+            {},
+            True,
+            None,
+            (),
+            prediction=False,
+            standings=enabled,
+        )
+        specs = np.zeros((n, 21), np.int32)
+        specs[:, 0] = slots.numpy()
+        review = np.zeros((n, 32), np.int32)
+        review[:, 6:13] = -1
+        choices = np.zeros((n, len(tables[0].choices), 11), np.int64)
+        for i, c in enumerate(tables[0].choices):
+            choices[:, i, 0] = 1
+            choices[:, i, 2] = tables[0].observation.hand.index(c.tiles[0]) + 1
+        hold, declare = len(tables[0].choices) - 2, len(tables[0].choices) - 1
+        assert tables[0].choices[declare].kind == "riichi"
+        choices[:, hold, 1] = -1
+        choices[:, declare, 1] = 1
+        risk = np.full((n, 14), 0.1, np.float32)
+        risk[:, choices[0, 2, 2] - 1] = 0.01
+        labels = np.zeros((n, 926), np.int16)
+        labels[0, [0, 205, 410]] = 1
+        labels[5, 205] = 1
+        actions = np.full(n, declare, np.int64)
+        actions[3] = hold
+        picks = np.zeros((n, 8), np.int32)
+        picks[6, 0] = 8  # reserved final
+        picks[7, :4] = (1, 0, -1, 0)  # ordinary slot already took this observation
+        keep = bank.step(
+            specs,
+            review,
+            picks,
+            choices,
+            np.zeros((n, 1, 232), np.int64),
+            np.zeros((n, 14, 6), np.float32),
+            labels,
+            np.full((n, 2), declare, np.int64),
+            None,
+            None,
+            risk=risk,
+            actions=actions,
+        )
+        assert all(keep)
+        # Settlement is retrospective. Changing West's meld now must not
+        # change its classification at the declaration.
+        state[:, 59 + 56] = 0
+        state[:, 533] += 1
+        state[1, 533] += 4
+        state[:3, 22:24] = torch.tensor([1, 8])
+        state[:2, 258:260] = torch.tensor([2, 0])
+        state[0, 22] = 2
+        state[0, 274:276] = torch.tensor([3, 0])
+        state[2, 258:260] = torch.tensor([0, 0])
+        _, report = bank.close(flow, None, [], tables)
+        counts = Counter()
+        decisions = []
+        for i, row in enumerate(report):
+            bank.references[i][17] = (123, tables[i])
+            groups = bank.bind(i, SimpleNamespace(saved=[], finals=[]), row, counts)
+            assert not any(groups[j] for j in (0, 1, 2, 4))
+            if i >= 6:
+                assert not groups[3]
+                continue
+            (decision,) = groups[3]
+            assert decision.actions == ((hold, declare) if i == 3 else (declare, hold))
+            decisions.append(decision)
+        assert not bank.placements  # never repeat a declaration in the rank slot
+        if not enabled:
+            assert all(d.commitment is None for d in decisions)
+            assert not counts["commitment.all.offered"]
+            return
+        assert [set(cases(d.commitment.tags)) for d in decisions] == [
+            {"direct", "leader", "reach", "open", "open_ready", "silent"},
+            {"later", "open"},
+            {"won"},
+            {"held"},
+            {"ordinary"},
+            {"silent"},
+        ]
+        for r in decisions:
+            tag = r.commitment
+            hint = [65535, 0, 0, 0, 0, 0, 0, 3, 4, 5, 1, -1, -1, 0, 0]
+            tag.include(r, hint)
+            assert len(r.actions) == 6 and r.actions[2:] == (2, 3, 4, 5)
+            tag.account(
+                r,
+                [
+                    SimpleNamespace(alternative=i, gap=g)
+                    for i, g in zip(r.actions[1:], (1, 2, 0, 0, 0), strict=True)
+                ],
+                counts,
+            )
+        assert counts["commitment.all.dama"] == 5
+        assert counts["commitment.held.riichi"] == 1
+        assert counts["commitment.direct.better"] == 1
+        assert counts["commitment.open.paid"] == 2
+        assert (
+            counts["commitment.open_ready.paid"]
+            == counts["commitment.silent.paid"]
+            == 1
+        )
+        assert not counts["commitment.reach.paid"]
+        row = dict(
+            start="normal",
+            iteration=3,
+            learner_session={"rank_prism_version": 3},
+            **counts,
+        )
+        prism.show(
+            [dict(row, iteration=2, learner_session={"rank_prism_version": 2}), row], 10
+        )
+        log = capsys.readouterr().out
+        assert "3~3회" in log and "순위 PRISM v3" in log and "리치 PRISM" in log
+        assert "남4국 선두" in log and "해당 상대에게 방총 2건" in log
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_native_standings(enabled):
     with wt_batch.feature_backend("cpu"):
@@ -434,7 +584,7 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
     assert updated["sessions"][-1]["rank_prism"]
-    assert updated["sessions"][-1]["rank_prism_version"] == 2
+    assert updated["sessions"][-1]["rank_prism_version"] == 3
     assert (
         updated["schedule"] == old["schedule"]
         and updated["sessions"][0] == old["sessions"][0]
