@@ -746,6 +746,23 @@ def riichi_outcomes(rows):
                     if declared is None:
                         continue
                     c["fixed_n"] += 1
+                    for arm, share in (("declare", declared), ("hold", held)):
+                        if share is not None and share > 0:
+                            c[arm + ("_full" if share == 1 else "_partial")] += 1
+                    # Riichi may make additional waits legal. Compare absolute
+                    # copies, since both shares could be 100% on different sets.
+                    if "fixed_ron_waits" in reach and "fixed_ron_waits" in silent:
+                        declared_count, held_count = (
+                            sum(
+                                w["unseen"]
+                                for w in a["fixed_ron_waits"]
+                                if w["overtakes"][seat]
+                            )
+                            for a in (reach, silent)
+                        )
+                        if held_count > 0:
+                            c["held_copy_n"] += 1
+                            c["expanded"] += declared_count > held_count
                     if held is not None and held > 0:
                         c["held_enough"] += 1
                     elif declared > 0:
@@ -833,6 +850,15 @@ def riichi_outcomes(rows):
                     f"보류로도 가능 {c['held_enough']}  선언해야 가능 {c['reach_only']} "
                     f"(보류 론 불가 {c['unlock']})  양쪽 모두 부족 {c['neither']}"
                 )
+                print(
+                    f"  합법 론패 중 직격 역전  보류 일부 {c['hold_partial']}건 전부 {c['hold_full']}건"
+                    f"  선언 일부 {c['declare_partial']}건 전부 {c['declare_full']}건"
+                )
+                if c["held_copy_n"]:
+                    print(
+                        f"  보류로도 직격 역전 가능할 때 선언으로 역전패 장수 증가  "
+                        f"{fraction(c['expanded'], c['held_copy_n'])}"
+                    )
             for name, title in (("declare", "선언"), ("hold", "보류")):
                 for key, task in (
                     ("overtake_if_ron", "내 론 시 역전"),

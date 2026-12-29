@@ -1370,7 +1370,7 @@ def _main():
                 "--through",
                 type=int,
                 metavar="STEP",
-                help="end the PRISM comparison window at this saved update",
+                help="end the PRISM or response comparison window at this saved update",
             )
             cmd.add_argument(
                 "--effect",
@@ -1393,6 +1393,14 @@ def _main():
                 type=int,
                 metavar="SECONDS",
                 help="refresh the read-only display, Ctrl+C exits only this monitor",
+            )
+            mode.add_argument(
+                "--responses",
+                type=int,
+                nargs="?",
+                const=10,
+                metavar="N",
+                help="compare later ron and deal-in forecasts with observed results by action over N measured normal updates",
             )
             mode.add_argument(
                 "--predictor",
@@ -1559,12 +1567,15 @@ def _main():
         signal.signal(signal.SIGHUP, stop)
         train(args)
     elif args.action == "status":
-        if args.through is not None and args.prism is None:
-            p.error("--through requires --prism")
+        window = args.prism is not None or args.responses is not None
+        if args.through is not None and not window:
+            p.error("--through requires --prism or --responses")
         if args.effect is not None and args.prism is None:
             p.error("--effect requires --prism")
-        if args.prism is not None:
-            if args.prism < 1:
+        if window:
+            if args.responses is not None and args.responses < 1:
+                p.error("positive response window required")
+            if args.prism is not None and args.prism < 1:
                 p.error("positive PRISM window required")
             pointer = review.latest(args.out)
             step = review.read(pointer)["step"] if pointer else 0
@@ -1572,11 +1583,10 @@ def _main():
                 if not 1 <= args.through <= step:
                     p.error("--through requires a saved update")
                 step = args.through
-            return prism.show(
-                review.committed(args.out / "metrics.jsonl", step),
-                args.prism,
-                effect=args.effect,
-            )
+            rows = review.committed(args.out / "metrics.jsonl", step)
+            if args.responses is not None:
+                return display.show_responses(rows, args.responses)
+            return prism.show(rows, args.prism, effect=args.effect)
         if args.predictor:
             pointer = review.latest(args.out)
             step = review.read(pointer)["step"] if pointer else 0

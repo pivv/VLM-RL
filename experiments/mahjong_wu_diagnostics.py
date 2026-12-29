@@ -11,6 +11,7 @@ from vlm_rl.envs.mahjong import (
     wu_rollout,
 )
 from vlm_rl.envs.mahjong import opponents as op
+from vlm_rl.envs.mahjong import yaku_distance as yd
 from vlm_rl.envs.mahjong.constants import PAD_HAND
 
 
@@ -42,6 +43,24 @@ class Predictions:
         self.errors = {}
         self.defense = None
         self.ranking = None
+        self.noten = None
+
+    def _record_noten(self, rows, selected, labels, valid, prob):
+        """One observation per rival, conditional on the chosen action leaving us noten."""
+        picked = rows[..., yd.PARENT] == selected[:, None] + 1
+        known_noten = (rows[..., yd.KNOWN] > 0) & (rows[..., yd.SHANTEN] > 0)
+        # When follow-ups remain unresolved, require every continuation to agree.
+        noten = picked.any(1) & (~picked | known_noten).all(1)
+        truth = labels[:, 1211:1217].reshape(-1, 2, 3).transpose(1, 2).float()
+        keep = (valid & noten)[:, None, None] & (truth >= 0)
+        fields = torch.stack(
+            (torch.ones_like(prob), truth, prob, (prob - truth).square()), -1
+        )
+        totals = fields.masked_fill(~keep[..., None], 0).sum(1)
+        if self.noten is None:
+            self.noten = prob.new_zeros(len(op.Responses.ARMS), 2, 4)
+        arm = labels[:, 1223].long().clamp_min(0)
+        self.noten.scatter_add_(0, arm[:, None, None].expand_as(totals), totals)
 
     @torch.no_grad()
     def binary(self, key, p, y):
@@ -136,10 +155,12 @@ class Predictions:
             paid = labels[:, 1217:1220].float()
             error = torch.nn.functional.softplus(current[..., 2]) * 8000 - paid * 100
             up, down = op.Responses.reversals(labels)
+            later = current[..., :2].sigmoid()
+            self._record_noten(inputs[7][:256], selected[:256], labels, valid, later)
             events = (
                 *style(current[..., 3:8], labels[:, 1220:1223]),
-                ("later_hit", current[..., 0].sigmoid(), labels[:, 1211:1214]),
-                ("later_ron", current[..., 1].sigmoid(), labels[:, 1214:1217]),
+                ("later_hit", later[..., 0], labels[:, 1211:1214]),
+                ("later_ron", later[..., 1], labels[:, 1214:1217]),
                 ("ron_overtake", current[..., 8].sigmoid(), up),
                 ("hit_overtaken", current[..., 9].sigmoid(), down),
             )
@@ -368,11 +389,27 @@ class Predictions:
         fields = [*self.counts.values(), *self.errors.values()]
         if self.ranking is not None:
             fields.append(self.ranking.flatten())
+        if self.noten is not None:
+            fields.append(self.noten.flatten())
         joined = torch.cat(fields)
         if world > 1:
             torch.distributed.all_reduce(joined)
         x = joined.cpu().double()
         result = {}
+        if self.noten is not None:
+            size = self.noten.numel()
+            totals = x[-size:].view_as(self.noten).tolist()
+            x = x[:-size]
+            for arm, stats in zip(op.Responses.ARMS, totals, strict=True):
+                for key, (n, yes, mass, error) in zip(
+                    ("later_hit", "later_ron"), stats, strict=True
+                ):
+                    result[f"response_{arm}_noten_{key}"] = {
+                        "n": int(n),
+                        "positive": int(yes),
+                        "mean_p": mass / n if n else None,
+                        "brier": error / n if n else None,
+                    }
         if self.ranking is not None:
             n_stats = self.ranking.numel()
             totals = x[-n_stats:].view_as(self.ranking).tolist()

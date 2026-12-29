@@ -4,6 +4,7 @@ import re
 import shutil
 import time
 from collections import Counter
+from itertools import islice
 from statistics import median
 from unicodedata import east_asian_width
 
@@ -224,6 +225,60 @@ def show_brief(out, rows, last):
     print(panel)
 
 
+RESPONSE_ARMS = (
+    ("hold", "보류"),
+    ("reach", "선언"),
+    ("pass", "울기 패스"),
+    ("chi", "치"),
+    ("pon", "퐁"),
+    ("open", "대명깡"),
+    ("push", "밀기"),
+    ("fold", "내리기"),
+)
+
+
+def show_responses(rows, limit):
+    """Pool probabilities and outcomes using the valid seat count for each direction."""
+    measured = (
+        (step, m) for step, m in predictor_rows(rows) if "response_hold_later_hit" in m
+    )
+    samples = list(islice(measured, limit))
+    if not samples:
+        print("저장된 일반 대국의 상대별 론·방총 예측 기록 없음")
+        return
+
+    def table(window, prefix, title):
+        print(f"{title}  일반 {window[-1][0]}~{window[0][0]}회 중 {len(window)}회")
+        print(
+            "선택      내 론 예측/실측      건수/표본   내 방총 예측/실측    건수/표본"
+        )
+        for arm, label in RESPONSE_ARMS:
+            cells_out = []
+            for direction in ("later_ron", "later_hit"):
+                key = f"response_{arm}_{prefix}{direction}"
+                values = [m[key] for _, m in window if m.get(key, {}).get("n")]
+                n = sum(v["n"] for v in values)
+                if not n:
+                    cells_out.append(f"{'-':>30}")
+                    continue
+                count = sum(v["positive"] for v in values)
+                pred = sum(v["mean_p"] * v["n"] for v in values) / n
+                totals = f"{count:,}/{n:,}"
+                cells_out.append(f"{pred:6.2%} / {count / n:6.2%} {totals:>14}")
+            print(label + " " * (10 - cells(label)) + "   ".join(cells_out))
+
+    print("학습 중 실제 선택 × 상대 한 자리  즉시 방총 제외  국 종료까지")
+    table(samples, "", "전체")
+    noten = [(step, m) for step, m in samples if "response_hold_noten_later_hit" in m]
+    if noten:
+        table(noten, "noten_", "선택 후 노텐")
+    else:
+        print("선택 후 노텐 기록 없음  업데이트 후 새 일반 갱신부터 집계")
+    print(
+        "보류 후 재선언 가능  같은 패에서 선언과 보류를 비교하려면 rank-audit --riichi"
+    )
+
+
 def show_predictor(rows):
     samples = predictor_rows(rows)
     latest = next(samples, None)
@@ -234,16 +289,6 @@ def show_predictor(rows):
     old_step, previous = next(samples, (None, {}))
     prior = f"직전 측정 {old_step}회" if old_step else "직전 측정 없음"
     print(f"예측기  일반 {step}회 / 저장 {len(rows)}회  {prior}  학습 중 표본")
-    arms = (
-        ("hold", "보류"),
-        ("reach", "선언"),
-        ("pass", "울기 패스"),
-        ("chi", "치"),
-        ("pon", "퐁"),
-        ("open", "대명깡"),
-        ("push", "밀기"),
-        ("fold", "내리기"),
-    )
     print("항목              AUC    이전   Brier       양성/표본")
     for key, name in (
         ("tenpai", "텐파이"),
@@ -274,7 +319,7 @@ def show_predictor(rows):
         ],
         *[
             (f"response_{arm}_{key}", f"{label} {title}")
-            for arm, label in arms
+            for arm, label in RESPONSE_ARMS
             for key, title in (
                 ("push", "내게 공격"),
                 ("fold", "내게 수비"),
@@ -355,7 +400,7 @@ def show_predictor(rows):
         print(
             f"상대 화료 타점  MAE {points['mae']:,.0f}점{old}  표본 {points['n']:,}건"
         )
-    for arm, title in arms:
+    for arm, title in RESPONSE_ARMS:
         amount = metrics.get(f"response_{arm}_points", {})
         if amount.get("mae") is not None:
             print(

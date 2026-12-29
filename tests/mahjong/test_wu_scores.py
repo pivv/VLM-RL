@@ -232,6 +232,24 @@ def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
     b["fixed_ron_overtake"][2] = None
     out = rank.riichi_outcomes([info])["test 전체"]
     assert out["fixed_n"] == out["reach_only"] == out["unlock"] == 1
+    assert out["declare_partial"] == 1 and not out["hold_partial"]
     assert out["hold_overtake_if_ron_n"] == out["hold_overtake_if_ron_y"] == 1
     assert out["hold_overtake_if_ron_p"] == 0.7
     np.testing.assert_allclose(out["declare_expected"], 1560)
+    # Same percentage on different legal waits, across two paired walls.
+    a["fixed_ron_overtake"][2] = b["fixed_ron_overtake"][2] = 1
+    b["fixed_ron_waits"] = [{"unseen": 1, "overtakes": [False, False, True]}]
+    a["fixed_ron_waits"] = b["fixed_ron_waits"] + [
+        {"unseen": 3, "overtakes": [False, False, True]}
+    ]
+    out = rank.riichi_outcomes([info])["test 전체"]
+    assert (
+        out["hold_full"]
+        == out["declare_full"]
+        == out["held_copy_n"]
+        == out["expanded"]
+        == 1
+    )
+    del b["fixed_ron_waits"]
+    out = rank.riichi_outcomes([info])["test 전체"]
+    assert out["hold_full"] == 1 and "held_copy_n" not in out

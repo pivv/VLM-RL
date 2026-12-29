@@ -599,3 +599,49 @@ def test_predictor_empty_and_old_metrics(out, monkeypatch, capsys):
     wu.main()
     assert "측정값 없음" in capsys.readouterr().out
     assert not display.predictor_summary([{"iteration": 1, "start": "normal"}])
+
+
+def test_response_status_pools_only_committed_normal_measurements(
+    out, monkeypatch, capsys
+):
+    def normal(i, n, positive, p):
+        metric = {"n": n, "positive": positive, "mean_p": p}
+        metrics = {"response_hold_later_hit": metric, "response_push_later_ron": metric}
+        return {
+            "iteration": i,
+            "start": "normal",
+            "seconds": 1,
+            "predictor_metrics": metrics,
+        }
+
+    rows = [
+        normal(1, 10, 1, 0.1),
+        dict(normal(2, 100, 80, 0.9), start="yaku"),
+        normal(3, 30, 6, 0.2),
+        normal(4, 100, 70, 0.8),
+    ]
+    rows[2]["predictor_metrics"].update(
+        {
+            "response_hold_noten_later_hit": {"n": 0, "positive": 0, "mean_p": None},
+            "response_push_noten_later_ron": {"n": 9, "positive": 1, "mean_p": 0.15},
+        }
+    )
+    write_json(out / "commit-0003.json", {"step": 3})
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    argv = ["wu", "status", "--out", str(out), "--responses"]
+    monkeypatch.setattr(sys, "argv", argv)
+    wu.main()
+    text = capsys.readouterr().out
+    assert max(map(display.cells, text.splitlines())) <= 80
+    view = " ".join(text.split())
+    assert "일반 1~3회 중 2회" in view
+    assert "밀기 17.50% / 17.50% 7/40 -" in view
+    assert "보류 - 17.50% / 17.50% 7/40" in view
+    assert "선택 후 노텐 일반 3~3회 중 1회" in view
+    assert "밀기 15.00% / 11.11% 1/9 -" in view
+    monkeypatch.setattr(sys, "argv", argv + ["1", "--through", "2"])
+    wu.main()
+    view = " ".join(capsys.readouterr().out.split())
+    assert "1/10" in view and "선택 후 노텐 기록 없음" in view
+    display.show_responses([], 10)
+    assert "예측 기록 없음" in capsys.readouterr().out

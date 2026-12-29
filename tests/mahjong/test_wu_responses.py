@@ -344,3 +344,62 @@ def test_fixed_ron_thresholds_and_next_draw_outlook():
     assert not any(
         v.any() for v in calc.draw_chances(state, choices, rows, ready, local)
     )
+
+
+def test_personal_noten_metrics_use_selected_cut_and_known_later_outcome():
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    rows = torch.zeros(7, 3, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = torch.tensor([1, 2, 2])
+    rows[..., yd.KNOWN] = 1
+    rows[..., yd.SHANTEN] = torch.tensor([0, 1, 2])
+    rows[3, 2, yd.KNOWN] = 0
+    rows[4, 2, yd.SHANTEN] = 0
+    chosen = torch.tensor([1, 1, 0, 1, 1, 1, 1])
+    labels = torch.full((7, wu_link.WIDTH), -1, dtype=torch.int16)
+    labels[:, 1223] = torch.tensor([6, 7, 6, 6, 6, 6, 3])
+    labels[:, 1211:1217] = torch.tensor([0, 0, 0, 1, 0, 0])
+    labels[1, 1211:1217] = torch.tensor([0, 1, 0, 0, 0, 0])
+    labels[5, 1211:1217] = -1
+    prob = torch.tensor([0.25, 0.5]).expand(7, 3, 2)
+    valid = torch.tensor([True] * 6 + [False])
+    meter = Predictions()
+    meter.binary("tenpai", torch.zeros(1), torch.ones(1))
+    for _ in range(2):
+        meter._record_noten(rows, chosen, labels, valid, prob)
+    result = meter.report()
+    assert result["response_push_noten_later_ron"] == {
+        "n": 6,
+        "positive": 2,
+        "mean_p": 0.5,
+        "brier": 0.25,
+    }
+    assert result["response_push_noten_later_hit"]["positive"] == 0
+    hit = result["response_fold_noten_later_hit"]
+    assert (hit["n"], hit["positive"], hit["mean_p"]) == (6, 2, 0.25)
+    assert result["response_fold_noten_later_ron"]["positive"] == 0
+    assert result["response_chi_noten_later_ron"]["n"] == 0
+
+
+def test_partial_overtake_weights_legal_ron_copies_for_each_rival():
+    from vlm_rl.envs.mahjong import overtake
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    choices = torch.tensor([[[1, 0, 1], [1, 1, 1]]])
+    rows = torch.zeros(1, 5, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = torch.tensor([1, 1, 1, 2, 2])
+    rows[..., yd.KNOWN] = 1
+    rows[..., yd.MODE] = torch.tensor([yd.RON, yd.RON, yd.TSUMO, yd.RON, yd.RON])
+    rows[..., yd.UNSEEN] = torch.tensor([3, 1, 3, 3, 1])
+    rows[..., yd.POINTS] = torch.tensor([20, 39, 52, 39, 77])
+    targets = torch.tensor(
+        [[[1, 39 / 80, 52 / 80, 52 / 80], [1, 77 / 80, 80 / 80, 80 / 80], [0, 0, 0, 0]]]
+    )
+    frac, known, ready = overtake.fractions(rows, targets, 2)
+    assert ready.all() and known[0, 0].all()
+    assert frac[0, 0, 0].tolist() == [0.25, 0, 1]
+    assert frac[0, 1, :, 0].tolist() == [1, 0.25, 0]
+    _, gate = op.Responses.quotes(
+        choices, rows, targets, torch.zeros(1, 0, dtype=torch.long)
+    )
+    torch.testing.assert_close(gate[0, :, :2, 1], frac[0, :, :, 0].T)
