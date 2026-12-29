@@ -3,6 +3,8 @@
 import argparse
 import json
 from collections import Counter, defaultdict
+from itertools import combinations
+from math import comb, prod
 from pathlib import Path
 from random import Random
 from time import monotonic
@@ -356,17 +358,25 @@ def candidates(tables, model, batch):
         if actor not in legal or not np.isfinite(q[legal]).all():
             raise ValueError("순위 비교 대상 행동 또는 Q 오류")
         order = sorted(legal, key=lambda j: -q[j])
+
         # Match the training proposal: top three ordinary discards by tile
         # type. Q1 and greedy Actor can also choose a riichi declaration.
-        faces = {}
-        for j in order:
-            c = t.choices[j]
-            if c.kind == "discard":
-                faces.setdefault(c.tiles[0] // 4, j)
+        def top_discards(indices, choices=t.choices):
+            faces = {}
+            for j in indices:
+                c = choices[j]
+                if c.kind == "discard":
+                    faces.setdefault(c.tiles[0] // 4, j)
+            return list(faces.values())[:3]
+
+        logits = outputs["actor"][i]
         yield {
             "actor": actor,
             "q": order[0],
-            "top": list(faces.values())[:3],
+            "top": top_discards(order),
+            "actor_top": top_discards(
+                sorted(legal, key=logits.__getitem__, reverse=True)
+            ),
             "actions": [
                 {
                     "index": j,
@@ -467,7 +477,49 @@ def evaluate(samples, model, evaluator, trials, batch):
     return [info for _, info in samples]
 
 
-def outcomes(rows):
+def uniform_coverage(actions, ranks):
+    """Choose up to three distinct faces, then one legal copy per face."""
+    failures = defaultdict(list)
+    for action in actions:
+        if action["kind"] == "discard":
+            failures[action["tile"] // 4].append(ranks[action["index"]] == 4)
+    n = min(3, len(failures))
+    if not n:
+        return None
+    # Sum probabilities of all-failure subsets, allowing different legal
+    # discards of the same face (e.g. red five and ordinary five).
+    probabilities = [sum(xs) / len(xs) for xs in failures.values()]
+    misses = sum(prod(group) for group in combinations(probabilities, n))
+    return 1 - misses / comb(len(failures), n)
+
+
+def fourth_contrasts(row, arms, ranks, c):
+    """One vote per pivotal wall. Never give terminal settlement credit to GRP."""
+    c["pivotal"] += 1
+    hit = any(ranks[j] < 4 for j in row["top"])
+    c["exit"] += int(hit)
+    c["q_saved"] += int(ranks[row["q"]] < 4)
+    c["actor_saved"] += int(ranks[row["actor"]] < 4)
+    c["q_missed_in_top"] += int(hit and ranks[row["q"]] == 4)
+    if "actor_top" in row:
+        c["actor_covered"] += int(any(ranks[j] < 4 for j in row["actor_top"]))
+        c["actor_measured"] += 1
+    if "actions" in row:
+        uniform = uniform_coverage(row["actions"], ranks)
+        if uniform is not None:
+            c["uniform_sum"] += uniform
+            c["uniform_n"] += 1
+    good = [a["grp"] for a in arms if "grp" in a and a["rank"] < 4]
+    bad = [a["grp"] for a in arms if "grp" in a and a["rank"] == 4]
+    if not good or not bad:
+        return
+    gaps = [x - y for x in good for y in bad]
+    c["grp_walls"] += 1
+    c["grp_correct"] += sum(d > 0 for d in gaps) / len(gaps)
+    c["grp_tied"] += sum(d == 0 for d in gaps) / len(gaps)
+
+
+def outcomes(rows, source=None):
     stats = defaultdict(Counter)
     for row in rows:
         c = stats[row["rank"]]
@@ -493,8 +545,7 @@ def outcomes(rows):
                         c["comparable"] += 1
                         c["agreement"] += int((diff > 0) == (q < actor))
             if 4 in ranks.values() and min(ranks.values()) < 4:
-                c["pivotal"] += 1
-                c["exit"] += int(any(ranks[j] < 4 for j in row["top"]))
+                fourth_contrasts(row, arms, ranks, c)
             for a in arms:
                 if "grp" in a:
                     c["predicted"] += 1
@@ -512,6 +563,33 @@ def outcomes(rows):
             f"  최종 4위 여부가 갈린 패산에서 Q 상위 3패에 탈출·방어 성공 포함 {fraction(c['exit'], c['pivotal'])}  "
             f"밖에만 있음 {c['pivotal'] - c['exit']}"
         )
+        if m := c["pivotal"]:
+            print(
+                f"  4위 여부가 갈린 {m}패산  최종 4위 회피  Actor {c['actor_saved']}  Q {c['q_saved']}  "
+                f"Q 1위 실패·상위 3패에 성공 포함 {c['q_missed_in_top']}"
+            )
+            if c["uniform_n"] == m:
+                actor_top = (
+                    fraction(c["actor_covered"], m)
+                    if c["actor_measured"] == m
+                    else "기록 없음"
+                )
+                print(
+                    f"  일반 타패 3종 중 성공 포함  Q {fraction(c['exit'], m)}  Actor {actor_top}  "
+                    f"균등 추출 기대 {c['uniform_sum'] / m:.1%}"
+                )
+            if c["predicted"]:
+                label = "진행도" if source == grp.PROGRESS else "GRP"
+                k = c["grp_walls"]
+                if k:
+                    win = c["grp_correct"] / k
+                    tie = c["grp_tied"] / k
+                    print(
+                        f"  {label} 양쪽 속행 후 4위 여부가 갈린 {k}/{m}패산  "
+                        f"회피 수 우세 {win:.1%}  추정 동률 {tie:.1%}  4위 수 우세 {max(0, 1 - win - tie):.1%}  패산별 동일 가중"
+                    )
+                else:
+                    print(f"  {label} 양쪽 속행 후 4위 여부가 갈린 패산 없음")
         if c["predicted"]:
             print(
                 f"  첫 국 후 순위 보상 추정 {c['predicted']}건  종국 대비 MAE {c['absolute'] / c['predicted']:,.0f}점  "
@@ -528,8 +606,14 @@ def outcomes(rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--step", type=int, required=True)
+    inputs = p.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--out", type=Path)
+    inputs.add_argument(
+        "--from-report",
+        type=Path,
+        help="recompute branch diagnostics from a previous JSON report",
+    )
+    p.add_argument("--step", type=int)
     p.add_argument("--opponents", nargs="+", default=["mahjax", "epsilon"])
     p.add_argument("--pairs", type=int, default=0)
     p.add_argument(
@@ -548,6 +632,29 @@ def main():
     p.add_argument("--report", type=Path)
     p.add_argument("--model", type=Path)
     args = p.parse_args()
+    if args.from_report:
+        if (
+            args.step is not None
+            or args.grp
+            or args.samples
+            or args.pairs
+            or args.model
+            or args.report
+        ):
+            p.error("--from-report only summarizes existing trials")
+        try:
+            report = json.loads(args.from_report.read_bytes())
+            if not report.get("branches"):
+                p.error("종국 분기가 저장된 --samples 결과 파일이 필요합니다.")
+            print(
+                f"저장 {report['step']}회  국 정산 후 순위 보상 추정  {report.get('grp')}"
+            )
+            outcomes(report["branches"], report.get("grp"))
+        except (OSError, ValueError, KeyError) as error:
+            p.error(str(error))
+        return
+    if args.step is None:
+        p.error("--out requires --step")
     if min(args.step, args.trials, args.batch) < 1 or min(args.pairs, args.samples) < 0:
         p.error("invalid step, pairs, samples, batch or trials")
     if args.report and (args.report.exists() or not args.report.parent.is_dir()):
@@ -578,7 +685,7 @@ def main():
             model = audit._load_model(path, args.device, True).eval()
             samples = sample(jobs, args.samples, args.seed)
             rows = evaluate(samples, model, judge, args.trials, args.batch)
-            report.update(branches=rows, summary=outcomes(rows))
+            report.update(branches=rows, summary=outcomes(rows, source))
         if args.report:
             with args.report.open("x") as stream:
                 json.dump(

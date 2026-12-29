@@ -301,6 +301,8 @@ def test_terminal_paired_trials_and_q_coverage():
     wall = t._state.game.mahjong_tiles.copy()
     info = {"seed": 710, "nonce": 43, "seat": t.turn, "rank": t.turn + 1}
     rows = audit.evaluate([(t, info)], model, None, 2, 12)
+    assert len(info["actor_top"]) == 3
+    assert all(t.choices[j].kind == "discard" for j in info["actor_top"])
     assert t.phase == "play" and np.array_equal(t._state.game.mahjong_tiles, wall)
     assert len(info["trials"]) == 2 and len(info["top"]) == 3
     for trial in info["trials"]:
@@ -327,6 +329,60 @@ def test_terminal_paired_trials_and_q_coverage():
     }
     c = audit.outcomes([row])[4]
     assert c["pivotal"] == c["worse"] == 1 and not c["exit"]
+
+
+def test_rank_audit_reuses_walls_and_excludes_terminal_arms(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+    import sys
+
+    from experiments import mahjong_wu_rank_audit as audit
+
+    actions = [
+        {"index": i, "tile": tile, "kind": "riichi" if i == 5 else "discard"}
+        for i, tile in enumerate((0, 4, 8, 12, 13, 12))
+    ]
+    # Three of four faces selected. Only one of the two copies of the
+    # fourth face escapes. The riichi arm is excluded from the baseline.
+    ranks = [4, 4, 4, 3, 4, 3]
+    assert audit.uniform_coverage(actions, ranks) == pytest.approx(3 / 8)
+
+    def wall(scores):
+        result = []
+        for j, (rank, score) in enumerate(zip(ranks, scores, strict=True)):
+            a = {"action": j, "rank": rank, "utility": -rank}
+            if score is not None:
+                a["grp"] = score
+            result.append(a)
+        return result
+
+    row = {
+        "rank": 3,
+        "actor": 0,
+        "q": 0,
+        "top": [0, 1, 3],
+        "actor_top": [0, 1, 2],
+        "actions": actions,
+        "trials": [
+            wall([0, 2, 3, 2, 0, None]),
+            wall([2, None, None, 0, None, None]),
+            wall([1, 2, 3, None, 1, None]),
+        ],
+    }
+    c = audit.outcomes([row])[3]
+    assert c["pivotal"] == c["q_missed_in_top"] == 3
+    assert not c["actor_covered"] and not c["paired"]
+    assert c["grp_walls"] == 2
+    assert c["grp_correct"] == 0.5 and c["grp_tied"] == 0.25
+    del row["actor_top"]
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"step": 150, "grp": "grp-0314.pt", "branches": [row]}))
+    monkeypatch.setattr(sys, "argv", ["rank-audit", "--from-report", str(path)])
+    audit.main()
+    log = capsys.readouterr().out
+    assert "Actor 기록 없음" in log and "균등 추출 기대 37.5%" in log
+    assert "회피 수 우세 25.0%  추정 동률 12.5%  4위 수 우세 62.5%" in log
 
 
 def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
