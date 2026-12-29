@@ -1159,6 +1159,11 @@ def play(
                 else:
                     rank.standing.include(rank, options.get(rank.obs_id))
                     selected[seed][0].append(rank)
+            if start == "normal":
+                # Distinct nominated decisions, before retention and rollout budget.
+                for group in selected[seed]:
+                    for root in group:
+                        review_counts["prism_selected." + root.kind] += 1
             if keep_rates:
                 selected[seed] = mahjong_wu_prism.retain(
                     selected[seed], keep_rates, review_counts
@@ -4717,7 +4722,12 @@ def main(argv=None, *, runtime=None):
                 after_replay = perf_counter()
                 if review is not None:
                     stats.update(
-                        cf.review_after(policy, review, batch_size=review_batch)
+                        cf.review_after(
+                            policy,
+                            review,
+                            batch_size=review_batch,
+                            audit_batches=audit_batches,
+                        )
                     )
                     del review
                 if job and "branch_reviews" in stats:

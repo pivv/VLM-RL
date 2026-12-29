@@ -367,6 +367,10 @@ class ReviewBatch:
 
     def __init__(self, inputs, probs, q_all, *, observations=None):
         choices = inputs[2]
+        # Preserve the two-stage arena decision independently of the joint
+        # argmax used by historical Q and first-pair reports.
+        self.declare = (choices[..., 0] == 1) & (choices[..., 1] == 1)
+        self.arena_before = self.arena_pick(probs)
         self.actions = torch.cat(
             (probs[..., None], q_all.float(), choices[..., :6].float()), -1
         ).cpu()
@@ -376,6 +380,14 @@ class ReviewBatch:
         else:
             self.rows = None
             self.context = self.snapshot(inputs)
+
+    def arena_pick(self, probs):
+        """WU equivalent of choose_greedy. Ties favor the ordinary discard."""
+        p = probs.double()
+        choose = p.masked_fill(~self.declare, 0).sum(1) > p.masked_fill(
+            self.declare, 0
+        ).sum(1)
+        return probs.masked_fill(self.declare != choose[:, None], -1).argmax(1)
 
     @staticmethod
     def snapshot(inputs):

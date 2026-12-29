@@ -168,8 +168,10 @@ def test_native_declaration_review(enabled, capsys):
         assert "남4국 선두" in log and "해당 상대에게 방총 2건" in log
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_native_standings(enabled):
+@pytest.mark.parametrize(
+    "enabled,late_lead", [(True, False), (True, True), (False, False)]
+)
+def test_native_standings(enabled, late_lead):
     with wt_batch.feature_backend("cpu"):
         n = 8
         tables = imported([Table((), 710, 169) for _ in range(n)])
@@ -178,6 +180,8 @@ def test_native_standings(enabled):
         state = pool.states[::2]
         state[:, 38] = 17
         state[:, 0] = torch.tensor([5, 6, 7, 6, 7, 6, 7, 7])
+        if late_lead:
+            state[5, 0] = 7
         state[:, 1] = state[:, 0] % 4
         seat = tables[0].turn
         for i, score in enumerate((100, 100, 100, 140, 200, 350, 100, 140)):
@@ -229,6 +233,14 @@ def test_native_standings(enabled):
         labels[7, 0] = 1
         # Seed 6 draws the oracle check. The lowest public risk would deal in.
         labels[6, 0] = labels[6, 35 + choices[6, trap, 2] - 1] = 1
+        shape = np.zeros((n, 14, 6), np.float32)
+        if late_lead:
+            state[5, 4 + seat] = 335
+            shape[5, :, 0] = 1 / 3
+            # Losing 1000 to a nondealer would retain the lead.
+            j = next(j for j in range(3) if (seat + j + 1) % 4 != state[5, 1])
+            pos = choices[5, a, 2] - 1
+            labels[5, 205 * j + np.array([0, 35 + pos, 49 + pos])] = [1, 1, 10]
         risk[:, choices[0, a, 2] - 1] = 0.2
         keep = bank.step(
             specs,
@@ -236,7 +248,7 @@ def test_native_standings(enabled):
             np.zeros((n, 8), np.int32),
             choices,
             outcomes,
-            np.zeros((n, 14, 6), np.float32),
+            shape,
             labels,
             np.full((n, 2), a, np.int64),
             None,
@@ -268,9 +280,17 @@ def test_native_standings(enabled):
             7,
             4,
             3,
-            0,
+            int(late_lead),
             7,
         ]
+        from experiments.mahjong_wu_effect import tags
+
+        leader = tags(bank.placements[5])
+        assert "lead_retreat" in leader
+        if late_lead:
+            assert {"rank_s4_1", "lead_one", "lead_close", "lead_cheap"} <= set(leader)
+        else:
+            assert set(leader) == {"rank_s3_1", "lead_ready", "lead_retreat"}
         assert bank.placements[1].standing.flags & 2
         assert bank.placements[1].standing.support == trap
         assert bank.placements[3].standing.support == attack

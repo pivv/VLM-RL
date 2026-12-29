@@ -12,6 +12,7 @@ import torch
 from torch.nn import functional as F
 
 from experiments import mahjong_grp
+from experiments import mahjong_wu_effect as effect
 from experiments import mahjong_wu_graph as accel
 from experiments import mahjong_wu_joint as joint
 from experiments import mahjong_wu_rolling as rolling
@@ -44,6 +45,7 @@ class Comparison:
     q_target_gap: float | None = None
     additional: tuple["Comparison", ...] = ()
     audit: dict | None = None
+    effect_tags: tuple[str, ...] = ()
 
     def contrasts(self):
         return (self, *self.additional)
@@ -893,7 +895,11 @@ def trial_batches(
                     tuple(wall_seeds[i]),
                 )
             )
-        first = replace(comparisons[0], additional=tuple(comparisons[1:]))
+        first = replace(
+            comparisons[0],
+            additional=tuple(comparisons[1:]),
+            effect_tags=effect.tags(root),
+        )
         labels["branch", root.obs_id] = first
         if first.additional:
             counts["branch_extra_actions"] += len(first.additional)
@@ -1326,25 +1332,33 @@ def _review_batch(
 
 
 @torch.no_grad()
-def review_after(policy, review, *, batch_size=None):
+def review_after(policy, review, *, batch_size=None, audit_batches=None):
     """Separate sampled mistakes, changes in argmax, and pairwise outcomes."""
     if review is None:
         return {}
     rows, previous, entropy, legal = review
-    # Only one integer per root needs to survive the forward pass. Read all
-    # argmaxes at once instead of stalling the next batch on a host transfer.
+    # Read the compact decisions once instead of stalling every GPU batch.
     current = []
     limit = batch_size or len(rows)
     for i in range(0, len(rows), limit):
-        current.append(
-            policy.action_logits([s.obs for s, _ in rows[i : i + limit]]).argmax(-1)
-        )
+        logits = policy.action_logits([s.obs for s, _ in rows[i : i + limit]])
+        top = logits.argmax(-1)
+        if audit_batches:
+            batch = audit_batches[i // limit]
+            picked = batch.arena_pick(logits.float().softmax(-1))
+            top = torch.stack((top, batch.arena_before, picked), dim=1)
+        current.append(top)
     current = torch.cat(current).tolist()
     stats = defaultdict(float)
     records = []
     for (step, pair), old, new, h, count in zip(
         rows, previous, current, entropy, legal, strict=True
     ):
+        if audit_batches:
+            new, arena_before, arena_after = new
+            effect.account(stats, pair, step.action, arena_before, arena_after)
+        else:
+            effect.account(stats, pair, step.action, old, new)
         prefix = f"review.{pair.kind}."
         stats[prefix + "compared"] += 1
         stats[prefix + "argmax_changed"] += int(old != new)
@@ -1408,7 +1422,12 @@ def review_after(policy, review, *, batch_size=None):
                 ):
                     stats[prefix + "persistent"] += 1
                     record["review"] = True
-    return dict(stats, branch_reviews=records)
+    return dict(
+        stats,
+        branch_reviews=records,
+        prism_effect_version=effect.VERSION,
+        prism_effect_declare_first=bool(audit_batches),
+    )
 
 
 def comparison_bank(steps, supervision, device):

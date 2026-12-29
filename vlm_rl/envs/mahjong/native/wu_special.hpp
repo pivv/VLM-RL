@@ -492,6 +492,43 @@ struct StandingBank {
         int extra=retreat>=0?retreat:support.index;
         if(exposed && escape.index>=0) {extra=escape.index;flags|=512;}
         if(defensive && extra>=0 && (cross[extra]&~cross[a])) flags|=1024;
+        // Diagnostic flags only, after all action and priority decisions.
+        // Keep leader coverage distinct from sampling incentives.
+        if(rank==0) {
+            float best=shape[6*u];
+            for(int i=0;i<o.n;++i) if(x[11*i]==1) {
+                int p=int(x[11*i+2])-1;
+                if(p>=0 && p<14 && shape[6*p]<best) best=shape[6*p];
+            }
+            flags|=best<=0?2048:best<.5f?4096:8192;
+            for(int j=0;j<4;++j)
+                if(rank_at(o,j,first)==1 && o.score[s]-o.score[j]<=39) flags|=16384;
+            if(defensive || retreat>=0) flags|=32768;
+            // Did the actual pair include a low single ron retaining first
+            // and an immediate escape? Never use this to prefer a deal-in.
+            if(o.round==7 && labels) {
+                bool cheap=false,avoid=false;
+                for(int side=0;side<2;++side) {
+                    int i=side?alt:a,p=int(x[11*i+2])-1;
+                    if(o.choices[i].kind()!=Cut || p<0 || p>=14) continue;
+                    int hits=0;
+                    bool known=true,low=false;
+                    for(int j=0;j<3;++j) {
+                        const auto* row=labels->players[j];
+                        if(row[0]==0) continue;
+                        if(row[0]!=1 || row[35+p]<0) {known=false;break;}
+                        if(row[35+p]==1) {
+                            ++hits;
+                            low=(s+j+1)%4!=o.dealer && row[49+p]>0 &&
+                                row[49+p]<=39 && row[136+2*p]==0;
+                        }
+                    }
+                    cheap|=known && hits==1 && low;
+                    avoid|=known && !hits;
+                }
+                if(cheap && avoid) flags|=65536;
+            }
+        }
         if(!k) pair[1]=pair[0];
         pair[k]={{v,Types+2+2*Readings+Guards+kind,a,alt,id,mix_review(id+83)},
                  actor,critic,s,hand,gap,flags|(value.index==alt?2:0),retreat,extra,priority};

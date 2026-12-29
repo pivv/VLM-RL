@@ -1,0 +1,207 @@
+"""Separate measured alternatives from greedy switches and riichi offers."""
+
+import json
+from collections import Counter
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_wu_effect as effect
+from experiments import mahjong_wu_prism as prism
+from experiments.mahjong_wu_diagnostics import ReviewBatch
+from experiments.mahjong_wu_riichi import RiichiAudit
+from experiments.mahjong_wu_standings import Commitment
+from vlm_rl.envs.mahjong import safety, wt_batch
+
+
+def test_every_arm_is_compared_to_the_same_baseline_and_wall():
+    def arm(i, x, y):
+        return cf.Comparison(0, i, (x + y) / 2, "belief", (x, y))
+
+    pair = cf.Comparison(
+        0,
+        1,
+        0,
+        "belief",
+        (0, 0),
+        additional=(
+            arm(2, 500, 700),
+            arm(3, 2500, 700),
+            arm(4, 1499, 1699),
+            arm(5, 3000, 300),
+            arm(6, 1400, 1800),
+        ),
+    )
+    stats = Counter()
+    # Relative to #2, #3 ties one wall, #4 gains 999, #5 reverses, #6 wins.
+    for after in [3, 4, 5, 6, 7]:
+        effect.account(stats, pair, 0, 2, after)
+    assert stats["effect.belief.sample_gain"] == stats["effect.belief.gain"] == 5
+    assert stats["effect.belief.adopt"] == stats["effect.belief.unknown"] == 1
+    effect.account(stats, pair, 7, 6, 2)
+    assert stats["effect.belief.worse"] == 1 and stats["effect.belief.sample"] == 5
+    effect.account(stats, pair, 7, 7, 1)
+    assert stats["effect.belief.actor"] == 6
+    effect.account(stats, cf.Comparison(0, 1, 2000, "belief", (2000,)), 0, 0, 1)
+    assert stats["effect.belief.repeated"] == 7
+
+
+def test_grouped_gate_and_joint_argmax_move_in_opposite_directions(capsys):
+    before = torch.tensor([[0.40, 0.05, 0.30, 0.25]])
+    after = torch.tensor([[0.30, 0.25, 0.40, 0.05]])
+    choices = torch.zeros((1, 4, 11), dtype=torch.long)
+    choices[:, :, 0] = 1
+    choices[:, 2:, 1] = 1
+    batch = ReviewBatch(
+        (torch.zeros(1, 20), torch.zeros(1, 14, 9), choices),
+        before,
+        torch.zeros(1, 4, 4),
+    )
+    assert batch.arena_before.item() == 2
+    assert batch.arena_pick(after).item() == 0
+    assert batch.arena_pick(torch.full_like(before, 0.25)).item() == 0
+    root = cf.Root(
+        132,
+        10,
+        "tactics_riichi",
+        (2, 0, 1),
+        None,
+        7,
+        commitment=Commitment(1, 1 | (1 << 4), 0),
+    )
+    pair = cf.Comparison(
+        2,
+        0,
+        1200,
+        root.kind,
+        (1100, 1300),
+        additional=(cf.Comparison(2, 1, 2000, root.kind, (1800, 2200)),),
+        effect_tags=effect.tags(root),
+    )
+    review = ([(SimpleNamespace(action=2, obs=object()), pair)], [0], [0.2], [4])
+    report = cf.review_after(
+        SimpleNamespace(action_logits=lambda rows: after.log()),
+        review,
+        audit_batches=[batch],
+    )
+    assert report["prism_effect_declare_first"]
+    assert report["branch_reviews"][0]["after"] == 2
+    assert "review.tactics_riichi.misses" not in report
+    assert report["effect.reach_open.adopt"] == report["effect.reach_direct.gain"] == 1
+    assert report["effect.tactics_riichi.reach_other"] == 1
+    assert report["effect.tactics_riichi.reach_same_adopt"] == 1
+    legacy = dict(
+        start="normal",
+        iteration=1,
+        matches=5,
+        branch_steps=50,
+        **{
+            "branch_kind.tactics_riichi": 1,
+            "prism_kind.tactics_riichi.steps": 50,
+            "prism_kind.tactics_riichi.repeated": 1,
+            "prism_kind.tactics_riichi.consistent": 1,
+        },
+    )
+    prism.show([legacy], 4, effect="slots")
+    log = capsys.readouterr().out
+    assert "전체 행동 채택 기록 없음" in log and "20,000.0" in log
+    current = dict(
+        legacy, iteration=2, **report, **{"prism_selected.tactics_riichi": 3}
+    )
+    prism.show(
+        [legacy, current, dict(current, iteration=3, start="practice")],
+        4,
+        effect="리치",
+    )
+    log = capsys.readouterr().out
+    assert "2~2회" in log and "상대 부로" in log and "리치→보류 1/1" in log
+    assert "리치→다른 타패 0/1" in log and "리치·보류를 먼저" in log
+    assert any(
+        line.split()[1:3] == ["3", "1"]
+        for line in log.splitlines()
+        if line.startswith("tactics_riichi")
+    )
+
+
+def test_gate_includes_other_cuts_and_held_counterfactual(monkeypatch, capsys):
+    def move(kind, tile):
+        return {"seat": 0, "deal": 0, "forced": False, "action": [kind, tile]}
+
+    other, hold, reach = move("discard", 12), move("discard", 4), move("riichi", 8)
+    data = {
+        "moves": [other, hold, reach],
+        "match": {"rounds": [{"wins": [{"seat": 1, "from": 0}]}]},
+    }
+    seats = [SimpleNamespace(reached=False, melds=[]) for _ in range(4)]
+    seats[1].melds = [("pon",)]
+    player = SimpleNamespace(is_furiten=False, is_temp_furiten=False)
+    board = SimpleNamespace(
+        players=[player] * 4,
+        check_player_is_tenpai=lambda s: s == 1,
+        compute_agari_availables=lambda other, s, tile, kind: other == 1 and tile == 8,
+    )
+    view = SimpleNamespace(
+        seat=0,
+        seats=seats,
+        hand=[4, 8, 12],
+        dealer=3,
+        round_index=7,
+        scores=[28000, 25000, 25000, 22000],
+        choices=[
+            SimpleNamespace(kind=k, tiles=[t])
+            for k, t in (
+                ("discard", 4),
+                ("discard", 8),
+                ("discard", 12),
+                ("riichi", 4),
+                ("riichi", 8),
+            )
+        ],
+    )
+    audit = RiichiAudit()
+    inspect = audit.observer(data, lambda i: "WU" if i in (0, 3) else "rival")
+    for row in data["moves"]:
+        inspect(SimpleNamespace(observation=view, board=board), row)
+
+    class Dummy:
+        decision_tokens = True
+
+        def _inputs(self, rows):
+            return rows
+
+        def __call__(self, rows, **kw):
+            # The two declaration actions jointly beat the best single cut in row 3.
+            logits = torch.tensor(
+                [
+                    [0.2, 0.1, 0.3, 0.15, 0.25],
+                    [0.4, 0.1, 0.15, 0.15, 0.2],
+                    [0.35, 0.05, 0.05, 0.25, 0.3],
+                ]
+            ).log()
+            pred = torch.full((3, 3, 49), -10.0)
+            pred[:, 0, 0] = torch.logit(torch.tensor([0.2, 0.8, 0.9]))
+            pred[:, 0, 36] = torch.logit(torch.tensor(0.1))
+            pred[:, 2, 36] = pred[:, 2, 0] = 8.0
+            return logits, None, pred
+
+    monkeypatch.setattr(wt_batch, "encode_batch", lambda m, vs: vs)
+    safe = torch.zeros(4, 34, dtype=torch.bool)
+    safe[3, 2] = True
+    monkeypatch.setattr(safety, "face_safety", lambda v: safe)
+    audit.flush(Dummy())
+    assert audit.offers["WU"] == Counter(n=3, first=1, declare=1, different=1, hold=1)
+    assert audit.decisions["WU"]["open.n"] == 2
+    assert audit.forecasts["hold"]["legal"] == 0
+    assert audit.gate["국별 첫 기회"]["n"] == 1
+    assert audit.gate["부로 텐파이"]["n"] == audit.gate["남4국 1위"]["n"] == 3
+    total = audit.gate["전체"]
+    assert total["n"] == total["matched"] == total["ron"] == 3
+    assert total["p"] == pytest.approx(1.3)
+    assert total["paid"] == total["close"] == 1
+    assert total["ready"] == 0  # highest forecast is the other WU seat
+    assert total["ron_pred"] == pytest.approx(0.19)  # safety excludes that seat for ron
+    assert audit.gate["선언패 론 ≥5%"]["n"] == 2
+    json.dumps(audit.show("rival", 1), allow_nan=False)
+    assert "선언 여부 재현 3/3" in capsys.readouterr().out

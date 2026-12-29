@@ -100,44 +100,39 @@ def profile(row):
     )
 
 
-def show_slots(c, names, matches):
+def slot(kind):
     from experiments.mahjong_wu_standings import KINDS
 
+    if kind in KINDS:
+        return "순위"
+    for prefix, label in (
+        ("defense_mix_", "수비혼합"),
+        ("defense_sacrifice", "공격포기"),
+        ("defense_", "위협"),
+        (("tactics_wide", "tactics_narrow", "change_"), "손패변화·대기폭"),
+        ("tactics_", "리치·다마"),
+        ("rare_", "희귀"),
+        ("vrpo_", "Q대조"),
+        (("prediction_", "control_"), "예측오판·대조"),
+        ("wait_switch", "대기교체"),
+        ("final_", "종국화료"),
+    ):
+        if kind.startswith(prefix):
+            return label
+    return "기본"
+
+
+def show_slots(c, names, matches):
     groups = Counter()
     for kind in sorted(names):
-        if kind in KINDS:
-            group = "순위"
-        else:
-            group = next(
-                (
-                    label
-                    for prefix, label in (
-                        ("defense_mix_", "수비혼합"),
-                        ("defense_sacrifice", "공격포기"),
-                        ("defense_", "위협"),
-                        (
-                            ("tactics_wide", "tactics_narrow", "change_"),
-                            "손패변화·대기폭",
-                        ),
-                        ("tactics_", "리치·다마"),
-                        ("rare_", "희귀"),
-                        ("vrpo_", "Q대조"),
-                        (("prediction_", "control_"), "예측오판·대조"),
-                        ("wait_switch", "대기교체"),
-                        ("final_", "종국화료"),
-                    )
-                    if kind.startswith(prefix)
-                ),
-                "기본",
-            )
-        groups[group] += c["branch_kind." + kind]
+        groups[slot(kind)] += c["branch_kind." + kind]
     if matches:
         items = [f"{label} {n / matches:.2f}" for label, n in groups.items()]
         for i in range(0, len(items), 6):
             print("슬롯별 실행 지점/반장  " + "  ".join(items[i : i + 6]))
 
 
-def show(rows, last):
+def show(rows, last, *, effect=None):
     """Never combine different retention settings in a single comparison."""
     normal = [r for r in rows if r["start"] == "normal"]
     if not normal:
@@ -146,7 +141,13 @@ def show(rows, last):
     chosen = profile(normal[-1])
     selected = []
     for row in reversed(normal[-last:]):
-        if profile(row) != chosen:
+        if profile(row) != chosen or (
+            effect is not None
+            and any(
+                row.get(k) != normal[-1].get(k)
+                for k in ("prism_effect_version", "prism_effect_declare_first")
+            )
+        ):
             break
         selected.append(row)
     actions, rate, overrides, standings = chosen
@@ -163,6 +164,8 @@ def show(rows, last):
                 if k.startswith(
                     (
                         "branch_kind.",
+                        "prism_selected.",
+                        "effect.",
                         "prism_kind.",
                         "prism_filtered.",
                         "prediction_prism.",
@@ -179,7 +182,7 @@ def show(rows, last):
     names = {
         k.split(".", 1)[1]
         for k in c
-        if k.startswith(("branch_kind.", "prism_filtered."))
+        if k.startswith(("branch_kind.", "prism_filtered.", "prism_selected."))
     }
     total = sum(r.get("branch_steps", 0) for r in selected)
     roots = sum(c["branch_kind." + k] for k in names)
@@ -192,6 +195,10 @@ def show(rows, last):
             for r in selected
         )
     }
+    if effect is not None:
+        from experiments.mahjong_wu_effect import report
+
+        return report(selected, c, names, recorded, total, effect)
     if roots:
         show_slots(c, names, sum(r.get("matches", 0) for r in selected))
         n = sum(c["branch_kind." + k] for k in dedicated)

@@ -1366,6 +1366,13 @@ def _main():
                 metavar="STEP",
                 help="end the PRISM comparison window at this saved update",
             )
+            cmd.add_argument(
+                "--effect",
+                nargs="?",
+                const="slots",
+                metavar="SLOT",
+                help="with --prism, summarize executed sites, consistent gains and Actor switches by slot, or inspect one slot (리치, 순위, ... or kinds)",
+            )
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument(
                 "--prism",
@@ -1548,6 +1555,8 @@ def _main():
     elif args.action == "status":
         if args.through is not None and args.prism is None:
             p.error("--through requires --prism")
+        if args.effect is not None and args.prism is None:
+            p.error("--effect requires --prism")
         if args.prism is not None:
             if args.prism < 1:
                 p.error("positive PRISM window required")
@@ -1558,7 +1567,9 @@ def _main():
                     p.error("--through requires a saved update")
                 step = args.through
             return prism.show(
-                review.committed(args.out / "metrics.jsonl", step), args.prism
+                review.committed(args.out / "metrics.jsonl", step),
+                args.prism,
+                effect=args.effect,
             )
         if args.predictor:
             pointer = review.latest(args.out)
