@@ -67,10 +67,10 @@ def decisions(policy, tables, *, record=None):
     ]
 
 
-def verify(seed, seat, moves, scores, settlements):
+def verify(seed, seat, moves, scores, settlements, readings=None):
     # Reconstruct the same portable record as the scalar arena. play_match
     # checks every wall, seat, action, forced flag and physical tile.
-    observer = Behavior()
+    observer = Behavior(seat, dict(readings or ()))
     game = play_match(
         Table((), seed, 169), seed, 0, moves, None, None, inspect_move=observer.inspect
     )
@@ -246,6 +246,7 @@ def play(
                                 moves.pop(t),
                                 t.scores(),
                                 scores.pop(t),
+                                saved.get(t),
                             ),
                             saved.pop(t, None),
                         )

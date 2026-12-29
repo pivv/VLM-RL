@@ -95,7 +95,7 @@ def bundle(folder, results, pairs, suite="all"):
 def run(args, train_flags):
     out = args.out
     review.name(out.name)
-    if args.pairs < 1 or args.workers < 1:
+    if (args.pairs is not None and args.pairs < 1) or args.workers < 1:
         raise SystemExit("--pairs and --workers must be positive")
     gpu_count = getattr(args, "arena_gpus", None)
     if gpu_count is None:
@@ -185,6 +185,16 @@ def run(args, train_flags):
                 "최종 저장이 확인되지 않아 대결을 시작하지 않습니다. 학습 상태를 확인하세요."
             )
         results = out / "arena"
+        run_info = review.read(out / "run.json")
+        long_eval = evaluation.long_arena(
+            run_info.get("wu_matches"), run_info.get("wu_eval_through")
+        )
+        if args.pairs is None:
+            args.pairs = evaluation.FINAL_GAMES // 2 if long_eval else 128
+        if long_eval:
+            if finish_interim is not None:
+                finish_interim.set()
+            options.extend(["--start", str(evaluation.FINAL_SEED)])
         print(
             f"2/2  최종 모델 대결  {', '.join(arena.SUITES[suite])}  상대당 {2 * args.pairs}반장",
             flush=True,

@@ -64,10 +64,16 @@ def test_ftt_server_preset_and_staged_resume():
     assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
     assert cfg["ppo_microbatch"] == 8192
     assert cfg["canonical_suits"] and model.canonical_suits
-    assert plan.count("mahjax 64반장") == 28
+    assert plan.count("mahjax 64반장") == 25
     assert "저장 후 정지" not in plan
     assert cfg["wu_matches"] == 18_000_000
-    assert "357회  일반 2,000,000반장  wh 64반장" in plan
+    assert "22회  일반 9,600반장  wh 64반장" in plan
+    assert "129회  일반 204,800반장  wh 256반장" in plan
+    assert "233회  일반 1,024,000반장  wh 1024반장" in plan
+    assert "357회  일반 2,000,000반장  wh 2048반장" in plan
+    assert "724회  일반 5,001,216반장  wh 4096반장" in plan
+    assert "1335회  일반 10,006,528반장  wh 4096반장" in plan
+    assert "상대당 기본 20,000반장" in plan
     assert cfg["wu_eval_through"] == 2_000_000
     jobs = scale.from_config(vars(build(cfg)))
     defense_at = scale.plan_fields(jobs)["defense_prism_from"]
@@ -642,7 +648,11 @@ def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
             2000000
         ]
         for m in stages:
-            assert dict(m.pairs)["mahjax"] == 32
+            assert dict(m.pairs)["mahjax"] == {
+                204800: 128,
+                1024000: 512,
+                2000000: 1024,
+            }.get(m.matches, 32)
             assert (
                 arena.checkpoint_name(
                     scale.schedule_tables(run), 1, m.step, **scale.plan_options(run)

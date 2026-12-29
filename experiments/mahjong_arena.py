@@ -19,11 +19,11 @@ from experiments.mahjong_arena_stats import Behavior
 from experiments.mahjong_mixed import load
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
+from experiments.mahjong_wu_arena_report import DAN
 from play.mahjong.model import CHECKPOINTS, load_models
 from play.mahjong.table import Table
 
 MIAI = ("miai", "miai-a", "miai-c", "miai-h")
-DAN = (90, 45, 0, -135)
 
 
 @dataclass
@@ -32,6 +32,7 @@ class Summary:
 
     ranks: list[int] = field(default_factory=lambda: [0] * 4)
     points: int = 0
+    net_score: int | None = 0
     hands: int = 0
     agari: int = 0
     deal_in: int = 0
@@ -41,6 +42,10 @@ class Summary:
             seat = game["focal"]
         self.ranks[game["ranks"][seat] - 1] += 1
         self.points += round(game["points"][seat] * 1000)
+        if "scores" not in game:
+            self.net_score = None
+        elif self.net_score is not None:
+            self.net_score += game["scores"][seat] - 25000
         for hand in game["rounds"]:
             self.hands += 1
             self.agari += any(w["seat"] == seat for w in hand["wins"])
@@ -53,6 +58,8 @@ class Summary:
             "ranks": self.ranks.copy(),
             "rank_rates": [count / n for count in self.ranks],
             "avg_rank": sum(i * count for i, count in enumerate(self.ranks, 1)) / n,
+            "dan": sum(d * c for d, c in zip(DAN, self.ranks, strict=True)) / n,
+            "net_score": self.net_score / n if self.net_score is not None else None,
             "hands": self.hands,
             "agari": self.agari,
             "agari_rate": self.agari / self.hands,
@@ -76,6 +83,9 @@ class Summary:
         }
         if not single:
             result["dan"] = sum(d * c for d, c in zip(DAN, self.ranks, strict=True)) / n
+            result["net_score"] = (
+                self.net_score / n if self.net_score is not None else None
+            )
         return result
 
 
@@ -129,7 +139,11 @@ def paired_summary(rows):
     }
     # Accumulate in small batches even for the full 20,000-seed benchmark.
     rng = np.random.default_rng(1222)
-    values = np.stack((gap, points[:, 0], points[:, 1]), axis=1)
+    # The four rank rewards sum to zero. On the reverse table the three
+    # candidate seats earn the negative of the opponent's solo reward.
+    solo_pt = np.asarray(DAN)[rank - 1]
+    pt = (solo_pt[:, 0] - solo_pt[:, 1]) / 4
+    values = np.stack((gap, points[:, 0], points[:, 1], pt), axis=1)
     if len(rows) > 1:
         samples = np.concatenate(
             [
@@ -139,7 +153,12 @@ def paired_summary(rows):
         )
         result["bootstrap_95"] = dict(
             zip(
-                ("rank_gap", "candidate_focal_points", "opponent_focal_points"),
+                (
+                    "rank_gap",
+                    "candidate_focal_points",
+                    "opponent_focal_points",
+                    "candidate_dan",
+                ),
                 np.quantile(samples, [0.025, 0.975], axis=0).T.tolist(),
                 strict=True,
             )
@@ -435,12 +454,26 @@ def main(argv=None):
                 single=a.single_no_red,
             )
             dump(path, data)
-        observer = Behavior()
+        data = json.loads(path.read_text())
+        readings = {}
+        if (
+            candidate == "ppo"
+            and (path.parent / "decisions" / (path.stem + ".npz")).is_file()
+        ):
+            from experiments.mahjong_wu_scores import load as load_scores
+
+            saved = load_scores(path, data, cfg["checkpoint"])
+            readings = {
+                idx: saved[id(row)]
+                for idx, row in enumerate(data["moves"])
+                if id(row) in saved
+            }
+        observer = Behavior(seat, readings)
         verified = simulate(
             (),
             seed,
             seat,
-            json.loads(path.read_text()),
+            data,
             None,
             single=a.single_no_red,
             inspect_move=observer.inspect,

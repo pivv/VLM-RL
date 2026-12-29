@@ -353,3 +353,155 @@ def test_arena_rates_missing_behavior_never_assumes_zero():
     seats = {"hands": 40, "ranks": [4, 0, 0, 0], "agari": 0}
     assert arena_rates(seats, {}) == (40, 1, 0, 0, 0, 0, None, None, None)
     assert arena_rates(seats, {"hands": 10, "open_hands": 2})[-1] is None
+
+
+def test_arena_report_selects_checkpoints_and_splits_focal_and_other_seats(
+    tmp_path, capsys
+):
+    run = {"schedule": ["normal"] * 3}
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / "commit-0003.json", {"step": 3})
+    for step, name in ((1, "wh"), (2, "wh"), (2, "epsilon"), (3, "epsilon")):
+        ev.journal(
+            tmp_path,
+            {
+                "id": [step, name],
+                "type": "arena",
+                "step": step,
+                "opponent": name,
+                "matches": 1000 * step,
+                "config": {"opponent": "past" if name == "wh" else name},
+                "summary": {"ppo": {"ranks": [2, 0, 0, 0], "net_score": 9000}},
+                "paired": {
+                    "seeds": [{"ranks": [1, 4]}] * 2,
+                    "bootstrap_95": {"candidate_dan": [56.25, 56.25]},
+                },
+                "result": {
+                    "pairs": 2,
+                    "rank_gap": -1.5,
+                    "rank_gap_95": [-1.5, -1.5],
+                    "A": {
+                        "ranks": [4, 2, 2, 0],
+                        "avg_rank": 1.75,
+                        "hands": 10,
+                        "net_score": 3000,
+                    },
+                    "B": {"ranks": [0, 2, 2, 4], "avg_rank": 3.25, "hands": 10},
+                },
+                "behavior": {
+                    "ppo": {
+                        "hands": 10,
+                        "offers.riichi": 8,
+                        "actions.riichi": 6,
+                        "riichi.direct": 1,
+                        "riichi.later": 2,
+                        "south4.3.n": 2,
+                        "south4.3.last": 0,
+                        "south4.4.n": 3,
+                        "south4.4.last": 1,
+                        "forecast.tenpai.n": 5,
+                        "forecast.tenpai.pred": 1.5,
+                        "forecast.tenpai.true": 2,
+                        "forecast.tenpai.brier": 0.7,
+                    },
+                    "past": {"hands": 10, "offers.riichi": 1},
+                },
+            },
+        )
+    ev.show_results(tmp_path, summary=True, opponent="wh", last=1)
+    text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "2,000 wh 4 1.750 -1.500 [-1.500, -1.500] 1.000 2.000 0.00% +56.25 +3,000"
+        in text
+    )
+    assert "1,000" not in text and "epsilon" not in text
+    ev.show_results(tmp_path, detail=True, only_step=2, opponent="wh")
+    text = " ".join(capsys.readouterr().out.split())
+    assert "WU 세 자리 6 2.000 33.33% 33.33% 33.33% 0.00% +45.00 +1,000" in text
+    assert "상대 단독 2 4.000" in text and "-135.00 -" in text
+    assert "선언 통과 후 방총 2/5 (40.0%)" in text and "선언패 방총 -" in text
+    assert "4위 탈출 2/3 (66.7%)" in text
+    assert "예측 30.00% 실제 40.00% Brier 0.1400" in text
+    assert "epsilon" not in text
+    with pytest.raises(SystemExit):
+        ev.show_results(tmp_path, last=0)
+
+
+def test_extended_watcher_tops_up_short_match_but_not_excluded_pairs(
+    tmp_path, monkeypatch
+):
+    run = {
+        "tables_per_gpu": 1024,
+        "shards": 8,
+        "wu_packing": "0x4x8",
+        "wu_matches": 18_000_000,
+        "wu_eval_through": 2_000_000,
+        "wu_curriculum": "spiral",
+        "wu_riichi_drill": "2x",
+        "schedule": ["normal"] * 2311,
+    }
+    stage = ev.plan_for_run(run)[0]
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / stage.model).touch()
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / f"commit-{stage.step:04}.json", {"step": stage.step})
+    folder = tmp_path / f"arena-progress/{stage.step:04}/wh"
+    folder.mkdir(parents=True)
+    write_json(folder / "config.json", {"start": ev.INTERIM_SEED})
+    report = {"A": {"sha256": "a"}, "B": {"sha256": "b"}, "pairs": 16, "rank_gap": 0}
+    write_json(folder / "comparison.json", report)
+    ev.record(tmp_path, folder, stage, "wh")
+    assert ev.arena_status(tmp_path, run, stage.step)["next"] == (
+        stage.step,
+        9600,
+        "wh",
+        64,
+    )
+    calls = []
+
+    def expand(out, stage, name, opp, pairs, *rest):
+        calls.append(pairs)
+        write_json(
+            folder / "comparison.json",
+            dict(report, pairs=31, excluded_pairs=1, requested_pairs=pairs),
+        )
+        ev.record(out, folder, stage, name)
+
+    monkeypatch.setattr(ev, "evaluate", expand)
+    monkeypatch.setattr(ev, "refresh", lambda out: None)
+    assert ev.watch(tmp_path) == ev.watch(tmp_path) == 0
+    assert calls == [32]
+    status = ev.arena_status(tmp_path, run, stage.step)
+    assert len(status["results"]) == 1 and status["results"][0]["pairs"] == 31
+    assert status["next"][0] > stage.step
+
+
+@pytest.mark.parametrize(
+    "override,expected", [([], "10000"), (["--pairs", "32"], "32")]
+)
+def test_ftt_final_tournament_uses_held_out_pairs(
+    tmp_path, monkeypatch, override, expected
+):
+    import sys
+
+    from experiments import mahjong_wu as wu
+    from experiments import mahjong_wu_pipeline as pipeline
+
+    out = tmp_path / "long"
+    out.mkdir()
+    write_json(
+        out / "run.json", {"wu_matches": 18_000_000, "wu_eval_through": 2_000_000}
+    )
+    monkeypatch.setattr(pipeline, "finished", lambda *a, **k: out)
+    monkeypatch.setattr(pipeline, "bundle", lambda *a, **k: out)
+    calls = []
+    monkeypatch.setattr(
+        pipeline.subprocess, "run", lambda cmd, check: calls.append(cmd)
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["wu", "train-arena", "--out", str(out), "--no-interim", *override]
+    )
+    wu.main()
+    cmd = calls[-1]
+    assert cmd[2] == "compare" and cmd[cmd.index("--pairs") + 1] == expected
+    assert cmd[cmd.index("--start") + 1] == "1000870000"

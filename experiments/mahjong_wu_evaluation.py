@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from threading import Event, Thread
 
+from experiments import mahjong_wu_arena_report as report_view
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_compare import CORE, arena_rates, print_rates
@@ -21,6 +22,21 @@ from experiments.run_storage import atomic, write_json
 
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 INTERIM_SEED = 1000670000
+FINAL_SEED = 1000870000
+# Counts include both directions. Reuse existing early snapshots, and take
+# the first committed update crossing each later threshold without splitting PPO.
+EVAL_GAMES = {
+    204_800: 256,
+    1_024_000: 1024,
+    2_000_000: 2048,
+    5_000_000: 4096,
+    10_000_000: 4096,
+}
+FINAL_GAMES = 20_000
+
+
+def long_arena(matches, eval_through):
+    return matches == scale.MAHJAX_MATCHES and eval_through == scale.FTT_FIRST_GOAL
 
 
 @dataclass(frozen=True)
@@ -50,12 +66,23 @@ def stages(
     files = scale.milestones(
         tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
     )
+    extended = long_arena(matches, eval_through)
     rows = []
     matches = 0
     threshold = 81920
     for step, job in enumerate(plan, 1):
+        games = None
         if job.task == "normal":
             matches += job.size
+            if extended:
+                games = next(
+                    (
+                        n
+                        for goal, n in EVAL_GAMES.items()
+                        if matches - job.size < goal <= matches
+                    ),
+                    None,
+                )
         end = step == len(plan) or plan[step].phase != job.phase
         interim = (
             eval_through is not None
@@ -63,14 +90,14 @@ def stages(
             and matches <= eval_through
             and (matches == eval_through or matches % scale.MATCHES == 0)
         )
-        if not end and not interim and matches < threshold:
+        if not end and not interim and not games and matches < threshold:
             continue
         if matches >= threshold:
             # Retain the short-run checkpoints, then sample long runs sparsely.
             threshold += 20480 if threshold < scale.MATCHES else 1_024_000
         pairs = {}
         if suite == "core":
-            if step in files and step != len(plan):
+            if (step in files or games) and step != len(plan):
                 pairs = dict.fromkeys(CORE, 16)
         elif step != len(plan):
             large = step in files or matches >= scale.MATCHES
@@ -81,6 +108,8 @@ def stages(
                 pairs.update(wt=32, mahjax=32, epsilon=32)
                 if suite == "all":
                     pairs["miai-c"] = 32
+        if extended:
+            pairs = dict.fromkeys(pairs, (games or 64) // 2)
         rows.append(
             Stage(
                 step,
@@ -170,10 +199,17 @@ def match_progress(folder, games):
     return "  ".join(fields)
 
 
+def requested_pairs(report):
+    return report.get(
+        "requested_pairs", report["pairs"] + report.get("excluded_pairs", 0)
+    )
+
+
 def arena_status(out, manifest, step, *, details=False):
 
     journal = out / "arena.jsonl"
     matches = {}
+    requested = {}
     if journal.is_file():
         with journal.open("rb") as stream:
             for line in stream:
@@ -190,6 +226,8 @@ def arena_status(out, manifest, step, *, details=False):
                 if row["type"] == "arena_error" and matches.get(key, {}).get("pairs"):
                     continue
                 result = row.get("result", {})
+                if result.get("pairs"):
+                    requested[key] = requested_pairs(result)
                 matches[key] = {
                     "step": row["step"],
                     "opponent": row["opponent"],
@@ -217,13 +255,26 @@ def arena_status(out, manifest, step, *, details=False):
                         "WU": arena_rates(result.get("A", {}), behavior.get(a, {})),
                         "상대": arena_rates(result.get("B", {}), behavior.get(b, {})),
                     }
+                    matches[key]["matches"] = row.get("matches")
+                    matches[key]["dan_ci"] = (
+                        row.get("paired", {})
+                        .get("bootstrap_95", {})
+                        .get("candidate_dan")
+                    )
+                    matches[key]["breakdown"] = report_view.breakdown(row, a, b)
     stages = plan_for_run(manifest, out)
+    expanded = long_arena(manifest.get("wu_matches"), manifest.get("wu_eval_through"))
     pending = next(
         (
             (s.step, s.matches, name, 2 * pairs)
             for s in stages
             for name, pairs in s.pairs
             if (s.step, name) not in matches
+            or (
+                expanded
+                and requested.get((s.step, name), pairs) < pairs
+                and (out / "models" / s.model).is_file()
+            )
         ),
         None,
     )
@@ -233,6 +284,8 @@ def arena_status(out, manifest, step, *, details=False):
         folder = out / "arena-progress" / f"{stage:04}" / name
         if stage > step:
             state = "저장 전"
+        elif (stage, name) in requested:
+            state = f"기존 {2 * requested[stage, name]}반장  추가 평가  {match_progress(folder, games)}"
         elif (folder / "comparison.json").exists():
             state = "결과 기록 중"
         else:
@@ -257,16 +310,45 @@ def next_match(status):
     return f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
 
 
-def show_results(out, *, brief=False):
+def show_results(
+    out,
+    *,
+    brief=False,
+    summary=False,
+    detail=False,
+    only_step=None,
+    opponent=None,
+    last=None,
+):
     """Read the committed interim and final journal without starting a game."""
+    if any(n is not None and n < 1 for n in (only_step, last)):
+        raise SystemExit("--step과 --last는 양수로 지정하세요.")
     pointer = review.latest(out)
     if not pointer or not (out / "run.json").is_file():
         raise SystemExit(f"저장된 WU 실행을 찾을 수 없습니다. {out}")
     step = review.read(pointer)["step"]
     status = arena_status(out, review.read(out / "run.json"), step, details=not brief)
     print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
+    games = sorted(
+        (
+            r
+            for r in status["results"]
+            if (only_step is None or r["step"] == only_step)
+            and (not opponent or r["opponent"] == opponent)
+        ),
+        key=lambda r: r["step"],
+    )
+    if last:
+        kept = set(sorted({g["step"] for g in games})[-last:])
+        games = [g for g in games if g["step"] in kept]
+    if summary or detail:
+        print(
+            "단독은 한 자리, 세 자리는 나머지 세 좌석의 평균  7단 배점은 1~4위 +90/+45/0/−135 pt  순증감은 25,000점 기준"
+        )
+    if summary:
+        report_view.summary_header()
     played = False
-    for game in sorted(status["results"], key=lambda row: row["step"]):
+    for game in games:
         prefix = f"{game['step']:>4}회  {game['opponent']:<9}"
         if game["error"]:
             print(prefix, "실패 ", game["error"].strip().split("\n")[-1][:110])
@@ -274,6 +356,13 @@ def show_results(out, *, brief=False):
         if not game["pairs"] or game["gap"] is None:
             continue
         played = True
+        if summary:
+            report_view.summary_row(game)
+            continue
+        if detail:
+            print()
+            if game["matches"] is not None:
+                print(f"일반 {game['matches']:,}반장  유효 {game['pairs']:,}쌍")
         ranks = ""
         if game["wu_rank"] is not None and game["rival_rank"] is not None:
             ranks = f"WU {game['wu_rank']:.3f}  상대 {game['rival_rank']:.3f}  "
@@ -286,6 +375,8 @@ def show_results(out, *, brief=False):
         )
         if not brief:
             print_rates(game["rates"])
+        if detail:
+            report_view.detail_rows(game)
     if not played:
         print("집계된 대결 결과 없음")
     if status["next"]:
@@ -331,6 +422,9 @@ def record(out, folder, stage, name):
         data["config"].get("start"),
         report["pairs"],
     ]
+    # A larger block can have the same valid count if new pairs were excluded.
+    if requested_pairs(report) != report["pairs"]:
+        key.append(requested_pairs(report))
     return journal(
         out,
         dict(
@@ -515,7 +609,7 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
     folder.mkdir(parents=True, exist_ok=True)
     result = folder / "comparison.json"
     with lock(folder / "retry.lock", wait=False):
-        if result.exists() and review.read(result)["pairs"] == pairs:
+        if result.exists() and review.read(result)["pairs"] >= pairs:
             record(out, folder, stage, opponent)
         else:
             # compare also locks this folder. Do not race a running match
@@ -579,7 +673,15 @@ def watch(
                         opp = previous if name == "previous" else name
                         folder = out / "arena-progress" / f"{stage.step:04}" / name
                         try:
-                            if (folder / "comparison.json").exists():
+                            report = folder / "comparison.json"
+                            completed = review.read(report) if report.exists() else None
+                            if completed and (
+                                requested_pairs(completed) >= pairs
+                                or not long_arena(
+                                    run.get("wu_matches"), run.get("wu_eval_through")
+                                )
+                                or not (out / "models" / stage.model).is_file()
+                            ):
                                 # A restart can see hundreds of completed opponents.
                                 # Avoid rebuilding the full archive for every duplicate.
                                 if record(out, folder, stage, name) is False:

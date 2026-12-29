@@ -120,6 +120,7 @@ def test_rank_stats_only_count_the_focal_seat_and_single_deal_in():
         )
     out = s.report()
     assert out["avg_rank"] == 2.5 and out["rank_se"] == 1.5
+    assert out["net_score"] is None
     assert out["dan"] == -22.5 and out["points"] == -7600
     assert out["ranks"] == [1, 0, 0, 1]
     assert out["agari"] == out["deal_in"] == 1
@@ -149,6 +150,7 @@ def test_paired_reversal_counts_all_seats_and_preserves_seed():
     assert result["candidate_first_rate"] == 0.5
     assert result["candidate_last_rate"] == 0.0
     assert result["bootstrap_95"]["rank_gap"] == [-1.5, -1.5]
+    assert result["bootstrap_95"]["candidate_dan"] == [56.25, 56.25]
     assert result["bootstrap_95"]["candidate_focal_points"] == [40000, 40000]
     with pytest.raises(ValueError):
         pair_row(g, h | {"rounds": [{"wall": "different"}]})
@@ -160,6 +162,7 @@ def test_all_seats_weight_hand_rates_by_participation_and_count_double_ron_once(
         "focal": 2,
         "ranks": [2, 3, 1, 4],
         "points": [5, -15, 35, -25],
+        "scores": [26000, 25000, 30000, 19000],
         "rounds": [{"wins": [{"seat": 0, "from": 2}, {"seat": 1, "from": 2}]}],
     }
     count_lineup(totals, game, "web", "miai")
@@ -168,7 +171,71 @@ def test_all_seats_weight_hand_rates_by_participation_and_count_double_ron_once(
     web = totals["web"].seat_rates()
     opponent = totals["miai"].seat_rates()
     assert web["rank_rates"] == [0.25] * 4
+    assert web["net_score"] == web["dan"] == 0
     assert web["seats"] == opponent["seats"] == 4
     assert web["agari_rate"] == web["deal_in_rate"] == 1 / 7
     assert opponent["agari_rate"] == 2 / 5
     assert opponent["deal_in_rate"] == 0
+
+
+def test_south_first_entry_and_riichi_deal_in_denominators():
+    from experiments.mahjong_arena_stats import Behavior
+
+    meter = Behavior()
+    meter.declared.update([(1, 2), (2, 0)])
+
+    def hand(stage, kind, src, scores):
+        return {
+            "round": stage,
+            "scores": scores,
+            "actions": [{"kind": kind}],
+            "wins": []
+            if src is None
+            else [
+                dict(
+                    seat=1,
+                    hand_points=2000,
+                    han=1,
+                    yaku=[],
+                    payments=[2000] * 4,
+                    **{"from": src},
+                )
+            ],
+        }
+
+    stats = meter.finish(
+        {
+            "rounds": [
+                hand(5, "discard", None, [30000, 27000, 22000, 21000]),
+                hand(6, "riichi", 2, [30000, 29000, 20000, 21000]),
+                hand(6, "discard", 0, [28000, 31000, 20000, 21000]),
+                hand(7, "discard", None, [28000, 31000, 20000, 21000]),
+            ],
+            "ranks": [2, 1, 4, 3],
+        }
+    )
+    assert stats[2]["south3.3.last"] == 1 and stats[2]["south3.4.n"] == 0
+    assert stats[2]["south4.4.n"] == stats[2]["south4.4.last"] == 1
+    assert stats[1]["south4.1.stay"] == 1
+    assert stats[2]["riichi.direct"] == 1 and stats[2]["riichi.later"] == 0
+    assert stats[0]["riichi.later"] == 1 and stats[0]["riichi.direct"] == 0
+
+
+@pytest.mark.parametrize("focal,n", [(0, 3), (1, 1)])
+def test_arena_forecast_compares_rival_seats_only(focal, n):
+    import numpy as np
+
+    from experiments.mahjong_arena_stats import Behavior
+
+    t = ArenaTable((), 1222, 169)
+    assert t.turn == 0
+    scores = SimpleNamespace(prob=np.full((3, 49), 0.5))
+    meter = Behavior(focal, {0: scores})
+    row = {"seat": 0, "deal": 0, "index": 0, "forced": False}
+    meter.inspect(t, row)
+    meter.inspect(t, row)
+    stats = meter.seats[0]
+    assert stats["forecast.tenpai.n"] == stats["forecast.ron.n"] == n
+    assert stats["forecast.tenpai.pred"] == n * 0.5
+    assert stats["forecast.ron.pred"] == n * 0.25
+    assert stats["forecast.tenpai.brier"] == n * 0.25

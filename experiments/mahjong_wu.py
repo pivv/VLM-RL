@@ -1339,9 +1339,21 @@ def _main():
         "arena-results", help="Show saved arena ranks and play statistics"
     )
     results.add_argument("--out", type=Path, required=True)
-    results.add_argument(
-        "--brief", action="store_true", help="Only show rank comparisons"
+    view = results.add_mutually_exclusive_group()
+    view.add_argument("--brief", action="store_true", help="Only show rank comparisons")
+    view.add_argument(
+        "--summary", action="store_true", help="One row per checkpoint and opponent"
     )
+    view.add_argument(
+        "--detail",
+        action="store_true",
+        help="Show both lineups, settlement and decision statistics",
+    )
+    results.add_argument("--step", type=int, help="One committed checkpoint")
+    results.add_argument(
+        "--opponent", help="One opponent, for example mahjax or previous"
+    )
+    results.add_argument("--last", type=int, help="Last N matching checkpoints")
     monitor = commands.add_parser(
         "arena-watch", help="evaluate missed interim checkpoints"
     )
@@ -1360,7 +1372,11 @@ def _main():
         "analysis", help="pack training and evaluation logs without weights"
     )
     analysis.add_argument("--out", type=Path, required=True)
-    chain.add_argument("--pairs", type=int, default=128, help="pairs per opponent")
+    chain.add_argument(
+        "--pairs",
+        type=int,
+        help="final pairs per opponent (long FTT 10000, otherwise 128)",
+    )
     chain.add_argument(
         "--wait-only", action="store_true", help="never start or resume training"
     )
@@ -1546,7 +1562,15 @@ def _main():
     elif args.action == "arena-results":
         from experiments.mahjong_wu_evaluation import show_results
 
-        show_results(args.out, brief=args.brief)
+        show_results(
+            args.out,
+            brief=args.brief,
+            summary=args.summary,
+            detail=args.detail,
+            only_step=args.step,
+            opponent=args.opponent,
+            last=args.last,
+        )
     elif args.action == "arena-watch":
         from experiments.mahjong_wu_evaluation import watch
 

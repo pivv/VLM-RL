@@ -15,13 +15,20 @@ def ron_style(wins, declared, open_seats):
 
 
 class Behavior:
-    def __init__(self):
-        self.seats = [Counter() for _ in range(4)]
+    def __init__(self, focal=None, readings=None):
+        # Keep measured zeros distinguishable from older behavior journals.
+        self.seats = [
+            Counter({"riichi.direct": 0, "riichi.later": 0}) for _ in range(4)
+        ]
+        self.focal = focal
+        self.readings = readings or {}
+        self.move = -1
         self.calls = set()
         self.declared = set()
         self.last = {}
 
     def inspect(self, t, row):
+        self.move += 1
         seat, deal = row["seat"], row["deal"]
         c = t.choices[row["index"]]
         stats = self.seats[seat]
@@ -33,6 +40,12 @@ class Behavior:
             self.calls.add((deal, seat))
         if c.kind not in ("discard", "riichi"):
             return
+        if (
+            self.move in self.readings
+            and not row["forced"]
+            and (deal, seat) not in self.declared
+        ):
+            self.forecast(t, c.tiles[0], self.readings[self.move].prob)
         threats = [s for s in range(4) if s != seat and (deal, s) in self.declared]
         if c.kind == "riichi":
             stats["chase" if threats else "first_riichi"] += 1
@@ -57,8 +70,52 @@ class Behavior:
             stats["vs_riichi.chose_safe"] += safe
         self.last[deal] = (seat, safe)
 
+    def forecast(self, t, tile, prob):
+        """Score only predictions about the other model at WU's chosen discard."""
+        v = t.observation
+        slot = v.hand.index(tile)
+        safe = face_safety(v)
+        stats = self.seats[v.seat]
+        for j in range(3):
+            other = (v.seat + j + 1) % 4
+            if (other == self.focal) == (v.seat == self.focal):
+                continue
+            ready = bool(t.board.check_player_is_tenpai(other))
+            pt = float(prob[j, 0])
+            if not v.seats[other].reached:
+                stats["forecast.tenpai.n"] += 1
+                stats["forecast.tenpai.pred"] += pt
+                stats["forecast.tenpai.true"] += int(ready)
+                stats["forecast.tenpai.brier"] += (pt - ready) ** 2
+            if safe[other, tile // 4]:
+                continue
+            player = t.board.players[other]
+            legal = bool(
+                ready
+                and not (player.is_furiten or player.is_temp_furiten)
+                and t.board.compute_agari_availables(other, v.seat, tile, "ron")
+            )
+            risk = pt * float(prob[j, 35 + slot])
+            stats["forecast.ron.n"] += 1
+            stats["forecast.ron.pred"] += risk
+            stats["forecast.ron.true"] += int(legal)
+            stats["forecast.ron.brier"] += (risk - legal) ** 2
+
     def finish(self, game):
+        seen = set()
+        scores = [25000] * 4
         for deal, r in enumerate(game["rounds"]):
+            stage = r.get("round")
+            if stage in (6, 7) and stage not in seen:
+                seen.add(stage)
+                order = sorted(range(4), key=lambda seat: (-scores[seat], seat))
+                for rank, seat in enumerate(order, 1):
+                    stats = self.seats[seat]
+                    key = f"south{stage - 3}.{rank}"
+                    stats[key + ".n"] += 1
+                    stats[key + ".stay"] += int(game["ranks"][seat] == rank)
+                    stats[key + ".last"] += int(game["ranks"][seat] == 4)
+            scores = r.get("scores", scores)
             for s, counts in enumerate(self.seats):
                 counts["hands"] += 1
                 counts["open_hands"] += (deal, s) in self.calls
@@ -106,6 +163,10 @@ class Behavior:
                     else "ordinary"
                 )
                 self.seats[src][f"deal_in.{style}.{source}"] += 1
+                if src in ready:
+                    self.seats[src][
+                        "riichi.direct" if kind == "riichi" else "riichi.later"
+                    ] += 1
                 self.seats[src][f"ron_paid.{style}"] += sum(
                     w["payments"][src] for w in ron
                 )

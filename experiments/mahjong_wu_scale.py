@@ -619,7 +619,7 @@ def describe(
     eval_through=None,
     riichi_drill="wide",
 ):
-    from experiments.mahjong_wu_evaluation import stages
+    from experiments.mahjong_wu_evaluation import FINAL_GAMES, long_arena, stages
 
     jobs = plan(
         tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
@@ -654,6 +654,10 @@ def describe(
                 f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",
                 ", ".join(f"{n} {p * 2}반장" for n, p in stage.pairs),
             )
+    if long_arena(matches, eval_through):
+        print(
+            f"최종 아레나  일반 {matches:,}반장  상대당 기본 {FINAL_GAMES:,}반장  별도 시드"
+        )
     for step, filename in milestones(
         tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
     ).items():

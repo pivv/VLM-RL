@@ -206,3 +206,54 @@ def test_failed_verification_excludes_whole_seed_and_resumes(tmp_path, monkeypat
         assert read("behavior")[p]["hands"] == read("all_seats")[p]["hands"]
     with pytest.raises(json.JSONDecodeError):
         arena.main(cmd + ["--verify-only"])
+
+
+def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch):
+    from experiments.mahjong_wu_scores import Scores
+
+    path = tmp_path / "weights.pt"
+    path.write_bytes(b"test")
+    model = torch.nn.Identity()
+    model.decision_tokens = True
+    model.opponents = True
+    monkeypatch.setenv("WU_ARENA_SCORES", "1")
+    monkeypatch.setattr(arena, "load", lambda _: model)
+
+    def choose(p, tables, record=None):
+        if record is not None:
+            for t in tables:
+                if t.choices[0].kind == "discard":
+                    record[t] = Scores(
+                        torch.zeros(len(t.choices)),
+                        torch.full((3, 49), 0.5).numpy(),
+                        torch.zeros(14).numpy(),
+                    )
+        return [0] * len(tables)
+
+    monkeypatch.setattr(batch, "decisions", choose)
+    cmd = [
+        "past",
+        "--checkpoint",
+        str(path),
+        "--previous",
+        str(path),
+        "--games",
+        "1",
+        "--start",
+        "1222",
+        "--arena-tables",
+        "2",
+        "--out",
+        str(tmp_path),
+    ]
+    arena.main(cmd)
+
+    def read():
+        return json.loads((tmp_path / "behavior.json").read_text())
+
+    observed = read()
+    assert observed["ppo"]["forecast.tenpai.n"] > 0
+    assert observed["ppo"]["forecast.ron.n"] > 0
+    assert "forecast.ron.n" not in observed["past"]
+    arena.main(cmd + ["--verify-only"])
+    assert read() == observed
