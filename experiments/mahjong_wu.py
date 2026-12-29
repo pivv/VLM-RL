@@ -163,6 +163,10 @@ def preflight(args, mark=print):
         print(
             "예측기 손패 전망  타패별 역 거리 · 리치/보류 타점 · 다음 쯔모 · 대기 변경 · 후리텐 회피"
         )
+    if plan.rival_settlement:
+        print(
+            "Actor·Critic·상대별 손패 예측  쯔모 부담액·점수차 개선폭·역전 비중·직격 필수 비중"
+        )
     if plan.oracle_draws:
         print(
             "Critic  네 자리 잔여패 기준 다음 쯔모 전망 · 대기 변경 · 후리텐 회피  예측기 입력 없음"

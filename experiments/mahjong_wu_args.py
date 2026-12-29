@@ -40,6 +40,7 @@ UPGRADES = (
     "action_outcomes",
     "oracle_draws",
     "matchup_forecast",
+    "rival_settlement",
 )
 LEGACY_EVIDENCE = {
     "reader_passage": False,
@@ -52,6 +53,7 @@ LEGACY_EVIDENCE = {
     "action_outcomes": False,
     "oracle_draws": False,
     "matchup_forecast": False,
+    "rival_settlement": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -75,6 +77,7 @@ VRPO_EVIDENCE = {
     "action_outcomes": False,
     "oracle_draws": False,
     "matchup_forecast": False,
+    "rival_settlement": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -184,6 +187,10 @@ def evidence_options(parser):
             "matchup_forecast",
             "add calculated discard prospects to private matchup hands",
         ),
+        (
+            "rival_settlement",
+            "add rival-specific tsumo payments, gap changes and direct-hit requirements",
+        ),
         ("pair_hands", "one separately masked view of our hand per rival"),
         (
             "action_outcomes",
@@ -280,6 +287,7 @@ FTT_MODEL = {
     "action_outcomes": True,
     "oracle_draws": True,
     "matchup_forecast": True,
+    "rival_settlement": True,
     "pair_hands": True,
     "early_faces": True,
     "meld_visibility": True,
@@ -416,6 +424,9 @@ def settings(args, count, saved=None, *, completed=0):
             defaults.pop("action_outcomes", None)
             defaults.pop("pair_hands", None)
             defaults.pop("matchup_forecast", None)
+            defaults.pop("rival_settlement", None)
+        if args.matchup_forecast is False or args.pair_hands is False:
+            defaults.pop("rival_settlement", None)
         args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
@@ -499,6 +510,12 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--pair-hands requires --opponent-style")
     if evidence["matchup_forecast"] and not evidence["opponent_style"]:
         raise ValueError("--matchup-forecast requires --opponent-style")
+    if evidence["rival_settlement"] and not (
+        evidence["matchup_forecast"] and evidence["pair_hands"]
+    ):
+        raise ValueError(
+            "--rival-settlement requires --matchup-forecast and --pair-hands"
+        )
     if evidence["action_outcomes"] and not evidence["opponent_style"]:
         raise ValueError("--action-outcomes requires --opponent-style")
     if evidence["opponent_style"] and (

@@ -83,6 +83,7 @@ def policy_from_config(cfg):
                 "action_outcomes",
                 "oracle_draws",
                 "matchup_forecast",
+                "rival_settlement",
                 "pair_hands",
                 "early_faces",
                 "meld_visibility",

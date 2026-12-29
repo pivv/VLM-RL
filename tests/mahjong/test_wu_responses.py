@@ -9,7 +9,14 @@ import torch
 from experiments.mahjong_wu_diagnostics import Predictions
 from vlm_rl.envs.mahjong import calculated_hand as calc
 from vlm_rl.envs.mahjong import opponents as op
-from vlm_rl.envs.mahjong import preview_reuse, wu_fast, wu_link, wu_resident
+from vlm_rl.envs.mahjong import (
+    overtake,
+    placement,
+    preview_reuse,
+    wu_fast,
+    wu_link,
+    wu_resident,
+)
 from vlm_rl.envs.mahjong import yaku_distance as yd
 
 from .test_riichi_kan import READY, deal
@@ -339,6 +346,128 @@ def test_matchup_hand_groups_quotes_by_slot_and_action():
     assert not f[1, :, -5:].any() and not f[1, :, 6].any()
 
 
+def test_rival_settlement_keeps_each_wait_payer_and_declared_cut():
+    state = torch.zeros(4, 89)
+    state[:, 1:4] = torch.tensor([110, 110, -5]) / 250
+    state[:, 19] = 1
+    state[:2, 9] = 1  # First rival is dealer.
+    state[1, 17:19] = torch.tensor([2 / 5, 1 / 4])
+    state[2:, 8] = 1  # We are dealer.
+    state[3, 19] = 0
+    choices = torch.tensor([[[1, -1, 2], [1, 1, 2], [3, 0, 1], [0, 0, 0]]] * 4)
+    rows = torch.zeros(4, 7, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = torch.tensor([1, 1, 1, 1, 2, 3, 0])
+    rows[..., yd.KNOWN] = 1
+    rows[..., yd.MODE] = torch.tensor(
+        [yd.TSUMO, yd.TSUMO, yd.RON, yd.RON, yd.TSUMO, yd.TSUMO, 0]
+    )
+    rows[..., yd.WAIT] = torch.tensor([5, 39, 5, 39, 5, 39, 0])
+    rows[..., yd.UNSEEN] = torch.tensor([3, 1, 3, 1, 3, 1, 0])
+    rows[..., yd.POINTS] = torch.tensor([27, 80, 80, 120, 80, 80, 0])
+    rows[2:, :, yd.POINTS] = torch.tensor([60, 120, 120, 180, 120, 120, 0])
+    rows[:, 5, yd.FOLLOWUP] = 3  # Resolved chi continuation, no extra held slot.
+    flips = overtake.waits(rows, placement.overtake_thresholds(state))[0]
+    s, draws = calc.rival_settlement(state, choices, rows, flips)
+    assert draws[0].tolist() == [4, 3, 1, 0]
+    # 2700 pays 1300/700/700. Only the red five crosses the dealer gap.
+    torch.testing.assert_close(s[0, 0, :, 0] * 80, torch.tensor([79.0, 41.0, 41.0]) / 4)
+    torch.testing.assert_close(s[0, 0, :, 2], torch.tensor([0.25, 0.0, 0.0]))
+    # The 8000 ron must be direct. The 12000 ron can be from anyone.
+    torch.testing.assert_close(s[0, 0, :, 3], torch.tensor([0.75, 0.75, 0.0]))
+    torch.testing.assert_close(s[0, 0, :, 4], torch.tensor([1.0, 1.0, 0.0]))
+    torch.testing.assert_close(
+        s[0, 1, :, :2] * 80, torch.tensor([[40.0, 120.0], [20.0, 100.0], [20.0, 100.0]])
+    )
+    torch.testing.assert_close(s[0, 1, :, 2], torch.tensor([1.0, 0.0, 0.0]))
+    torch.testing.assert_close(s[1, 1, :, 1] * 80, torch.tensor([138.0, 118.0, 118.0]))
+    torch.testing.assert_close(s[1, 1, :, 2], torch.tensor([1.0, 1.0, 0.0]))
+    torch.testing.assert_close(s[2, 1, :, :2] * 80, torch.tensor([[40.0, 160.0]] * 3))
+    assert not s[3, ..., :3].any() and not s[:, 3].any()
+    torch.testing.assert_close(s[:, 2], s[:, 1])
+    slots = calc.settlement_slots(choices, s)
+    assert not slots[:, :, [0, *range(2, 14)]].any()
+    torch.testing.assert_close(slots[:, :, 1], torch.cat((s[:, 0], s[:, 1]), -1))
+    hands = torch.tensor([[[39], [0], [0]]] * 4)
+    hidden, draws = calc.rival_settlement(state, choices, rows, flips, hands=hands)
+    assert draws[0].tolist() == [3, 3, 0, 0]
+    torch.testing.assert_close(hidden[0, 0, :, 0] * 80, torch.tensor([13.0, 7.0, 7.0]))
+    assert not hidden[:, 0, :, 2].any() and not hidden[:, 2, :, :3].any()
+    torch.testing.assert_close(hidden[..., 3:], s[..., 3:])
+
+
+def test_rival_settlement_respects_tie_priority_and_dead_quotes():
+    state = torch.zeros(4, 89)
+    state[:, 9] = state[:, 19] = 1
+    state[:, 1] = 120 / 250
+    state[1, 16] = 1 / 12
+    rows = torch.zeros(4, 1, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = rows[..., yd.KNOWN] = rows[..., yd.UNSEEN] = 1
+    rows[..., yd.MODE], rows[..., yd.POINTS] = yd.TSUMO, 80
+    rows[2, :, yd.KNOWN] = rows[3, :, yd.UNSEEN] = 0
+    flips = overtake.waits(rows, placement.overtake_thresholds(state))[0]
+    s, _ = calc.rival_settlement(state, torch.tensor([[[1, 0, 1]]] * 4), rows, flips)
+    assert s[:, 0, 0, 2].tolist() == [0, 1, 0, 0]
+    assert not s[2:].any()
+
+
+def test_rival_settlement_reaches_only_each_private_prediction_and_both_towers():
+    from vlm_rl.envs.mahjong import oracle_forecast as oracle
+    from vlm_rl.envs.mahjong import vrpo, wu_table
+
+    model = build_policy()
+    assert model.rival_settlement and not model.oracle_predictor
+    response = model.opponents.responses
+    private = response.settlement_hand, response.settlement_option
+    actor = model.actor_decoder.forecast.rival
+    critic = model.critic_calculation.rival
+    assert all(not p.weight.count_nonzero() for p in (*private, actor, critic))
+    tables = [deal(READY, [31]), deal(READY, [33])]
+    x = model._inputs([t.observation for t in tables])
+    rows = torch.stack(
+        [torch.as_tensor(wu_table.Lane.from_table(t)._snap) for t in tables]
+    )
+    packet = oracle.packet(rows, vrpo.encode_hands(rows))
+    kw = {
+        "action_values": True,
+        "vector_q": True,
+        "predictions": True,
+        "wait_predictions": True,
+    }
+    wait = model((*x, packet), **kw)[3]
+    wait.matchup_logits.square().sum().backward()
+    assert all(p.weight.grad.abs().sum() > 0 for p in private)
+    assert actor.weight.grad is None and critic.weight.grad is None
+    model.zero_grad(set_to_none=True)
+    actions, _, _, _, values = model((*x, packet), **kw)
+    (values.sum() + actions[:, 0].sum()).backward()
+    assert actor.weight.grad.abs().sum() > 0 and critic.weight.grad.abs().sum() > 0
+    assert all(p.weight.grad is None for p in private)
+
+    with torch.no_grad():
+        before, _, _, wait, q = model((*x, packet), **kw)
+        for p in private:
+            p.weight.normal_(std=0.1)
+        _, _, _, after, same_q = model((*x, packet), **kw)
+        assert not torch.equal(wait.matchup_logits, after.matchup_logits)
+        assert torch.equal(wait.response_logits, after.response_logits)
+        assert torch.equal(q, same_q)
+        actor.weight.normal_(std=0.1)
+        act, _, _, _, same_q = model((*x, packet), **kw)
+        assert not torch.equal(before, act) and torch.equal(q, same_q)
+        critic.weight.normal_(std=0.1)
+        same_act, _, _, _, changed = model((*x, packet), **kw)
+        assert torch.equal(act, same_act) and not torch.equal(q, changed)
+        prefix = model((*x, packet[:1]), _wu_critic_rows=1, **kw)[-1]
+        torch.testing.assert_close(changed[:1], prefix, rtol=1e-5, atol=1e-5)
+
+
+def test_rival_settlement_requires_per_rival_hands():
+    for off in ("--no-matchup-forecast", "--no-pair-hands", "--no-opponent-style"):
+        assert not setup("--ftt-model", off)["rival_settlement"]
+        with pytest.raises(ValueError, match="--rival-settlement requires"):
+            setup("--ftt-model", off, "--rival-settlement")
+
+
 def test_matchup_forecast_is_private_and_trainable():
     from .test_wu_suits import rename, sample
 
@@ -375,6 +504,8 @@ def test_matchup_forecast_preview_only_shares_matching_discards(device_links):
 
     model = build_policy()
     model.opponents.responses.forecast.weight.normal_(std=0.1)
+    model.opponents.responses.settlement_hand.weight.normal_(std=0.1)
+    model.opponents.responses.settlement_option.weight.normal_(std=0.1)
     x = model._inputs(
         [t.observation for t in (deal(READY, [33]), deal(READY, [20]), chi_table())]
     )
@@ -388,7 +519,7 @@ def test_matchup_forecast_preview_only_shares_matching_discards(device_links):
     )
 
 
-@pytest.mark.parametrize("prior", ["suits", "outcomes"])
+@pytest.mark.parametrize("prior", ["suits", "outcomes", "forecast"])
 def test_upgrade_preserves_decision_and_adam_state(prior):
     if prior == "suits":
         old = setup(
@@ -402,12 +533,16 @@ def test_upgrade_preserves_decision_and_adam_state(prior):
         )
         for flag in ("pair_hands", "early_faces", "action_outcomes", "oracle_draws"):
             old.pop(flag)
-    else:
+    elif prior == "outcomes":
         old = setup("--ftt-model", "--no-matchup-forecast")
-    old.pop("matchup_forecast")
-    assert not options.settings(cli("--ftt-model"), 2, old, completed=176)[
-        "matchup_forecast"
-    ]
+    else:
+        old = setup("--ftt-model", "--no-rival-settlement")
+    old.pop("rival_settlement")
+    if prior != "forecast":
+        old.pop("matchup_forecast")
+    unchanged = options.settings(cli("--ftt-model"), 2, old, completed=176)
+    assert unchanged["matchup_forecast"] == (prior == "forecast")
+    assert not unchanged["rival_settlement"]
     new = options.settings(
         cli(
             "--ftt-model",
@@ -416,13 +551,19 @@ def test_upgrade_preserves_decision_and_adam_state(prior):
             "--action-outcomes",
             "--oracle-draws",
             "--matchup-forecast",
+            *(["--rival-settlement"] if prior != "suits" else []),
         ),
         2,
         old,
         completed=176,
     )
     assert new["oracle_draws"] and new["matchup_forecast"] and new["action_outcomes"]
-    assert new["pair_hands"] == new["early_faces"] == (prior == "outcomes")
+    assert (
+        new["pair_hands"]
+        == new["early_faces"]
+        == new["rival_settlement"]
+        == (prior != "suits")
+    )
     if prior == "suits":
         assert new["arch"]["reader_width"] == 32
     prev, cfg = (ppo.training_config(build(s)) for s in (old, new))
@@ -451,7 +592,7 @@ def test_upgrade_preserves_decision_and_adam_state(prior):
         a, b = read(source, x), read(target, x)
         for i in (0, 2, 3, 4):
             torch.testing.assert_close(a[i], b[i], atol=1e-5, rtol=1e-5)
-        if prior == "outcomes":
+        if prior != "suits":
             torch.testing.assert_close(a[-1].matchup_logits, b[-1].matchup_logits)
 
 
@@ -778,9 +919,6 @@ def test_personal_noten_metrics_use_selected_cut_and_known_later_outcome():
 
 
 def test_partial_overtake_weights_legal_ron_copies_for_each_rival():
-    from vlm_rl.envs.mahjong import overtake
-    from vlm_rl.envs.mahjong import yaku_distance as yd
-
     choices = torch.tensor([[[1, 0, 1], [1, 1, 1]]])
     rows = torch.zeros(1, 5, 232, dtype=torch.long)
     rows[..., yd.PARENT] = torch.tensor([1, 1, 1, 2, 2])

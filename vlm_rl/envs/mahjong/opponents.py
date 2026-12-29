@@ -217,7 +217,7 @@ class Responses(nn.Module):
                 self.future.bias.zero_()
                 self.future.bias[[1, 4, 8, 9, 10]] = -3.0
 
-    def personal(self, state, faces, shape, safety, forecast=None):
+    def personal(self, state, faces, shape, safety, forecast=None, settlement=None):
         # Same suit order as the 34-face queries. Melds stay in public history.
         index = (faces - 1) % 34
         copies = state[:, 20:54].gather(1, index)
@@ -243,6 +243,8 @@ class Responses(nn.Module):
                 -1,
             )
             held = self.tile(fields) + base[:, None]
+            if settlement is not None:
+                held = held + self.settlement_hand(settlement)
             return self.board(state), held.flatten(1, 2)
         fields = torch.cat((shape, flags, *common), -1)
         return self.board(state), self.tile(fields) + base
@@ -301,7 +303,18 @@ class Responses(nn.Module):
         ).transpose(1, 2)
 
     def forward(
-        self, seats, state, matchups, choices, rows, indices, previews, targets
+        self,
+        seats,
+        state,
+        matchups,
+        choices,
+        rows,
+        indices,
+        previews,
+        targets,
+        *,
+        settlement=None,
+        branches=None,
     ):
         x = torch.cat(
             (seats[:, 1:], seats[:, :1].expand(-1, 3, -1), self.board(state)), -1
@@ -336,8 +349,16 @@ class Responses(nn.Module):
         active = (state[:, 5:8] > 0).any(1, keepdim=True) | (mode == 1)
         board = self.pressure(behavior.detach())
         scene = torch.where(active[:, None, :, None], board[:, :, 1:2], board[:, :, :1])
+        evidence = self.threshold(threshold)
+        if settlement is not None:
+            # Actual preview cuts for hold/reach and each resolved response.
+            # Push/fold are classes without a single preselected discard.
+            arm = torch.cat((F.pad(branches, (0, 2)), ids), 1)
+            fields = settlement[batch, (arm.long() - 1).clamp_min(0)]
+            fields = fields.masked_fill((arm == 0)[..., None, None], 0)
+            evidence = evidence + self.settlement_option(fields.transpose(1, 2))
         hidden = self.exposure[0](
-            context[:, :, None] + scene + options[:, None] + self.threshold(threshold)
+            context[:, :, None] + scene + options[:, None] + evidence
         )
         personal = self.exposure[1](hidden)
         if self.future is not None:

@@ -19,6 +19,10 @@ EXPOSURE = slice(QUOTE_END + 3, QUOTE_END + 3 + 9)
 FACTS = EXPOSURE.stop + wp.WIDTH + overtake.FIELDS
 INPUTS = FACTS + 1  # calibrated probability, on discards only
 ORACLE_FIELDS = QUOTE_END + FACTS - EXPOSURE.stop
+# Per rival: payment on our tsumo, relative gain, tsumo coverage, share
+# requiring a direct hit, and total direct-ron coverage. The last field
+# already exists in the Actor and Critic's fixed-wait features.
+SETTLEMENT_FIELDS = 5
 
 
 def _fixed_draw(choices, rows, scale, held=None):
@@ -32,15 +36,21 @@ def _fixed_draw(choices, rows, scale, held=None):
     return (total[:, 1:] * scale).clamp_max(1)
 
 
-@torch.no_grad()
-def oracle_draw_chances(state, choices, rows, stock, hands):
-    """Remove the other concealed hands from both quote mass and draw pool."""
+def _held_counts(state, hands):
     codes = hands.flatten(1).long()
     held = state.new_zeros(len(hands), 69)
     held.scatter_add_(1, codes, (codes != 0).to(held.dtype))
+    return held
+
+
+@torch.no_grad()
+def oracle_draw_chances(state, choices, rows, stock, hands, *, mass=None):
+    """Remove the other concealed hands from both quote mass and draw pool."""
     remaining = 4 * stock[..., 3].float().sum(1, keepdim=True)
     scale = (state[:, 19:20] > 0) / remaining.clamp_min(1)
-    return _fixed_draw(choices, rows, scale, held)
+    if mass is not None:
+        return (mass * scale).clamp_max(1)
+    return _fixed_draw(choices, rows, scale, _held_counts(state, hands))
 
 
 @torch.no_grad()
@@ -67,6 +77,76 @@ def draw_chances(state, choices, rows, ready, local, *, own=None):
 ARM_FIELDS = 1 + 2 * 4 + len(YAKUS)
 ROUTE_FIELDS = len(hf.GOALS) + len(extra_routes.FAMILIES)
 MATCHUP_FIELDS = 2 * ARM_FIELDS + ROUTE_FIELDS + 1 + 5
+
+
+@torch.no_grad()
+def rival_settlement(state, choices, rows, flips, *, hands=None):
+    """Conditional on legal wins, in clockwise order, with WU calls resolved.
+
+    Round each wait before averaging. Ordinary single-winner quotes exclude
+    liability, hidden dora and future deposits. Our own new stick comes back.
+    Only the Critic can remove hidden copies, and only for drawing: a tile
+    held by a rival can still be discarded. Return draw mass alongside the
+    conditional fields so the oracle can reuse the same adjusted counts.
+    """
+    gross = rows[..., yd.POINTS].float()
+    # In hundreds, a child winner receives 4*k or 4*k-1. In the latter
+    # case simply halving the total would overstate the dealer's payment.
+    child = (gross / 4).ceil()
+    share = torch.where(state[:, 8:9] > 0, gross / 3, child)
+    paid = torch.where(
+        state[:, None, 9:12] > 0, (gross - 2 * child)[..., None], share[..., None]
+    )
+    copies = rows[..., yd.UNSEEN].float() * (rows[..., yd.KNOWN] > 0)
+    ron = copies * (rows[..., yd.MODE] == yd.RON)
+    if hands is not None:
+        held = _held_counts(state, hands).gather(1, rows[..., yd.WAIT].long())
+        copies = (copies - held).clamp_min(0)
+    draw = copies * (rows[..., yd.MODE] == yd.TSUMO) * (state[:, 19:20] > 0)
+    direct, side, tsumo = flips.unbind(-1)
+    facts = torch.cat(
+        (
+            draw[..., None],
+            (draw * gross)[..., None],
+            draw[..., None] * paid,
+            draw[..., None] * tsumo,
+            ron[..., None],
+            ron[..., None] * (direct & ~side),
+            ron[..., None] * direct,
+        ),
+        -1,
+    )
+    total = facts.new_zeros(len(rows), choices.size(1) + 1, facts.size(-1))
+    total.scatter_add_(1, rows[..., yd.PARENT, None].long().expand_as(facts), facts)
+    draws, income, paid, won, hits, only, direct = total[:, 1:].split(
+        (1, 1, 3, 3, 1, 3, 3), -1
+    )
+    honba = (5 * state[:, None, 17:18]).round()
+    sticks = (4 * state[:, None, 18:19]).round() * 10
+    mass = draws.clamp_min(1)
+    payment = (paid / mass + honba * (draws > 0)) / 80
+    gain = (income / mass + (3 * honba + sticks) * (draws > 0)) / 80
+    denom = hits.clamp_min(1)
+    fields = torch.stack(
+        (payment, gain + payment, won / mass, only / denom, direct / denom), -1
+    )
+    return fields, draws.squeeze(-1)
+
+
+def _cut_slots(choices):
+    # Do not conflate the two options for the same physical hand tile.
+    reach = choices[..., 1] == 1
+    return (choices[..., 2].long() + PAD_HAND * reach).masked_fill(
+        choices[..., 0] != 1, 0
+    )
+
+
+def settlement_slots(choices, settlement):
+    """[batch, rival, physical slot, ordinary then declared]."""
+    dest = _cut_slots(choices)
+    slots = settlement.new_zeros(len(choices), 2 * PAD_HAND + 1, 3, SETTLEMENT_FIELDS)
+    slots.scatter_add_(1, dest[..., None, None].expand_as(settlement), settlement)
+    return torch.cat(slots[:, 1:].split(PAD_HAND, 1), -1).transpose(1, 2)
 
 
 def _draw_changes(plans, slots, unseen, scale):
@@ -144,9 +224,7 @@ def matchup_forecast(state, choices, rows, plans, slots):
     )
     # The same physical tile may have both ordinary and declaration quotes.
     # Absent / masked actions are sent to slot zero, including passes and calls.
-    cut = choices[..., 0] == 1
-    reach = choices[..., 1] == 1
-    dest = (choices[..., 2].long() + PAD_HAND * reach).masked_fill(~cut, 0)
+    dest = _cut_slots(choices)
     held = arm.new_zeros(len(rows), 2 * PAD_HAND + 1, ARM_FIELDS)
     held.scatter_add_(1, dest[..., None].expand_as(arm), arm)
     plain, declared = held[:, 1:].split(PAD_HAND, 1)
@@ -155,7 +233,7 @@ def matchup_forecast(state, choices, rows, plans, slots):
     proximity = (distance < 99) / (1 + distance.float())
     route = torch.cat((proximity, furiten > 0), -1)
     structural = arm.new_zeros(len(rows), PAD_HAND + 1, route.size(-1))
-    index = dest.masked_fill(reach, 0)
+    index = dest.masked_fill(dest > PAD_HAND, 0)
     structural.scatter_add_(1, index[..., None].expand_as(route), route)
     changes = _draw_changes(plans, slots, unseen, scale)
     return torch.cat((plain, declared, structural[:, 1:], changes), -1), own
@@ -263,7 +341,9 @@ class CalculatedInput(nn.Module):
         self.reach = None if oracle else nn.Linear(width, width, bias=False)
         nn.init.xavier_uniform_(self.project.weight, gain=0.2)
 
-    def forward(self, values, ranks, opened, choices, inventory, *, draw=None):
+    def forward(
+        self, values, ranks, opened, choices, inventory, *, draw=None, settlement=None
+    ):
         if self.oracle:
             inputs = oracle_fields(values)
         else:
@@ -271,6 +351,8 @@ class CalculatedInput(nn.Module):
             ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
             inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
         delta = self.project(inputs.detach())
+        if settlement is not None:
+            delta = delta + self.rival(settlement[..., :-1].flatten(2))
         if self.reach is None:
             if draw is not None:
                 delta = delta + self.draw(draw[..., None])

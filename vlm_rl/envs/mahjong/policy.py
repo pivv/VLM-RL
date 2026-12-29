@@ -577,6 +577,7 @@ class MahjongPolicy(DiscreteActorCritic):
         action_outcomes=False,
         oracle_draws=False,
         matchup_forecast=False,
+        rival_settlement=False,
         pair_hands=False,
         early_faces=False,
         meld_visibility=False,
@@ -1653,6 +1654,11 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("pair_hands requires opponent_style")
         if matchup_forecast and not opponent_style:
             raise ValueError("matchup_forecast requires opponent_style")
+        if rival_settlement and not (matchup_forecast and pair_hands):
+            raise ValueError(
+                "rival_settlement requires matchup_forecast and pair_hands"
+            )
+        self.rival_settlement = rival_settlement
         self.matchup_forecast = matchup_forecast
         self.action_outcomes = action_outcomes
         self.opponent_style = opponent_style
@@ -1729,6 +1735,21 @@ class MahjongPolicy(DiscreteActorCritic):
                     project = nn.Linear(calc.MATCHUP_FIELDS, hand_dim, bias=False)
                     nn.init.zeros_(project.weight)
                     self.opponents.responses.forecast = project
+            if rival_settlement:
+                with torch.random.fork_rng(devices=[]):
+                    fields = calc.SETTLEMENT_FIELDS
+                    response = self.opponents.responses
+                    response.settlement_hand = nn.Linear(
+                        2 * fields, hand_dim, bias=False
+                    )
+                    response.settlement_option = nn.Linear(
+                        fields, response.option.out_features, bias=False
+                    )
+                    nn.init.zeros_(response.settlement_hand.weight)
+                    nn.init.zeros_(response.settlement_option.weight)
+                    for tower in (self.actor_decoder.forecast, self.critic_calculation):
+                        tower.rival = nn.Linear(3 * (fields - 1), width, bias=False)
+                        nn.init.zeros_(tower.rival.weight)
 
     def _build_oracle_inputs(self, width):
         """Keep the centralized tower independent of all learned observer outputs."""
@@ -2353,6 +2374,8 @@ class MahjongPolicy(DiscreteActorCritic):
         frozen_reader=False,
         response_shape=None,
         response_forecast=None,
+        response_settlement=None,
+        targets=None,
     ):
         if self.canonical_suits:
             if public_order is None:
@@ -2367,9 +2390,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     _tile_embeddings(self.public_inputs, t[:, :PAD_HAND]), (0, 0, 1, 0)
                 )
         public = tile_inputs = personal = None
-        rank_context = targets = None
+        rank_context = None
         if self.rank_targets:
-            targets = placement.overtake_thresholds(state, self.defense_ladder)
+            if targets is None:
+                targets = placement.overtake_thresholds(state, self.defense_ladder)
             if self.rank_changes:
                 rank_context = rank_risk.context(state, targets)
         if self.public_players:
@@ -2390,6 +2414,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         response_shape,
                         safety,
                         response_forecast,
+                        response_settlement,
                     )
                 staged = (
                     personal is not None and self.opponents.tiles.pair_opening_layers
@@ -2587,10 +2612,16 @@ class MahjongPolicy(DiscreteActorCritic):
         suits = public_order = None
         model_tokens, model_state = t, state
         response_forecast = own_draw = None
+        settlement = response_settlement = targets = row_evidence = None
         if self.matchup_forecast:
             response_forecast, own_draw = calc.matchup_forecast(
                 state, c, extra[1], plans, draw_slots
             )
+        if self.rival_settlement:
+            targets = placement.overtake_thresholds(state, self.defense_ladder)
+            row_evidence = overtake.waits(extra[1], targets)
+            settlement, _ = calc.rival_settlement(state, c, extra[1], row_evidence[0])
+            response_settlement = calc.settlement_slots(c, settlement)
         if self.canonical_suits:
             public_order = wu_suits.public_order(t)
             suits = wu_suits.View(wu_suits.hand_order(state, t, public_order))
@@ -2769,6 +2800,8 @@ class MahjongPolicy(DiscreteActorCritic):
                 _wu_rollin,
                 shape if self.opponent_style else None,
                 response_forecast,
+                response_settlement,
+                targets,
             )
             estimates = (
                 self._opponent_outputs(*observer_args)
@@ -2801,6 +2834,8 @@ class MahjongPolicy(DiscreteActorCritic):
                             indices,
                             previews,
                             targets,
+                            settlement=settlement,
+                            branches=branches,
                         )
                         seat_wait = seat_wait._replace(
                             response_logits=reply,
@@ -2970,7 +3005,8 @@ class MahjongPolicy(DiscreteActorCritic):
                         (opportunities, recovery.normalized(packed, unseen)), -1
                     )
                 if self.score_routes:
-                    row_evidence = overtake.waits(extra[1], targets)
+                    if row_evidence is None:
+                        row_evidence = overtake.waits(extra[1], targets)
                     opportunities = torch.cat(
                         (opportunities, row_evidence[0].flatten(2)), -1
                     )
@@ -3209,7 +3245,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     actor_values = values.detach().clone()
                     actor_values[..., calc.EXPOSURE] = actor_risks[..., 1:].flatten(2)
                 actor_early = self.actor_decoder.forecast(
-                    actor_values, ranks, opened, c, inventory
+                    actor_values, ranks, opened, c, inventory, settlement=settlement
                 )
                 if self.opponent_style:
                     # Gate and call IDs are one-based. Unresolved previews
@@ -3276,16 +3312,41 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
                 if not actor_only and not self.oracle_predictor:
                     draw = None
+                    critic_settlement = settlement
                     if self.oracle_draws and oracle_stock is not None:
                         # Only the live prefix has private hands in mixed PRISM batches.
                         n = len(oracle_stock)
+                        mass = None
+                        if self.rival_settlement:
+                            critic_settlement, mass = calc.rival_settlement(
+                                state[:n],
+                                c[:n],
+                                extra[1][:n],
+                                row_evidence[0][:n],
+                                hands=private_hands,
+                            )
+                            if n < len(c):
+                                critic_settlement = F.pad(
+                                    critic_settlement, (0, 0, 0, 0, 0, 0, 0, len(c) - n)
+                                )
                         draw = calc.oracle_draw_chances(
-                            state[:n], c[:n], extra[1][:n], oracle_stock, private_hands
+                            state[:n],
+                            c[:n],
+                            extra[1][:n],
+                            oracle_stock,
+                            private_hands,
+                            mass=mass,
                         )
                         if _wu_critic_rows is not None:
                             draw = F.pad(draw, (0, 0, 0, len(c) - n))
                     critic_early = self.critic_calculation(
-                        values, None, None, c, inventory, draw=draw
+                        values,
+                        None,
+                        None,
+                        c,
+                        inventory,
+                        draw=draw,
+                        settlement=critic_settlement,
                     )
                 elif not actor_only:
                     critic_early = self.critic_forecast.early(

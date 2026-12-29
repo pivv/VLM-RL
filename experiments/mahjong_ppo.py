@@ -4089,6 +4089,13 @@ def upgrade_opponent_style(policy, saved):
         )
     if policy.matchup_forecast and not saved["config"].get("matchup_forecast"):
         prefixes += ("opponents.responses.forecast.",)
+    if policy.rival_settlement and not saved["config"].get("rival_settlement"):
+        prefixes += (
+            "opponents.responses.settlement_hand.",
+            "opponents.responses.settlement_option.",
+            "actor_decoder.forecast.rival.",
+            "critic_calculation.rival.",
+        )
     if policy.oracle_draws and not saved["config"].get("oracle_draws"):
         prefixes += (
             "critic_features.actions.draw_encoder.switch.",
@@ -4391,6 +4398,7 @@ def main(argv=None, *, runtime=None):
         action_outcomes=args.action_outcomes,
         oracle_draws=args.oracle_draws,
         matchup_forecast=args.matchup_forecast,
+        rival_settlement=args.rival_settlement,
         pair_hands=args.pair_hands,
         early_faces=args.early_faces,
         meld_visibility=args.meld_visibility,
