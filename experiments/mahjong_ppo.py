@@ -2591,15 +2591,16 @@ def _optimize(
     probes = Predictions()
     suffix = wu_rollin.learner(plan, device, forward, rollin_scale)
     distributed = isinstance(forward, torch.nn.parallel.DistributedDataParallel)
+    request_join = os.getenv("WU_JOIN_ROLLIN") == "1"
     join_rollin = (
-        suffix is not None
+        request_join
+        and suffix is not None
         and distributed
         and vector_targets is not None
         and with_heads
         and q_weight
         and not histogram
         and not gate_balance
-        and os.getenv("WU_JOIN_ROLLIN") == "1"
     )
     for epoch in range(epochs):
         metrics.clear()
@@ -2642,8 +2643,14 @@ def _optimize(
                 optimizer.zero_grad(set_to_none=True)
                 if suffix is not None:
                     separate = rolled
-                    if join_rollin and last and len(inputs) == 22:
-                        joined, separate = wu_rollin.take_joint(rolled, len(ix) // 3)
+                    reason = "unsupported" if request_join else "disabled"
+                    if join_rollin and len(inputs) == 22:
+                        if last:
+                            joined, separate, reason = wu_rollin.take_joint(
+                                rolled, len(ix) // 3
+                            )
+                        else:
+                            reason = "split"
                     if separate:
                         # Accumulate locally before the synchronized backward.
                         with forward.no_sync() if distributed else nullcontext():
@@ -2653,6 +2660,7 @@ def _optimize(
                                 policy if distributed else forward or policy,
                                 cfg.clip,
                                 world / logical,
+                                reason=reason,
                             )
                         metrics["rollin_actor_loss"] += total / n
                         if timing:

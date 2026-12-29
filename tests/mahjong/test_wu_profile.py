@@ -15,6 +15,17 @@ from vlm_rl.envs.mahjong import wu_rollout as wr
 from vlm_rl.rollout import PolicyStep, Rollout
 
 
+def test_separate_rollin_explains_only_recorded_routes():
+    assert profile.separate_rollin_text({}) == ""
+    assert (
+        profile.separate_rollin_text({}, separate=32)
+        == "롤인 별도 처리  사유 미기록 32행"
+    )
+    stats = {"rollin_disabled_rows": 100, "rollin_unsupported_rows": 20}
+    actual = profile.separate_rollin_text(stats, separate=128)
+    assert "합산 끔 100행  경로 미지원 20행  사유 미기록 8행" in actual
+
+
 def test_match_projection_weights_short_updates_and_excludes_practice():
     def update(task, count, seconds):
         return {"start": task, "matches": count, "update_seconds": seconds}

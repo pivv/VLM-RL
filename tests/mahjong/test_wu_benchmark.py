@@ -635,7 +635,13 @@ def test_since_restart_projects_only_new_full_normal_updates(
         "ppo_steps": 7_043_715,
         "ppo_epochs": 1,
         "prism_rollin_rows": 300,
-        "ppo_timing": {"rollin_ties_skipped": 50, "rollin_joint_rows": 200},
+        "ppo_timing": {
+            "rollin_ties_skipped": 50,
+            "rollin_joint_rows": 200,
+            "rollin_limit_rows": 30,
+            "rollin_split_rows": 20,
+            "rollin_no_reader_grad_rows": 50,
+        },
         "update_seconds": 350,
         "collect_seconds": 196,
         "ppo_update_seconds": 130,
@@ -682,6 +688,9 @@ def test_since_restart_projects_only_new_full_normal_updates(
     assert "PRISM 사전·사후 평가 평균 20.0초  기준 대비 -32.4초" in text
     assert "PPO 동률 생략 제외  54,184 → 54,184행/s  1.00배" in text
     assert "400/500행" in text and "중앙값 63%" in text and "60.0 GiB" in text
+    assert "⅓ 한도 초과 60행  배치 분할 40행" in text
+    assert "예측기 역전파용 저장 절감 100행" in text
+    assert "사유 미기록" not in text
     wu = json.loads(report.read_text())["wu"]
     assert [u["iteration"] for u in wu["updates"]] == [5, 6]
     left = 18_000_000 - 4 * 8192 - 1408
@@ -698,6 +707,20 @@ def test_since_restart_projects_only_new_full_normal_updates(
     monkeypatch.setattr("sys.argv", argv)
     bench.main()
     assert "2회 기준" in capsys.readouterr().out
+    monkeypatch.setattr(
+        "sys.argv", argv + ["--baseline-update", "2", "--baseline-last", "2"]
+    )
+    bench.main()
+    text = capsys.readouterr().out
+    assert "[1, 2]회 기준  8,192반장 환산  758.4 → 358.4초" in text
+    assert "기준 대비 -16.2초" in text
+    assert "본 대국 100행당 롤인" in text
+    monkeypatch.setattr(
+        "sys.argv", argv + ["--baseline-update", "1", "--baseline-last", "2"]
+    )
+    with pytest.raises(SystemExit):
+        bench.main()
+    assert "기준 실행" in capsys.readouterr().err
 
 
 def test_since_restart_rejects_different_hardware_and_incomplete_rows():

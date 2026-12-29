@@ -216,8 +216,10 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             # The first update split each logical step. Now a short roll-in
             # can join one step on rank zero while the other rank has none.
             assert result["ppo_timing"].get("rollin_joint_rows", 0) == 0
+            assert result["ppo_timing"]["rollin_split_rows"] == 5
             second = train(limit=16)
             assert second["ppo_timing"]["rollin_joint_rows"] == 2
+            assert second["ppo_timing"]["rollin_limit_rows"] == 3
             assert second["ppo_timing"]["rollin_ties_skipped"] == 1
             assert second["ppo_timing"]["reused_ranks"]
             assert (

@@ -202,13 +202,15 @@ def take_joint(stream, limit):
     """Share a single small roll-in pass or leave this optimizer step intact."""
     item = next(stream)
     if item is None:
-        return None, ()
-    if len(item[0]) > limit or len(item[1]) != 21:
-        return None, chain((item,), stream)
+        return None, (), None
+    if len(item[1]) != 21:
+        return None, chain((item,), stream), "unsupported"
+    if len(item[0]) > limit:
+        return None, chain((item,), stream), "limit"
     other = next(stream)
     if other is not None:
-        return None, chain((item, other), stream)
-    return item, ()
+        return None, chain((item, other), stream), "split"
+    return item, (), None
 
 
 def clipped_sum(logits, source, idx, clip):
@@ -221,14 +223,24 @@ def clipped_sum(logits, source, idx, clip):
     ).sum()
 
 
-def accumulate(stream, source, actor, clip, scale):
+def accumulate(stream, source, actor, clip, scale, *, reason="disabled"):
     _, _, old, _ = source
     total = old.new_zeros(())
+    options = {}
+    if (
+        getattr(actor, "canonical_suits", False)
+        and not actor.actor_seat_latent
+        and actor.central is not None
+        and actor.independent_hand
+        and wu_fast.enabled("ROLLIN_NO_READER_GRAD")
+    ):
+        options["_wu_rollin"] = True
     for item in stream:
         if item is None:
             break
         idx, batch = item
-        logits = actor(batch, actor_only=True)[0]
+        wu_fast.separate_rollin(len(idx), reason, frozen_reader=bool(options))
+        logits = actor(batch, actor_only=True, **options)[0]
         loss = clipped_sum(logits, source, idx, clip)
         (loss * scale).backward()
         total += loss.detach()

@@ -20,6 +20,11 @@ TOTALS = (
     "public_extra_rows",
     "rollin_ties_skipped",
     "rollin_joint_rows",
+    "rollin_limit_rows",
+    "rollin_split_rows",
+    "rollin_disabled_rows",
+    "rollin_unsupported_rows",
+    "rollin_no_reader_grad_rows",
 )
 _dispatch = Lock()
 
@@ -72,6 +77,12 @@ def skip_rollin_ties(n):
 
 def joint_rollin(rows):
     _calls["rollin_joint_rows"] += rows
+
+
+def separate_rollin(rows, reason, *, frozen_reader):
+    _calls[f"rollin_{reason}_rows"] += rows
+    if frozen_reader:
+        _calls["rollin_no_reader_grad_rows"] += rows
 
 
 def stats():

@@ -1,5 +1,6 @@
 """Hand pointers and optional opponent and candidate tokens for Mahjong PPO."""
 
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -2147,6 +2148,7 @@ class MahjongPolicy(DiscreteActorCritic):
         river_fields=None,
         passage=None,
         public_order=None,
+        frozen_reader=False,
     ):
         if self.canonical_suits:
             if public_order is None:
@@ -2169,15 +2171,18 @@ class MahjongPolicy(DiscreteActorCritic):
         if self.public_players:
             if self.decision_tokens:
                 wu_fast.observe(len(state))
-            public_h, facts = self._public_memory(
-                state,
-                t,
-                details=True,
-                previous=previous,
-                flags=riichi_info,
-                seat_memory=seat_memory,
-                river_fields=river_fields,
-            )
+            # A standalone WU roll-in has no supervised targets. Its actor
+            # learns the projections of detached evidence, never this reader.
+            with torch.no_grad() if frozen_reader else nullcontext():
+                public_h, facts = self._public_memory(
+                    state,
+                    t,
+                    details=True,
+                    previous=previous,
+                    flags=riichi_info,
+                    seat_memory=seat_memory,
+                    river_fields=river_fields,
+                )
             if self.opponent_tiles:
                 tile_inputs = public_h, facts, self.public_inputs.face
                 if hasattr(self.public_inputs, "token_roles"):
@@ -2205,6 +2210,7 @@ class MahjongPolicy(DiscreteActorCritic):
             wait_codes=wait_codes[:, :4] if self.wait_profiles else None,
             rank_context=rank_context,
             safety=safety,
+            frozen_reader=frozen_reader,
             return_tile_estimates=(
                 self.critic_forecast is not None or not self.oracle_predictor
             )
@@ -2285,6 +2291,7 @@ class MahjongPolicy(DiscreteActorCritic):
         _capture=None,
         _wu_visibility=None,
         _wu_critic_rows=None,
+        _wu_rollin=False,
     ):
         if seat_memory is not None and not (self.table_context and self.public_players):
             raise ValueError("player histories require public table seats")
@@ -2526,6 +2533,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 river_fields,
                 passage,
                 public_order,
+                _wu_rollin,
             )
             estimates = (
                 self._opponent_outputs(*observer_args)

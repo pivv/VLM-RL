@@ -359,6 +359,30 @@ def preview_text(stats):
     return "  ".join(parts)
 
 
+ROLLIN_REASONS = {
+    "rollin_limit_rows": "⅓ 한도 초과",
+    "rollin_split_rows": "배치 분할",
+    "rollin_disabled_rows": "합산 끔",
+    "rollin_unsupported_rows": "경로 미지원",
+}
+
+
+def separate_rollin_text(stats, *, separate=None):
+    """Report only observed routing decisions. Old metrics had no reason codes."""
+    fields = [
+        f"{label} {stats[key]:,}행"
+        for key, label in ROLLIN_REASONS.items()
+        if stats.get(key)
+    ]
+    if separate is not None:
+        missing = separate - sum(stats.get(key, 0) for key in ROLLIN_REASONS)
+        if missing > 0:
+            fields.append(f"사유 미기록 {missing:,}행")
+    if count := stats.get("rollin_no_reader_grad_rows"):
+        fields.append(f"예측기 역전파용 저장 절감 {count:,}행")
+    return "롤인 별도 처리  " + "  ".join(fields) if fields else ""
+
+
 def ppo_text(stats):
     def span(bounds):
         low, high = bounds
@@ -394,6 +418,8 @@ def ppo_text(stats):
         )
     if joined := stats.get("rollin_joint_rows"):
         parts.append(f"본 대국과 함께 학습한 롤인 {joined:,}행")
+    if separate := separate_rollin_text(stats):
+        parts.append(separate)
     if skipped := stats.get("rollin_ties_skipped"):
         parts.append(f"동률 롤인 {skipped:,}행 연산 생략")
     if stats.get("flash_calls"):

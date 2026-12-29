@@ -281,3 +281,42 @@ def test_expanded_tile_path_matches_four_face_lookup(model, monkeypatch):
         monkeypatch.setattr(module, "token_faces", lambda t: t[..., 1:5])
     torch.testing.assert_close(fast, run(), atol=0, rtol=0)
     model.zero_grad(set_to_none=True)
+
+
+@pytest.mark.parametrize("events", [None, (0.01, 0.05, 0.02, 1222)])
+def test_separate_rollin_needs_no_reader_gradients(model, monkeypatch, events):
+    from copy import deepcopy
+
+    from vlm_rl.envs.mahjong import event_forecast, wu_rollin
+
+    actor = deepcopy(model).train()
+    event_forecast.configure(actor, events)
+    inputs = actor._inputs([sample(), chi_table().observation])
+    with torch.no_grad():
+        logits = actor(inputs, actor_only=True)[0]
+        actions = logits.argmax(1)
+        old = logits.log_softmax(1).gather(1, actions[:, None]).flatten()
+    source = (None, actions, old, torch.tensor([1.4, -0.6]))
+
+    def run(enabled):
+        monkeypatch.setenv("WU_ROLLIN_NO_READER_GRAD", str(int(enabled)))
+        actor.zero_grad(set_to_none=True)
+        saved = []
+
+        def keep(x):
+            saved.append(x.numel() * x.element_size())
+            return x
+
+        with torch.autograd.graph.saved_tensors_hooks(keep, lambda x: x):
+            loss = wu_rollin.accumulate(
+                [(torch.arange(2), inputs), None], source, actor, 0.2, 0.5
+            )
+        grads = {k: p.grad for k, p in actor.named_parameters() if p.grad is not None}
+        assert "opponents.advice.weight" in grads
+        assert "opponents.calls.project.weight" in grads
+        return (loss, grads), sum(saved)
+
+    before, full = run(False)
+    after, short = run(True)
+    torch.testing.assert_close(after, before, rtol=0, atol=0)
+    assert short < full

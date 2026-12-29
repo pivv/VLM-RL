@@ -328,6 +328,10 @@ def wu_summary(rows, last, manifest, *, log=None):
         "main_steps": steps,
         "branch_steps": branches,
         "trained_rows": trained,
+        "rollin_detail": {
+            key: sum(r.get("ppo_timing", {}).get(key, 0) for r in rows)
+            for key in (*profile.ROLLIN_REASONS, "rollin_no_reader_grad_rows")
+        },
         "rollin_joint_rows": sum(
             r.get("ppo_timing", {}).get("rollin_joint_rows", 0) for r in rows
         ),
@@ -360,11 +364,13 @@ def wu_summary(rows, last, manifest, *, log=None):
 
 def compare_update(wu, baseline):
     """Compare equal match counts and expose any changes in work per match."""
-    old = baseline["updates"][0]
+    old = baseline["updates"][-1]
     n = old["matches"]
     ratio = n / wu["matches"]
     stages = ("total", "collection", "ppo", "other")
-    before = {k: baseline["wall_seconds"][k] for k in stages}
+    before = {
+        k: baseline["wall_seconds"][k] * (n / baseline["matches"]) for k in stages
+    }
     after = {k: wu["wall_seconds"][k] * ratio for k in stages}
     # Tied roll-ins count towards the learner's nominal budget but do not
     # execute a forward or backward pass on the compacted path.
@@ -374,6 +380,7 @@ def compare_update(wu, baseline):
     ]
     return {
         "iteration": old["iteration"],
+        "iterations": [u["iteration"] for u in baseline["updates"]],
         "revision": old["revision"],
         "matches": n,
         "baseline_seconds": before,
@@ -434,8 +441,10 @@ def display_rates(wu):
     )
     if comparison := wu.get("baseline"):
         old, new = comparison["baseline_seconds"], comparison["current_seconds"]
+        ids = comparison.get("iterations", [comparison["iteration"]])
+        label = str(ids[0]) if len(ids) == 1 else str(ids)
         print(
-            f"{comparison['iteration']}회 기준  {comparison['matches']:,}반장 환산  "
+            f"{label}회 기준  {comparison['matches']:,}반장 환산  "
             f"{old['total']:.1f} → {new['total']:.1f}초  {comparison['speedup']:.2f}배  "
             f"2배 목표 {comparison['goal_seconds']:.1f}초"
         )
@@ -545,7 +554,20 @@ def restart_summary(rows, info, args):
         )
     wu = wu_summary(current, args.last, info)
     if prior:
-        baseline = wu_summary(prior[-1:], 1, info)
+        anchor = prior[-1]
+        run_start = anchor["learner_session"]["start_unix"]
+        previous_rows = [
+            r
+            for r in eligible
+            if r["iteration"] <= anchor["iteration"]
+            and r["learner_session"].get("start_unix") == run_start
+        ]
+        count = getattr(args, "baseline_last", 1)
+        if len(previous_rows) < count:
+            raise ValueError(
+                f"기준 실행의 일반 {size:,}반장 갱신은 {len(previous_rows)}회입니다. --baseline-last를 줄여 주세요."
+            )
+        baseline = wu_summary(previous_rows, count, info)
         wu["baseline"] = compare_update(wu, baseline)
     wu["projection"] = project_matches(wu, info, rows)
     show_projection(wu["projection"])
@@ -562,8 +584,10 @@ def restart_summary(rows, info, args):
         previous = baseline["wall_seconds"] if prior else {}
         change = ""
         if "prism_before" in previous and "prism_after" in previous:
-            saved = previous["prism_before"] + previous["prism_after"] - times
-            change = f"  기준 대비 {-saved:+.1f}초"
+            mean = (previous["prism_before"] + previous["prism_after"]) / len(
+                baseline["updates"]
+            )
+            change = f"  기준 대비 {times - mean:+.1f}초"
         print(
             f"PRISM 사전·사후 평가 평균 {times:.1f}초"
             + change
@@ -575,9 +599,20 @@ def restart_summary(rows, info, args):
     processed = suffix - wu["rollin_ties_skipped"]
     if processed > 0:
         joined = wu["rollin_joint_rows"]
-        print(
-            f"PPO 롤인 합산 기록 {joined:,}/{processed:,}행 ({joined / processed:.1%})  동률 생략 제외"
+        share = joined / processed
+        percent = f"{share:.3%}" if 0 < share < 0.001 else f"{share:.1%}"
+        live = wu["trained_rows"] - suffix
+        ratio_text = (
+            f"  본 대국 100행당 롤인 {100 * processed / live:.1f}행" if live else ""
         )
+        print(
+            f"PPO 롤인 합산 기록 {joined:,}/{processed:,}행 ({percent})  동률 생략 제외"
+            + ratio_text
+        )
+        if detail := profile.separate_rollin_text(
+            wu["rollin_detail"], separate=processed - joined
+        ):
+            print(detail)
     for phase in ("normal", "prism"):
         samples = [
             w[phase]
@@ -676,6 +711,8 @@ def display(wu, ref, diff):
     )
     if joined := wu.get("rollin_joint_rows"):
         print(f"PPO 본 대국과 함께 학습한 롤인 {joined:,}행  순전파·역전파에 포함")
+    if detail := profile.separate_rollin_text(wu.get("rollin_detail", {})):
+        print(detail)
     if skipped := wu.get("rollin_ties_skipped"):
         print(
             f"동률 롤인 {skipped:,}행 연산 생략  원본·롤인 중 실제 처리 {wu['trained_rows'] - skipped:,}행"
@@ -759,6 +796,12 @@ def main():
         help="Compare only subsequent normal updates against this saved normal update",
     )
     parser.add_argument(
+        "--baseline-last",
+        type=int,
+        default=1,
+        help="With --since-restart, average N full updates from one previous launch ending at the baseline",
+    )
+    parser.add_argument(
         "--matches-per-update",
         type=int,
         help="Filter completed normal updates by hanchan count before applying --last",
@@ -817,6 +860,8 @@ def main():
     }.items():
         parser.add_argument("--" + name.replace("_", "-"), type=int, default=default)
     args = parser.parse_args()
+    if args.baseline_last < 1 or (not args.since_restart and args.baseline_last != 1):
+        parser.error("--baseline-last requires --since-restart and a positive count")
     if args.since_restart and (
         args.prepare
         or args.check_only

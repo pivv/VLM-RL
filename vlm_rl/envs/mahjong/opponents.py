@@ -1,5 +1,7 @@
 """Opponent predictions from public tokens. Hidden hands are targets during training only."""
 
+from contextlib import nullcontext
+
 import numpy as np
 import torch
 from torch import nn
@@ -633,6 +635,7 @@ class OpponentHeads(nn.Module):
         passage=None,
         safety=None,
         return_tile_estimates=False,
+        frozen_reader=False,
         rank_context=None,
         wait_codes=None,
     ):
@@ -683,15 +686,17 @@ class OpponentHeads(nn.Module):
             )
         count_logits = ron_delta = None
         if self.tiles is not None:
-            count_logits, adjustment, estimate, *queries = self.tiles(
-                torch.cat((public[:, :1], player), 1),
-                state,
-                t,
-                *tile_inputs,
-                passage=passage,
-                return_queries=self.wait_head is not None
-                or self.tiles.face_key is not None,
-            )
+            # Keep trainable action projections below outside this scope.
+            with torch.no_grad() if frozen_reader else nullcontext():
+                count_logits, adjustment, estimate, *queries = self.tiles(
+                    torch.cat((public[:, :1], player), 1),
+                    state,
+                    t,
+                    *tile_inputs,
+                    passage=passage,
+                    return_queries=self.wait_head is not None
+                    or self.tiles.face_key is not None,
+                )
             if self.tiles.hand_ron is not None:
                 ron_delta = queries.pop(0)
             player = player + estimate
