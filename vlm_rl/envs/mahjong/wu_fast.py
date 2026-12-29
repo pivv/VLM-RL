@@ -235,13 +235,18 @@ def _bias(prior, d):
     return (prior.float() * sqrt(d)).masked_fill(prior.isneginf(), -1e6)
 
 
-def _packed(projected, prior, count):
-    # Single aligned QKV allocation. All heads share the same suffix, so
-    # materialize it once per token. Padded K/V still cover the whole history.
+def _packed(projected, prior, count, suffixes=None):
+    # Only shared across layers of one forward. The prefix length changes
+    # at readout, but K/V and the per-token padding bias cover the full table.
     d = projected.size(-1)
-    bias = _bias(prior, d).to(projected.dtype)
-    extra = torch.stack((torch.ones_like(bias), bias, torch.zeros_like(bias)), 2)
-    suffix = F.pad(extra[..., None, None], (0, -(d + 1) % 8))
+    key = (prior, d, projected.dtype)
+    suffix = suffixes.get(key) if suffixes is not None else None
+    if suffix is None:
+        bias = _bias(prior, d).to(projected.dtype)
+        extra = torch.stack((torch.ones_like(bias), bias, torch.zeros_like(bias)), 2)
+        suffix = F.pad(extra[..., None, None], (0, -(d + 1) % 8))
+        if suffixes is not None:
+            suffixes[key] = suffix
     packed = torch.cat(
         (projected, suffix.expand(-1, -1, -1, projected.size(3), -1)), -1
     )
@@ -289,7 +294,7 @@ def _flash(q, k, v, scale):
     return result
 
 
-def attention(module, tokens, prior, count, factors=None):
+def attention(module, tokens, prior, count, factors=None, *, suffixes=None):
     # All three projections share their input. Project just once even on
     # prefix readout, keeping the full key/value gradients.
     b, length, width = tokens.shape
@@ -300,7 +305,7 @@ def attention(module, tokens, prior, count, factors=None):
     # gradients directly in linear's [batch, length, 3, heads, d] layout.
     projected = projected.view(b, length, 3, heads, d)
     if factors is None and enabled("PACKED_QKV"):
-        q, k, v = _packed(projected, prior, count)
+        q, k, v = _packed(projected, prior, count, suffixes)
     else:
         q, k, v = (x.transpose(1, 2) for x in projected.unbind(2))
         q, k, v = _augment(q[:, :, :count], k, v, prior, factors)
@@ -344,10 +349,12 @@ def _compiled_tail():
     return torch.compile(_tail, dynamic=True, fullgraph=True)
 
 
-def block(layer, x, prior, count, factors=None):
+def block(layer, x, prior, count, factors=None, *, suffixes=None):
     """WU pre-norm, zero dropout, GELU. Residuals stay in FP32."""
     with precision(x):
-        update = attention(layer.self_attn, layer.norm1(x), prior, count, factors)
+        update = attention(
+            layer.self_attn, layer.norm1(x), prior, count, factors, suffixes=suffixes
+        )
         use_compile = x.is_cuda and enabled("COMPILE") and torch.is_grad_enabled()
         tail = _compiled_tail() if use_compile else _tail
         result = tail(

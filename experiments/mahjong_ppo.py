@@ -4703,6 +4703,13 @@ def main(argv=None, *, runtime=None):
                         cf.review_after(policy, review, batch_size=review_batch)
                     )
                     del review
+                if job and "branch_reviews" in stats:
+                    # Include the sampled evidence transfer in PRISM review time.
+                    from experiments.mahjong_wu_diagnostics import review_sample
+
+                    stats["branch_reviews"] = review_sample(
+                        stats["branch_reviews"], first, audit_batches
+                    )
                 finished = perf_counter()
                 stats.update(
                     rollout_seconds=collected - started,
@@ -4724,15 +4731,6 @@ def main(argv=None, *, runtime=None):
                     stats["wu_schedule_step"] = clock
                     stats.pop("grp", None)
                     stats.pop("results", None)
-                    if "branch_reviews" in stats:
-                        # Keep exact counts and a bounded audit sample per update.
-                        rows = stats.pop("branch_reviews")
-                        from experiments.mahjong_wu_diagnostics import review_sample
-
-                        stats["branch_reviews"] = review_sample(
-                            rows, first, audit_batches
-                        )
-                        del rows
                 del audit_batches
                 if job and runtime is not None:
                     pending_metrics = stats | losses

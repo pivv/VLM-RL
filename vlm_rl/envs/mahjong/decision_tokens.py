@@ -332,9 +332,13 @@ class Alternatives(nn.Module):
                     * self.member_bias.to(priors.dtype)[None, :, None, None]
                 ).flatten(0, 1)
 
+        suffixes = {} if flash else None
+
         def block(layer, tokens, keep, mask=None):
             if flash:
-                return wu_fast.block(layer, tokens, priors, keep, mask)
+                return wu_fast.block(
+                    layer, tokens, priors, keep, mask, suffixes=suffixes
+                )
             with wu_fast.precision(tokens):
                 return table_context.read_prefix(layer, tokens, priors, keep, mask=mask)
 

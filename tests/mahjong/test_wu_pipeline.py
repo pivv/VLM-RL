@@ -153,6 +153,45 @@ def test_bank_repad_and_sparse_shard_labels():
         fleet.unpack(payload, "test", [1], {})
 
 
+def test_prism_review_reads_only_sampled_rollout_inputs(monkeypatch):
+    from experiments.mahjong_wu_diagnostics import ReviewBatch, review_sample
+
+    model = policy("WU")
+    obs = [model.encode(deal(READY, [i % 2 + 32]).observation) for i in range(23)]
+    capture = w.Capture()
+    capture.append(obs, model._inputs(obs), list(range(len(obs))))
+    path = Rollout(
+        tuple(PolicyStep(o, 0, 0.0, -1.0, 0.0) for o in obs), 0.0, True, False
+    )
+    bank = capture.finish([path])
+    immediate, delayed = [], []
+    for start in range(0, len(obs), 7):
+        batch = [w.Row(bank, i) for i in range(start, min(start + 7, len(obs)))]
+        inputs = model._inputs(batch)
+        probs = torch.rand(inputs[2].shape[:2])
+        q = torch.randn(*probs.shape, 4)
+        immediate.append(ReviewBatch(inputs, probs, q))
+        delayed.append(ReviewBatch(inputs, probs, q, observations=batch))
+        assert not hasattr(delayed[-1], "context")
+        q.zero_()
+        probs.zero_()
+    records = [
+        {"q_top": 0, "review": i % 3 == 0, "q_disagrees": i % 3 == 1}
+        for i in range(len(obs))
+    ]
+    calls = []
+    gather = w.gather
+
+    def counted(rows, device):
+        calls.append(len(rows))
+        return gather(rows, device)
+
+    monkeypatch.setattr(w, "gather", counted)
+    expected = review_sample(copy.deepcopy(records), 70, immediate)
+    assert review_sample(records, 70, delayed) == expected
+    assert calls == [12]
+
+
 def test_native_training_rows_and_grads(monkeypatch):
     m = policy("WU")
     sup = {}

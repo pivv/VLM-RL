@@ -8,6 +8,7 @@ from vlm_rl.envs.mahjong import (
     hand_forecast,
     score_forecast,
     wu_fast,
+    wu_rollout,
 )
 from vlm_rl.envs.mahjong import opponents as op
 from vlm_rl.envs.mahjong.constants import PAD_HAND
@@ -362,22 +363,33 @@ class Predictions:
 
 
 class ReviewBatch:
-    """Keep the pre-PPO evidence on CPU until the post-PPO sample is known."""
+    """Freeze policy outputs. The rollout bank stays immutable through review."""
 
-    def __init__(self, inputs, probs, q_all):
-        state, tiles, choices = inputs[:3]
+    def __init__(self, inputs, probs, q_all, *, observations=None):
+        choices = inputs[2]
         self.actions = torch.cat(
             (probs[..., None], q_all.float(), choices[..., :6].float()), -1
         ).cpu()
-        self.hand = tiles[:, :14, 1].cpu()
-        self.state = state[:, :20].cpu()
-        self.public = tiles[:, 14:, :9].cpu()
+        self.device = probs.device
+        if observations and isinstance(observations[0], wu_rollout.Row):
+            self.rows = observations
+        else:
+            self.rows = None
+            self.context = self.snapshot(inputs)
 
-    def detail(self, i, preferred):
+    @staticmethod
+    def snapshot(inputs):
+        state, tiles = inputs[:2]
+        return tiles[:, :14, 1].cpu(), state[:, :20].cpu(), tiles[:, 14:, :9].cpu()
+
+    def detail(self, i, preferred, *, snapshot=None):
+        hand, state, public = (
+            snapshot if snapshot is not None else (t[i] for t in self.context)
+        )
         return {
-            "hand": self.hand[i].tolist(),
-            "state": self.state[i].tolist(),
-            "public": [t for t in self.public[i].tolist() if t[0]],
+            "hand": hand.tolist(),
+            "state": state.tolist(),
+            "public": [t for t in public.tolist() if t[0]],
             "actions_p_q_tiles": [
                 [a, *v]
                 for a, v in enumerate(self.actions[i].tolist())
@@ -397,9 +409,21 @@ def review_sample(rows, seed, batches=()):
     if batches:
         # Rows stay in rollout order in both passes. The last batch can be short.
         width = len(batches[0].actions)
+        deferred = []
         for i in chosen:
             batch, local = divmod(i, width)
-            rows[i].update(batches[batch].detail(local, rows[i]["q_top"]))
+            source = batches[batch]
+            if source.rows is None:
+                rows[i].update(source.detail(local, rows[i]["q_top"]))
+            else:
+                deferred.append((source, local, rows[i]))
+        if deferred:
+            # At most twelve rows, even when PRISM compared thousands of roots.
+            selected = [source.rows[j] for source, j, _ in deferred]
+            inputs = wu_rollout.gather(selected, deferred[0][0].device)
+            context = ReviewBatch.snapshot(inputs)
+            for (source, j, row), values in zip(deferred, zip(*context), strict=True):
+                row.update(source.detail(j, row["q_top"], snapshot=values))
     return [rows[i] for i in sorted(chosen)]
 
 

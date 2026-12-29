@@ -581,6 +581,10 @@ def test_compare_normal_baseline_uses_only_later_commits(tmp_path, monkeypatch, 
     assert delta["speedup"] == 2 and delta["mixed_sizes"]
     assert delta["collection_speedup_per_step"] == pytest.approx(405 / 90)
     assert delta["ppo_speedup_per_row"] == pytest.approx(134 / 45)
+    assert delta["ppo_speedup_per_processed_row"] == pytest.approx(0.77 * 134 / 45)
+    assert delta["ppo_processed_rows_per_second"] == pytest.approx(
+        [1000 / 134, 770 / 45]
+    )
     assert delta["current_seconds"]["total"] == delta["goal_seconds"] == 275
     (tmp_path / "commit-0004.json").write_text('{"step":4}')
     subset = tmp_path / "subset.json"
@@ -642,7 +646,13 @@ def test_since_restart_projects_only_new_full_normal_updates(
         "device_samples": [["PPO", 0, 61440]],
     }
     rows = [
-        dict(full, learner_session=old, update_seconds=716.8),
+        dict(
+            full,
+            learner_session=old,
+            update_seconds=716.8,
+            prism_before_seconds=35.4,
+            prism_after_seconds=17.0,
+        ),
         dict(full, learner_session=old, update_seconds=800),
         dict(full, start="wait_drill", practice_rounds=16_384, update_seconds=9999),
         dict(full, matches=1408),
@@ -669,7 +679,8 @@ def test_since_restart_projects_only_new_full_normal_updates(
         "일반 자기대국 1,800만 반장 예상  18일 5시간 30분 → 9일 2시간 45분"
     )
     assert "2.00배" in text and "1,000만" not in text
-    assert "PRISM 사전·사후 평가 평균 20.0초" in text
+    assert "PRISM 사전·사후 평가 평균 20.0초  기준 대비 -32.4초" in text
+    assert "PPO 동률 생략 제외  54,184 → 54,184행/s  1.00배" in text
     assert "400/500행" in text and "중앙값 63%" in text and "60.0 GiB" in text
     wu = json.loads(report.read_text())["wu"]
     assert [u["iteration"] for u in wu["updates"]] == [5, 6]

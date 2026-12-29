@@ -366,6 +366,12 @@ def compare_update(wu, baseline):
     stages = ("total", "collection", "ppo", "other")
     before = {k: baseline["wall_seconds"][k] for k in stages}
     after = {k: wu["wall_seconds"][k] * ratio for k in stages}
+    # Tied roll-ins count towards the learner's nominal budget but do not
+    # execute a forward or backward pass on the compacted path.
+    processed_rates = [
+        (s["trained_rows"] - s["rollin_ties_skipped"]) / s["wall_seconds"]["ppo"]
+        for s in (baseline, wu)
+    ]
     return {
         "iteration": old["iteration"],
         "revision": old["revision"],
@@ -382,6 +388,8 @@ def compare_update(wu, baseline):
             "learning_per_training_row"
         ]
         / wu["seconds_per_million"]["learning_per_training_row"],
+        "ppo_processed_rows_per_second": processed_rates,
+        "ppo_speedup_per_processed_row": processed_rates[1] / processed_rates[0],
         "mixed_sizes": any(r["matches"] != n for r in wu["updates"]),
     }
 
@@ -440,6 +448,11 @@ def display_rates(wu):
             f"분기 포함 스텝당 수집 속도 {comparison['collection_speedup_per_step']:.2f}배  "
             f"원본·롤인 행당 PPO 속도 {comparison['ppo_speedup_per_row']:.2f}배"
         )
+        if rates := comparison.get("ppo_processed_rows_per_second"):
+            print(
+                f"PPO 동률 생략 제외  {rates[0]:,.0f} → {rates[1]:,.0f}행/s  "
+                f"{comparison['ppo_speedup_per_processed_row']:.2f}배"
+            )
         if comparison["mixed_sizes"]:
             print("갱신별 반장 수가 다릅니다. 병렬도와 고정 비용이 달라질 수 있습니다.")
 
@@ -546,8 +559,14 @@ def restart_summary(rows, info, args):
     if "prism_before" in seconds and "prism_after" in seconds:
         times = (seconds["prism_before"] + seconds["prism_after"]) / len(current)
         batch = update["prism_review_batch"]
+        previous = baseline["wall_seconds"] if prior else {}
+        change = ""
+        if "prism_before" in previous and "prism_after" in previous:
+            saved = previous["prism_before"] + previous["prism_after"] - times
+            change = f"  기준 대비 {-saved:+.1f}초"
         print(
             f"PRISM 사전·사후 평가 평균 {times:.1f}초"
+            + change
             + (f"  최근 최대 {batch:,}행" if batch else "")
         )
     suffix = sum(

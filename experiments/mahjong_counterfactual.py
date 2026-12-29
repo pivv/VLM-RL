@@ -1279,7 +1279,12 @@ def _review_batch(
             preferred = q.masked_fill(~logits.isfinite(), -torch.inf).argmax(-1)
             from experiments.mahjong_wu_diagnostics import ReviewBatch
 
-            audit = ReviewBatch(inputs, logits.softmax(-1), q_all)
+            audit = ReviewBatch(
+                inputs,
+                logits.softmax(-1),
+                q_all,
+                observations=obs if audit_batches is not None else None,
+            )
             preferred = preferred.tolist()
             if audit_batches is not None:
                 audit_batches.append(audit)
@@ -1319,14 +1324,15 @@ def review_after(policy, review, *, batch_size=None):
     if review is None:
         return {}
     rows, previous, entropy, legal = review
+    # Only one integer per root needs to survive the forward pass. Read all
+    # argmaxes at once instead of stalling the next batch on a host transfer.
     current = []
     limit = batch_size or len(rows)
     for i in range(0, len(rows), limit):
-        current.extend(
-            policy.action_logits([s.obs for s, _ in rows[i : i + limit]])
-            .argmax(-1)
-            .tolist()
+        current.append(
+            policy.action_logits([s.obs for s, _ in rows[i : i + limit]]).argmax(-1)
         )
+    current = torch.cat(current).tolist()
     stats = defaultdict(float)
     records = []
     for (step, pair), old, new, h, count in zip(

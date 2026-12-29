@@ -240,6 +240,38 @@ def test_packed_qkv_keeps_gradients(monkeypatch, keep, boolean):
     )
 
 
+def test_packed_layers_share_only_unchanged_bias(monkeypatch):
+    monkeypatch.setenv("WU_PACKED_QKV", "1")
+    torch.manual_seed(239)
+    layers = _encoder(32, 3).layers
+    x = torch.randn(3, 19, 32, requires_grad=True)
+    prior = torch.randn(3, 19, requires_grad=True)
+
+    def forward(cache):
+        result = x
+        for layer, count in zip(layers, (19, 19, 5), strict=True):
+            result = wu_fast.block(layer, result, prior, count, suffixes=cache)
+        return result
+
+    cache = {}
+    expected = forward(None)
+    actual = forward(cache)
+    assert len(cache) == 1
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    grad = torch.randn_like(expected)
+    params = (x, prior, *layers.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, grad),
+        torch.autograd.grad(expected, params, grad),
+    )
+    different = prior.detach() * 0
+    ref = wu_fast.block(layers[0], x, different, 19)
+    torch.testing.assert_close(
+        wu_fast.block(layers[0], x, different, 19, suffixes=cache), ref
+    )
+    assert len(cache) == 2
+
+
 def test_outcome_attention_shares_action_mask_across_heads():
     torch.manual_seed(152)
     attn = torch.nn.MultiheadAttention(32, 4, batch_first=True)
