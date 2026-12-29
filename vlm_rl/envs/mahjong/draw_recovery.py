@@ -251,6 +251,12 @@ class Recovery:
                         can_ron = False
                     if drawn:
                         tsumo.add(d)
+            if faces is not None and not shanten and width and wait_mask != useful:
+                # Structural wait change, with a separate discard-furiten check.
+                # Neither flag promises a yaku or an actual winning draw.
+                faces[d, 3] |= 128
+                if not (wait_mask & (river | (1 << c))):
+                    faces[d, 3] |= 256
             best[d] = max(best.get(d, 0), width)
         if faces is not None:
             faces[:, 3] |= 2 | (4 if check_open else 0)

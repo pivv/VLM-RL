@@ -247,14 +247,18 @@ def show_responses(rows, limit):
         print("저장된 일반 대국의 상대별 론·방총 예측 기록 없음")
         return
 
-    def table(window, prefix, title):
+    def table(window, prefix, title, draw=False):
         print(f"{title}  일반 {window[-1][0]}~{window[0][0]}회 중 {len(window)}회")
         print(
-            "선택      내 론 예측/실측      건수/표본   내 방총 예측/실측    건수/표본"
+            "선택    내 쯔모 예측/실측      건수/표본  상대 쯔모 예측/실측    건수/표본"
+            if draw
+            else "선택      내 론 예측/실측      건수/표본   내 방총 예측/실측    건수/표본"
         )
         for arm, label in RESPONSE_ARMS:
             cells_out = []
-            for direction in ("later_ron", "later_hit"):
+            for direction in (
+                ("self_draw", "rival_draw") if draw else ("later_ron", "later_hit")
+            ):
                 key = f"response_{arm}_{prefix}{direction}"
                 values = [m[key] for _, m in window if m.get(key, {}).get("n")]
                 n = sum(v["n"] for v in values)
@@ -269,6 +273,9 @@ def show_responses(rows, limit):
 
     print("학습 중 실제 선택 × 상대 한 자리  즉시 방총 제외  국 종료까지")
     table(samples, "", "전체")
+    draws = [(step, m) for step, m in samples if "response_hold_self_draw" in m]
+    if draws:
+        table(draws, "", "쯔모  내 표본은 선택당 1건, 상대는 좌석당 1건", draw=True)
     noten = [(step, m) for step, m in samples if "response_hold_noten_later_hit" in m]
     if noten:
         table(noten, "noten_", "선택 후 노텐")
@@ -327,6 +334,14 @@ def show_predictor(rows):
                 ("later_ron", "내 론"),
                 ("ron_overtake", "내 론 시 역전"),
                 ("hit_overtaken", "방총 시 역전당함"),
+                ("self_draw", "내 쯔모"),
+                ("rival_draw", "상대 쯔모"),
+                ("draw_up", "쯔모 시 역전"),
+                ("draw_down", "쯔모로 역전당함"),
+                ("riichi", "상대 리치"),
+                ("dama", "상대 다마"),
+                ("triggered", "타패에 상대 부로"),
+                ("switch_fold", "직전 밀기 후 수비"),
             )
         ],
         ("rival_win", "상대 화료"),
@@ -401,11 +416,18 @@ def show_predictor(rows):
             f"상대 화료 타점  MAE {points['mae']:,.0f}점{old}  표본 {points['n']:,}건"
         )
     for arm, title in RESPONSE_ARMS:
-        amount = metrics.get(f"response_{arm}_points", {})
-        if amount.get("mae") is not None:
-            print(
-                f"{title} 후 방총 시 실점  MAE {amount['mae']:,.0f}점  편향 {amount['bias']:+,.0f}점  표본 {amount['n']:,}건"
-            )
+        for key, label in (
+            ("points", "방총 시 실점"),
+            ("ron_gain", "내 론 수입"),
+            ("draw_gain", "내 쯔모 수입"),
+            ("draw_paid", "상대 쯔모 시 내 실점"),
+            ("draw_value", "상대 쯔모 타점"),
+        ):
+            amount = metrics.get(f"response_{arm}_{key}", {})
+            if amount.get("mae") is not None:
+                print(
+                    f"{title} 후 {label}  MAE {amount['mae']:,.0f}점  편향 {amount['bias']:+,.0f}점  표본 {amount['n']:,}건"
+                )
     if "rival_win" in metrics:
         print("역은 화료한 자리 기준  ·  울기는 실제 타패 후 성립한 부로 기준")
     if "rival_flush" in metrics:

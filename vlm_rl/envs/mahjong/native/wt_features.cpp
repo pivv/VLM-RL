@@ -330,7 +330,7 @@ inline void change_tokens(const Hand& h, const Safety& info, const Bits* future,
         bool improving = (useful >> d) & 1;
         int left = 4 - h.seen[d];
         const Bits* next = future + d * future_cols;
-        int widest = 0;
+        int widest = 0, switches = 0;
         bool ron = false, standing = false, tsumo = false;
         if (left && (!s || improving)) {
             for (int c = 0; c < 34; ++c) if (next[c]) {
@@ -342,6 +342,10 @@ inline void change_tokens(const Hand& h, const Safety& info, const Bits* future,
                     if (copies > 0) live |= one << w;
                 }
                 if (n > widest) widest = n;
+                if (!s && n && next[c] != useful) {
+                    switches |= 128;
+                    if (!(next[c] & (after | (one << c)))) switches |= 256;
+                }
                 if ((next[35+c] & live) && !(next[c] & (one << c))) {
                     standing |= !(next[c] & river);
                     ron |= !(next[c] & after);
@@ -362,7 +366,7 @@ inline void change_tokens(const Hand& h, const Safety& info, const Bits* future,
             }
             if (paid) v[4] += left;
             if (drawn) v[5] += left;
-            v[7+2*d] = 3 | (mode ? 4 : 0) | (paid ? 8 : 0) | (drawn ? 16 : 0);
+            v[7+2*d] = 3 | (mode ? 4 : 0) | (paid ? 8 : 0) | (drawn ? 16 : 0) | ((mode || !improving) ? switches : 0);
         }
     }
 }

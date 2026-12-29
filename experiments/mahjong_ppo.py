@@ -771,7 +771,9 @@ def play(
     ):
         from vlm_rl.envs.mahjong import wu_link
 
-        linked = rollout_cache.timeline = wu_link.Timeline(engine)
+        linked = rollout_cache.timeline = wu_link.Timeline(
+            engine, policy.action_outcomes
+        )
     use_linked = linked is not None and not rollout_cache.check
     archive = wu_review.Snapshots(engine, table_count) if defer and selectors else None
     oracle_picks = defaultdict(dict)
@@ -3356,6 +3358,8 @@ def parse_args(argv=None):
         ap.error("--reader-discard-sources requires --reader-passage")
     if args.reader_passage and args.reader_layers is None:
         ap.error("--reader-passage requires --reader-layers")
+    if args.early_faces and not args.reader_counts_only:
+        ap.error("--early-faces requires --reader-counts-only")
     if args.reader_counts_only and (args.reader_layers is None or args.hand_ron):
         ap.error("--reader-counts-only requires a joint reader without --hand-ron")
     if args.hand_ron and (not args.reader_ffn or (args.reader_layers or 0) < 2):
@@ -3990,6 +3994,13 @@ def upgrade_opponent_style(policy, saved):
             "actor_matchup.",
             "actor_fixed_draw.",
         )
+    if policy.action_outcomes and not saved["config"].get("action_outcomes"):
+        prefixes += (
+            "opponents.responses.future.",
+            "actor_outcomes.",
+            "actor_outcome_seats.",
+            "actions.draw_encoder.switch.",
+        )
     if policy.meld_visibility and not saved["config"].get("meld_visibility"):
         prefixes += ("actor_meld_visibility.",)
     if not prefixes:
@@ -4280,6 +4291,9 @@ def main(argv=None, *, runtime=None):
         reader_counts_only=args.reader_counts_only,
         canonical_suits=args.canonical_suits,
         opponent_style=args.opponent_style,
+        action_outcomes=args.action_outcomes,
+        pair_hands=args.pair_hands,
+        early_faces=args.early_faces,
         meld_visibility=args.meld_visibility,
         actor_seat_latent=args.actor_seat_latent,
         actor_later_calls=args.actor_later_calls,

@@ -117,6 +117,8 @@ def test_remote_tanki_and_exhaustion(wq):
     assert o.draw_faces[33, 2] == 3 and o.draw_faces[27, 2] == 0
     dead = wq.encode(replace(v, indicators=(132, 133, 134, 135)))
     assert dead.draw_faces[33, 2] == 0
+    assert o.draw_faces[33, 3] & 384 == 384
+    assert not dead.draw_faces[33, 3] & 384
 
 
 def test_four_bonus_tiles_do_not_qualify_a_wait(wq):

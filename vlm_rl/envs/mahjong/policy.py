@@ -574,6 +574,9 @@ class MahjongPolicy(DiscreteActorCritic):
         reader_counts_only=False,
         canonical_suits=False,
         opponent_style=False,
+        action_outcomes=False,
+        pair_hands=False,
+        early_faces=False,
         meld_visibility=False,
         actor_seat_latent=True,
         actor_later_calls=False,
@@ -1479,6 +1482,11 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("central critic requires WU")
         if reader_ffn and reader_layers is None:
             raise ValueError("reader FFN requires joint reader layers")
+        self.early_faces = early_faces
+        if early_faces and not (
+            reader_counts_only and self.seat_focus and self.table_context
+        ):
+            raise ValueError("early faces require a seat-local counts-only reader")
         if reader_counts_only and (reader_layers is None or hand_ron):
             raise ValueError("counts only requires a joint reader without hand ron")
         if hand_ron and (not reader_ffn or (reader_layers or 0) < 2):
@@ -1521,6 +1529,18 @@ class MahjongPolicy(DiscreteActorCritic):
                 if reader_counts_only:
                     reader.face_key = nn.Linear(
                         reader.local.out_features, width, bias=False
+                    )
+                if early_faces:
+                    # Public counts and dora only. Private blockers are added
+                    # after the first layer, separately for each rival.
+                    reader.opening = nn.Linear(
+                        11 + (fields if reader_passage else 0), width
+                    )
+                    dim = reader.local.out_features
+                    reader.bridge = (
+                        nn.Identity()
+                        if predictor_width == dim
+                        else nn.Linear(predictor_width, dim, bias=False)
                     )
                 if hand_ron:
                     # Start at the original logit, preserving every shared weight.
@@ -1608,6 +1628,11 @@ class MahjongPolicy(DiscreteActorCritic):
                     tower.green = nn.Linear(1, width, bias=False)
                     nn.init.normal_(tower.green.weight, std=0.02)
 
+        if action_outcomes and not opponent_style:
+            raise ValueError("action_outcomes requires opponent_style")
+        if pair_hands and not opponent_style:
+            raise ValueError("pair_hands requires opponent_style")
+        self.action_outcomes = action_outcomes
         self.opponent_style = opponent_style
         self.meld_visibility = meld_visibility
         if opponent_style or meld_visibility:
@@ -1632,10 +1657,18 @@ class MahjongPolicy(DiscreteActorCritic):
                         raise ValueError(
                             "WU matchup tokens need two or more joint 34-face layers with seat summaries"
                         )
+                    reader.pair_hands = pair_hands
                     dim = reader.player.out_features
-                    reader.matchup = nn.Linear(2 * dim + 24, dim)
+                    if early_faces and pair_hands:
+                        reader.pair_opening_layers = len(self.public_encoder.layers)
+                    hand_dim = predictor_width if reader.pair_opening_layers else dim
+                    reader.matchup = nn.Linear(2 * hand_dim + 24, hand_dim)
                     self.opponents.responses = rival_model.Responses(
-                        self.opponents.ready_wait.in_features, dim
+                        self.opponents.ready_wait.in_features,
+                        dim,
+                        outcomes=action_outcomes,
+                        pair_hands=pair_hands,
+                        hand_dim=hand_dim,
                     )
                     self.actor_style = nn.Linear(
                         2 * self.opponents.responses.PUBLIC
@@ -1651,6 +1684,20 @@ class MahjongPolicy(DiscreteActorCritic):
                     nn.init.zeros_(self.actor_matchup.weight)
                     self.actor_fixed_draw = nn.Linear(1, width, bias=False)
                     nn.init.zeros_(self.actor_fixed_draw.weight)
+                    if action_outcomes:
+                        count = rival_model.Responses.OUTCOMES
+                        self.actor_outcome_seats = nn.Linear(
+                            4 * count, width, bias=False
+                        )
+                        self.actor_outcomes = nn.Linear(6 * count, width, bias=False)
+                        draw = self.actions.draw_encoder
+                        draw.switch = nn.Linear(2, draw.face.size(-1), bias=False)
+                        for head in (
+                            self.actor_outcome_seats,
+                            self.actor_outcomes,
+                            draw.switch,
+                        ):
+                            nn.init.zeros_(head.weight)
                 if meld_visibility:
                     self.actor_meld_visibility = nn.Linear(3, width, bias=False)
                     nn.init.zeros_(self.actor_meld_visibility.weight)
@@ -1992,6 +2039,10 @@ class MahjongPolicy(DiscreteActorCritic):
         seat_memory=None,
         river_fields=None,
         pending=None,
+        passage=None,
+        green=None,
+        self_only=False,
+        personal=None,
     ):
         # Slice before self-attention. The full CLS and contextualized events
         # already contain private tiles, shape features and the legal offer.
@@ -2038,29 +2089,55 @@ class MahjongPolicy(DiscreteActorCritic):
             announcements, absent, owners = inputs.announcements(
                 inputs, visible, KINDS.index("riichi"), pending
             )
-            x = inputs.token_input(torch.cat((x, announcements), 1))
+            x = torch.cat((x, announcements), 1)
             padding = torch.cat((padding, absent), 1)
             mask_events = torch.cat((visible, owners), 1)
+            if self.early_faces:
+                # Append face keys only to the encoder. Their seat labels
+                # are for the attention mask, never part of river history.
+                count = 1 if self_only else 4
+                faces = reader.opening_faces(
+                    inputs, seats[:, :count], visible, facts, passage, green
+                ).flatten(1, 2)
+                x = torch.cat((x, faces), 1)
+                padding = F.pad(padding, (0, faces.size(1)))
+                mask_events = torch.cat(
+                    (mask_events, owners[:, :count].repeat_interleave(34, 1)), 1
+                )
+            x = inputs.token_input(x)
         encoded = self.public_in(x)
+        if personal is not None:
+            # Prefix the private rows for this read only. Public queries
+            # never see these keys, including in the fused attention path.
+            encoded = reader.opening_pairs(encoded, personal)
+            hidden = F.pad((t[:, :PAD_HAND, 1] == 0).repeat(1, 3), (3, 0))
+            scope = reader.seat_limits(mask_events, 0, PAD_HAND)
+            prior = padding
+            padding = torch.cat((hidden, padding), 1)
         if self.decision_tokens and wu_fast.fused(encoded):
             factors = (
                 wu_fast.seat_factors(wu_fast.owners(mask_events))
                 if self.seat_focus
                 else None
             )
+            if personal is not None:
+                factors = reader._personal_factors(factors, 0, hidden.size(1), scope)
             for layer in self.public_encoder.layers:
                 encoded = wu_fast.block(
                     layer, encoded, padding, encoded.size(1), factors
                 )
-            encoded = self.public_encoder.norm(encoded)[:, :history_size]
+            encoded = self.public_encoder.norm(encoded)
         else:
             attention_mask = None
             if self.seat_focus:
                 from .opponent_tiles import seat_history_mask
 
-                attention_mask = seat_history_mask(
-                    mask_events, self.public_encoder.layers[0].self_attn.num_heads
-                )
+                heads = self.public_encoder.layers[0].self_attn.num_heads
+                attention_mask = seat_history_mask(mask_events, heads)
+                if personal is not None:
+                    attention_mask = reader._personal_mask(
+                        attention_mask, 0, hidden, heads, prior, scope
+                    )
             if self.decision_tokens and wu_fast.mixed(encoded):
                 # Avoid the inference-only Transformer fast path under autocast.
                 for layer in self.public_encoder.layers:
@@ -2077,11 +2154,20 @@ class MahjongPolicy(DiscreteActorCritic):
                 encoded = self.public_encoder(
                     encoded, mask=attention_mask, src_key_padding_mask=padding
                 )
-            encoded = encoded[:, :history_size]
-        encoded = self.public_out(encoded)
+        if self.early_faces and details:
+            # Preserve the full Transformer width across the public/private
+            # boundary. The smaller readout below serves the public heads.
+            joined = reader.bridge(encoded)
+            if personal is not None:
+                length = hidden.size(1)
+                encoded = encoded[:, length:]
+                facts = (*facts, joined[:, length:], joined[:, :length])
+            else:
+                facts = (*facts, joined)
+        encoded = self.public_out(encoded[:, :history_size])
         if seat_memory is not None:
             # Read each player's earlier hands from their contextualized public
-            # seat, before private-hand correction or the 34 face queries.
+            # seat, before private-hand correction.
             if not self.table_context:
                 raise ValueError("player histories require public table seats")
             seats = encoded[:, 1:5]
@@ -2180,6 +2266,10 @@ class MahjongPolicy(DiscreteActorCritic):
             flags=flags,
             seat_memory=seat_memory.select(b) if seat_memory is not None else None,
             pending=pending,
+            green=self.opponents.tiles.green(view.green)
+            if self.early_faces and self.canonical_suits
+            else None,
+            self_only=True,
         )
         q = self.opponents.public_queries(s, public, memory, past, flags)
         pred = self.opponents.ready_wait(q[:, 0])
@@ -2234,7 +2324,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 h = F.pad(
                     _tile_embeddings(self.public_inputs, t[:, :PAD_HAND]), (0, 0, 1, 0)
                 )
-        public = tile_inputs = None
+        public = tile_inputs = personal = None
         rank_context = targets = None
         if self.rank_targets:
             targets = placement.overtake_thresholds(state, self.defense_ladder)
@@ -2246,6 +2336,18 @@ class MahjongPolicy(DiscreteActorCritic):
             # A standalone WU roll-in has no supervised targets. Its actor
             # learns the projections of detached evidence, never this reader.
             with torch.no_grad() if frozen_reader else nullcontext():
+                green = (
+                    self.opponents.tiles.green(view.green)
+                    if self.canonical_suits
+                    else None
+                )
+                if response_shape is not None:
+                    personal = self.opponents.responses.personal(
+                        state, t[:, :PAD_HAND, 1].long(), response_shape, safety
+                    )
+                staged = (
+                    personal is not None and self.opponents.tiles.pair_opening_layers
+                )
                 public_h, facts = self._public_memory(
                     state,
                     t,
@@ -2254,7 +2356,12 @@ class MahjongPolicy(DiscreteActorCritic):
                     flags=riichi_info,
                     seat_memory=seat_memory,
                     river_fields=river_fields,
+                    passage=passage,
+                    green=green,
+                    personal=personal if staged else None,
                 )
+                if staged:
+                    facts, personal = facts[:-1], facts[-1]
             if self.opponent_tiles:
                 tile_inputs = public_h, facts, self.public_inputs.face
                 if hasattr(self.public_inputs, "token_roles"):
@@ -2265,7 +2372,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         ),
                     )
                 if self.canonical_suits:
-                    tile_inputs += (self.opponents.tiles.green(view.green),)
+                    tile_inputs += (green,)
             public = self.opponents.public_queries(
                 state, t, public_h, previous, riichi_info
             )
@@ -2283,7 +2390,7 @@ class MahjongPolicy(DiscreteActorCritic):
             rank_context=rank_context,
             safety=safety,
             frozen_reader=frozen_reader,
-            response_shape=response_shape,
+            personal=personal,
             return_tile_estimates=(
                 self.critic_forecast is not None or not self.oracle_predictor
             )
@@ -2679,7 +2786,11 @@ class MahjongPolicy(DiscreteActorCritic):
                 )
                 if self.opponent_style:
                     modes = rival_model.Responses.discard_modes(
-                        c, extra[1], safety, state
+                        c,
+                        extra[1],
+                        safety,
+                        state,
+                        t[:, :PAD_HAND, 7] if self.action_outcomes else None,
                     )
                     response_fields, personal_fields = rival_model.Responses.evidence(
                         reply,
@@ -2704,12 +2815,15 @@ class MahjongPolicy(DiscreteActorCritic):
                         else actor_ready[..., 0],
                         seat_wait.local_ready_wait,
                     )
-                    actor_memory = actor_memory + F.pad(
-                        self.actor_style(
-                            torch.cat((response_fields, rival_draw[..., None]), -1)
-                        ),
-                        (0, 0, 1, 0),
+                    seat_update = self.actor_style(
+                        torch.cat((response_fields, rival_draw[..., None]), -1)
                     )
+                    fixed = rival_model.Responses.PERSONAL
+                    if self.action_outcomes:
+                        seat_update = seat_update + self.actor_outcome_seats(
+                            personal_fields[:, :, :4, fixed:].flatten(2)
+                        )
+                    actor_memory = actor_memory + F.pad(seat_update, (0, 0, 1, 0))
                 if meld is not None:
                     if self.flush_profiles:
                         any_flush, pure, flush_suits = meld.flush_probs(yaku_scale)
@@ -3044,19 +3158,30 @@ class MahjongPolicy(DiscreteActorCritic):
                     # Gate and call IDs are one-based. Unresolved previews
                     # and ordinary cuts have no associated action token.
                     comparison = self.actor_matchup(
-                        rival_model.Responses.action_fields(personal_fields)
+                        rival_model.Responses.action_fields(
+                            personal_fields[..., :fixed]
+                        )
                     )
+                    if self.action_outcomes:
+                        comparison = comparison + self.actor_outcomes(
+                            rival_model.Responses.action_fields(
+                                personal_fields[..., fixed:]
+                            )
+                        )
                     # Only two extra projections for the whole hand. Ordinary
                     # cuts share their stance forecast but retain tile risk.
                     tile_modes = modes.new_zeros(len(c), PAD_HAND + 1)
                     tile_modes.scatter_add_(
                         1, c[..., 2].long().clamp(0, PAD_HAND), modes
                     )
-                    style = F.pad(comparison[:, 2:4], (0, 0, 1, 0))
+                    style = comparison[:, 2:4]
+                    if self.action_outcomes:
+                        style = torch.cat((style, comparison[:, :1]), 1)
+                    style = F.pad(style, (0, 0, 1, 0))
                     tile_style = style.gather(
                         1,
                         tile_modes[:, 1:]
-                        .clamp_max(2)[..., None]
+                        .clamp_max(style.size(1) - 1)[..., None]
                         .expand(-1, -1, style.size(-1)),
                     )
                     comparison = torch.cat((comparison[:, :2], comparison[:, 4:]), 1)

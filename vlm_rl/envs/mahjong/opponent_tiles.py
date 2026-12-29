@@ -124,6 +124,9 @@ class TileReader(nn.Module):
         self.passage = None
         self.discard_sources = False
         self.all_rivers = False
+        self.pair_hands = False
+        self.pair_opening_layers = 0
+        self.opening = None
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
         self.more_reads = nn.ModuleList()
@@ -209,17 +212,46 @@ class TileReader(nn.Module):
             )
 
     def _insert_matchups(self, encoded, personal, n, group):
-        # Join the 34-face queries immediately after the public layer.
-        # Pair each rival with our visible seat. Only the new rows can see
-        # the actual hand, including its red fives and per-rival safety.
+        if self.pair_opening_layers:
+            # These private rows have already run through the opening layer.
+            return torch.cat((encoded[:, :n], personal, encoded[:, n:]), 1)
+        # Earlier layouts join the 34-face queries after the public layer.
         board, held = personal
         seats = encoded[:, group - 1 : n : group]
         me = seats[:, :1].expand(-1, 3, -1)
         pairs = self.matchup(torch.cat((me, seats[:, 1:], board), -1))
         return torch.cat((encoded[:, :n], pairs, held, encoded[:, n:]), 1)
 
+    def opening_pairs(self, public, personal):
+        # Use the global row and only the corresponding opponent's seat.
+        # Our own points and the relative gaps are in board.
+        board, held = personal
+        table = public[:, :1].expand(-1, 3, -1)
+        pairs = self.matchup(torch.cat((table, public[:, 2:5], board), -1))
+        return torch.cat((pairs, held, public), 1)
+
     @staticmethod
-    def _personal_mask(mask, n, hidden, heads, padding):
+    def seat_limits(events, n, hand):
+        """Only the matching private group, round and rival seat are keys.
+
+        Sequence is [optional face prefix, three pairs, three hands, round,
+        four seats, history...]. One forbidden-key column per rival suffices.
+        """
+        seats = torch.arange(1, 4, device=events.device)
+        private = torch.cat((seats, seats.repeat_interleave(hand)))
+        select = private[:, None] == seats
+        denied = torch.cat(
+            (
+                ~select,
+                select.new_zeros(1, 3),
+                torch.arange(4, device=events.device)[:, None] != seats,
+            )
+        )
+        keys = F.pad(denied, (0, 0, n, events.size(1)), value=True)
+        return select, keys.expand(len(events), -1, -1)
+
+    @staticmethod
+    def _personal_mask(mask, n, hidden, heads, padding, scope=None):
         # Add rows and columns after the face prefix. Old queries cannot
         # read any inserted key, even via public history at the next layer.
         length = hidden.size(1)
@@ -232,10 +264,15 @@ class TileReader(nn.Module):
         rows[:, n : n + length] = F.pad(padding, (n, 0)).repeat_interleave(heads, 0)[
             :, None
         ]
-        return torch.cat((rows[:, :, :n], private, rows[:, :, n:]), 2)
+        result = torch.cat((rows[:, :, :n], private, rows[:, :, n:]), 2)
+        if scope is not None:
+            restrict, owned = scope
+            denied = (restrict[:, None] & owned[:, None]).any(-1)
+            result[:, n : n + length] |= denied.repeat_interleave(heads, 0)
+        return result
 
     @staticmethod
-    def _personal_factors(factors, n, length):
+    def _personal_factors(factors, n, length, scope=None):
         # Exact low-rank equivalent of the one-way mask for BF16 Flash.
         q, k = factors
 
@@ -244,17 +281,37 @@ class TileReader(nn.Module):
             extra = F.pad(torch.zeros_like(x[:, :, :length]), (0, 1), value=new)
             return torch.cat((prefix[:, :, :n], extra, prefix[:, :, n:]), 2)
 
-        return insert(q, True, False), insert(k, False, True)
+        q, k = insert(q, True, False), insert(k, False, True)
+        if scope is not None:
+            restrict, owned = scope
+            extra = F.pad(restrict, (0, 0, n, q.size(2) - n - length))
+            q = torch.cat((q, extra.expand(q.size(0), 1, -1, -1)), -1)
+            k = torch.cat((k, owned[:, None]), -1)
+        return q, k
+
+    @staticmethod
+    def _pair_limits(events, group, hand):
+        """Three pair queries followed by three hands. Seat zero is common.
+
+        Only the private rows have these extra constraints. Keep the factors
+        separate so opening all rivers to the final public read cannot remove
+        them from the pair queries as a side effect.
+        """
+        seats = torch.arange(1, 4, device=events.device)
+        private = torch.cat((seats, seats.repeat_interleave(hand)))
+        prefix = torch.arange(4, device=events.device).repeat_interleave(group)
+        fixed = torch.cat((prefix, private)).expand(len(events), -1)
+        owners = torch.cat((fixed, wu_fast.owners(events)), 1)
+        return private[:, None] != seats, owners[..., None] == seats
 
     def joint_faces(
         self, query, public, padding, events, hand, hand_padding, personal=None
     ):
         """Self attention over faces, history and optionally the concealed hand.
 
-        Public rows never read any 34-face block. Each face block can read
-        itself and its own history, optionally all rivers at the last read.
-        In particular, our public projection
-        cannot see private counts through a rival block or a shared event.
+        After the opening public layer, history no longer reads face keys.
+        Each face block reads itself and its own history, optionally all
+        rivers at the last read. Private pairs cannot feed back to either.
         """
         encoder = self.joint_encoder
         heads = (
@@ -310,34 +367,61 @@ class TileReader(nn.Module):
             shared = F.pad(discard, (n + 5, hand_keys)) & ~F.pad(padding, (n, 0))
         encoded = tokens
         if encoder is not None:
+            scope = None
+            limited = None
+            if personal is not None:
+                encoded = self._insert_matchups(encoded, personal, n, group)
+                if self.pair_hands:
+                    size = hand_padding.size(1)
+                    scope = self._pair_limits(events, group, size)
+                    if self.pair_opening_layers == 1:
+                        limited = self.seat_limits(events, n, size)
+                    hand_padding = hand_padding.repeat(1, 3)
+                hidden = F.pad(hand_padding, (3, 0))
+                length = hidden.size(1)
+                if flash:
+                    prior = torch.cat((prior[:, :n], hidden, prior[:, n:]), 1)
+                    if limited is not None:
+                        initial = self._personal_factors(factors, n, length, limited)
+                    factors = self._personal_factors(factors, n, length, scope)
+                else:
+                    if limited is not None:
+                        initial_mask = self._personal_mask(
+                            mask, n, hidden, heads, padding, limited
+                        )
+                    mask = self._personal_mask(mask, n, hidden, heads, padding, scope)
+                if shared is not None:
+                    shared = F.pad(shared[:, n:], (n + length, 0))
             for i, layer in enumerate(encoder.layers):
-                if i == 0 and personal is not None:
-                    encoded = self._insert_matchups(encoded, personal, n, group)
-                    hidden = F.pad(hand_padding, (3, 0))
-                    length = hidden.size(1)
-                    if flash:
-                        prior = torch.cat((prior[:, :n], hidden, prior[:, n:]), 1)
-                        factors = self._personal_factors(factors, n, length)
-                    else:
-                        mask = self._personal_mask(mask, n, hidden, heads, padding)
-                    if shared is not None:
-                        shared = F.pad(shared[:, n:], (n + length, 0))
+                seat_only = limited is not None and i == 0
                 previous = encoded
                 last = i == len(encoder.layers) - 1
                 count = (
                     n + (3 if personal is not None else 0) if last else encoded.size(1)
                 )
                 if flash:
-                    q, k = factors
+                    q, k = initial if seat_only else factors
                     if last and shared is not None:
-                        k = k & ~shared[:, None, :, None]
+                        if scope is None:
+                            k = k & ~shared[:, None, :, None]
+                        else:
+                            k = torch.cat(
+                                (k[..., :-3] & ~shared[:, None, :, None], k[..., -3:]),
+                                -1,
+                            )
                     encoded = wu_fast.block(
                         layer, encoded, prior, count, (q[:, :, :count], k)
                     )
                 else:
-                    blocked = mask[:, :count]
+                    blocked = (initial_mask if seat_only else mask)[:, :count]
                     if last and shared is not None:
-                        blocked = blocked & ~shared.repeat_interleave(heads, 0)[:, None]
+                        keep = ~shared.repeat_interleave(heads, 0)[:, None]
+                        if scope is None:
+                            blocked = blocked & keep
+                        else:
+                            blocked = torch.cat(
+                                (blocked[:, :n] & keep, blocked[:, n:]), 1
+                            )
                     with wu_fast.precision(encoded):
                         encoded = tc.read_prefix(
                             layer, encoded, None, count, mask=blocked
@@ -494,6 +578,22 @@ class TileReader(nn.Module):
             (window, sequences, (window[..., 2:3] > 0), (window[..., 2:3] >= 0.5)), -1
         )
 
+    def opening_faces(self, inputs, seats, events, facts, passage, green):
+        """Seat-local face keys for the public encoder. No concealed counts."""
+        dora, seen = facts
+        faces = inputs.face.weight[1 : 1 + FACES]
+        if hasattr(inputs, "token_roles"):
+            faces = faces + inputs.token_roles.face
+        if green is not None:
+            faces = faces + green
+        public = torch.cat((self.local_fields(seen), dora[..., None]), -1)
+        fields = public[:, None].expand(-1, seats.size(1), -1, -1)
+        if self.passage is not None:
+            if passage is None:
+                passage = safety.passage_fields(events, self)
+            fields = torch.cat((fields, passage[:, : seats.size(1)]), -1)
+        return seats[:, :, None] + faces.unsqueeze(-3) + self.opening(fields)
+
     def actor_fields(self, counts, pred, ids):
         """[B, hand, 5 offsets, 23 fields]. Zeros outside the suit or at padding."""
         # A legal, exhausted face still has P(count=0)=1. Missing offsets have
@@ -525,7 +625,7 @@ class TileReader(nn.Module):
             raise ValueError(
                 "early private attention and final read are separate experiments"
             )
-        dora, public_seen = facts
+        dora, public_seen, *opening = facts
         seen = state[:, 54:88]
         ids = tokens[:, :PAD_HAND, 1]
         hand = None
@@ -536,6 +636,8 @@ class TileReader(nn.Module):
         # Public memory already contains the table CLS and all river/meld
         # events. Add private keys only after the public predictions.
         kv = self.memory(public)
+        if opening:
+            kv = kv + opening[0][:, : public.size(1)]
         prefix = 5 if self.joint_hand or self.private_read is not None else 1
         padding = F.pad(tokens[:, PAD_HAND:, 0] == 0, (prefix, 0))
         face = face_embedding.weight[1 : 1 + FACES]
@@ -600,6 +702,10 @@ class TileReader(nn.Module):
         # Isolate the public self prediction at every attention layer.
         if self.final_read == "unified":
             q = face_tokens(players, public_seen)
+            if opening:
+                # Public face history is now contextualized. The private
+                # count correction in face_tokens starts only at this depth.
+                q = q + opening[0][:, -4 * FACES :].unflatten(1, (4, FACES))
             if self.passage is not None:
                 if passage is None:
                     passage = safety.passage_fields(tokens[:, PAD_HAND:], self)

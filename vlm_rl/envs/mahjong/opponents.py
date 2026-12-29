@@ -186,15 +186,19 @@ class Responses(nn.Module):
     PERSONAL = 13  # reactions, ron risks, payment, conditional and joint reversals
     PUBLIC = 8  # five reactions and three closed-hand states
 
-    def __init__(self, width, dim):
+    OUTCOMES = 17  # additional detached Actor fields per rival
+
+    def __init__(self, width, dim, *, outcomes=False, pair_hands=False, hand_dim=None):
         super().__init__()
         self.predict = nn.Sequential(
             nn.Linear(2 * width + 24, width),
             nn.GELU(),
             nn.Linear(width, 2 * self.PUBLIC),
         )
-        self.face = nn.Embedding(69, dim, padding_idx=0)
-        self.tile = nn.Linear(12, dim)
+        hand_dim = hand_dim or dim
+        self.face = nn.Embedding(69, hand_dim, padding_idx=0)
+        self.pair_hands = pair_hands
+        self.tile = nn.Linear(10 if pair_hands else 12, hand_dim)
         hidden = width // 2
         self.context = nn.Linear(width + dim, hidden)
         self.pressure = nn.Linear(self.PUBLIC, hidden, bias=False)
@@ -205,22 +209,38 @@ class Responses(nn.Module):
             self.predict[-1].bias.view(2, self.PUBLIC)[:, 6:] = -3.0
             self.exposure[-1].bias[:2].fill_(-3.0)
             self.exposure[-1].bias[2] = 0
+        self.future = None
+        if outcomes:
+            # Preserve the ten original outputs and Adam slots on upgrade.
+            self.future = nn.Linear(hidden, 13)
+            with torch.no_grad():
+                self.future.bias.zero_()
+                self.future.bias[[1, 4, 8, 9, 10]] = -3.0
 
     def personal(self, state, faces, shape, safety):
         # Same suit order as the 34-face queries. Melds stay in public history.
         index = (faces - 1) % 34
         copies = state[:, 20:54].gather(1, index)
         visible = state[:, 54:88].gather(1, index)
-        fields = torch.cat(
-            (
-                shape,
-                (safety > 0).float(),
-                copies[..., None],
-                visible[..., None],
-                (faces > 34)[..., None],
-            ),
-            -1,
-        )
+        flags = (safety > 0).float()
+        common = (copies[..., None], visible[..., None], (faces > 34)[..., None])
+        if self.pair_hands:
+            # Share parameters and physical tile IDs, not the contextual
+            # representation or any of the other two rivals' safety flags.
+            def repeat(x):
+                return x[:, None].expand(-1, 3, -1, -1)
+
+            fields = torch.cat(
+                (
+                    repeat(shape),
+                    flags.transpose(1, 2)[..., None],
+                    *(repeat(x) for x in common),
+                ),
+                -1,
+            )
+            held = self.tile(fields) + self.face(faces)[:, None]
+            return self.board(state), held.flatten(1, 2)
+        fields = torch.cat((shape, flags, *common), -1)
         return self.board(state), self.tile(fields) + self.face(faces)
 
     @staticmethod
@@ -312,14 +332,17 @@ class Responses(nn.Module):
         active = (state[:, 5:8] > 0).any(1, keepdim=True) | (mode == 1)
         board = self.pressure(behavior.detach())
         scene = torch.where(active[:, None, :, None], board[:, :, 1:2], board[:, :, :1])
-        personal = self.exposure(
+        hidden = self.exposure[0](
             context[:, :, None] + scene + options[:, None] + self.threshold(threshold)
         )
+        personal = self.exposure[1](hidden)
+        if self.future is not None:
+            personal = torch.cat((personal, self.future(hidden)), -1)
         return behavior, personal, ids
 
     @staticmethod
-    def discard_modes(choices, rows, safety, state):
-        """Same public comparison as wu_link::response. 0 other, 1 push, 2 fold."""
+    def discard_modes(choices, rows, safety, state, drawn=None):
+        """Same public comparison as wu_link::response. 0 other, 1 push, 2 fold, 3 dama."""
         from . import yaku_distance as yd
 
         slot = (choices[..., 2] - 1).long().clamp(0, PAD_HAND - 1)
@@ -333,6 +356,18 @@ class Responses(nn.Module):
         sh.scatter_reduce_(1, parent, rows[..., yd.SHANTEN].long(), "amin")
         sh = sh[:, 1:].masked_fill(~cuts, 99)
         best = sh.amin(1, keepdim=True)
+        if drawn is not None:
+            # One pooled forecast per class. Compare against discarding the
+            # draw, or the best legal cut after a call without a draw.
+            before = sh.masked_fill(~drawn.bool().gather(1, slot), 99).amin(
+                1, keepdim=True
+            )
+            before = torch.where(before == 99, best, before)
+            closed = ((rows[..., yd.CLOSED] > 0) & (parent > 0)).any(1, keepdim=True)
+            dama = cuts & closed & (sh == 0)
+            push = cuts & ~safe & (sh <= before)
+            fold = cuts & safe & (sh >= before)
+            return torch.where(dama, 3, push.long() + 2 * fold.long())
         push = cuts & ~safe & (sh == best)
         fold = cuts & safe & (sh > best)
         both = push.any(1, keepdim=True) & fold.any(1, keepdim=True)
@@ -411,14 +446,6 @@ class Responses(nn.Module):
         can_declare = ((choices[..., 0] == 1) & (choices[..., 1] == 1)).any(
             1, keepdim=True
         )
-        enabled = torch.cat(
-            (
-                can_declare.expand(-1, 2),
-                modes.any(1, keepdim=True).expand(-1, 2),
-                ids > 0,
-            ),
-            1,
-        )
         private = personal.detach().float()
         probs = private[..., :2].sigmoid()
         cost = F.softplus(private[..., 2:3])
@@ -437,8 +464,85 @@ class Responses(nn.Module):
             ),
             -1,
         )
+        if private.size(-1) > 10:
+            enabled = torch.cat(
+                (
+                    can_declare | (modes == 3).any(1, keepdim=True),
+                    can_declare,
+                    (modes == 1).any(1, keepdim=True),
+                    (modes == 2).any(1, keepdim=True),
+                    ids > 0,
+                ),
+                1,
+            )
+            # Our draw is one event, with a different rank threshold per seat.
+            own = private[..., 11:13].mean(1, keepdim=True).expand(-1, 3, -1, -1)
+            draw = own[..., :1].sigmoid()
+            rival = private[..., 14:15].sigmoid()
+            gain = F.softplus(private[..., 10:11])
+            draw_gain = F.softplus(own[..., 1:2])
+            paid = F.softplus(private[..., 15:16])
+            rise = private[..., 13:14].sigmoid() * chasing[..., None, None]
+            fall = private[..., 16:17].sigmoid() * (~chasing)[..., None, None]
+            reply = private[..., 17:20].softmax(-1)[..., 1:] * eligible[..., None, None]
+            calls = private[..., 20:21].sigmoid() * (~reached)[..., None, None]
+            cut = torch.arange(private.size(2), device=x.device) < 4
+            extra = torch.cat(
+                (
+                    gain,
+                    gain * probs[..., 1:2],
+                    draw,
+                    draw_gain,
+                    draw * draw_gain,
+                    rise,
+                    rise * draw,
+                    rival,
+                    paid,
+                    rival * paid,
+                    fall,
+                    rival * fall,
+                    reply,
+                    calls * cut[None, None, :, None],
+                    F.softplus(private[..., 21:22]),
+                    private[..., 22:23].sigmoid() * (~reached)[..., None, None],
+                ),
+                -1,
+            )
+            later = torch.cat((later, extra), -1)
+        else:
+            enabled = torch.cat(
+                (
+                    can_declare.expand(-1, 2),
+                    modes.any(1, keepdim=True).expand(-1, 2),
+                    ids > 0,
+                ),
+                1,
+            )
         later = later * enabled[:, None, :, None]
-        return torch.cat((board, later[:, :, :4].flatten(2)), -1), later
+        return torch.cat(
+            (board, later[:, :, :4, : Responses.PERSONAL].flatten(2)), -1
+        ), later
+
+    @staticmethod
+    def outcome_targets(personal, labels):
+        """Scores and censored targets shared by training and diagnostics."""
+        own = personal[..., 11:13].mean(1, keepdim=True)
+        rival = labels[:, 1103:1112:3].masked_fill(labels[:, 1211:1214] < 0, -1)
+        events = (
+            ("self_draw", own[..., 0], labels[:, 1231:1232]),
+            ("draw_up", personal[..., 13], labels[:, 1233:1236]),
+            ("rival_draw", personal[..., 14], rival),
+            ("draw_down", personal[..., 16], labels[:, 1239:1242]),
+            ("triggered", personal[..., 20], labels[:, 1242:1245]),
+            ("switch_fold", personal[..., 22], labels[:, 1248:1251]),
+        )
+        amounts = (
+            ("ron_gain", personal[..., 10], labels[:, 1228:1231]),
+            ("draw_gain", own[..., 1], labels[:, 1232:1233]),
+            ("draw_paid", personal[..., 15], labels[:, 1236:1239]),
+            ("draw_value", personal[..., 21], labels[:, 1245:1248]),
+        )
+        return events, amounts
 
 
 def losses(
@@ -548,6 +652,37 @@ def losses(
             sample_weights=future_weights,
         )
         parts["later_points"] *= 0.1
+        if personal.size(-1) > 10 and linked.size(1) >= 1251:
+            events, amounts = Responses.outcome_targets(personal, linked)
+            declaration = linked[:, 1207:1210].long().masked_fill(~valid[:, None], -1)
+            cost = F.cross_entropy(
+                personal[..., 17:20].transpose(1, 2),
+                declaration.clamp_min(0),
+                reduction="none",
+            )
+            reduce(
+                "personal_declaration",
+                cost[..., None],
+                declaration[..., None],
+                sample_weights=future_weights,
+            )
+            parts["personal_declaration"] *= 0.05
+            for tasks, points in ((events, False), (amounts, True)):
+                for key, scores, target in tasks:
+                    label = target.float().masked_fill(~valid[:, None], -1)
+                    if points:
+                        cost = (F.softplus(scores) - label / 80).square()
+                    else:
+                        cost = F.binary_cross_entropy_with_logits(
+                            scores, label.clamp_min(0), reduction="none"
+                        )
+                    reduce(
+                        key,
+                        cost[..., None],
+                        label[..., None],
+                        sample_weights=future_weights,
+                    )
+                    parts[key] *= 0.05
 
     if ron_safety is not None:
         # WU supplies the resident [batch, hand, rival] tensor directly.
@@ -954,7 +1089,7 @@ class OpponentHeads(nn.Module):
         frozen_reader=False,
         rank_context=None,
         wait_codes=None,
-        response_shape=None,
+        personal=None,
     ):
         if return_tile_estimates and self.calls is None:
             raise ValueError("tile estimates require discard call predictions")
@@ -1005,11 +1140,6 @@ class OpponentHeads(nn.Module):
         if self.tiles is not None:
             # Keep trainable action projections below outside this scope.
             with torch.no_grad() if frozen_reader else nullcontext():
-                personal = None
-                if response_shape is not None:
-                    personal = self.responses.personal(
-                        state, t[:, :PAD_HAND, 1].long(), response_shape, safety
-                    )
                 count_logits, adjustment, estimate, *queries = self.tiles(
                     torch.cat((public[:, :1], player), 1),
                     state,

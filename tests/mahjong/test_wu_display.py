@@ -623,6 +623,7 @@ def test_response_status_pools_only_committed_normal_measurements(
     rows[2]["predictor_metrics"].update(
         {
             "response_hold_noten_later_hit": {"n": 0, "positive": 0, "mean_p": None},
+            "response_hold_self_draw": {"n": 5, "positive": 1, "mean_p": 0.15},
             "response_push_noten_later_ron": {"n": 9, "positive": 1, "mean_p": 0.15},
         }
     )
@@ -639,6 +640,7 @@ def test_response_status_pools_only_committed_normal_measurements(
     assert "보류 - 17.50% / 17.50% 7/40" in view
     assert "선택 후 노텐 일반 3~3회 중 1회" in view
     assert "밀기 15.00% / 11.11% 1/9 -" in view
+    assert "보류 15.00% / 20.00% 1/5 -" in view
     monkeypatch.setattr(sys, "argv", argv + ["1", "--through", "2"])
     wu.main()
     view = " ".join(capsys.readouterr().out.split())

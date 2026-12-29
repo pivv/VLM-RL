@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from experiments.mahjong_wu_diagnostics import Predictions
@@ -29,7 +30,7 @@ def read(model, x):
     )
 
 
-def test_private_matchups_start_after_one_layer_and_never_feed_back(monkeypatch):
+def test_private_matchups_never_feed_back(monkeypatch):
     model = build_policy()
     x = model._inputs([deal(READY, [31]).observation, deal(READY, [33]).observation])
     reader = model.opponents.tiles
@@ -44,7 +45,7 @@ def test_private_matchups_start_after_one_layer_and_never_feed_back(monkeypatch)
         before = read(model, x)
         for handle in handles:
             handle.remove()
-        assert lengths == [4 * 35 + 17 + x[1].size(1) - 14 + 5] * 3
+        assert lengths == [4 * 35 + 3 * (1 + 14) + x[1].size(1) - 14 + 5] * 3
         model.opponents.responses.face.weight.normal_(std=10)
         after = read(model, x)
         for i in (0, 2, 3, 4):
@@ -60,6 +61,81 @@ def test_private_matchups_start_after_one_layer_and_never_feed_back(monkeypatch)
         torch.testing.assert_close(after[2], fast[2], atol=2e-5, rtol=2e-5)
 
 
+@pytest.mark.parametrize("fused", [False, True])
+def test_private_groups_see_only_round_and_rival_until_third_layer(monkeypatch, fused):
+    from .test_grouped_responses import chi_table
+
+    table = chi_table()
+    table.play(1)
+    model = build_policy()
+    x = model._inputs([table.observation])
+    reader = model.opponents.tiles
+    events = x[1][0, 14:]
+    cut = (events[:, 0] == reader.discard).nonzero()[0, 0].item()
+    meld = (events[:, 0] == reader.chi).nonzero()[0, 0].item()
+    rival = events[cut, 5].item()
+    assert rival and events[meld, 5] == 0
+    # Inspect direct edges by differentiating only the current attention
+    # residual with respect to that layer's inputs. The seat may itself
+    # carry a summary of its own river from an earlier layer.
+    monkeypatch.setattr(wu_fast, "fused", lambda _: fused)
+    layers = [*model.public_encoder.layers, *reader.joint_encoder.layers]
+    before, after = [], []
+    if fused:
+        # The fused FFN uses functional layer_norm and bypasses norm2 hooks.
+        block = wu_fast.block
+
+        def capture(layer, tokens, *args, **kwargs):
+            result = block(layer, tokens, *args, **kwargs)
+            if layer in layers:
+                before.append(tokens)
+                after.append(result)
+            return result
+
+        monkeypatch.setattr(wu_fast, "block", capture)
+        read(model, x)
+    else:
+        handles = [
+            norm.register_forward_pre_hook(
+                lambda _, args, store=store: store.append(args[0])
+            )
+            for layer in layers
+            for norm, store in ((layer.norm1, before), (layer.norm2, after))
+        ]
+        try:
+            read(model, x)
+        finally:
+            for handle in handles:
+                handle.remove()
+    assert len(before) == len(after) == 4
+    for i, (src, dst) in enumerate(zip(before, after)):
+        n = 0 if i == 0 else 4 * 35
+        public = n + 3 * 15
+        own_hand = n + 3 + (rival - 1) * 14
+        pair = n + rival - 1
+        queries = [pair, own_hand] if i < 3 else [pair]
+        for query in queries:
+            grad = torch.autograd.grad(dst[0, query, 0], src, retain_graph=True)[0]
+            keys = grad[0].abs().sum(-1) > 0
+            assert keys[public] and keys[public + 1 + rival]
+            assert keys[pair] and keys[own_hand] and keys[own_hand + 1]
+            assert keys[public + 1] == (i >= 2)
+            assert keys[public + 5 + cut] == (i >= 2)
+            assert keys[public + 5 + meld] == (i >= 2)
+            for seat in range(1, 4):
+                assert keys[public + 1 + seat] == (seat == rival)
+                assert keys[n + seat - 1] == (seat == rival)
+                assert keys[n + 3 + (seat - 1) * 14] == (seat == rival)
+                face = 35 * seat if n else src.size(1) - (4 - seat) * 34
+                assert keys[face] == (i >= 2 and seat == rival)
+            if i < 2:
+                assert not keys[:n].any() and not keys[public + 5 :].any()
+        # A private token is never a key for a public/face query.
+        public_query = 0 if n else public + 1 + rival
+        grad = torch.autograd.grad(dst[0, public_query, 0], src, retain_graph=True)[0]
+        assert not grad[0, n:public].any()
+
+
 def test_response_gradients_observed_arm_and_metrics():
     model = build_policy()
     x = model._inputs([deal(READY, [31]).observation, deal(READY, [33]).observation])
@@ -72,6 +148,15 @@ def test_response_gradients_observed_arm_and_metrics():
     y[:, 1217] = 52
     y[:, 1220:1223] = torch.tensor([0, 2, 4])
     y[:, 1223] = torch.tensor([0, 1])
+    y[:, 1231] = torch.tensor([1, 0])
+    y[0, 1232] = 80
+    y[0, 1233] = 1
+    y[1, 1103] = 1
+    y[1, 1236] = 40
+    y[1, 1239] = 0
+    y[1, 1245] = 80
+    y[0, 1242] = 1
+    y[1, 1249] = 1
     y[:, 1225:1228] = torch.tensor([0, 1, -1])
     parts = op.losses(
         pred,
@@ -108,6 +193,27 @@ def test_response_gradients_observed_arm_and_metrics():
     assert not duel.grad[0, :, 1:].any() and not duel.grad[1, :, 0].any()
     assert model.opponents.tiles.matchup.weight.grad.abs().sum() > 0
     assert model.opponents.responses.tile.weight.grad.abs().sum() > 0
+    duel.grad = None
+    sum(
+        parts[k]
+        for k in (
+            "self_draw",
+            "draw_up",
+            "draw_gain",
+            "draw_paid",
+            "draw_value",
+            "draw_down",
+            "rival_draw",
+            "triggered",
+            "switch_fold",
+            "personal_declaration",
+        )
+    ).backward(retain_graph=True)
+    assert not duel.grad[0, :, 1:].any() and not duel.grad[1, :, 0].any()
+    assert (duel.grad[0, :, 0, 11] < 0).all()
+    assert not duel.grad[1, :, 1, 12].any()
+    assert duel.grad[1, 0, 1, 14] < 0 and duel.grad[1, 1, 1, 22] < 0
+    assert duel.grad[0, 0, 0, 20] < 0 and not duel.grad[1, :, 1, 20].any()
     model.zero_grad(set_to_none=True)
     logits[0, 0].backward()
     assert model.opponents.responses.tile.weight.grad is None
@@ -121,19 +227,35 @@ def test_response_gradients_observed_arm_and_metrics():
     assert meter.counts["response_reach_fold"].sum() == 3
     assert meter.counts["response_hold_later_ron"].sum() == 3
     assert meter.report()["response_hold_points"]["n"] == 1
+    assert meter.report()["response_hold_self_draw"]["n"] == 1
+    assert meter.report()["response_reach_draw_value"]["n"] == 1
+    assert meter.report()["response_reach_switch_fold"]["positive"] == 1
     assert meter.report()["response_hold_ron_overtake"]["n"] == 1
     assert meter.report()["response_reach_hit_overtaken"]["n"] == 1
     assert not duel.grad[0, 1:, 0, 2].any()
 
 
 def test_upgrade_preserves_decision_and_adam_state():
-    old = setup("--ftt-model", "--no-opponent-style", "--no-meld-visibility")
+    old = setup(
+        "--ftt-model",
+        "--no-opponent-style",
+        "--no-meld-visibility",
+        "--reader-width",
+        "32",
+        "--no-early-faces",
+    )
+    for flag in ("pair_hands", "early_faces", "action_outcomes"):
+        old.pop(flag)
     new = options.settings(
-        cli("--ftt-model", "--opponent-style", "--meld-visibility"),
+        cli(
+            "--ftt-model", "--opponent-style", "--meld-visibility", "--action-outcomes"
+        ),
         2,
         old,
         completed=176,
     )
+    assert new["action_outcomes"] and not new["pair_hands"] and not new["early_faces"]
+    assert new["arch"]["reader_width"] == 32
     prev, cfg = (ppo.training_config(build(s)) for s in (old, new))
     assert ppo.compatible_resume(prev, cfg, completed=176)
     assert not ppo.compatible_resume(cfg, prev, completed=176)
@@ -176,6 +298,7 @@ def test_timeline_censors_declaration_discard_and_tracks_both_directions():
     events[:, 105] = [-1, 0, -1, -1, 1, -1, -1, 3]
     events[[0, 2, 5], 106] = 1
     events[1, 27] = events[4, 25] = events[7, 27] = 1
+    events[4, 107] = 39
     events[7, 109] = 83
     events[2, 17:21] = [2, 1, 0, 3]
     events[4, 21:25] = [0, 3, 1, 2]
@@ -191,6 +314,8 @@ def test_timeline_censors_declaration_discard_and_tracks_both_directions():
     assert y[2, 1210:1220].tolist() == [0, 0, 0, 0, 1, 0, 0, -1, -1, -1]
     assert y[5, 1211:1220].tolist() == [0, 0, 1, 0, 0, 0, -1, -1, 83]
     assert y[5, 1223] == 1
+    assert y[2, 1228:1231].tolist() == [39, -1, -1]
+    assert (y[0, 1228:] == -1).all()
     assert y[2, 1225:1228].tolist() == [1, -1, -1]
     assert y[5, 1225:1228].tolist() == [-1, -1, 1]
     assert (y[0, 1225:1228] == -1).all()
@@ -403,3 +528,178 @@ def test_partial_overtake_weights_legal_ron_copies_for_each_rival():
         choices, rows, targets, torch.zeros(1, 0, dtype=torch.long)
     )
     torch.testing.assert_close(gate[0, :, :2, 1], frac[0, :, :, 0].T)
+
+
+def test_pair_hands_keep_each_rivals_safety_and_history_private(monkeypatch):
+    # A river shared by all four public reads at the very end must not
+    # unmask that key for the other private matchup queries.
+    model = build_policy("--reader-all-rivers")
+    reader = model.opponents.tiles
+    assert model.seat_focus and reader.pair_hands
+    x = list(model._inputs([deal(READY, [31]).observation]))
+    with torch.no_grad():
+        x[8] = torch.zeros_like(x[8])
+        start = read(model, x)[-1]
+        x[8][:, :, 1] = 1
+        end = read(model, x)[-1]
+        for i in (0, 2):
+            torch.testing.assert_close(
+                start.matchup_logits[:, i], end.matchup_logits[:, i], rtol=0, atol=0
+            )
+        assert not torch.equal(start.matchup_logits[:, 1], end.matchup_logits[:, 1])
+        monkeypatch.setattr(wu_fast, "fused", lambda x: True)
+        fast = read(model, x)[-1]
+        torch.testing.assert_close(
+            end.matchup_logits, fast.matchup_logits, atol=2e-5, rtol=2e-5
+        )
+    events = torch.zeros(1, 4, 9, dtype=torch.long)
+    events[0, :, 5] = torch.arange(4)
+    events[0, :, 6] = 1
+    q, k = reader._pair_limits(events, 35, 14)
+    mask = (q[:, None] & k[:, None]).any(-1)[0]
+    for seat in range(3):
+        row = mask[seat]
+        assert (mask[3 + 14 * seat : 3 + 14 * (seat + 1)] == row).all()
+        assert not row[:35].any() and not row[-4]
+        assert not row[185:187].any()  # round and self
+        for other in range(3):
+            assert row[35 * (other + 1) : 35 * (other + 2)].eq(other != seat).all()
+            assert row[140 + other] == (other != seat)
+            assert (
+                row[143 + 14 * other : 143 + 14 * (other + 1)].eq(other != seat).all()
+            )
+            assert row[187 + other] == row[-3 + other] == (other != seat)
+    assert not build_policy("--no-pair-hands").opponents.tiles.pair_hands
+
+
+def test_classified_cuts_use_draw_as_baseline_and_prioritize_dama():
+    c = torch.tensor([[[1, 0, i] for i in range(1, 6)]])
+    rows = torch.zeros(1, 5, 232, dtype=torch.long)
+    rows[0, :, 0] = torch.arange(1, 6)
+    rows[0, :, 15] = torch.tensor([1, 2, 1, 0, 2])
+    rows[0, :, 16] = 1
+    safe = torch.zeros(1, 14, 3)
+    safe[0, 1:3, 0] = 1
+    state = torch.zeros(1, 89)
+    state[0, 5] = 1
+    drawn = torch.zeros(1, 14)
+    drawn[0, 0] = 1
+    assert op.Responses.discard_modes(c, rows, safe, state, drawn).tolist() == [
+        [1, 2, 2, 3, 0]
+    ]
+
+
+def test_link_draw_amounts_turnaround_and_observed_call():
+    pool = SimpleNamespace(cuda=False, states=np.zeros((2, 800), np.int32))
+    cursor = np.zeros((1, 18), np.int32)
+    events = np.zeros((5, 113), np.int32)
+    y = np.full((5, wu_link.WIDTH), -1, np.int16)
+    cursor[0, 0] = 5
+    events[:, 0] = np.arange(5)
+    events[:, 1] = [1, 0, 1, 1, 1]
+    events[:, 2] = [1, 1, 6, 1, 3]
+    events[:, 105] = -1
+    events[0, 101] = 1
+    events[1, 112] = 2
+    events[2, 111] = 2
+    events[3, 101] = 2
+    events[1:4, 17:21] = [0, 1, 2, 3]
+    events[4, 21:25] = [1, 0, 2, 3]
+    events[4, 5] = 8
+    events[4, 26] = 2
+    events[4, 107:111] = [40, 80, 20, 20]
+    y[:, 1199] = 1
+    wu_resident.run(pool, "wu_resolve", 1, cursor, events, y)
+    assert y[1, 1223] == 6 and y[1, 1231] == 0
+    assert y[1, 1236:1251:3].tolist() == [40, 1, 1, 80, 1]
+    assert y[2, 1231:1236].tolist() == [1, 80, -1, -1, 1]
+    assert (y[2, 1236:1248] == -1).all()
+    assert (y[0, 1248:] == -1).all()
+
+
+def test_riichi_report_reads_conditional_forecasts_for_the_same_tile(capsys):
+    from experiments import mahjong_wu_rank_audit as audit
+    from vlm_rl.envs.mahjong import wt_batch
+
+    table = deal(READY, [33])
+    actions = [
+        {
+            "index": next(
+                i
+                for i, c in enumerate(table.choices)
+                if c.kind == kind and c.tiles == (table.observation.hand[-1],)
+            )
+        }
+        for kind in ("riichi", "discard")
+    ]
+    result = {"direct": False, "won": False, "later": False, "delta": 0}
+    info = {
+        "actions": actions,
+        "threat": "closed",
+        "opponent": "test",
+        "round": 0,
+        "trials": [[result, result]],
+    }
+    with wt_batch.feature_backend("cpu"):
+        audit.visibility([(table, info)], build_policy())
+    stats = audit.riichi_outcomes([info])["test 전체"]
+    assert stats["forecast_n"] == 1
+    for name, action in zip(("declare", "hold"), actions, strict=True):
+        assert 0 < stats[name + "_draw_p"] == action["self_draw"] < 1
+        assert len(action["switch_after_push"]) == 3
+        assert stats[name + "_switch_p"] == sum(action["switch_after_push"]) / 3
+    assert "상대 직전 밀기 후 수비" in capsys.readouterr().out
+
+
+def test_ftt_transformer_widths_and_public_faces_from_first_layer(monkeypatch):
+    from .test_grouped_responses import chi_table
+
+    model = build_policy()
+    reader = model.opponents.tiles
+    for stack, depth in (
+        ([*model.encoder.layers, *model.actor_decoder.decoder.layers], 6),
+        ([*model.critic_encoder.layers, *model.critic_decoder.layers], 4),
+        ([*model.public_encoder.layers, *reader.joint_encoder.layers], 4),
+    ):
+        assert [layer.self_attn.embed_dim for layer in stack] == [192] * depth
+    assert isinstance(reader.bridge, torch.nn.Identity)
+    table = chi_table()
+    table.play(1)
+    x = model._inputs([table.observation])
+    events = x[1][0, 14:]
+    entered = []
+    hook = model.public_in.register_forward_hook(lambda m, args, y: entered.append(y))
+
+    # Capture each seat-local first-layer input independently for the
+    # gradient check. A chi and the claimed discard have different owners.
+    def first(**kwargs):
+        return model._public_memory(x[0], x[1], flags=x[5], **kwargs)
+
+    memory, (_, seen, encoded) = first(details=True)
+    assert seen.sum().item() == 1
+    start = memory.size(1) + 4
+    assert encoded.shape == entered[0].shape == (1, start + 4 * 34, 192)
+    for kind in (reader.chi, reader.discard):
+        i = (events[:, 0] == kind).nonzero()[0, 0]
+        owner = events[i, 5].item()
+        event, face = 5 + i, start + 34 * owner
+        for query, key in ((event, face), (face, event)):
+            grad = torch.autograd.grad(
+                encoded[0, query, 0], entered[0], retain_graph=True
+            )[0]
+            assert grad[0, key].abs().sum() > 0
+            assert not grad[0, start + 34 * ((owner + 1) % 4)].any()
+    # The public memory readout for a hypothetical self discard is all
+    # that is needed. Removing three disjoint face groups is equivalent.
+    with torch.no_grad():
+        self_memory = first(self_only=True)
+        assert entered[-1].size(1) == start + 34
+        torch.testing.assert_close(self_memory[:, 1], memory[:, 1])
+        monkeypatch.setattr(wu_fast, "fused", lambda _: True)
+        fast, (_, _, full) = first(details=True)
+        torch.testing.assert_close(memory, fast, atol=2e-5, rtol=2e-5)
+        torch.testing.assert_close(encoded, full, atol=2e-5, rtol=2e-5)
+    hook.remove()
+    narrow = setup("--ftt-model", "--predictor-width", "128")
+    assert narrow["arch"]["reader_width"] == 128
+    assert setup("--ftt-model", "--reader-width", "64")["arch"]["reader_width"] == 64

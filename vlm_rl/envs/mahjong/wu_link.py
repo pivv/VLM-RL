@@ -5,11 +5,12 @@ import torch
 
 from . import event_forecast, wu_resident, yaku_distance
 
-WIDTH = event_forecast.LABELS.stop + 24
+WIDTH = event_forecast.LABELS.stop + 47
 
 
 class Timeline:
-    def __init__(self, engine):
+    def __init__(self, engine, action_outcomes=False):
+        self.action_outcomes = action_outcomes
         self.engine = engine
         self.cursor = wu_resident.zeros(engine, len(engine.states) // 2, 18)
         self.events = []
@@ -57,6 +58,7 @@ class Timeline:
             yaku_distance.IMMEDIATE,
             self.offset,
             int(targets is not None),
+            int(self.action_outcomes),
         )
         self.offset += n
         self.events.append(events)

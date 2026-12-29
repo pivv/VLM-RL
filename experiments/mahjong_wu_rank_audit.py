@@ -509,6 +509,15 @@ def visibility(samples, model):
             ),
             -1,
         ).cpu()
+        if model.action_outcomes:
+            reached = x[0][:, 5:8] > 0
+            next_fold = raw[..., 22].sigmoid().masked_fill(reached[..., None], 0)
+            draw = raw[..., 11].mean(1).sigmoid().cpu()
+            switches = next_fold.cpu()
+            for i, (_, info) in enumerate(samples):
+                for arm, action in zip((1, 0), info["actions"], strict=True):
+                    action["self_draw"] = draw[i, arm].item()
+                    action["switch_after_push"] = switches[i, :, arm].tolist()
         for (_, info), prediction in zip(samples, outcomes, strict=True):
             # Relative seats. Conditional payment is separate from P(deal in).
             for arm, action in zip((1, 0), info["actions"], strict=True):
@@ -734,6 +743,19 @@ def riichi_outcomes(rows):
         for group in groups:
             c = stats[row["opponent"] + " " + group]
             c["roots"] += 1
+            if "actions" in row and "switch_after_push" in row["actions"][0]:
+                c["forecast_n"] += 1
+                for name, action in zip(
+                    ("declare", "hold"), row["actions"], strict=True
+                ):
+                    c[name + "_draw_p"] += action["self_draw"]
+                    c[name + "_fold_p"] += (
+                        sum(p[2] for p in action["stance_by_seat"]) / 3
+                    )
+                    c[name + "_switch_p"] += sum(action["switch_after_push"]) / 3
+                    c[name + "_seat_hit_p"] += (
+                        sum(p[0] for p in action["later_by_seat"]) / 3
+                    )
             # One observation per decision and rival we trail, independent
             # of the number of walls. None can also mean no legal silent ron.
             if "was_ahead" in row:
@@ -844,6 +866,23 @@ def riichi_outcomes(rows):
             f"선언 시 차이 {(c['declare_delta'] - c['hold_delta']) / n:+,.0f}점"
         )
         if label.endswith(" 전체"):
+            if c["forecast_n"]:
+                print(
+                    "  같은 국면 예측  선언 / 보류 / 차이  상대 반응과 이후 방총은 상대 한 자리 평균"
+                )
+                for suffix, title in (
+                    ("draw_p", "내 쯔모"),
+                    ("seat_hit_p", "이후 방총"),
+                    ("fold_p", "상대 수비"),
+                    ("switch_p", "상대 직전 밀기 후 수비"),
+                ):
+                    declared, held = (
+                        c[name + "_" + suffix] / c["forecast_n"]
+                        for name in ("declare", "hold")
+                    )
+                    print(
+                        f"  {title}  {declared:.2%} / {held:.2%} / {100 * (declared - held):+.2f}%p"
+                    )
             if c["fixed_n"]:
                 print(
                     f"  현재 대기로 직격 시 역전선  앞선 상대 {c['fixed_n']}건  "

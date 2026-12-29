@@ -164,18 +164,36 @@ class Predictions:
                 ("ron_overtake", current[..., 8].sigmoid(), up),
                 ("hit_overtaken", current[..., 9].sigmoid(), down),
             )
+            amounts = ()
+            if current.size(-1) > 10 and labels.size(1) >= 1251:
+                extra, amounts = op.Responses.outcome_targets(current, labels)
+                reply = current[..., 17:20].softmax(-1)
+                events += tuple((key, score.sigmoid(), y) for key, score, y in extra)
+                events += tuple(
+                    (
+                        key,
+                        reply[..., i],
+                        (closed == i).long().masked_fill(closed < 0, -1),
+                    )
+                    for i, key in ((1, "riichi"), (2, "dama"))
+                )
+                amounts = tuple(
+                    (key, torch.nn.functional.softplus(score) * 8000 - y * 100, y)
+                    for key, score, y in amounts
+                )
             for arm, name in enumerate(op.Responses.ARMS):
                 active = valid[:, None] & (labels[:, 1223:1224] == arm)
                 for key, prob, truth in events:
                     self.binary(
                         f"response_{name}_{key}", prob, truth.masked_fill(~active, -1)
                     )
-                keep = (paid >= 0) & active
-                clean = error.masked_fill(~keep, 0)
-                key = f"response_{name}_points"
-                self.errors[key] = self.errors.get(key, 0) + torch.stack(
-                    (keep.float().sum(), clean.abs().sum(), clean.sum())
-                )
+                for suffix, delta, target in (("points", error, paid), *amounts):
+                    keep = (target >= 0) & active
+                    clean = delta.masked_fill(~keep, 0)
+                    key = f"response_{name}_{suffix}"
+                    self.errors[key] = self.errors.get(key, 0) + torch.stack(
+                        (keep.float().sum(), clean.abs().sum(), clean.sum())
+                    )
         self.binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
         sl = slice(1, 35)
         waits = y[:, :3, sl]

@@ -150,6 +150,17 @@ def preflight(args, mark=print):
         print(
             "상대별 공수 · 리치 · 다마 텐파이 예측  보류·울기·리치별 론과 방총 시 역전"
         )
+    if plan.early_faces:
+        print("공개 예측기 첫 층부터 자리별 34패와 버림패·부로 상호 참조")
+    if plan.pair_hands:
+        print("상대별 손패 3세트  각 14칸과 비교 토큰 1개")
+        if plan.early_faces:
+            start = max(3, config["arch"]["predictor_layers"] + 1)
+            print(
+                f"손패 묶음은 첫 층부터 판·해당 상대 좌석 참조  {start}층부터 내 자리와 해당 상대의 34패·버림패·부로 참조"
+            )
+    if plan.action_outcomes:
+        print("선택 유형별 론·방총·쯔모 확률과 타점·역전, 상대 리치·다마·부로 반응")
     if plan.meld_visibility:
         print("치·퐁 후 공개 텐파이와 대기 예측 사용")
     if plan.canonical_suits:
@@ -168,7 +179,7 @@ def preflight(args, mark=print):
         else "기존 34패 1층 · 상대 손패 보정 1회"
     )
     print(
-        f"예측기 공개 이력 {config['arch']['predictor_layers']}층 · {reader}  34패 통과·울기 이력 {plan.reader_passage}  상가·타가 타패 {plan.reader_discard_sources}  마지막 층 전체 버림패 {plan.reader_all_rivers}"
+        f"예측기 공개 이력 {config['arch']['predictor_layers']}층 폭 {config['arch']['predictor_width']} · {reader} 폭 {config['arch']['reader_width']}  34패 통과·울기 이력 {plan.reader_passage}  상가·타가 타패 {plan.reader_discard_sources}  마지막 층 전체 버림패 {plan.reader_all_rivers}"
     )
     if plan.wu_tables:
         print(

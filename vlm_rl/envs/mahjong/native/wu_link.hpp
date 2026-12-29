@@ -12,10 +12,11 @@ struct Event {
 struct Truth {
     int16_t seats[4][205], open[3], rank, shapes[4][34],
             next[3], moves[3], release[4][34], win, tsumo[3][3],
-            result[3][11], prices[3][17], own[3], valid, meld_goals[4], stance[3], declare[3], branch, later_hit[3], later_ron[3], later_points[3], personal[3], arm, option, reversal[3];
+            result[3][11], prices[3][17], own[3], valid, meld_goals[4], stance[3], declare[3], branch, later_hit[3], later_ron[3], later_points[3], personal[3], arm, option, reversal[3],
+            ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3];
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==113*4);
-static_assert(sizeof(Truth)==1228*2);
+static_assert(sizeof(Truth)==1251*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // A scored three-set pattern leaves just one free set and one pair.
 // They cannot supply an extra rank in all three suits. Hence the rank
@@ -59,7 +60,9 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
     e.winner[s]=1+(w.source==s);
     // Hundred-point units paid by the discarder to this winner, including
     // honba and pao splits. Riichi sticks are credited only to the winner.
-    e.paid[s]=-w.delta[w.source];
+    if(w.source==s) {
+        for(int i=0;i<4;++i) e.paid[i]=i==s?w.delta[s]-10*pre.sticks:-w.delta[i];
+    } else e.paid[s]=-w.delta[w.source];
     int value=0;
     for(int k=10;k<=20;++k) value+=yaku(w,k);
     int han=w.han+w.ura;
@@ -83,7 +86,7 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
 // quiet board, safety against at least one seat. Other entries refer only
 // to that particular observer. Never use hidden waits to infer intention.
 inline void response(Event& e,const Output& pre,int action,const wu_resident::Labels* raw,
-                     const long long* outcomes,int width) {
+                     const long long* outcomes,int width,int grouped) {
     int s=pre.turn;
     const auto& me=pre.p[s];
     for(int j=0;j<4;++j) e.stance[j]=-1;
@@ -114,6 +117,14 @@ inline void response(Event& e,const Output& pre,int action,const wu_resident::La
     }
     if(!seen || chosen==99) return;
     e.compare=attack==best && retreat>best;
+    if(grouped) {
+        // Classify the observed choice before looking at any later event.
+        // A call follow-up has no drawn tile. Use the best legal shanten.
+        if(before==99) before=best;
+        bool safe=chosen_safe&(1<<s);
+        e.compare=me.closed() && chosen==0 ? 4 :
+                  !safe && chosen<=before ? 2 : safe && chosen>=before ? 3 : 0;
+    }
     for(int p=0;p<4;++p) {
         int bit=1<<p;
         // Preserve uncertainty for constrained hands and safe efficient cuts.
@@ -129,7 +140,7 @@ inline void response(Event& e,const Output& pre,int action,const wu_resident::La
 }
 inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output& post,
                    int action,const wu_resident::Labels* raw,Truth* y,
-                   const long long* outcomes,int width,int immediate) {
+                   const long long* outcomes,int width,int immediate,int grouped) {
     int s=pre.turn;
     Option a=pre.choices[action];
     int k=a.kind();
@@ -142,7 +153,7 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
         if(pre.p[p].flags&Reached) e.pressure|=1<<p;
         else if(pre.p[p].closed() && pre.score[p]>=10 && pre.live>=4) e.eligible|=1<<p;
     }
-    if(k==Cut || k==Reach) response(e,pre,action,raw,outcomes,width);
+    if(k==Cut || k==Reach) response(e,pre,action,raw,outcomes,width,grouped);
     for(int j=0;j<width;++j) {
         const auto* row=outcomes+232*j;
         if(row[0]==action+1)
@@ -214,7 +225,7 @@ struct Future {
     const Event* second_cut[4];
     const Event* last_cut;
 };
-inline void resolve(const Event& e,const Event& end,const Event& last, Future& f,Truth* y) {
+inline void resolve(const Event& e,const Event& end,const Event& last, Future& f,Truth* y,const Event* events) {
     int s=e.seat,k=e.kind;
     if(y) {
         // A pass followed by accepting another meld on the same tile did
@@ -222,15 +233,17 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
         bool call=e.offer && !(k==Pass && f.who==s && f.called>=Chi && f.called<=Open);
         bool forced=call && (k==Chi || k==Pon);
         const auto* limit=forced ? f.second_cut[s] : f.next_cut[s];
-        // Compare ordinary pushes and folds only when both exist.
-        // Same-tile declaration pairs keep their own supervision.
-        bool style=k==Cut && e.compare && e.stance[s]>=0 && e.stance[s]<=2 && !e.pair;
-        bool direct=end.payer==s && ((e.pair || style) ? !f.last_cut :
+        // Legacy compare=1 requires a push/fold pair. New classes can
+        // stand alone, including closed tenpai without a legal declaration.
+        bool held=e.pair || (k==Cut && e.compare==4);
+        bool style=k==Cut && !held && (e.compare>=2 ||
+                    (e.compare==1 && e.stance[s]>=0 && e.stance[s]<=2));
+        bool direct=end.payer==s && ((held || style) ? !f.last_cut :
                     forced && f.last_cut && f.last_cut==f.next_cut[s]);
         int pressure=e.pressure | (k==Reach?1<<s:0);
-        bool tracked=e.pair || call || style;
+        bool tracked=held || call || style;
         if(tracked) {
-            y->arm=call ? (k==Pass?2:k-Chi+3) : style ? 6+(e.stance[s]==2) : int(k==Reach);
+            y->arm=call ? (k==Pass?2:k-Chi+3) : style ? 6+(e.compare==1 ? e.stance[s]==2 : e.compare==3) : int(k==Reach);
             y->option=e.offer;
         }
         y->rank=last.rank[s];
@@ -262,6 +275,21 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
                 y->later_hit[j]=end.payer==s && end.winner[p]!=0;
                 y->later_ron[j]=end.payer==p && end.winner[s]!=0;
                 if(y->later_hit[j]) y->later_points[j]=end.paid[p];
+                if(y->later_ron[j]) y->ron_gain[j]=end.paid[s];
+                y->self_draw=(end.winner[s]&3)==2;
+                if(y->self_draw) {
+                    y->draw_gain=end.paid[s];
+                    if(e.before[s]>e.before[p]) y->draw_up[j]=end.after[s]<end.after[p];
+                }
+                if((end.winner[p]&3)==2) {
+                    y->draw_paid[j]=end.paid[s];
+                    y->draw_value[j]=end.paid[p];
+                    if(e.before[s]<e.before[p]) y->draw_down[j]=end.after[s]>end.after[p];
+                }
+                // An accepted meld is an overlapping outcome of a cut,
+                // never an input to the decision that offered the tile.
+                if(k==Cut || k==Reach)
+                    y->triggered[j]=f.called>=Chi && f.called<=Open && f.who==p;
                 // Compare with the order BEFORE our choice (also before the
                 // riichi deposit). Only the corresponding payer/winner can
                 // supply a conditional reversal. Other pairs stay unlabelled.
@@ -276,7 +304,22 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
                (!limit || reply<limit) && reply->pressure==pressure) {
                 y->branch=pressure!=0;
                 y->stance[j]=reply->stance[p];
-                if(tracked) y->personal[j]=reply->stance[s];
+                if(tracked) {
+                    y->personal[j]=reply->stance[s];
+                    // Did an observed push turn into a defensive discard?
+                    // Stay in this hand. Forced or ambiguous cuts cannot
+                    // establish a change of intent in either direction.
+                    if(reply->stance[s]>=0 && reply->stance[s]<=2) {
+                        for(int i=e.prev-1;i>=0;i=events[i].prev-1) {
+                            const auto& prior=events[i];
+                            if(prior.done) break;
+                            if(prior.seat!=p || (prior.kind!=Cut && prior.kind!=Reach)) continue;
+                            if(prior.stance[s]==0 || prior.stance[s]==1)
+                                y->switched[j]=reply->stance[s]==2;
+                            break;
+                        }
+                    }
+                }
                 if((e.eligible&(1<<p)) && (reply->eligible&(1<<p)))
                     y->declare[j]=reply->kind==Reach?1:reply->post_ready?2:0;
             }
@@ -326,7 +369,7 @@ extern "C" void wu_record(
     const wu_table::Table* states,const wu_resident::Spec* spec,const long long* action,
     const long long* outcomes, const wu_resident::Labels* labels,
     wu_link::Cursor* cursor,wu_link::Event* events,wu_link::Truth* truth,
-    int width,int immediate,int base,int learning,int n) {
+    int width,int immediate,int base,int learning,int grouped,int n) {
 #ifdef __CUDACC_RTC__
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n) return;
@@ -336,7 +379,7 @@ extern "C" void wu_record(
     int slot=spec[i].slot;
     wu_link::record(cursor[slot/2],events[i],base+i,states[slot].o,states[slot^1].o,
                     int(action[i]),learning?labels+i:nullptr,learning?truth+i:nullptr,
-                    outcomes+i*232*width,width,immediate);
+                    outcomes+i*232*width,width,immediate,grouped);
 #ifndef __CUDACC_RTC__
     }
 #endif
@@ -368,7 +411,7 @@ extern "C" void wu_resolve(
                 for(int j=0;j<3;++j) f.held[s][j]=2;
             }
         }
-        wu_link::resolve(e,events[end],events[tail],f,truth+row);
+        wu_link::resolve(e,events[end],events[tail],f,truth+row,events);
     }
 #ifndef __CUDACC_RTC__
     }

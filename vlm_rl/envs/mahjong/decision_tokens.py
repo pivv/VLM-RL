@@ -195,6 +195,11 @@ class DrawEncoder(nn.Module):
         mass = available * valid
         x = draw_recovery.draw_features(plans, mass)
         x = self.project(x) + self.face
+        if hasattr(self, "switch"):
+            flags = plans[..., 3]
+            x = x + self.switch(
+                torch.stack(((flags & 128) != 0, (flags & 256) != 0), -1).to(x.dtype)
+            )
         if passage is not None:
             # Present evidence can inform the gate, never the future draw mass.
             x = x + passage[:, None]

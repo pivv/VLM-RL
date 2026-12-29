@@ -34,7 +34,7 @@ def collection_options(parser):
 MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
-UPGRADES = ("opponent_style", "meld_visibility")
+UPGRADES = ("opponent_style", "meld_visibility", "action_outcomes")
 LEGACY_EVIDENCE = {
     "reader_passage": False,
     "reader_discard_sources": False,
@@ -43,6 +43,9 @@ LEGACY_EVIDENCE = {
     "reader_counts_only": False,
     "canonical_suits": False,
     "opponent_style": False,
+    "action_outcomes": False,
+    "pair_hands": False,
+    "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": True,
     "river_risk": False,
@@ -61,6 +64,9 @@ VRPO_EVIDENCE = {
     "reader_counts_only": False,
     "canonical_suits": False,
     "opponent_style": False,
+    "action_outcomes": False,
+    "pair_hands": False,
+    "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": False,
     "river_risk": True,
@@ -160,6 +166,15 @@ def evidence_options(parser):
             "opponent_style",
             "predict rival responses and conditional rank reversals after discards, calls and riichi",
         ),
+        (
+            "early_faces",
+            "read public 34-face tokens alongside discards and melds from layer one",
+        ),
+        ("pair_hands", "one separately masked view of our hand per rival"),
+        (
+            "action_outcomes",
+            "learn ron, tsumo, rank and call outcomes by chosen action class",
+        ),
         ("meld_visibility", "estimate our public readiness after chi and pon"),
         ("canonical_suits", "canonical suit order with physical green-tile indicators"),
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
@@ -233,6 +248,7 @@ FTT_MODEL = {
     "critic_layers": 4,
     "critic_draw_gate_layer": 1,
     "predictor_width": 192,
+    "reader_width": 192,
     "predictor_layers": 1,
     "reader_layers": 3,
     "reader_passage": True,
@@ -243,6 +259,9 @@ FTT_MODEL = {
     "reader_counts_only": True,
     "canonical_suits": True,
     "opponent_style": True,
+    "action_outcomes": True,
+    "pair_hands": True,
+    "early_faces": True,
     "meld_visibility": True,
 }
 
@@ -358,12 +377,22 @@ def settings(args, count, saved=None, *, completed=0):
     saved = saved or {}
     if not saved and getattr(args, "ftt_model", False):
         defaults = {k: v for k, v in FTT_MODEL.items() if getattr(args, k) is None}
+        if args.predictor_width is not None and args.reader_width is None:
+            defaults["reader_width"] = args.predictor_width
         if args.reader_passage is False:
             defaults.pop("reader_discard_sources", None)
         if args.hand_ron:
             defaults.pop("reader_counts_only", None)
         if args.hand_ron or args.reader_counts_only is False:
             defaults.pop("opponent_style", None)
+            defaults.pop("early_faces", None)
+        if (
+            args.hand_ron
+            or args.reader_counts_only is False
+            or args.opponent_style is False
+        ):
+            defaults.pop("action_outcomes", None)
+            defaults.pop("pair_hands", None)
         args = argparse.Namespace(**(vars(args) | defaults))
     if saved.get("jax_tables"):
         raise ValueError(
@@ -441,6 +470,12 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError(
             "--reader-counts-only requires a joint reader without --hand-ron"
         )
+    if evidence["early_faces"] and not evidence["reader_counts_only"]:
+        raise ValueError("--early-faces requires --reader-counts-only")
+    if evidence["pair_hands"] and not evidence["opponent_style"]:
+        raise ValueError("--pair-hands requires --opponent-style")
+    if evidence["action_outcomes"] and not evidence["opponent_style"]:
+        raise ValueError("--action-outcomes requires --opponent-style")
     if evidence["opponent_style"] and (
         not evidence["reader_counts_only"] or not ffn or (depth or 0) < 2
     ):
