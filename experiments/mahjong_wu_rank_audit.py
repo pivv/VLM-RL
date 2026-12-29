@@ -13,6 +13,7 @@ import torch
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_grp as grp
 from experiments import mahjong_wu_audit as audit
+from experiments import mahjong_wu_defense as defense
 from experiments.mahjong_arena_stats import CALLS, ron_style
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
@@ -31,9 +32,9 @@ def read_game(job):
 
 
 CAUSES = {
-    "riichi": "리치 방총",
-    "open": "부로 방총",
-    "dama": "다마 방총",
+    "riichi": "리치자에 방총",
+    "open": "부로자에 방총",
+    "dama": "다마에 방총",
     "multiple": "복수 론 방총",
     "tsumo": "쯔모",
     "other": "타가 간 론",
@@ -54,7 +55,24 @@ def drop_cause(hand, seat):
     return ron_style(wins, ready, called)
 
 
-def entries(game, owners, counts):
+def payer_move(moves, deal, seat):
+    if not moves:
+        return "unknown"
+    # The winning player's style is independent of the payer's declaration.
+    # Use the same definitions as arena-defense, including forced draws.
+    actions = [
+        row
+        for row in moves
+        if row["deal"] == deal and row["action"][0] not in ("pass", "ron")
+    ]
+    if not actions or actions[-1]["seat"] != seat:
+        raise ValueError("론 방총자와 패보의 마지막 행동 불일치")
+    source = actions.pop()
+    prior = {row["seat"] for row in actions if row["action"][0] == "riichi"}
+    return defense.discard_source(source, prior)
+
+
+def entries(game, owners, counts, moves=None):
     """One observation per seat at first entry, even after multiple renchan."""
     seen = set()
     scores = [25000] * 4
@@ -63,7 +81,7 @@ def entries(game, owners, counts):
     # into fourth, including a West-round extension after South 4.
     dropped = None
     at_risk = []
-    for hand in game["rounds"]:
+    for deal, hand in enumerate(game["rounds"]):
         r = hand["round"]
         if r in (6, 7) and r not in seen:
             seen.add(r)
@@ -71,19 +89,23 @@ def entries(game, owners, counts):
                 rank = placement.index(scores, s) + 1
                 counts[owners[s], r, rank, final] += 1
                 if s == last and rank != 4:
-                    at_risk.append(r)
+                    at_risk.append((r, rank))
         if (
             placement.index(scores, last) != 3
             and placement.index(hand["scores"], last) == 3
         ):
-            dropped = hand
+            dropped = deal
         scores = hand["scores"]
     if at_risk:
         if dropped is None or placement.index(scores, last) != 3:
             raise ValueError("최종 4위와 국별 점수가 일치하지 않습니다.")
-        cause = drop_cause(dropped, last)
-        for r in at_risk:
+        cause = drop_cause(game["rounds"][dropped], last)
+        source = (
+            payer_move(moves, dropped, last) if cause in defense.STYLES else "other"
+        )
+        for r, rank in at_risk:
             counts[owners[last], r, cause] += 1
+            counts[owners[last], r, rank, cause, source] += 1
 
 
 def fraction(x, n):
@@ -94,7 +116,7 @@ def actual(jobs):
     by_name = defaultdict(Counter)
     for job in jobs:
         data, owners = read_game(job)
-        entries(data["match"], owners, by_name[job[2]["opponent"]])
+        entries(data["match"], owners, by_name[job[2]["opponent"]], data.get("moves"))
     print("실전  각 국 첫 진입 → 반장 최종 순위  연장 중복 제외  도달한 좌석만 집계")
     rows = []
     for name, counts in by_name.items():
@@ -104,6 +126,13 @@ def actual(jobs):
                     [counts[wu, r, i, j] for j in range(1, 5)] for i in range(1, 5)
                 ]
                 causes = {k: counts[wu, r, k] for k in CAUSES}
+                detail = [
+                    {"entry_rank": rank, "cause": cause, "source": source, "count": n}
+                    for rank in (1, 2, 3)
+                    for cause in CAUSES
+                    for source in (*defense.SOURCES, "unknown", "other")
+                    if (n := counts[wu, r, rank, cause, source])
+                ]
                 rows.append(
                     {
                         "opponent": name,
@@ -111,6 +140,7 @@ def actual(jobs):
                         "round": r,
                         "transitions": matrix,
                         "last_drop": causes,
+                        "last_drop_by_rank": detail,
                     }
                 )
                 drops = sum(x[3] for x in matrix[:3])
@@ -126,6 +156,20 @@ def actual(jobs):
                         "  마지막 4위 추락 국 정산  "
                         + "  ".join(f"{CAUSES[k]} {v}" for k, v in causes.items())
                     )
+                src = Counter()
+                for item in detail:
+                    if item["entry_rank"] == 3:
+                        src[item["source"]] += item["count"]
+                fallen = matrix[2][3]
+                if src.total() != fallen:
+                    raise ValueError("3위 출발 후 최종 4위 집계 불일치")
+                print(
+                    f"{name} 남{r - 3}국 {'WU' if wu else '상대'}  3위 출발  "
+                    f"추락 {fraction(fallen, sum(matrix[2]))}  본인 방총 {fallen - src['other']}  "
+                    f"선언패 {src['declare']}  리치 후 {src['locked']}  자유 선택 {src['choice']}  "
+                    f"강제 {src['forced']}  창깡 {src['kan']}  방총 외 {src['other']}"
+                    + (f"  타패 기록 없음 {src['unknown']}" if src["unknown"] else "")
+                )
     return rows
 
 

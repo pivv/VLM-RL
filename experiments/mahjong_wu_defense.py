@@ -19,6 +19,20 @@ SOURCES = {
 }
 
 
+def discard_source(row, ready):
+    """Classify the payer's move using declarations made before that move."""
+    kind = row["action"][0]
+    if kind in ("chakan", "ankan"):
+        return "kan"
+    if row["seat"] in ready:
+        return "locked"
+    if kind == "riichi":
+        return "declare"
+    if kind != "discard":
+        raise ValueError("expected a discard, declaration or kan")
+    return "forced" if row["forced"] else "choice"
+
+
 def scan(data, candidate, counts, *, both=False):
     """Select discard decisions. Group multiple winners by source event."""
     game = data["match"]
@@ -49,17 +63,7 @@ def scan(data, candidate, counts, *, both=False):
             if kind not in ("riichi", "discard", "chakan", "ankan"):
                 continue
             threats = bool(ready - {s})
-            state = (
-                "kan"
-                if kind in ("chakan", "ankan")
-                else "locked"
-                if s in ready
-                else "declare"
-                if kind == "riichi"
-                else "forced"
-                if row["forced"]
-                else "choice"
-            )
+            state = discard_source(row, ready)
             c[f"offers.{state}"] += 1
             hit = i == last and bool(wins)
             if hit:

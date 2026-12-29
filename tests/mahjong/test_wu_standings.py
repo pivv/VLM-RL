@@ -194,6 +194,62 @@ def test_south_entry_renchan_and_repeated_drop():
     assert audit.drop_cause({"wins": [{"seat": 2}]}, 0) == "tsumo"
 
 
+@pytest.mark.parametrize(
+    ("kind", "declared", "forced", "source"),
+    [
+        ("riichi", False, False, "declare"),
+        ("discard", True, True, "locked"),
+        ("discard", False, False, "choice"),
+        ("discard", False, True, "forced"),
+        ("chakan", False, False, "kan"),
+    ],
+)
+def test_drop_separates_winner_style_and_payer_action(
+    tmp_path, capsys, kind, declared, forced, source
+):
+    import json
+
+    from experiments import mahjong_wu_rank_audit as audit
+
+    def move(seat, action, deal=1):
+        return {"seat": seat, "action": [action], "deal": deal, "forced": forced}
+
+    # A declaration on an earlier hand must not affect this one. Seat 3's
+    # open ron can be against a declaration, a locked discard or a free choice.
+    moves = [move(2, "riichi", 0), move(3, "pon")]
+    if declared:
+        moves.append(move(2, "riichi"))
+    moves.extend([move(2, kind), move(0, "pass"), move(3, "ron")])
+    match = {
+        "seed": 42,
+        "focal": 2,
+        "ranks": [1, 2, 4, 3],
+        "rounds": [
+            {"round": 6, "scores": [32000, 28000, 21000, 19000]},
+            {
+                "round": 7,
+                "scores": [32000, 28000, 17000, 23000],
+                "wins": [{"seat": 3, "from": 2}],
+                "actions": [{"kind": "pon", "seat": 3}],
+            },
+        ],
+    }
+    path = tmp_path / "42-ppo.json"
+    path.write_text(json.dumps({"moves": moves, "match": match}))
+    identity = {"seed": 42, "focal": 2, "side": "ppo", "opponent": "mahjax"}
+    rows = audit.actual([(path, None, identity, None)])
+    for row in rows:
+        if row["wu"]:
+            assert row["last_drop_by_rank"] == [
+                {"entry_rank": 3, "cause": "open", "source": source, "count": 1}
+            ]
+        else:
+            assert not row["last_drop_by_rank"]
+    assert (
+        "남4국 WU  3위 출발  추락 1/1 (100.0%)  본인 방총 1" in capsys.readouterr().out
+    )
+
+
 def test_terminal_paired_trials_and_q_coverage():
     from experiments import mahjong_wu_rank_audit as audit
 
