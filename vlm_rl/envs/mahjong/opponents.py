@@ -188,7 +188,17 @@ class Responses(nn.Module):
 
     OUTCOMES = 17  # additional detached Actor fields per rival
 
-    def __init__(self, width, dim, *, outcomes=False, pair_hands=False, hand_dim=None):
+    def __init__(
+        self,
+        width,
+        dim,
+        *,
+        outcomes=False,
+        pair_hands=False,
+        hand_dim=None,
+        forecast_fields=0,
+        settlement_fields=0,
+    ):
         super().__init__()
         self.predict = nn.Sequential(
             nn.Linear(2 * width + 24, width),
@@ -198,12 +208,16 @@ class Responses(nn.Module):
         hand_dim = hand_dim or dim
         self.face = nn.Embedding(69, hand_dim, padding_idx=0)
         self.pair_hands = pair_hands
-        self.tile = nn.Linear(10 if pair_hands else 12, hand_dim)
+        tile_fields = 10 if pair_hands else 12
+        self.tile = nn.Linear(tile_fields + 2 * settlement_fields, hand_dim)
         hidden = width // 2
         self.context = nn.Linear(width + dim, hidden)
         self.pressure = nn.Linear(self.PUBLIC, hidden, bias=False)
         self.option = nn.Linear(8 + 3 + 5 + 3 + 3, hidden, bias=False)
-        self.threshold = nn.Linear(4, hidden, bias=False)
+        self.threshold = nn.Linear(4 + settlement_fields, hidden, bias=False)
+        if settlement_fields:
+            nn.init.zeros_(self.tile.weight[:, tile_fields:])
+            nn.init.zeros_(self.threshold.weight[:, 4:])
         self.exposure = nn.Sequential(nn.GELU(), nn.Linear(hidden, 10))
         with torch.no_grad():
             self.predict[-1].bias.view(2, self.PUBLIC)[:, 6:] = -3.0
@@ -216,6 +230,10 @@ class Responses(nn.Module):
             with torch.no_grad():
                 self.future.bias.zero_()
                 self.future.bias[[1, 4, 8, 9, 10]] = -3.0
+        if forecast_fields:
+            # Shared by all three rivals. Project these fields once per hand.
+            self.forecast = nn.Linear(forecast_fields, hand_dim, bias=False)
+            nn.init.zeros_(self.forecast.weight)
 
     def personal(self, state, faces, shape, safety, forecast=None, settlement=None):
         # Same suit order as the 34-face queries. Melds stay in public history.

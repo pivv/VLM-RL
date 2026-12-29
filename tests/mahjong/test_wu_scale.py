@@ -97,6 +97,7 @@ def test_fleet_passes_the_preflight_recipe_to_ppo(tmp_path, monkeypatch, switche
             "reader_layers",
             "reader_ffn",
             "wu_arch",
+            "width",
             "oracle_forecast",
             "oracle_risk",
             "league_size",

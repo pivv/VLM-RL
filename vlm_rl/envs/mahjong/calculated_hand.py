@@ -46,18 +46,7 @@ SETTLEMENT_COLUMNS = {
 }
 
 
-def extend_settlement_inputs(policy):
-    """Widen the existing Linear layers without changing old columns or RNG."""
-    for name, (_, width) in SETTLEMENT_COLUMNS.items():
-        layer = policy.get_submodule(name.removesuffix(".weight"))
-        layer.in_features += width
-        layer.weight = nn.Parameter(
-            nn.functional.pad(layer.weight.detach(), (0, width))
-        )
-    policy.register_load_state_dict_pre_hook(_load_split_settlement)
-
-
-def _load_split_settlement(module, state, prefix, *args):
+def load_split_settlement(module, state, prefix, *args):
     # Also support old review, duel and league models loaded without an optimizer.
     for name, (extra, width) in SETTLEMENT_COLUMNS.items():
         if prefix + extra in state:
@@ -378,13 +367,16 @@ def oracle_fields(values, extra=()):
 class CalculatedInput(nn.Module):
     """Each tower projects the same frozen inputs using its own weights."""
 
-    def __init__(self, width, *, oracle=False):
+    def __init__(self, width, *, oracle=False, rival_settlement=False):
         super().__init__()
         self.oracle = oracle
         inputs = ORACLE_FIELDS if oracle else INPUTS + placement.FEATURES + 3
-        self.project = nn.Linear(inputs, width, bias=False)
+        extra = 3 * (SETTLEMENT_FIELDS - 1) if rival_settlement else 0
+        self.project = nn.Linear(inputs + extra, width, bias=False)
         self.reach = None if oracle else nn.Linear(width, width, bias=False)
         nn.init.xavier_uniform_(self.project.weight, gain=0.2)
+        if extra:
+            nn.init.zeros_(self.project.weight[:, inputs:])
 
     def forward(
         self, values, ranks, opened, choices, inventory, *, draw=None, settlement=None

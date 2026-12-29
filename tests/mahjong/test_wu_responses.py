@@ -877,11 +877,16 @@ def test_ftt_outcomes_change_actor_only_and_critic_reads_calculated_draws():
         for a, b in zip(act, changed):
             assert not torch.equal(a, b)
         assert torch.equal(q, after)
+        # The supervised final-rank distribution is also private to the actor.
+        model.placement_head.readout.bias[3].add_(4)
+        ranked, _, _, ranked_q = model((*x, packet), **kw)
+        assert not torch.equal(changed, ranked)
+        assert torch.equal(after, ranked_q)
         model.critic_calculation.draw.weight.normal_(std=0.1)
         model.central.forecast.draw.weight.normal_(std=0.1)
         model.critic_features.actions.draw_encoder.switch.weight.normal_(std=0.1)
         again, _, _, updated = model((*x, packet), **kw)
-        assert torch.equal(changed, again)
+        assert torch.equal(ranked, again)
         assert not torch.equal(after, updated)
         prefix = model((*x, packet[:1]), _wu_critic_rows=1, **kw)[-1]
         torch.testing.assert_close(updated[:1], prefix, rtol=1e-5, atol=1e-5)
@@ -1075,7 +1080,27 @@ def test_ftt_transformer_widths_and_public_faces_from_first_layer(monkeypatch):
         ([*model.public_encoder.layers, *reader.joint_encoder.layers], 4),
     ):
         assert [layer.self_attn.embed_dim for layer in stack] == [192] * depth
+        for block in stack:
+            assert block.linear1.weight.shape == (384, 192)
+            assert block.linear2.weight.shape == (192, 384)
+    for decoder in (model.actor_decoder.decoder, model.critic_decoder):
+        assert isinstance(decoder.alternatives.project_in, torch.nn.Identity)
+        assert isinstance(decoder.alternatives.project_out, torch.nn.Identity)
+    assert isinstance(model.public_in, torch.nn.Identity)
+    assert isinstance(model.public_out, torch.nn.Identity)
     assert isinstance(reader.bridge, torch.nn.Identity)
+    for adapter in (
+        model.hand_input.adapt,
+        model.critic_inputs.hand_input.adapt,
+        model.actor_decoder.decoder.alternatives.board,
+        model.actor_decoder.decoder.alternatives.option,
+        model.critic_decoder.alternatives.board,
+        model.critic_decoder.alternatives.option,
+        model.public_inputs.token_input,
+        reader.token_input,
+        reader.pair_input,
+    ):
+        assert adapter.mlp[1].weight.shape == adapter.mlp[3].weight.shape == (192, 192)
     table = chi_table()
     table.play(1)
     x = model._inputs([table.observation])

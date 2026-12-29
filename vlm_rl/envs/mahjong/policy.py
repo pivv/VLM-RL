@@ -915,7 +915,8 @@ class MahjongPolicy(DiscreteActorCritic):
         self.public_inputs = None
         if self.public_players:
             self.public_state = nn.Linear(20 + int(match_format), width)
-            self.public_in = self.public_out = nn.Identity()
+            self.public_in = nn.Identity()
+            self.public_out = nn.Identity()
             predictor_width = wu_arch["predictor_width"] if wu_arch else width
             if predictor_width != width:
                 self.public_in = nn.Linear(width, predictor_width)
@@ -1209,7 +1210,9 @@ class MahjongPolicy(DiscreteActorCritic):
                     self.placement_option = nn.Linear(
                         calc.INPUTS, hand_width, bias=False
                     )
-                    self.actor_decoder.forecast = calc.CalculatedInput(width)
+                    self.actor_decoder.forecast = calc.CalculatedInput(
+                        width, rival_settlement=rival_settlement
+                    )
                     # Retain the separate supervised call task with a linear readout.
                     self.open_hand.predict = nn.Linear(
                         calc.INPUTS + CALL_FEATURES - 1, 3
@@ -1244,9 +1247,11 @@ class MahjongPolicy(DiscreteActorCritic):
                     self.critic_features.actions.outcomes = deepcopy(
                         self.actions.outcomes
                     )
-                    nn.init.xavier_uniform_(
-                        self.actor_decoder.forecast.project.weight, gain=0.2
-                    )
+                    # CalculatedInput initializes all its own columns.
+                    if not calculated_hand:
+                        nn.init.xavier_uniform_(
+                            self.actor_decoder.forecast.project.weight, gain=0.2
+                        )
                     nn.init.xavier_uniform_(self.actor_targets.weight, gain=0.2)
                     nn.init.xavier_uniform_(self.actor_seats.weight, gain=0.2)
                     self.critic_targets = deepcopy(self.actor_targets)
@@ -1447,8 +1452,8 @@ class MahjongPolicy(DiscreteActorCritic):
             self.actor_decoder.forecast.reach = self.critic_forecast.early.reach = None
 
             if wu_arch:
-                # Keep local feature encoders and action heads fixed. Only change
-                # the joint Transformer between the input and readout adapters.
+                # The FTT preset uses one width end to end. Keep projections
+                # only for older checkpoints and explicit mixed-width runs.
                 for tower, name, decoder, features, gate in (
                     (
                         "actor",
@@ -1618,7 +1623,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.actor_decision.weight[:, old.in_features :].zero_()
         if not oracle_predictor:
             with torch.random.fork_rng(devices=[]):
-                self._build_oracle_inputs(width)
+                self._build_oracle_inputs(width, rival_settlement)
         self.oracle_draws = oracle_draws
         if oracle_draws:
             if oracle_predictor or not oracle_forecast:
@@ -1701,6 +1706,10 @@ class MahjongPolicy(DiscreteActorCritic):
                         outcomes=action_outcomes,
                         pair_hands=pair_hands,
                         hand_dim=hand_dim,
+                        forecast_fields=calc.MATCHUP_FIELDS if matchup_forecast else 0,
+                        settlement_fields=calc.SETTLEMENT_FIELDS
+                        if rival_settlement
+                        else 0,
                     )
                     self.actor_style = nn.Linear(
                         2 * self.opponents.responses.PUBLIC
@@ -1734,13 +1743,8 @@ class MahjongPolicy(DiscreteActorCritic):
                     self.actor_meld_visibility = nn.Linear(3, width, bias=False)
                     nn.init.zeros_(self.actor_meld_visibility.weight)
 
-            if matchup_forecast:
-                with torch.random.fork_rng(devices=[]):
-                    project = nn.Linear(calc.MATCHUP_FIELDS, hand_dim, bias=False)
-                    nn.init.zeros_(project.weight)
-                    self.opponents.responses.forecast = project
             if rival_settlement:
-                calc.extend_settlement_inputs(self)
+                self.register_load_state_dict_pre_hook(calc.load_split_settlement)
             if pair_input_mlp:
                 with torch.random.fork_rng(devices=[]):
                     reader.pair_input = decisions.Adapter(hand_dim)
@@ -1748,7 +1752,7 @@ class MahjongPolicy(DiscreteActorCritic):
                     nn.init.zeros_(reader.pair_input.mlp[-1].weight)
                     nn.init.zeros_(reader.pair_input.mlp[-1].bias)
 
-    def _build_oracle_inputs(self, width):
+    def _build_oracle_inputs(self, width, rival_settlement):
         """Keep the centralized tower independent of all learned observer outputs."""
         self.critic_opponents = self.critic_forecast = None
         self.critic_routes = self.critic_wait = self.critic_wait_position = None
@@ -1763,7 +1767,9 @@ class MahjongPolicy(DiscreteActorCritic):
         if self.ron_distribution:
             face_width -= ron_prices.FIELDS
         self.critic_table.faces = nn.Linear(face_width, width)
-        self.critic_calculation = calc.CalculatedInput(width, oracle=True)
+        self.critic_calculation = calc.CalculatedInput(
+            width, oracle=True, rival_settlement=rival_settlement
+        )
         self.critic_decision = nn.Linear(decision_risk.KNOWN_FIELDS, width, bias=False)
         outcomes = self.critic_features.actions.outcomes
         outcomes.pending = None

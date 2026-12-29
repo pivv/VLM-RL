@@ -3093,7 +3093,7 @@ def parse_args(argv=None):
     ap.add_argument(
         "--resume", action="store_true", help="continue the last saved training update"
     )
-    ap.add_argument("--width", type=int, default=32)
+    ap.add_argument("--width", "--input-width", type=int, default=32)
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--public-layers", type=int, default=1)
     ap.add_argument("--separate-public", action="store_true")

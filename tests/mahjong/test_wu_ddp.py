@@ -101,6 +101,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             },
             "reader_layers": preset["reader_layers"],
             "evidence": SimpleNamespace(
+                input_width=preset["input_width"],
                 reader_passage=True,
                 reader_counts_only=True,
                 canonical_suits=True,

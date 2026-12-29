@@ -239,6 +239,9 @@ DEFAULTS = {
 def policy_options(parser):
     """Policy switches understood by both the WU launcher and the fleet."""
     evidence_options(parser)
+    parser.add_argument(
+        "--input-width", type=int, help="shared WU token and readout width"
+    )
     parser.add_argument("--critic-mode", choices=("ppo", "vrpo"))
     parser.add_argument(
         "--reader-layers",
@@ -269,15 +272,17 @@ def policy_options(parser):
 
 # Only the launcher selects this preset. Old runs retain their own model and
 # training targets even when resumed via the same shell shortcut.
+FTT_WIDTH = 192
 FTT_MODEL = {
-    "actor_width": 192,
+    "input_width": FTT_WIDTH,
+    "actor_width": FTT_WIDTH,
     "actor_layers": 6,
     "draw_gate_layer": 2,
-    "critic_width": 192,
+    "critic_width": FTT_WIDTH,
     "critic_layers": 4,
     "critic_draw_gate_layer": 1,
-    "predictor_width": 192,
-    "reader_width": 192,
+    "predictor_width": FTT_WIDTH,
+    "reader_width": FTT_WIDTH,
     "predictor_layers": 1,
     "reader_layers": 3,
     "reader_passage": True,
@@ -441,6 +446,14 @@ def settings(args, count, saved=None, *, completed=0):
             "This run used the optional MahJax validation engine. "
             "Resume with its original revision or choose a new WU output directory."
         )
+    # Before input_width was recorded, WU always used the 128-wide recipe,
+    # even when every attention layer in the manifest was already 192-wide.
+    previous_width = saved.get("input_width", 128)
+    input_width = previous_width if args.input_width is None else args.input_width
+    if input_width < 1 or input_width % 4:
+        raise ValueError("--input-width must be positive and divisible by four")
+    if saved and input_width != previous_width:
+        raise ValueError("changing WU input width requires a new --out")
     arch = architecture(saved.get("arch", ORIGINAL_ARCH if saved else {}))
     for key in arch:
         if (value := getattr(args, key)) is not None:
@@ -605,6 +618,7 @@ def settings(args, count, saved=None, *, completed=0):
         "self_play_only": pure,
         "prism_step_share": share,
         "ron_distribution": prices,
+        "input_width": input_width,
         "arch": architecture(arch),
         "profile": profile,
         "shards": shards,
@@ -704,7 +718,13 @@ def policy_flags(config):
     for key in LEGACY_EVIDENCE:
         if config.get(key) is not None:
             result.append(("--" if config[key] else "--no-") + key.replace("_", "-"))
-    for key in ("critic_mode", "prism_step_share", "league_size", *EVENT_RATES):
+    for key in (
+        "input_width",
+        "critic_mode",
+        "prism_step_share",
+        "league_size",
+        *EVENT_RATES,
+    ):
         if config.get(key) is not None:
             result += ["--" + key.replace("_", "-"), str(config[key])]
     if config.get("reader_layers") is not None:

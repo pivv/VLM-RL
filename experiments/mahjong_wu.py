@@ -74,6 +74,20 @@ def _check_vrpo_isolation(model, inputs, hidden):
     return outputs
 
 
+def model_widths(config):
+    arch = config["arch"]
+    widths = [
+        arch[key + "_width"] for key in ("actor", "critic", "predictor", "reader")
+    ]
+    if not config.get("reader_ffn"):
+        widths.pop()
+    if len(set(widths)) == 1:
+        widths = widths[:1]
+    attention = "/".join(map(str, widths))
+    ffn = "/".join(str(2 * width) for width in widths)
+    return f"입력 {config['input_width']}  Transformer {attention}  FFN {ffn}"
+
+
 def preflight(args, mark=print):
     import numpy as np
     import torch
@@ -143,6 +157,7 @@ def preflight(args, mark=print):
         batch_features=features,
     )
     plan = ppo.parse_args(command[4:] + options.flags(config))[1]
+    print("모델 폭  " + model_widths(config))
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
@@ -1562,6 +1577,7 @@ def _main():
     elif args.action == "plan":
         config = options.settings(args, args.gpus or 2)
         print(config)
+        print("모델 폭  " + model_widths(config))
         if config["profile"] == "large":
             if config["wu_lr"] == "ftt":
                 scale.describe_ftt(

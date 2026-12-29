@@ -41,6 +41,8 @@ def test_ftt_server_preset_and_staged_resume():
         env=dict(os.environ, PYTHON_BIN=sys.executable),
     )
     cfg = ast.literal_eval(plan.splitlines()[0])
+    assert cfg["input_width"] == 192
+    assert "입력 192  Transformer 192  FFN 384" in plan
     model = mixed.policy_from_config(ppo.training_config(build(cfg)))
     assert len(model.encoder.layers) + len(model.actor_decoder.decoder.layers) == 6
     assert len(model.critic_encoder.layers) + len(model.critic_decoder.layers) == 4
@@ -89,6 +91,23 @@ def test_ftt_server_preset_and_staged_resume():
         for s in arena.plan_for_run(cfg)
         if s.step <= 129 and "mahjax" in dict(s.pairs)
     ] == [(110, 54400), (116, 102400), (129, 204800)]
+
+
+def test_ftt_input_width_is_fixed_by_the_first_save():
+    current = setup("--ftt-model")
+    assert build(current).width == 192
+    assert build(options.settings(cli("--ftt-model"), 2, current)).width == 192
+    previous = dict(current)
+    del previous["input_width"]
+    legacy = options.settings(cli("--ftt-model"), 2, previous, completed=1)
+    assert build(legacy).width == 128
+    assert legacy["arch"] == current["arch"]
+    with pytest.raises(ValueError, match="new --out"):
+        options.settings(cli("--ftt-model", "--input-width", "192"), 2, previous)
+    with pytest.raises(ValueError, match="new --out"):
+        options.settings(cli("--input-width", "128"), 2, current)
+    with pytest.raises(ValueError, match="input-width"):
+        setup("--ftt-model", "--input-width", "191")
 
 
 def test_arena_load_drops_collection_perturbations(tmp_path):
@@ -508,14 +527,17 @@ def test_ftt_predictor_switches_do_not_change_saved_runs():
         options.settings(cli("--wu-ron-pair-weight", "0"), 2, new)
 
 
-def test_separate_predictor_lr_only_changes_supervised_modules():
-    cfg = setup("--ftt-model", "--hand-ron")
+@pytest.mark.parametrize("width", (128, 192))
+def test_separate_predictor_lr_only_changes_supervised_modules(width):
+    cfg = setup("--ftt-model", "--hand-ron", "--input-width", str(width))
     model = mixed.policy_from_config(ppo.training_config(build(cfg)))
     head = model.opponents
     tracked = (
         model.encoder.layers[0].linear1.weight,
         model.critic_encoder.layers[0].linear1.weight,
-        model.public_in.weight,
+        model.public_in.weight
+        if width == 128
+        else model.public_inputs.token_input.mlp[1].weight,
         head.tiles.hand_ron[-1].weight,
         head.ron[0].weight,
         head.calls.predict[0].weight,

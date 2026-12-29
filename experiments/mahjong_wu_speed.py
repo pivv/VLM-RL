@@ -44,6 +44,8 @@ def example(
     # rewards and old log probabilities in the same order as the collector.
     cmd = recipe.command("public_players_forecast_critic", "train", experiment="WU")
     _, args = ppo.parse_args(cmd[4:] + ["--critic-mode", critic_mode])
+    if getattr(evidence, "input_width", None) is not None:
+        args.width = evidence.input_width
     vars(args).update(wa.evidence_settings(evidence, critic_mode))
     args.oracle_forecast = (
         critic_mode == "vrpo" if oracle_forecast is None else oracle_forecast
@@ -347,7 +349,7 @@ def measure_ddp(sample, world, micro, size, steps, resident_mib=0, device="cuda"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in (*wa.DEFAULTS, "critic_draw_gate_layer"):
+    for key in ("input_width", *wa.DEFAULTS, "critic_draw_gate_layer"):
         parser.add_argument("--" + key.replace("_", "-"), type=int)
     parser.add_argument("--gpus", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1222)
@@ -430,7 +432,7 @@ def main():
         oracle_risk=args.oracle_risk,
     )
     print(
-        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  {wa.architecture(arch)}  34패 합류 층수 {args.reader_layers or '기존 별도 보정'}  FFN {sample[1].reader_ffn}",
+        f"WU {args.critic_mode}  {sum(p.numel() for p in sample[0].parameters()):,} parameters  입력 {sample[1].width}  {wa.architecture(arch)}  34패 합류 층수 {args.reader_layers or '기존 별도 보정'}  FFN {sample[1].reader_ffn}",
         flush=True,
     )
     bank, targets = sample[-2:]
