@@ -20,6 +20,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
+from experiments.mahjong_wu_adam import SettlementAdam
 from experiments.run_storage import atomic
 from vlm_rl.envs.mahjong import wu_fast
 from vlm_rl.envs.mahjong.wu_minibatch import _splits
@@ -141,7 +142,8 @@ def _rank(rank, rendezvous, mailboxes, devices, config):
     )
     try:
         model = policy_from_config(config).to(device)
-        optimizer = torch.optim.Adam(model.parameters())
+        adam = SettlementAdam if model.rival_settlement else torch.optim.Adam
+        optimizer = adam(model.parameters())
         parallel = torch.nn.parallel.DistributedDataParallel(
             model,
             device_ids=[device.index] if cuda else None,

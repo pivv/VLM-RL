@@ -41,6 +41,7 @@ UPGRADES = (
     "oracle_draws",
     "matchup_forecast",
     "rival_settlement",
+    "pair_input_mlp",
 )
 LEGACY_EVIDENCE = {
     "reader_passage": False,
@@ -55,6 +56,7 @@ LEGACY_EVIDENCE = {
     "matchup_forecast": False,
     "rival_settlement": False,
     "pair_hands": False,
+    "pair_input_mlp": False,
     "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": True,
@@ -79,6 +81,7 @@ VRPO_EVIDENCE = {
     "matchup_forecast": False,
     "rival_settlement": False,
     "pair_hands": False,
+    "pair_input_mlp": False,
     "early_faces": False,
     "meld_visibility": False,
     "actor_seat_latent": False,
@@ -192,6 +195,7 @@ def evidence_options(parser):
             "add rival-specific tsumo payments, gap changes and direct-hit requirements",
         ),
         ("pair_hands", "one separately masked view of our hand per rival"),
+        ("pair_input_mlp", "adapt private hand and matchup tokens before attention"),
         (
             "action_outcomes",
             "learn ron, tsumo, rank and call outcomes by chosen action class",
@@ -289,6 +293,7 @@ FTT_MODEL = {
     "matchup_forecast": True,
     "rival_settlement": True,
     "pair_hands": True,
+    "pair_input_mlp": True,
     "early_faces": True,
     "meld_visibility": True,
 }
@@ -423,8 +428,11 @@ def settings(args, count, saved=None, *, completed=0):
         ):
             defaults.pop("action_outcomes", None)
             defaults.pop("pair_hands", None)
+            defaults.pop("pair_input_mlp", None)
             defaults.pop("matchup_forecast", None)
             defaults.pop("rival_settlement", None)
+        if args.pair_hands is False:
+            defaults.pop("pair_input_mlp", None)
         if args.matchup_forecast is False or args.pair_hands is False:
             defaults.pop("rival_settlement", None)
         args = argparse.Namespace(**(vars(args) | defaults))
@@ -508,6 +516,8 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--early-faces requires --reader-counts-only")
     if evidence["pair_hands"] and not evidence["opponent_style"]:
         raise ValueError("--pair-hands requires --opponent-style")
+    if evidence["pair_input_mlp"] and not evidence["pair_hands"]:
+        raise ValueError("--pair-input-mlp requires --pair-hands")
     if evidence["matchup_forecast"] and not evidence["opponent_style"]:
         raise ValueError("--matchup-forecast requires --opponent-style")
     if evidence["rival_settlement"] and not (

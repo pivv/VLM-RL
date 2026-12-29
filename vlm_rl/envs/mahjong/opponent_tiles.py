@@ -211,6 +211,13 @@ class TileReader(nn.Module):
                 )
             )
 
+    def _pair_tokens(self, pairs, held):
+        # Token-wise only. All rivals share the MLP and keep their own masks.
+        tokens = torch.cat((pairs, held), 1)
+        if hasattr(self, "pair_input"):
+            tokens = self.pair_input(tokens)
+        return tokens
+
     def _insert_matchups(self, encoded, personal, n, group):
         if self.pair_opening_layers:
             # These private rows have already run through the opening layer.
@@ -220,7 +227,9 @@ class TileReader(nn.Module):
         seats = encoded[:, group - 1 : n : group]
         me = seats[:, :1].expand(-1, 3, -1)
         pairs = self.matchup(torch.cat((me, seats[:, 1:], board), -1))
-        return torch.cat((encoded[:, :n], pairs, held, encoded[:, n:]), 1)
+        return torch.cat(
+            (encoded[:, :n], self._pair_tokens(pairs, held), encoded[:, n:]), 1
+        )
 
     def opening_pairs(self, public, personal):
         # Use the global row and only the corresponding opponent's seat.
@@ -228,7 +237,7 @@ class TileReader(nn.Module):
         board, held = personal
         table = public[:, :1].expand(-1, 3, -1)
         pairs = self.matchup(torch.cat((table, public[:, 2:5], board), -1))
-        return torch.cat((pairs, held, public), 1)
+        return torch.cat((self._pair_tokens(pairs, held), public), 1)
 
     @staticmethod
     def seat_limits(events, n, hand):

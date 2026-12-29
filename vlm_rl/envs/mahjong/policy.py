@@ -579,6 +579,7 @@ class MahjongPolicy(DiscreteActorCritic):
         matchup_forecast=False,
         rival_settlement=False,
         pair_hands=False,
+        pair_input_mlp=False,
         early_faces=False,
         meld_visibility=False,
         actor_seat_latent=True,
@@ -1658,6 +1659,9 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError(
                 "rival_settlement requires matchup_forecast and pair_hands"
             )
+        if pair_input_mlp and not pair_hands:
+            raise ValueError("pair_input_mlp requires pair_hands")
+        self.pair_input_mlp = pair_input_mlp
         self.rival_settlement = rival_settlement
         self.matchup_forecast = matchup_forecast
         self.action_outcomes = action_outcomes
@@ -1736,20 +1740,13 @@ class MahjongPolicy(DiscreteActorCritic):
                     nn.init.zeros_(project.weight)
                     self.opponents.responses.forecast = project
             if rival_settlement:
+                calc.extend_settlement_inputs(self)
+            if pair_input_mlp:
                 with torch.random.fork_rng(devices=[]):
-                    fields = calc.SETTLEMENT_FIELDS
-                    response = self.opponents.responses
-                    response.settlement_hand = nn.Linear(
-                        2 * fields, hand_dim, bias=False
-                    )
-                    response.settlement_option = nn.Linear(
-                        fields, response.option.out_features, bias=False
-                    )
-                    nn.init.zeros_(response.settlement_hand.weight)
-                    nn.init.zeros_(response.settlement_option.weight)
-                    for tower in (self.actor_decoder.forecast, self.critic_calculation):
-                        tower.rival = nn.Linear(3 * (fields - 1), width, bias=False)
-                        nn.init.zeros_(tower.rival.weight)
+                    reader.pair_input = decisions.Adapter(hand_dim)
+                    # Identity at upgrade. Keep the hidden layer trainable.
+                    nn.init.zeros_(reader.pair_input.mlp[-1].weight)
+                    nn.init.zeros_(reader.pair_input.mlp[-1].bias)
 
     def _build_oracle_inputs(self, width):
         """Keep the centralized tower independent of all learned observer outputs."""

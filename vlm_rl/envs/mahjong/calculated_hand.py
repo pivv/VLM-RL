@@ -24,6 +24,49 @@ ORACLE_FIELDS = QUOTE_END + FACTS - EXPOSURE.stop
 # already exists in the Actor and Critic's fixed-wait features.
 SETTLEMENT_FIELDS = 5
 
+# The first release stored the last columns of these four inputs separately.
+# Use the old names only when importing those weights and their Adam slots.
+SETTLEMENT_COLUMNS = {
+    "opponents.responses.tile.weight": (
+        "opponents.responses.settlement_hand.weight",
+        2 * SETTLEMENT_FIELDS,
+    ),
+    "opponents.responses.threshold.weight": (
+        "opponents.responses.settlement_option.weight",
+        SETTLEMENT_FIELDS,
+    ),
+    "actor_decoder.forecast.project.weight": (
+        "actor_decoder.forecast.rival.weight",
+        3 * (SETTLEMENT_FIELDS - 1),
+    ),
+    "critic_calculation.project.weight": (
+        "critic_calculation.rival.weight",
+        3 * (SETTLEMENT_FIELDS - 1),
+    ),
+}
+
+
+def extend_settlement_inputs(policy):
+    """Widen the existing Linear layers without changing old columns or RNG."""
+    for name, (_, width) in SETTLEMENT_COLUMNS.items():
+        layer = policy.get_submodule(name.removesuffix(".weight"))
+        layer.in_features += width
+        layer.weight = nn.Parameter(
+            nn.functional.pad(layer.weight.detach(), (0, width))
+        )
+    policy.register_load_state_dict_pre_hook(_load_split_settlement)
+
+
+def _load_split_settlement(module, state, prefix, *args):
+    # Also support old review, duel and league models loaded without an optimizer.
+    for name, (extra, width) in SETTLEMENT_COLUMNS.items():
+        if prefix + extra in state:
+            key = prefix + name
+            tail = state.pop(prefix + extra)
+            if tail.size(1) != width:
+                raise ValueError(f"invalid settlement width for {extra}")
+            state[key] = torch.cat((state[key], tail), 1)
+
 
 def _fixed_draw(choices, rows, scale, held=None):
     """Aggregate legal tsumo quotes by action, keeping red and ordinary fives separate."""
@@ -325,9 +368,11 @@ def calculate(
     return fields, active, cut, possible, han, points
 
 
-def oracle_fields(values):
+def oracle_fields(values, extra=()):
     """Shape, quotes, waits and score thresholds, without learned probabilities."""
-    return torch.cat((values[..., :QUOTE_END], values[..., EXPOSURE.stop : FACTS]), -1)
+    return torch.cat(
+        (values[..., :QUOTE_END], values[..., EXPOSURE.stop : FACTS], *extra), -1
+    )
 
 
 class CalculatedInput(nn.Module):
@@ -344,15 +389,16 @@ class CalculatedInput(nn.Module):
     def forward(
         self, values, ranks, opened, choices, inventory, *, draw=None, settlement=None
     ):
+        # Append the three rivals directly to the existing feature assembly.
+        # Avoid materializing an intermediate flatten of the strided slice.
+        extra = () if settlement is None else settlement[..., :-1].unbind(2)
         if self.oracle:
-            inputs = oracle_fields(values)
+            inputs = oracle_fields(values, extra)
         else:
             call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
             ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
-            inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
+            inputs = torch.cat((values, ranks, opened * call[..., None], *extra), -1)
         delta = self.project(inputs.detach())
-        if settlement is not None:
-            delta = delta + self.rival(settlement[..., :-1].flatten(2))
         if self.reach is None:
             if draw is not None:
                 delta = delta + self.draw(draw[..., None])

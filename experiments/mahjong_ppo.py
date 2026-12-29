@@ -20,6 +20,7 @@ from experiments import mahjong_counterfactual as cf
 from experiments import (
     mahjong_grp,
     mahjong_tactics,
+    mahjong_wu_adam,
     mahjong_wu_graph,
     mahjong_yaku_drills,
 )
@@ -4089,13 +4090,10 @@ def upgrade_opponent_style(policy, saved):
         )
     if policy.matchup_forecast and not saved["config"].get("matchup_forecast"):
         prefixes += ("opponents.responses.forecast.",)
-    if policy.rival_settlement and not saved["config"].get("rival_settlement"):
-        prefixes += (
-            "opponents.responses.settlement_hand.",
-            "opponents.responses.settlement_option.",
-            "actor_decoder.forecast.rival.",
-            "critic_calculation.rival.",
-        )
+    if policy.pair_input_mlp and not saved["config"].get("pair_input_mlp"):
+        prefixes += ("opponents.tiles.pair_input.",)
+    if policy.rival_settlement:
+        mahjong_wu_adam.upgrade(policy, saved)
     if policy.oracle_draws and not saved["config"].get("oracle_draws"):
         prefixes += (
             "critic_features.actions.draw_encoder.switch.",
@@ -4400,6 +4398,7 @@ def main(argv=None, *, runtime=None):
         matchup_forecast=args.matchup_forecast,
         rival_settlement=args.rival_settlement,
         pair_hands=args.pair_hands,
+        pair_input_mlp=args.pair_input_mlp,
         early_faces=args.early_faces,
         meld_visibility=args.meld_visibility,
         actor_seat_latent=args.actor_seat_latent,
@@ -4428,7 +4427,10 @@ def main(argv=None, *, runtime=None):
         match_format=config.get("match_format", False),
     ).to(args.device)
     reference = deepcopy(policy).eval().requires_grad_(False)
-    opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
+    adam = (
+        mahjong_wu_adam.SettlementAdam if policy.rival_settlement else torch.optim.Adam
+    )
+    opt = adam(policy.parameters(), lr=args.lr)
     begin, elapsed = 0, 0.0
     budget = cf.rollout_budget(args.prism_step_share)
     grp_state = None

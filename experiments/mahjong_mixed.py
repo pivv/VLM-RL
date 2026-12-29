@@ -85,6 +85,7 @@ def policy_from_config(cfg):
                 "matchup_forecast",
                 "rival_settlement",
                 "pair_hands",
+                "pair_input_mlp",
                 "early_faces",
                 "meld_visibility",
                 "actor_seat_latent",

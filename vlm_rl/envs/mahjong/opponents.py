@@ -234,17 +234,14 @@ class Responses(nn.Module):
             def repeat(x):
                 return x[:, None].expand(-1, 3, -1, -1)
 
-            fields = torch.cat(
-                (
-                    repeat(shape),
-                    flags.transpose(1, 2)[..., None],
-                    *(repeat(x) for x in common),
-                ),
-                -1,
+            parts = (
+                repeat(shape),
+                flags.transpose(1, 2)[..., None],
+                *(repeat(x) for x in common),
             )
-            held = self.tile(fields) + base[:, None]
             if settlement is not None:
-                held = held + self.settlement_hand(settlement)
+                parts += (settlement,)
+            held = self.tile(torch.cat(parts, -1)) + base[:, None]
             return self.board(state), held.flatten(1, 2)
         fields = torch.cat((shape, flags, *common), -1)
         return self.board(state), self.tile(fields) + base
@@ -255,7 +252,7 @@ class Responses(nn.Module):
         return torch.cat((state[:, None, :20].expand(-1, 3, -1), gaps), -1)
 
     @staticmethod
-    def quotes(choices, rows, targets, ids):
+    def quotes(choices, rows, targets, ids, *, settlement=None):
         from . import yaku_distance as yd
 
         # Use the same set of eligible physical cuts in both arms. A structural
@@ -292,15 +289,15 @@ class Responses(nn.Module):
         totals = torch.cat((F.pad(gates, (0, 0, 0, 2)), calls), 1)
         mass = totals[:, :, :1]
         share = totals[:, :, 1:] / mass.clamp_min(1)
-        return price, torch.stack(
-            (
-                (mass > 0).expand_as(share),
-                share,
-                (targets[:, None, :, 0] > 0).expand_as(share),
-                targets[:, None, :, 1].expand_as(share),
-            ),
-            -1,
-        ).transpose(1, 2)
+        features = (
+            (mass > 0).expand_as(share),
+            share,
+            (targets[:, None, :, 0] > 0).expand_as(share),
+            targets[:, None, :, 1].expand_as(share),
+        )
+        if settlement is not None:
+            features += settlement.unbind(-1)
+        return price, torch.stack([x.transpose(1, 2) for x in features], -1)
 
     def forward(
         self,
@@ -332,7 +329,15 @@ class Responses(nn.Module):
         gate = torch.arange(2, device=kind.device).expand(len(kind), 2)
         mode = torch.cat((gate, gate + 6, kind), 1)
         code = (mode[..., None] == torch.arange(8, device=kind.device)).float()
-        price, threshold = self.quotes(choices, rows, targets, ids)
+        if settlement is not None:
+            # Frozen hold/reach cuts and each resolved response. Push/fold
+            # have no single preselected discard.
+            arm = torch.cat((F.pad(branches, (0, 2)), ids), 1)
+            settlement = settlement[batch, (arm.long() - 1).clamp_min(0)]
+            settlement = settlement.masked_fill((arm == 0)[..., None, None], 0)
+        price, threshold = self.quotes(
+            choices, rows, targets, ids, settlement=settlement
+        )
         price = F.pad(price, (0, 0, 0, idx.size(1) + 2))
         seen = (
             previews[batch, idx, 13:16].detach()
@@ -350,13 +355,6 @@ class Responses(nn.Module):
         board = self.pressure(behavior.detach())
         scene = torch.where(active[:, None, :, None], board[:, :, 1:2], board[:, :, :1])
         evidence = self.threshold(threshold)
-        if settlement is not None:
-            # Actual preview cuts for hold/reach and each resolved response.
-            # Push/fold are classes without a single preselected discard.
-            arm = torch.cat((F.pad(branches, (0, 2)), ids), 1)
-            fields = settlement[batch, (arm.long() - 1).clamp_min(0)]
-            fields = fields.masked_fill((arm == 0)[..., None, None], 0)
-            evidence = evidence + self.settlement_option(fields.transpose(1, 2))
         hidden = self.exposure[0](
             context[:, :, None] + scene + options[:, None] + evidence
         )

@@ -417,10 +417,14 @@ def test_rival_settlement_reaches_only_each_private_prediction_and_both_towers()
     model = build_policy()
     assert model.rival_settlement and not model.oracle_predictor
     response = model.opponents.responses
-    private = response.settlement_hand, response.settlement_option
-    actor = model.actor_decoder.forecast.rival
-    critic = model.critic_calculation.rival
-    assert all(not p.weight.count_nonzero() for p in (*private, actor, critic))
+    private = response.tile, response.threshold
+    actor = model.actor_decoder.forecast.project
+    critic = model.critic_calculation.project
+    layers = dict(zip((*private, actor, critic), (10, 5, 12, 12), strict=True))
+    assert all(not p.weight[:, -n:].count_nonzero() for p, n in layers.items())
+    assert not any(
+        key in model.state_dict() for key, _ in calc.SETTLEMENT_COLUMNS.values()
+    )
     tables = [deal(READY, [31]), deal(READY, [33])]
     x = model._inputs([t.observation for t in tables])
     rows = torch.stack(
@@ -435,26 +439,26 @@ def test_rival_settlement_reaches_only_each_private_prediction_and_both_towers()
     }
     wait = model((*x, packet), **kw)[3]
     wait.matchup_logits.square().sum().backward()
-    assert all(p.weight.grad.abs().sum() > 0 for p in private)
+    assert all(p.weight.grad[:, -layers[p] :].abs().sum() > 0 for p in private)
     assert actor.weight.grad is None and critic.weight.grad is None
     model.zero_grad(set_to_none=True)
     actions, _, _, _, values = model((*x, packet), **kw)
     (values.sum() + actions[:, 0].sum()).backward()
-    assert actor.weight.grad.abs().sum() > 0 and critic.weight.grad.abs().sum() > 0
+    assert all(p.weight.grad[:, -layers[p] :].abs().sum() > 0 for p in (actor, critic))
     assert all(p.weight.grad is None for p in private)
 
     with torch.no_grad():
         before, _, _, wait, q = model((*x, packet), **kw)
         for p in private:
-            p.weight.normal_(std=0.1)
+            p.weight[:, -layers[p] :].normal_(std=0.1)
         _, _, _, after, same_q = model((*x, packet), **kw)
         assert not torch.equal(wait.matchup_logits, after.matchup_logits)
         assert torch.equal(wait.response_logits, after.response_logits)
         assert torch.equal(q, same_q)
-        actor.weight.normal_(std=0.1)
+        actor.weight[:, -layers[actor] :].normal_(std=0.1)
         act, _, _, _, same_q = model((*x, packet), **kw)
         assert not torch.equal(before, act) and torch.equal(q, same_q)
-        critic.weight.normal_(std=0.1)
+        critic.weight[:, -layers[critic] :].normal_(std=0.1)
         same_act, _, _, _, changed = model((*x, packet), **kw)
         assert torch.equal(act, same_act) and not torch.equal(q, changed)
         prefix = model((*x, packet[:1]), _wu_critic_rows=1, **kw)[-1]
@@ -504,8 +508,8 @@ def test_matchup_forecast_preview_only_shares_matching_discards(device_links):
 
     model = build_policy()
     model.opponents.responses.forecast.weight.normal_(std=0.1)
-    model.opponents.responses.settlement_hand.weight.normal_(std=0.1)
-    model.opponents.responses.settlement_option.weight.normal_(std=0.1)
+    model.opponents.responses.tile.weight[:, -10:].normal_(std=0.1)
+    model.opponents.responses.threshold.weight[:, -5:].normal_(std=0.1)
     x = model._inputs(
         [t.observation for t in (deal(READY, [33]), deal(READY, [20]), chi_table())]
     )
@@ -1116,3 +1120,136 @@ def test_ftt_transformer_widths_and_public_faces_from_first_layer(monkeypatch):
     narrow = setup("--ftt-model", "--predictor-width", "128")
     assert narrow["arch"]["reader_width"] == 128
     assert setup("--ftt-model", "--reader-width", "64")["arch"]["reader_width"] == 64
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_pair_input_mlp_runs_once_before_private_attention(early):
+    model = build_policy(*([] if early else ["--no-early-faces"]))
+    reader = model.opponents.tiles
+    adapter = reader.pair_input
+    layers = [p for p in adapter.modules() if isinstance(p, torch.nn.Linear)]
+    assert len(layers) == 2
+    x = model._inputs([deal(READY, [33]).observation])
+    seen = []
+    hook = adapter.register_forward_hook(lambda m, args, y: seen.append((args[0], y)))
+    try:
+        wait = read(model, x)[-1]
+    finally:
+        hook.remove()
+    ((before, after),) = seen
+    assert before.shape == (1, 3 + 42, 192)
+    torch.testing.assert_close(before, after, rtol=0, atol=0)
+    wait.matchup_logits.square().mean().backward()
+    assert layers[-1].weight.grad.abs().sum() > 0
+    with torch.no_grad():
+        layers[-1].weight.normal_(std=0.05)
+    # Both forwards must use the same attention path for a bitwise check.
+    new = read(model, x)[-1]
+    assert not torch.equal(wait.matchup_logits, new.matchup_logits)
+    torch.testing.assert_close(
+        wait.response_logits, new.response_logits, rtol=0, atol=0
+    )
+
+
+@pytest.mark.parametrize("tail_steps", [None, 1, 3])
+def test_merge_old_columns_and_keep_adam_clocks_across_reload(tail_steps):
+    from copy import deepcopy
+
+    from experiments.mahjong_wu_adam import SettlementAdam
+    from vlm_rl.envs.mahjong import vrpo
+
+    previous = setup("--ftt-model", "--no-rival-settlement", "--no-pair-input-mlp")
+    prev = ppo.training_config(build(previous))
+    old = mixed.policy_from_config(prev)
+    # Recreate the original four independent Linear layers and their actual
+    # parameter order. None simulates the run before enabling these inputs.
+    for name, (extra, width) in calc.SETTLEMENT_COLUMNS.items():
+        if tail_steps is not None:
+            parent, attr, _ = extra.rsplit(".", 2)
+            setattr(
+                old.get_submodule(parent),
+                attr,
+                torch.nn.Linear(width, old.get_parameter(name).size(0), bias=False),
+            )
+    if tail_steps is not None:
+        prev["rival_settlement"] = previous["rival_settlement"] = True
+    prev.pop("pair_input_mlp", None)
+    previous.pop("pair_input_mlp", None)
+    prior = torch.optim.Adam(old.parameters(), lr=2e-4)
+    for step in range(3):
+        prior.zero_grad(set_to_none=True)
+        for k, (extra, _) in calc.SETTLEMENT_COLUMNS.items():
+            p = old.get_parameter(k)
+            p.grad = torch.randn_like(p)
+            if tail_steps and step < tail_steps:
+                p = old.get_parameter(extra)
+                p.grad = torch.randn_like(p)
+        prior.step()
+    saved = {
+        "policy": old.state_dict(),
+        "config": prev,
+        "optimizer": deepcopy(prior.state_dict()),
+    }
+    if tail_steps:
+        # Inference uses the model loader alone, with no resume machinery.
+        review = mixed.policy_from_config(prev)
+        review.load_state_dict(saved["policy"])
+        for k, (extra, n) in calc.SETTLEMENT_COLUMNS.items():
+            torch.testing.assert_close(
+                review.get_parameter(k)[:, -n:], old.get_parameter(extra)
+            )
+    config = ppo.training_config(
+        build(
+            options.settings(
+                cli("--ftt-model", "--rival-settlement", "--pair-input-mlp"),
+                2,
+                previous,
+                completed=176,
+            )
+        )
+    )
+    assert ppo.compatible_resume(prev, config, completed=176)
+    model = mixed.policy_from_config(config)
+    ppo.upgrade_opponent_style(model, saved)
+    model.load_state_dict(saved["policy"])
+    adam = SettlementAdam(model.parameters())
+    adam.load_state_dict(saved["optimizer"])
+    assert len(adam._columns) == (0 if tail_steps == 3 else 4)
+    if tail_steps is None:
+        # A newly enabled input starts with empty moments and step zero.
+        for name, (extra, width) in calc.SETTLEMENT_COLUMNS.items():
+            parent, attr, _ = extra.rsplit(".", 2)
+            ext = torch.nn.Linear(width, old.get_parameter(name).size(0), bias=False)
+            torch.nn.init.zeros_(ext.weight)
+            setattr(old.get_submodule(parent), attr, ext)
+            prior.add_param_group({"params": ext.parameters()})
+    rates = {"critic_lr": 1.5e-4, "predictor_lr": 1e-4}
+    for practice in (False, True):
+        prior.zero_grad(set_to_none=True)
+        adam.zero_grad(set_to_none=True)
+        for name, (extra, n) in calc.SETTLEMENT_COLUMNS.items():
+            p = model.get_parameter(name)
+            p.grad = torch.randn_like(p)
+            old.get_parameter(name).grad = p.grad[:, :-n].contiguous()
+            old.get_parameter(extra).grad = p.grad[:, -n:].contiguous()
+        vrpo.scheduled_step(model, adam, practice=practice, **rates)()
+        vrpo.scheduled_step(old, prior, practice=practice, **rates)()
+        for name, (extra, _) in calc.SETTLEMENT_COLUMNS.items():
+            joined = model.get_parameter(name)
+            parts = [old.get_parameter(k) for k in (name, extra)]
+            torch.testing.assert_close(joined, torch.cat(parts, 1))
+            for key in ("exp_avg", "exp_avg_sq"):
+                torch.testing.assert_close(
+                    adam.state[joined][key],
+                    torch.cat([prior.state[p][key] for p in parts], 1),
+                )
+        saved = {
+            "config": config,
+            "policy": model.state_dict(),
+            "optimizer": adam.state_dict(),
+        }
+        assert not set(saved["policy"]).intersection(
+            k for k, _ in calc.SETTLEMENT_COLUMNS.values()
+        )
+        ppo.upgrade_opponent_style(model, saved)
+        adam.load_state_dict(deepcopy(saved["optimizer"]))
