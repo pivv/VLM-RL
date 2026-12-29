@@ -203,7 +203,11 @@ def infer(
             if central:
                 records = torch.cat((records, baselines.double(), chosen.double()), 1)
             cache.append(
-                obs, inputs, lanes, (selected, tags, records.index_select(0, selected))
+                obs,
+                inputs,
+                lanes,
+                (selected, tags, records.index_select(0, selected)),
+                review=(logits, vectors) if central and dispatch.prism else None,
             )
     return result
 

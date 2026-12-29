@@ -648,6 +648,8 @@ def test_since_restart_projects_only_new_full_normal_updates(
         "prism_before_seconds": 12,
         "prism_after_seconds": 8,
         "prism_review_batch": 1024,
+        "prism_review_rows": 100,
+        "prism_review_reused": 90,
         "gpu_samples": [{"0": 63}],
         "device_samples": [["PPO", 0, 61440]],
     }
@@ -686,6 +688,7 @@ def test_since_restart_projects_only_new_full_normal_updates(
     )
     assert "2.00배" in text and "1,000만" not in text
     assert "PRISM 사전·사후 평가 평균 20.0초  기준 대비 -32.4초" in text
+    assert "수집값 재사용 180/200행 (90.0%)  재추론 20행" in text
     assert "PPO 동률 생략 제외  54,184 → 54,184행/s  1.00배" in text
     assert "400/500행" in text and "중앙값 63%" in text and "60.0 GiB" in text
     assert "⅓ 한도 초과 60행  배치 분할 40행" in text

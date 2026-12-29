@@ -14,6 +14,8 @@ class Opportunity:
     open_ready: bool
     silent_ready: bool
     paid: bool
+    direct: bool = False
+    rivals: tuple = ()
 
 
 def opportunity(t, v, tiles, first, paid):
@@ -44,6 +46,15 @@ def rate(value, n):
     return f"{value / n:.2%}" if n else "-"
 
 
+def threat(v):
+    others = [seat for i, seat in enumerate(v.seats) if i != v.seat]
+    if any(seat.reached for seat in others):
+        return "reach"
+    if any(m[0] != "ankan" for seat in others for m in seat.melds):
+        return "open"
+    return "closed"
+
+
 class RiichiAudit:
     def __init__(self, *, predict=True):
         self.predict = predict
@@ -52,9 +63,12 @@ class RiichiAudit:
         self.forecasts = defaultdict(Counter)
         self.offers = defaultdict(Counter)
         self.gate = defaultdict(Counter)
+        self.continuations = defaultdict(Counter)
+        self.rival_scores = defaultdict(list)
         self.pending = []
+        self.sources = Counter()
 
-    def observer(self, data, owner):
+    def observer(self, data, owner, saved=None):
         seen = set()
         last = {
             m["deal"]: m for m in data["moves"] if m["action"][0] not in ("pass", "ron")
@@ -133,9 +147,43 @@ class RiichiAudit:
                 if first:
                     c["first"] += 1
                     c["first_declare"] += int(declared)
-                if side == "WU" and self.predict:
+                if first and can_declare:
+                    # One decision per seat/hand. A hold can still declare later.
+                    result = data["match"]["rounds"][deal]
+                    paid = bool(winners)
+                    won = any(w["seat"] == s for w in result["wins"])
+                    for group in ("all", threat(v)):
+                        self.continuations[f"{side}.{group}.{choice}"].update(
+                            n=1,
+                            direct=int(final and paid),
+                            later=int(not final and paid),
+                            win=int(won),
+                            delta=result["delta"][s],
+                        )
+                if side == "WU":
+                    reading = (saved or {}).get(id(row))
+                    if reading is None and not self.predict:
+                        self.sources["missing"] += 1
+                        return
                     event = opportunity(t, v, tiles, first, bool(winners))
-                    self.pending.append((v, tile, choice, targets, event))
+                    event.direct = final and bool(winners)
+                    event.rivals = tuple(
+                        j for j in range(3) if owner((s + j + 1) % 4) != side
+                    )
+                    if reading is not None:
+                        self.sources["saved"] += 1
+                        self.assess(
+                            v,
+                            tile,
+                            choice,
+                            targets,
+                            event,
+                            reading.prob,
+                            reading.logits,
+                        )
+                    else:
+                        self.sources["recomputed"] += 1
+                        self.pending.append((v, tile, choice, targets, event))
 
         return inspect
 
@@ -145,7 +193,6 @@ class RiichiAudit:
         import torch
 
         from vlm_rl.envs.mahjong import wt_batch
-        from vlm_rl.envs.mahjong.safety import face_safety
 
         with torch.inference_mode(), wt_batch.feature_backend("cpu"):
             rows = wt_batch.encode_batch(model, [v for v, *_ in self.pending])
@@ -161,28 +208,33 @@ class RiichiAudit:
         for (v, tile, key, targets, event), prob, score in zip(
             self.pending, p, scores, strict=True
         ):
-            slot = v.hand.index(tile)
-            safe = face_safety(v)
-            if score is not None:
-                self.record_gate(v, key == "declare", event, score, prob, safe)
-            for j, other, ready, legal, hit, later in targets:
-                pt = float(prob[j, 0])
-                pr = 0.0 if safe[other, tile // 4] else pt * float(prob[j, 35 + slot])
-                self.forecasts[key].update(
-                    n=1,
-                    ready=int(ready),
-                    predicted=pt,
-                    brier=(pt - ready) ** 2,
-                    legal=int(legal),
-                    ron=pr,
-                    hit=int(hit),
-                    later=int(later),
-                    later_ready=int(later and ready),
-                    low=int(pt < 0.3),
-                    low_p=pt if pt < 0.3 else 0,
-                    low_ready=int(pt < 0.3 and ready),
-                )
+            self.assess(v, tile, key, targets, event, prob, score)
         self.pending.clear()
+
+    def assess(self, v, tile, key, targets, event, prob, score):
+        from vlm_rl.envs.mahjong.safety import face_safety
+
+        slot = v.hand.index(tile)
+        safe = face_safety(v)
+        if score is not None:
+            self.record_gate(v, key == "declare", event, score, prob, safe)
+        for j, other, ready, legal, hit, later in targets:
+            pt = float(prob[j, 0])
+            pr = 0.0 if safe[other, tile // 4] else pt * float(prob[j, 35 + slot])
+            self.forecasts[key].update(
+                n=1,
+                ready=int(ready),
+                predicted=pt,
+                brier=(pt - ready) ** 2,
+                legal=int(legal),
+                ron=pr,
+                hit=int(hit),
+                later=int(later),
+                later_ready=int(later and ready),
+                low=int(pt < 0.3),
+                low_p=pt if pt < 0.3 else 0,
+                low_ready=int(pt < 0.3 and ready),
+            )
 
     def record_gate(self, v, declared, event, logits, pred, safe):
         """One observation per opportunity. Choose the declaration cut even on holds."""
@@ -207,6 +259,22 @@ class RiichiAudit:
         ]
         target = max(range(3), key=risks.__getitem__)
         pr = risks[target]
+        if event.first:
+            # Use observable seat groups, not just the highest forecast or the
+            # seats subsequently revealed to have been ready.
+            for j in event.rivals:
+                seat_id = (v.seat + j + 1) % 4
+                seat = v.seats[seat_id]
+                opened = any(m[0] != "ankan" for m in seat.melds)
+                style = "riichi" if seat.reached else "open" if opened else "closed"
+                if not seat.reached:
+                    self.rival_scores[style, "ready"].append(
+                        (event.ready[j], float(pred[j, 0]))
+                    )
+                if not safe[seat_id, tile // 4]:
+                    self.rival_scores[style, "ron"].append(
+                        ((j, tile) in event.ron, risks[j])
+                    )
         groups = ["전체", "상대 리치" if event.reached else "리치 없음"]
         if event.first:
             groups.append("국별 첫 기회")
@@ -244,6 +312,8 @@ class RiichiAudit:
                 close=int(declared and 0.5 <= mass < 0.6),
                 strong=int(declared and mass >= 0.8),
                 paid=int(declared and event.paid),
+                direct=int(declared and event.direct),
+                later=int(declared and event.paid and not event.direct),
                 ready_pred=pt,
                 ready=int(event.ready[ready]),
                 ready_brier=(pt - event.ready[ready]) ** 2,
@@ -251,6 +321,25 @@ class RiichiAudit:
                 ron=int((target, tile) in event.ron),
                 ron_brier=(pr - int((target, tile) in event.ron)) ** 2,
             )
+
+    def show_rivals(self, name):
+        from experiments.mahjong_opponent_probe import binary_metrics
+
+        result = {}
+        for (style, task), rows in sorted(self.rival_scores.items()):
+            y, p = zip(*rows, strict=True)
+            m = binary_metrics(y, p)
+            m["mean"] = sum(p) / len(p)
+            result[style + "." + task] = m
+            label = {"riichi": "리치", "open": "부로", "closed": "미리치 멘젠"}[style]
+            what = "텐파이" if task == "ready" else "미확인 선언패 론 가능"
+            auc = f"{m['auc']:.3f}" if "auc" in m else "-"
+            print(
+                f"외부 예측  {name} {label} {what}  {m['positive']}/{len(p)}  "
+                f"예측 {m['mean']:.2%}  실제 {m['positive'] / len(p):.2%}  "
+                f"AUC {auc}  Brier {m['brier']:.4f}"
+            )
+        return result
 
     def show_gate(self, name):
         from experiments.mahjong_wu_display import cells
@@ -263,7 +352,7 @@ class RiichiAudit:
             "세 상대 모두 포함  보류해도 최우선 선언패를 평가"
         )
         print(
-            "조건                 기회  평균P   선언율  50~60%   ≥80%  방총/선언  텐파이 예측/실제  론 예측/실제"
+            "조건                 기회  평균P   선언율  50~60%   ≥80%  직후  이후/통과  텐파이 예측/실제  론 예측/실제"
         )
         order = (
             "전체",
@@ -289,12 +378,12 @@ class RiichiAudit:
             n, d = c["n"], c["declared"]
             print(
                 f"{key}{' ' * (18 - cells(key))} {n:5,} {c['p'] / n:6.1%} {d / n:7.1%} "
-                f"{c['close']:6,} {c['strong']:6,} {c['paid']:4,}/{d:<4,}  "
+                f"{c['close']:6,} {c['strong']:6,} {c['direct']:4,} {c['later']:4,}/{d - c['direct']:<4,}  "
                 f"{c['ready_pred'] / n:6.1%}/{c['ready'] / n:5.1%}   "
                 f"{c['ron_pred'] / n:6.2%}/{c['ron'] / n:6.2%}"
             )
         print(
-            "평균P는 선언 확률. 확률 구간은 실제 선언 건수. 방총은 선언패와 이후 포함. 텐파이·론은 각각 예측 최고 한 자리 대조."
+            "평균P는 선언 확률. 확률 구간은 실제 선언 건수. 직후는 선언패 방총 건수. 이후는 선언패 방총을 제외한 선언 중 이후 방총. 텐파이·론은 각각 예측 최고 한 자리 대조."
         )
         print(
             "부로·멘젠·텐파이 조건은 상대 리치 없는 타패. 조건 간 중복 및 같은 국 반복 포함. 상대 위협의 인과 효과는 미측정."
@@ -357,10 +446,46 @@ class RiichiAudit:
         print(
             "유형별 괄호는 텐파이 관측 중 론 가능률. 다마는 미리치 멘젠 텐파이로 역 없음도 포함. 즉시 론 예측과 이후 방총은 별도."
         )
+        print(
+            f"WU 리치 예측  저장값 {self.sources['saved']:,}  재추론 {self.sources['recomputed']:,}  미측정 {self.sources['missing']:,}"
+        )
+        print(
+            "국별 첫 리치 기회  실제 타패로 선언 가능한 경우  이후 방총은 첫 타패 방총 제외"
+        )
+        print(
+            "모델      상대 상태   선택   기회   즉시방총   이후방총/통과    이후율   화료율   국당점수"
+        )
+        for side in ("WU", name):
+            for group, label in (
+                ("all", "전체"),
+                ("reach", "리치"),
+                ("open", "부로"),
+                ("closed", "멘젠"),
+            ):
+                for key, choice in (("declare", "선언"), ("hold", "보류")):
+                    c = self.continuations.get(f"{side}.{group}.{key}")
+                    if not c:
+                        continue
+                    n, passed = c["n"], c["n"] - c["direct"]
+                    print(
+                        f"{side:<9} {label}        {choice} {n:6,} {c['direct']:8,} "
+                        f"{c['later']:6,}/{passed:<5,} {rate(c['later'], passed):>8} "
+                        f"{c['win'] / n:8.1%} {c['delta'] / n:+8,.0f}"
+                    )
+        print(
+            "상대 리치를 우선 분류. 보류 후 재선언 포함. 서로 다른 실전 국면이라 선언 효과를 직접 추정할 수 없음."
+        )
         self.show_gate(name)
+        if self.rival_scores:
+            print(
+                "국별 WU 첫 리치 기회 × 외부 상대 자리. 보류해도 최우선 선언패 기준. 론은 해당 자리 안전패 제외."
+            )
         return {
+            "rival_scores": self.show_rivals(name),
+            "continuations": self.continuations,
+            "prediction_sources": self.sources,
             "pairs": pairs,
-            "predictor": self.predict,
+            "predictor": bool(self.predict or self.sources["saved"]),
             "exposure": self.exposure,
             "decisions": self.decisions,
             "opportunities": self.offers,

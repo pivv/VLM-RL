@@ -195,7 +195,9 @@ def test_riichi_separates_early_and_late_threats(monkeypatch):
     hold, declare, locked = move("discard", 4), move("riichi", 4), move("discard", 8)
     data = {
         "moves": [hold, declare, locked],
-        "match": {"rounds": [{"wins": [{"seat": 1, "from": 0}]}]},
+        "match": {
+            "rounds": [{"wins": [{"seat": 1, "from": 0}], "delta": [-2000, 2000, 0, 0]}]
+        },
     }
     # One open opponent becomes ready later, the other is closed in tenpai.
     seats = [SimpleNamespace(reached=False, melds=[]) for _ in range(4)]
@@ -247,6 +249,10 @@ def test_riichi_separates_early_and_late_threats(monkeypatch):
         locked["total"] == 2 and locked["closed.ready"] == 1 and locked["open.hit"] == 1
     )
     assert locked["open.legal"] == 1 and not locked["closed.legal"]
+    assert audit.continuations["WU.open.hold"]["later"] == 1
+    assert audit.continuations["WU.open.hold"]["delta"] == -2000
+    assert not audit.continuations["WU.open.hold"]["direct"]
+    assert "WU.open.declare" not in audit.continuations  # Only the first offer.
     assert (
         audit.decisions["WU"]["open.declare"] == 1
         and audit.decisions["WU"]["open.n"] == 2

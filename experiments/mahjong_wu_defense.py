@@ -143,7 +143,18 @@ def record_rank(c, risk, legal, shape, actual, hit):
         )
 
 
-def replay(data, model, selected, stats, *, discards=None, candidate=None, riichi=None):
+def replay(
+    data,
+    model,
+    selected,
+    stats,
+    *,
+    discards=None,
+    candidate=None,
+    riichi=None,
+    saved=None,
+    inspect_scores=False,
+):
     from experiments.mahjong_pairs import play_match
     from play.mahjong.table import Table
     from vlm_rl.envs.mahjong import opponents
@@ -177,13 +188,13 @@ def replay(data, model, selected, stats, *, discards=None, candidate=None, riich
                 last_quiet[seat] = (obs, tile)
             if side != "WU":
                 return
-        if model is None:
+        if model is None and not inspect_scores:
             return
         # Pre-discard legal ron labels include furiten and yaku checks.
         target = opponents.discard_targets(t.board, obs)
         cases.append((row, obs, target, threats, style, winners))
         if len(cases) == 256:
-            probe(model, cases, stats, candidate)
+            probe(model, cases, stats, candidate, saved)
             cases.clear()
 
     seed = data["match"]["seed"]
@@ -193,7 +204,7 @@ def replay(data, model, selected, stats, *, discards=None, candidate=None, riich
     if game["scores"] != data["match"]["scores"]:
         raise ValueError("replay settlement mismatch")
     if cases:
-        probe(model, cases, stats, candidate)
+        probe(model, cases, stats, candidate, saved)
 
 
 def record_target(c, risk, legal, actual, shape, hit, suji):
@@ -241,22 +252,38 @@ def record_target(c, risk, legal, actual, shape, hit, suji):
         )
 
 
-def probe(model, cases, stats, candidate):
+def probe(model, cases, stats, candidate, saved=None):
+    from types import SimpleNamespace
+
     import torch
 
     from experiments.mahjong_vs_sl import choose_greedy
+    from experiments.mahjong_wu_scores import Scores
     from vlm_rl.envs.mahjong import wt_batch
     from vlm_rl.envs.mahjong.safety import face_safety
 
-    with torch.inference_mode():
-        with wt_batch.feature_backend("cpu"):
-            encoded = wt_batch.encode_batch(model, [c[1] for c in cases])
+    entries = [(saved or {}).get(id(row)) for row, *_ in cases]
+    missing = [i for i, item in enumerate(entries) if item is None]
+    if missing:
+        if model is None:
+            raise ValueError(
+                "저장값이 없는 타패 분석에는 대결 당시의 model.pt가 필요합니다"
+            )
+        with torch.inference_mode(), wt_batch.feature_backend("cpu"):
+            encoded = wt_batch.encode_batch(model, [cases[i][1] for i in missing])
             inputs = model._inputs(encoded)
             logits, _, pred, *_ = model(inputs, actor_only=True, predictions=True)
-        p = pred[..., :49].float().sigmoid().cpu().numpy()
-        logits = logits.float().cpu()
-    for i, (row, obs, target, threats, style, winners) in enumerate(cases):
-        enc = encoded[i]
+            probs = pred[..., :49].float().sigmoid().cpu().numpy()
+            for i, enc, score, p in zip(
+                missing, encoded, logits.float().cpu(), probs, strict=True
+            ):
+                entries[i] = Scores(score, p, enc.shape[:, 0])
+    stats["sources"]["saved"] += len(entries) - len(missing)
+    stats["sources"]["recomputed"] += len(missing)
+    # All saved decisions use the WU declaration-first rule.
+    rule = model if model is not None else SimpleNamespace(decision_tokens=True)
+    for case, (logits, p, shanten) in zip(cases, entries, strict=True):
+        row, obs, target, threats, style, winners = case
         # Group duplicate copies and red fives for legality, not score.
         slots = {}
         for move in obs.choices:
@@ -267,7 +294,7 @@ def probe(model, cases, stats, candidate):
             continue
         actual = row["action"][1] // 4
         safety = face_safety(obs)
-        shape = {f: enc.shape[j, 0] for f, j in slots.items()}
+        shape = {f: shanten[j] for f, j in slots.items()}
         if threats:
             known = safety[list(threats)].all(0)
             group = "safe" if any(known[f] for f in slots) else "no_safe"
@@ -282,7 +309,7 @@ def probe(model, cases, stats, candidate):
             by_model = stats.setdefault("by_model", {}).setdefault(candidate(seat), {})
             reason = group if seat in threats else "non_riichi"
             risk = {
-                f: float(p[i, j, 0] * p[i, j, 35 + slot])
+                f: float(p[j, 0] * p[j, 35 + slot])
                 for f, slot in slots.items()
                 if not safety[seat, f]
             }
@@ -308,15 +335,20 @@ def probe(model, cases, stats, candidate):
         c = stats[group]
         c["replayed"] += 1
         c["matched"] += (
-            choose_greedy(obs.choices, logits[i, : len(obs.choices)], model)
-            == row["index"]
+            choose_greedy(obs.choices, logits[: len(obs.choices)], rule) == row["index"]
         )
         if len(slots) < 2:
             c["single"] += 1
             continue
         # The rank is based on all three seats, as in the training selector.
         risks = {
-            f: float((p[i, :, 0] * p[i, :, 35 + j] * (enc.safety[j] == 0)).sum())
+            f: float(
+                (
+                    p[:, 0]
+                    * p[:, 35 + j]
+                    * (safety[[(obs.seat + k) % 4 for k in (1, 2, 3)], f] == 0)
+                ).sum()
+            )
             for f, j in slots.items()
         }
         legal = {f: bool((target[:, 35 + j] == 1).any()) for f, j in slots.items()}
@@ -327,10 +359,10 @@ def probe(model, cases, stats, candidate):
                 j = (winner - obs.seat - 1) % 4
                 pos = slots[actual]
                 c["winners"] += 1
-                c["ready_sum"] += float(p[i, j, 0])
-                c["ready_miss"] += int(p[i, j, 0] < 0.5)
+                c["ready_sum"] += float(p[j, 0])
+                c["ready_miss"] += int(p[j, 0] < 0.5)
                 c["risk_sum"] += (
-                    0 if enc.safety[pos, j] else float(p[i, j, 0] * p[i, j, 35 + pos])
+                    0 if safety[winner, actual] else float(p[j, 0] * p[j, 35 + pos])
                 )
 
 
@@ -415,6 +447,10 @@ def show(name, counts, probes):
             f"선택 {gap('hits.choice'):+.2f}  강제·창깡 {gap('hits.forced', 'hits.kan'):+.2f}%p"
         )
     if probes:
+        if "sources" in probes:
+            print(
+                f"WU 타패 예측  저장값 {probes['sources']['saved']:,}  재추론 {probes['sources']['recomputed']:,}"
+            )
         print(
             "리치 후·강제 타패 제외  안전패는 모든 리치자 기준  위험 순위는 세 상대 론 확률 합 기준"
         )
@@ -508,7 +544,15 @@ def free_comparison(name, samples):
 
 
 def analyze(
-    folder, name, model=None, pairs=0, *, discard_pairs=None, riichi_pairs=None
+    folder,
+    name,
+    model=None,
+    pairs=0,
+    *,
+    discard_pairs=None,
+    riichi_pairs=None,
+    audit_dir=None,
+    load_model=None,
 ):
     from experiments.mahjong_wu_riichi import RiichiAudit
 
@@ -530,13 +574,14 @@ def analyze(
         if discard_pairs is not None
         else 0
     )
-    n_probe = min(pairs, meta["pairs"]) if model is not None else 0
+    n_probe = min(pairs, meta["pairs"])
     n_riichi = (
         min(riichi_pairs or meta["pairs"], meta["pairs"])
         if riichi_pairs is not None
         else 0
     )
     riichi = RiichiAudit(predict=model is not None)
+    digest = read("comparison.json")["A"].get("sha256")
     if n_riichi:
         print(f"{name}  리치 점검 패보 재생 시작  {n_riichi}쌍", flush=True)
     n_replay = max(n_probe, n_discard, n_riichi)
@@ -551,7 +596,8 @@ def analyze(
     for i, item in enumerate(meta["seeds"]):
         before = snapshot()
         for side in ("ppo", bot):
-            game = read(f"{item['seed']}-{side}.json")
+            path = folder / f"{item['seed']}-{side}.json"
+            game = read(path.name)
             focal = item["focal"]
             if game["match"]["focal"] != focal or game["match"]["seed"] != item["seed"]:
                 raise ValueError("paired seed or focal seat mismatch")
@@ -561,6 +607,32 @@ def analyze(
 
             samples = scan(game, candidate, counts, both=i < n_discard)
             if i < n_replay:
+                saved = {}
+                if i < n_probe or i < n_riichi:
+                    from experiments import mahjong_wu_scores as scores
+
+                    if digest:
+                        saved = scores.load(path, game, digest)
+                        if not saved and audit_dir:
+                            archive = audit_dir / name / (path.stem + ".npz")
+                            saved = {
+                                id(game["moves"][k]): row
+                                for k, row in scores.archived(
+                                    archive, path, digest
+                                ).items()
+                            }
+                    if (
+                        model is None
+                        and load_model
+                        and any(
+                            candidate(game["moves"][k]["seat"]) == "WU"
+                            and id(game["moves"][k]) not in saved
+                            for k in samples
+                        )
+                    ):
+                        model = load_model()
+                        load_model = None
+                        riichi.predict = model is not None
                 replay(
                     game,
                     model if i < n_probe else None,
@@ -568,7 +640,11 @@ def analyze(
                     probes,
                     discards=discards if i < n_discard else None,
                     candidate=candidate,
-                    riichi=riichi.observer(game, candidate) if i < n_riichi else None,
+                    riichi=riichi.observer(game, candidate, saved)
+                    if i < n_riichi
+                    else None,
+                    saved=saved,
+                    inspect_scores=i < n_probe,
                 )
                 if len(riichi.pending) >= 128:
                     riichi.flush(model)
@@ -640,6 +716,9 @@ def main():
         metavar="N",
         help="compare both players' discards on the first N paired seeds (default all)",
     )
+    p.add_argument(
+        "--audit", type=Path, help="Reuse matching arena-audit records for older games"
+    )
     p.add_argument("--report", type=Path)
     args = p.parse_args()
     if min(args.probe_pairs, args.discards or 0, args.riichi or 0) < 0:
@@ -656,12 +735,12 @@ def main():
         folder = parent / name
         if not (folder / "comparison.json").is_file():
             p.error(f"저장된 결과 없음  {folder / 'comparison.json'}")
-        model = None
-        if args.probe_pairs or args.riichi is not None:
+        info = json.loads((folder / "comparison.json").read_bytes())["A"]
+
+        def fallback(info=info, name=name):
             from experiments import mahjong_wu_review as review
             from experiments.mahjong_mixed import load
 
-            info = review.read(folder / "comparison.json")["A"]
             paths = [parent / "model.pt"]
             if info.get("path"):
                 original = Path(info["path"])
@@ -678,19 +757,22 @@ def main():
             if path is None and args.probe_pairs:
                 p.error(f"{name} 대결 당시의 model.pt가 필요합니다")
             if path is None:
-                print(f"{name} 대결 당시 모델 없음  예측 대조만 생략")
-            else:
-                model = load(path).to(args.device).eval()
+                print(f"{name} 대결 당시 모델 없음  저장되지 않은 예측은 생략")
+                return None
+            return load(path).to(args.device).eval()
+
         report[name] = analyze(
             folder,
             name,
-            model,
-            args.probe_pairs,
+            pairs=args.probe_pairs,
+            audit_dir=args.audit
+            or args.out / ("audit" if args.step is None else f"audit-{args.step:04}"),
+            load_model=fallback,
             discard_pairs=args.discards,
             riichi_pairs=args.riichi,
         )
         report[name]["step"] = args.step
-        if model is not None:
+        if args.probe_pairs or args.riichi is not None:
             report[name]["sha256"] = info["sha256"]
     if args.report:
         archive = json.dumps(report, ensure_ascii=False, allow_nan=False)

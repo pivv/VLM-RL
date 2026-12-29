@@ -315,6 +315,7 @@ def wu_summary(rows, last, manifest, *, log=None):
                 "prism_after_play_seconds": r.get("prism_after_play_seconds"),
                 "prism_review_batch": r.get("prism_review_batch"),
                 "prism_review_rows": r.get("prism_review_rows"),
+                "prism_review_reused": r.get("prism_review_reused"),
             }
         )
     return {
@@ -593,6 +594,15 @@ def restart_summary(rows, info, args):
             + change
             + (f"  최근 최대 {batch:,}행" if batch else "")
         )
+        if all(r.get("prism_review_reused") is not None for r in current):
+            reused = sum(r["prism_review_reused"] for r in current)
+            count = sum(r.get("prism_review_rows") or 0 for r in current)
+            if count:
+                print(
+                    f"PRISM 사전 평가  수집값 재사용 {reused:,}/{count:,}행 ({reused / count:.1%})"
+                    f"  재추론 {count - reused:,}행  사전 {seconds['prism_before'] / len(current):.1f}초"
+                    f"  사후 {seconds['prism_after'] / len(current):.1f}초/갱신"
+                )
     suffix = sum(
         r.get("prism_rollin_rows", 0) * r.get("ppo_epochs", 1) for r in current
     )

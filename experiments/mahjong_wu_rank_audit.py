@@ -184,7 +184,7 @@ def actual(jobs, boards=None):
     return rows
 
 
-def sample(jobs, n, seed):
+def sample(jobs, n, seed, *, audit_dir=None):
     """Stratify by the pre-action rank, never by the outcome of the recorded hand."""
     rng = Random(seed)
     order = list(jobs)
@@ -200,8 +200,11 @@ def sample(jobs, n, seed):
         identity = job[2]
         saved = {}
         seen = Counter()
+        move_numbers = {id(m): i for i, m in enumerate(data["moves"])}
 
-        def inspect(t, row, owners=owners, seen=seen, saved=saved):
+        def inspect(
+            t, row, owners=owners, seen=seen, saved=saved, move_numbers=move_numbers
+        ):
             s = t.turn
             if (
                 t.round not in (6, 7)
@@ -217,7 +220,12 @@ def sample(jobs, n, seed):
                 return
             seen[rank] += 1
             if not rng.randrange(seen[rank]):
-                saved[rank] = (cf.fork_table(t), row["deal"], row["index"])
+                saved[rank] = (
+                    cf.fork_table(t),
+                    row["deal"],
+                    row["index"],
+                    move_numbers.get(id(row)),
+                )
 
         key = identity["seed"]
         result = play_match(
@@ -230,7 +238,7 @@ def sample(jobs, n, seed):
             raise ValueError(f"패보 재생 결과 불일치  {job[0]}")
         if saved:
             rank = max(saved, key=lambda r: remaining[r])
-            t, deal, action = saved[rank]
+            t, deal, action, move = saved[rank]
             info = {
                 "opponent": identity["opponent"],
                 "seed": key,
@@ -242,8 +250,18 @@ def sample(jobs, n, seed):
                 "scores": t.scores(),
                 "turn": len(t.log),
                 "recorded": action,
+                "move": move,
                 "nonce": rng.getrandbits(53),
             }
+            if audit_dir:
+                from experiments.mahjong_wu_scores import archived
+
+                path = audit_dir / identity["opponent"] / (job[0].stem + ".npz")
+                frozen = archived(path, job[0], identity["model"], oracle=True).get(
+                    move
+                )
+                if frozen is not None:
+                    info["_frozen"] = frozen
             if not remaining[rank]:
                 backup.append((t, info))
                 continue
@@ -337,24 +355,30 @@ def calibration(boards, judge):
     return rows
 
 
-def candidates(tables, model, batch):
-    views = [t.observation for t in tables]
-    outputs = audit.predict(
-        model,
-        views,
-        batch,
-        oracle=[
-            audit.oracle_state(t, v, model) for t, v in zip(tables, views, strict=True)
-        ],
-    )
-    for i, t in enumerate(tables):
+def candidates(tables, model, batch, frozen=None):
+    records = list(frozen) if frozen is not None else [None] * len(tables)
+    missing = [i for i, x in enumerate(records) if x is None]
+    if missing:
+        views = [tables[i].observation for i in missing]
+        outputs = audit.predict(
+            model,
+            views,
+            batch,
+            oracle=[
+                audit.oracle_state(tables[i], v, model)
+                for i, v in zip(missing, views, strict=True)
+            ],
+        )
+        for j, i in enumerate(missing):
+            records[i] = (outputs["actor"][j], outputs["q"][j], outputs["greedy"][j])
+    for t, (logits, vectors, actor) in zip(tables, records, strict=True):
         legal = [
             j
             for j, c in enumerate(t.choices)
-            if c.kind in ("riichi", "discard") and np.isfinite(outputs["actor"][i, j])
+            if c.kind in ("riichi", "discard") and np.isfinite(logits[j])
         ]
-        q = outputs["q"][i, :, 0]
-        actor = int(outputs["greedy"][i])
+        q = vectors[:, 0]
+        actor = int(actor)
         if actor not in legal or not np.isfinite(q[legal]).all():
             raise ValueError("순위 비교 대상 행동 또는 Q 오류")
         order = sorted(legal, key=lambda j: -q[j])
@@ -369,7 +393,6 @@ def candidates(tables, model, batch):
                     faces.setdefault(c.tiles[0] // 4, j)
             return list(faces.values())[:3]
 
-        logits = outputs["actor"][i]
         yield {
             "actor": actor,
             "q": order[0],
@@ -389,6 +412,101 @@ def candidates(tables, model, batch):
         }
 
 
+def declarations(jobs, n, seed):
+    """Uniform sample of actual declarations, without selecting for later payment."""
+    from experiments.mahjong_wu_riichi import threat
+
+    rng = Random(seed)
+    options = []
+    for i, job in enumerate(jobs):
+        data, owners = read_game(job)
+        options.extend(
+            (i, k)
+            for k, row in enumerate(data["moves"])
+            if owners[row["seat"]] and row["action"][0] == "riichi"
+        )
+    if not options:
+        raise ValueError("비교할 WU 리치 선언이 없습니다.")
+    chosen = defaultdict(list)
+    for i, k in rng.sample(options, min(n, len(options))):
+        chosen[i].append(k)
+    samples = []
+    for i, moves in chosen.items():
+        job = jobs[i]
+        data, _ = read_game(job)
+        seed = job[2]["seed"]
+        selected = {id(data["moves"][k]): k for k in moves}
+
+        def inspect(t, row, selected=selected, job=job, seed=seed):
+            if id(row) not in selected:
+                return
+            index = row["index"]
+            declared = t.choices[index]
+            hold = next(
+                (
+                    j
+                    for j, a in enumerate(t.choices)
+                    if a.kind == "discard" and a.tiles == declared.tiles
+                ),
+                None,
+            )
+            if declared.kind != "riichi" or hold is None:
+                raise ValueError("동일 실물 패 리치·보류 대조 실패")
+            info = {
+                "seed": seed,
+                "opponent": job[2]["opponent"],
+                "side": job[2]["side"],
+                "deal": row["deal"],
+                "round": t.round,
+                "seat": t.turn,
+                "move": selected[id(row)],
+                "rank": placement.index(t.scores(), t.turn) + 1,
+                "tile": int(declared.tiles[0]),
+                "threat": threat(t.observation),
+                "nonce": rng.getrandbits(53),
+                "actions": [{"index": index}, {"index": hold}],
+            }
+            samples.append((cf.fork_table(t), info))
+
+        game = play_match(
+            Table((), seed, 169),
+            seed,
+            0,
+            data["moves"],
+            None,
+            None,
+            inspect_move=inspect,
+        )
+        if game["scores"] != data["match"]["scores"]:
+            raise ValueError(f"패보 재생 결과 불일치  {job[0]}")
+    print(
+        f"WU 실전 선언 {len(options):,}건 중 {len(samples):,}건  같은 패로 선언·보류 비교"
+    )
+    return samples
+
+
+@torch.inference_mode()
+def visibility(samples, model):
+    """Expose the Actor's own public wait estimates, indexed by physical face."""
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    if not model.plans or model.opponent_history:
+        return
+    x = model._inputs([model.encode(t.observation, followups={}) for t, _ in samples])
+    values = model._visibility(x[0], x[1], x[2], None, x[5], x[7]).cpu()
+    for (_, info), rows, scores in zip(samples, x[7].cpu(), values, strict=True):
+        for a in info["actions"]:
+            selected = (rows[:, yd.PARENT] == a["index"] + 1) & scores[:, 0].bool()
+            a["waits"] = {
+                int((r[yd.WAIT] - 1) % 34): {
+                    "ready": float(v[1]),
+                    "wait": float(v[2]),
+                    "pending": float(v[4]) if v[3] else None,
+                }
+                for r, v in zip(rows[selected], scores[selected], strict=True)
+            }
+
+
 def branches(samples, trials):
     for t, info in samples:
         root = cf.Root(info["seed"], 0, "rank_audit", (), t, info["nonce"])
@@ -406,6 +524,8 @@ def branches(samples, trials):
                 game.rng.seed(key & 0xFFFFFFFF)
                 fork.play(a["index"])
                 result = {"action": a["index"]}
+                if "threat" in info:
+                    result["_first"] = len(t.log)
                 arms.append(result)
                 yield fork, info["seat"], result
 
@@ -418,6 +538,20 @@ def finish(active, model, evaluator):
         pending = []
         for t, s, result in active:
             while True:
+                if t.phase != "play" and "_first" in result:
+                    first = result.pop("_first")
+                    wins = t.result["wins"]
+                    paid = any(w.get("from") == s for w in wins)
+                    direct = paid and all(
+                        a["kind"] == "ron" for a in t.log[first + 1 :]
+                    )
+                    result.update(
+                        direct=direct,
+                        later=paid and not direct,
+                        won=any(w["seat"] == s for w in wins),
+                        delta=int(t.result["delta"][s]),
+                    )
+                    break
                 if t.phase == "end":
                     rank = placement.index(t.scores(), s) + 1
                     result.update(rank=rank, utility=model.rank_utility[rank - 1])
@@ -452,29 +586,108 @@ def finish(active, model, evaluator):
         for (t, _, _), logits in zip(active, scores, strict=True):
             t.play(choose_greedy(t.choices, logits[: len(t.choices)], model))
         if monotonic() - start > 15:
-            print(f"종국 검증  진행 중 {len(active)}탁")
+            label = "리치 검증" if "_first" in active[0][2] else "종국 검증"
+            print(f"{label}  진행 중 {len(active)}탁")
             start = monotonic()
 
 
-def evaluate(samples, model, evaluator, trials, batch):
+def evaluate(samples, model, evaluator, trials, batch, *, riichi=False):
     with wt_batch.feature_backend("cpu"):
-        tables = [t for t, _ in samples]
-        for (_, info), row in zip(
-            samples, candidates(tables, model, batch), strict=True
-        ):
-            info.update(row)
+        if riichi:
+            for i in range(0, len(samples), batch):
+                visibility(samples[i : i + batch], model)
+        else:
+            tables = [t for t, _ in samples]
+            frozen = [info.pop("_frozen", None) for _, info in samples]
+            saved = sum(x is not None for x in frozen)
+            print(
+                f"순위 검증 첫 수 Actor·Q  저장값 {saved}  재추론 {len(samples) - saved}"
+            )
+            for (_, info), row in zip(
+                samples, candidates(tables, model, batch, frozen), strict=True
+            ):
+                info.update(row)
+        total = sum(len(info["actions"]) for _, info in samples) * trials
+        label, unit = ("리치 검증", "국") if riichi else ("종국 검증", "반장")
         queue = []
         done = 0
         for item in branches(samples, trials):
             queue.append(item)
-            if len(queue) == batch:
+            if len(queue) == batch or done + len(queue) == total:
                 finish(queue, model, evaluator)
                 done += len(queue)
-                print(f"종국 검증  {done}반장 완료")
+                print(f"{label}  {done:,}/{total:,}{unit} 완료")
                 queue = []
-        if queue:
-            finish(queue, model, evaluator)
     return [info for _, info in samples]
+
+
+def riichi_outcomes(rows):
+    stats = defaultdict(Counter)
+    print(
+        "실전 WU가 리치한 국면  첫 타패 후 전원 당시 WU로 국 종료까지 진행  보류 후 재선언 가능"
+    )
+    print(
+        "이후 방총은 두 선택 모두 첫 타패가 통과한 패산 기준. 화료율·국당 순증감은 전체 패산 기준."
+    )
+    for row in rows:
+        groups = [
+            "전체",
+            {
+                "reach": "상대 리치",
+                "open": "부로 있음·리치 없음",
+                "closed": "전원 멘젠·리치 없음",
+            }[row["threat"]],
+        ]
+        if row["round"] in (6, 7):
+            groups.append(f"남{row['round'] - 3}국 {row['rank']}위")
+        for group in groups:
+            c = stats[row["opponent"] + " " + group]
+            c["roots"] += 1
+            for declare, hold in row["trials"]:
+                c["walls"] += 1
+                for name, a in (("declare", declare), ("hold", hold)):
+                    for key in ("direct", "won", "delta"):
+                        c[name + "_" + key] += int(a[key])
+                if declare["direct"] or hold["direct"]:
+                    continue
+                c["passed"] += 1
+                c["declare_later"] += int(declare["later"])
+                c["hold_later"] += int(hold["later"])
+                c["declare_only"] += int(declare["later"] and not hold["later"])
+                c["hold_only"] += int(hold["later"] and not declare["later"])
+    for label, c in stats.items():
+        n, k = c["walls"], c["passed"]
+        diff = 100 * (c["declare_later"] - c["hold_later"]) / k if k else None
+        gap = f"{diff:+.2f}%p" if k else "-"
+        print(
+            f"{label}  {c['roots']}지점 {n}패산  선언·보류 순  즉시 방총 {c['declare_direct']}건·{c['hold_direct']}건  "
+            f"이후 방총 {fraction(c['declare_later'], k)} · {fraction(c['hold_later'], k)}  선언 시 차이 {gap}\n"
+            f"  선언만 방총 {c['declare_only']}건  보류만 방총 {c['hold_only']}건  "
+            f"화료 {c['declare_won'] / n:.1%} · {c['hold_won'] / n:.1%}  "
+            f"국당 {c['declare_delta'] / n:+,.0f} · {c['hold_delta'] / n:+,.0f}점  "
+            f"선언 시 차이 {(c['declare_delta'] - c['hold_delta']) / n:+,.0f}점"
+        )
+    pairs = []
+    for row in rows:
+        a, b = (x.get("waits", {}) for x in row["actions"])
+        shared = [f for f in a if f in b and a[f]["pending"] is not None]
+        if shared:
+            pairs.append(
+                np.mean(
+                    [[a[f]["pending"], a[f]["wait"], b[f]["wait"]] for f in shared],
+                    axis=0,
+                )
+            )
+    if pairs:
+        pending, declared, held = np.mean(pairs, axis=0)
+        print(
+            f"공개 정보로 본 내 대기  공통 대기패가 있는 {len(pairs)}지점  텐파이 조건부 평균  "
+            f"선언 직후 {pending:.2%}  선언 타패 후 {declared:.2%}  보류 타패 후 {held:.2%}"
+        )
+        print(
+            "각 지점의 공통 대기 패종을 균등 평균. 당시 WU의 공개 예측기 기준이며 실제 상대의 판단과 다를 수 있음."
+        )
+    return stats
 
 
 def uniform_coverage(actions, ranks):
@@ -631,6 +844,14 @@ def main():
     p.add_argument("--seed", type=int, default=1222)
     p.add_argument("--report", type=Path)
     p.add_argument("--model", type=Path)
+    p.add_argument(
+        "--riichi",
+        action="store_true",
+        help="pair WU declarations with a hold on exactly the same tile through hand settlement",
+    )
+    p.add_argument(
+        "--audit", type=Path, help="Reuse matching arena-audit --oracle records"
+    )
     args = p.parse_args()
     if args.from_report:
         if (
@@ -639,11 +860,16 @@ def main():
             or args.samples
             or args.pairs
             or args.model
+            or args.audit
+            or args.riichi
             or args.report
         ):
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
+            if report.get("riichi"):
+                riichi_outcomes(report["riichi"])
+                return
             if not report.get("branches"):
                 p.error("종국 분기가 저장된 --samples 결과 파일이 필요합니다.")
             print(
@@ -655,6 +881,8 @@ def main():
         return
     if args.step is None:
         p.error("--out requires --step")
+    if args.riichi and (not args.samples or args.grp or args.audit):
+        p.error("--riichi requires --samples and cannot use --grp or --audit")
     if min(args.step, args.trials, args.batch) < 1 or min(args.pairs, args.samples) < 0:
         p.error("invalid step, pairs, samples, batch or trials")
     if args.report and (args.report.exists() or not args.report.parent.is_dir()):
@@ -669,21 +897,33 @@ def main():
         report = {
             "step": args.step,
             "model": jobs[0][2]["model"],
-            "real": actual(jobs, boards),
         }
-        if args.grp or args.samples:
+        if args.riichi:
+            path = audit._checkpoint(args, jobs[0][3])
+            model = audit._load_model(path, args.device, False).eval()
+            samples = declarations(jobs, args.samples, args.seed)
+            rows = evaluate(samples, model, None, args.trials, args.batch, riichi=True)
+            report.update(riichi=rows, summary=riichi_outcomes(rows))
+        else:
+            report["real"] = actual(jobs, boards)
+        if args.grp or (args.samples and not args.riichi):
             judge, source = evaluator(args.out, args.step)
             print(f"국 정산 후 순위 보상 추정  {source}")
             report["grp"] = source
         if args.grp:
             report["calibration"] = calibration(boards, judge)
-        if args.samples:
+        if args.samples and not args.riichi:
             print(
                 "가상 분기  첫 수 이후 전원 해당 WU로 진행  Q 상위 3패는 리치 선언 제외 패종 기준"
             )
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, True).eval()
-            samples = sample(jobs, args.samples, args.seed)
+            samples = sample(
+                jobs,
+                args.samples,
+                args.seed,
+                audit_dir=args.audit or args.out / f"audit-{args.step:04}",
+            )
             rows = evaluate(samples, model, judge, args.trials, args.batch)
             report.update(branches=rows, summary=outcomes(rows, source))
         if args.report:

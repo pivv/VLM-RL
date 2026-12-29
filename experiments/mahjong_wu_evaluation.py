@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -296,7 +297,7 @@ def journal(out, row):
                 stream.truncate(stream.tell() - len(line))
                 break
             if json.loads(line)["id"] == row["id"]:
-                return
+                return False
         stream.write(
             json.dumps(
                 row | {"time": time.time()}, ensure_ascii=False, allow_nan=False
@@ -305,6 +306,7 @@ def journal(out, row):
         )
         stream.flush()
         os.fsync(stream.fileno())
+        return True
 
 
 def record(out, folder, stage, name):
@@ -324,7 +326,7 @@ def record(out, folder, stage, name):
         data["config"].get("start"),
         report["pairs"],
     ]
-    journal(
+    return journal(
         out,
         dict(
             type="arena",
@@ -455,11 +457,16 @@ def evaluate(out, stage, name, opponent, pairs, workers, tables, devices, stop):
         str(folder),
     ]
     print(f"중간 아레나  {stage.step}회  {name}  {2 * pairs}반장  {log}", flush=True)
+    env = dict(os.environ, WU_ARENA_OFFLINE="1")
+    if not devices:
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        if nice := shutil.which("nice"):
+            cmd = [nice, "-n", "5", *cmd]
     with (
         log.open("ab") as f,
         subprocess.Popen(
             cmd,
-            env=dict(os.environ, WU_ARENA_OFFLINE="1"),
+            env=env,
             stdout=f,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -568,7 +575,10 @@ def watch(
                         folder = out / "arena-progress" / f"{stage.step:04}" / name
                         try:
                             if (folder / "comparison.json").exists():
-                                record(out, folder, stage, name)
+                                # A restart can see hundreds of completed opponents.
+                                # Avoid rebuilding the full archive for every duplicate.
+                                if record(out, folder, stage, name) is False:
+                                    continue
                             elif (out / "models" / stage.model).exists():
                                 evaluate(
                                     out,

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -505,7 +506,15 @@ def main(argv=None):
 
             def publish(job, data):
                 observed = data.pop("behavior")
+                entries = data.pop("wu_scores", None)
                 dump(file(job), data)
+                if entries:
+                    from experiments.mahjong_wu_scores import save
+
+                    try:
+                        save(file(job), cfg["checkpoint"], entries)
+                    except OSError as exc:
+                        print(f"아레나 예측 저장 실패  {file(job)}  {exc}", flush=True)
                 count_result(job, data["match"], observed)
 
             pending = []
@@ -528,6 +537,12 @@ def main(argv=None):
                     publish=publish,
                     failed=failed if a.skip_failed_pairs else None,
                     events=bool(bridges),
+                    record_scores=bool(
+                        candidate == "ppo"
+                        and getattr(policies[candidate], "decision_tokens", False)
+                        and getattr(policies[candidate], "opponents", None) is not None
+                        and os.getenv("WU_ARENA_SCORES", "1") != "0"
+                    ),
                 )
                 dump(a.out / "timing.json", timing)
                 if timing["games"]:

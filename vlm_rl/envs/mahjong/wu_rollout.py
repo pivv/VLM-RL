@@ -1,8 +1,8 @@
 """Keep WU's frozen actor inputs on the collection device for PPO and PRISM.
 
 The working set lives for one update. Only decision rows are retained, with
-indices and dimensions on the host. No logits or learned latent vectors are
-cached here. Every optimizer step runs the complete model again.
+indices and dimensions on the host. Only the PRISM pre-update review may use
+frozen scores. Every optimizer step runs the complete model again.
 """
 
 from contextlib import nullcontext
@@ -85,9 +85,99 @@ class TransferBlocks:
         return out
 
 
+class ReviewCapture:
+    """Stage frozen scores off GPU until the final PRISM roots are known."""
+
+    def __init__(self, limit=512 * 1024**2):
+        self.remaining = limit
+        self.batches = {}
+        self.streams = set()
+        self.page = None
+
+    def add(self, layout, start, logits, vectors, selected):
+        # The policy can share an inference with previews and branch rows.
+        # Take only live, trainable decisions, in the same order as lookup.
+        n = len(selected)
+        width = logits.size(1)
+        size = n * width * 5 * 4
+        if not n:
+            return
+        # Use a few fixed-size allocations rather than a pinned buffer per tick.
+        if self.page is None or self.page.nbytes < size:
+            if size > self.remaining:
+                return
+            capacity = min(self.remaining, max(size, 8 * 1024**2))
+            self.page = torch.empty(
+                capacity // 4, dtype=torch.float32, pin_memory=logits.is_cuda
+            )
+            self.remaining -= capacity
+        host = self.page[: size // 4].view(n, width, 5)
+        self.page = self.page[size // 4 :]
+        scores = torch.cat((logits[..., None], vectors), -1).index_select(0, selected)
+        if scores.is_cuda:
+            self.streams.add(torch.cuda.current_stream(scores.device))
+        host.copy_(scores, non_blocking=True)
+        self.batches[layout] = (start, host)
+
+    def finish(self, paths, lookup, rows, supervision):
+        for stream in self.streams:
+            stream.synchronize()
+        self.page = None
+        by_layout = {}
+        indices = []
+        steps = (s for p in paths for s in p.steps)
+        for index, step in enumerate(steps):
+            key = id(step.obs)
+            if supervision.get(("branch", key)) is None:
+                continue
+            _, layout, offset = lookup[key]
+            if layout in self.batches:
+                start, _ = self.batches[layout]
+                by_layout.setdefault(layout, []).append((len(indices), offset - start))
+                indices.append(index)
+        if not indices:
+            self.batches.clear()
+            return None
+        # Row column 3 is the actual choice count. Collection and shuffled
+        # review batches generally have different padding widths.
+        ids = np.asarray(indices, dtype=np.int64)
+        width = int(rows[ids, 3].max())
+        result = np.zeros((len(ids), width, 5), dtype=np.float32)
+        result[..., 0] = -np.inf
+        for layout, group in by_layout.items():
+            _, batch = self.batches[layout]
+            dst, src = np.asarray(group).T
+            n = min(width, batch.size(1))
+            result[dst, :n] = batch.numpy()[src, :n]
+        self.batches.clear()
+        return ids, result
+
+
+def review_scores(batch, choices):
+    """Read all four Qs and the original actor logits, or recompute the batch."""
+    groups = {}
+    for i, row in enumerate(batch):
+        if not isinstance(row, Row) or row.bank.review is None:
+            return None
+        groups.setdefault(row.bank, []).append((i, row.index))
+    result = np.zeros((*choices.shape[:2], 5), dtype=np.float32)
+    result[..., 0] = -np.inf
+    for bank, group in groups.items():
+        dst, indices = np.asarray(group).T
+        ids, scores = bank.review
+        src = ids.searchsorted(indices)
+        if (src >= len(ids)).any() or not np.array_equal(ids[src], indices):
+            return None
+        n = min(scores.shape[1], choices.size(1))
+        result[dst, :n] = scores[src, :n]
+    packed = torch.from_numpy(result).to(choices.device, non_blocking=True)
+    return packed[..., 0], packed[..., 1:]
+
+
 class Capture:
-    def __init__(self, *, check=False, ipc=False):
+    def __init__(self, *, check=False, ipc=False, review=False):
         self.check = check
+        self.review = ReviewCapture() if review else None
         self.grp = None
         self.rewards = None
         self.timeline = None
@@ -123,7 +213,7 @@ class Capture:
         rank.index_copy_(0, positions, torch.arange(len(order), device=tags.device))
         self.device_order = rank.index_select(0, tags).argsort(stable=True)
 
-    def append(self, obs, inputs, lanes, decision=None):
+    def append(self, obs, inputs, lanes, decision=None, *, review=None):
         if not lanes:
             return
         if len(inputs) != 21 + int(self.central_hands):
@@ -136,6 +226,8 @@ class Capture:
                 torch.testing.assert_close(selected.cpu(), torch.tensor(lanes))
             self.trajectory.append(tags)
             self.records.append(records)
+            if self.review is not None and review is not None:
+                self.review.add(layout, len(self.lookup), *review, selected)
         elif len(lanes) != batch:
             selected = torch.as_tensor(lanes).to(packet.device, non_blocking=True)
         if len(lanes) != batch:
@@ -193,7 +285,7 @@ class Capture:
         self.blocks.clear()
         return data
 
-    def finish(self, paths):
+    def finish(self, paths, *, supervision=None):
         if not self.offset:
             if any(p.steps for p in paths):
                 raise ValueError("missing WU input capture")
@@ -237,6 +329,10 @@ class Capture:
                     torch.testing.assert_close(order.cpu(), reference)
             rewards = self.rewards.index_select(0, order)
             self.rewards = None
+        review = None
+        if self.review is not None and supervision is not None:
+            review = self.review.finish(paths, self.lookup, rows, supervision)
+        self.review = None
         self.lookup.clear()
         if self.timeline is not None:
             if self.device_order is not None:
@@ -260,6 +356,7 @@ class Capture:
             self.grp,
             frozen,
             self.rollin.finish() if self.rollin is not None else None,
+            review,
         )
 
 
@@ -274,6 +371,7 @@ class Bank:
     grp: torch.Tensor | None = None
     frozen: torch.Tensor | None = None
     rollin: "Bank | None" = None
+    review: tuple[np.ndarray, np.ndarray] | None = None
 
 
 def placement_rows(paths, device):

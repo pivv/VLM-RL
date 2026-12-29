@@ -99,8 +99,8 @@ def test_committed_only_and_deduplication(tmp_path):
     }
     (out / "metrics.jsonl").write_text(json.dumps(row) + '\n{"incomplete":')
     (out / "arena.jsonl").write_text('{"torn":')
-    for _ in range(2):
-        ev.journal(out, {"id": [1, "wh"], "type": "arena"})
+    for new in (True, False):
+        assert ev.journal(out, {"id": [1, "wh"], "type": "arena"}) is new
     with gzip.open(ev.archive(out)) as f:
         header, update, result = map(json.loads, f)
     assert header["commit"]["step"] == 1
@@ -132,6 +132,31 @@ def test_failed_opponent_does_not_block_another(tmp_path, monkeypatch):
     assert ev.watch(out) == 2
     assert attempts[-1] == ("previous", out / "models" / stages[0].model)
     assert len((out / "arena.jsonl").read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("devices", [0, 1])
+def test_only_cpu_evaluation_lowers_priority_and_hides_gpu(
+    tmp_path, monkeypatch, devices
+):
+    from unittest.mock import MagicMock
+
+    launch = MagicMock()
+    child = launch.return_value.__enter__.return_value
+    child.poll.return_value = child.returncode = 0
+    monkeypatch.setattr(ev.subprocess, "Popen", launch)
+    monkeypatch.setattr(ev.shutil, "which", lambda _: "/usr/bin/nice")
+    monkeypatch.setattr(ev, "record", lambda *args: True)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5")
+    ev.evaluate(
+        tmp_path, ev.stages(2048, 1)[0], "wh", "wh", 2, 2, 32, devices, ev.Event()
+    )
+    assert launch.call_args.kwargs["env"]["CUDA_VISIBLE_DEVICES"] == (
+        "5" if devices else ""
+    )
+    assert (launch.call_args.args[0][:3] == ["/usr/bin/nice", "-n", "5"]) == (
+        not devices
+    )
+    assert ev.os.environ["CUDA_VISIBLE_DEVICES"] == "5"
 
 
 def test_prediction_metrics_and_unmeasured_actions():

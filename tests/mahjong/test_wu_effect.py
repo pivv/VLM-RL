@@ -203,5 +203,12 @@ def test_gate_includes_other_cuts_and_held_counterfactual(monkeypatch, capsys):
     assert total["ready"] == 0  # highest forecast is the other WU seat
     assert total["ron_pred"] == pytest.approx(0.19)  # safety excludes that seat for ron
     assert audit.gate["선언패 론 ≥5%"]["n"] == 2
-    json.dumps(audit.show("rival", 1), allow_nan=False)
+    report = audit.show("rival", 1)
+    json.dumps(report, allow_nan=False)
+    rivals = report["rival_scores"]
+    assert rivals["open.ready"]["mean"] == pytest.approx(0.2)
+    assert rivals["open.ron"]["mean"] == pytest.approx(0.02)
+    assert rivals["open.ron"]["positive"] == 1
+    assert rivals["closed.ready"]["candidates"] == 1  # excludes the other WU
+    assert "auc" not in rivals["open.ron"]
     assert "선언 여부 재현 3/3" in capsys.readouterr().out

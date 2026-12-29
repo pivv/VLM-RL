@@ -25,7 +25,7 @@ class EventLane(ArenaEvents, wu_table.Lane):
 
 
 @torch.inference_mode()
-def decisions(policy, tables):
+def decisions(policy, tables, *, record=None):
     """One GPU-to-host read per policy batch, including combined riichi moves."""
     if getattr(policy, "decision_tokens", False):
         dispatch = wu_resident.Dispatch(tables)
@@ -35,7 +35,32 @@ def decisions(policy, tables):
         batch = [t.observation for t in tables]
         if getattr(policy, "draw_recovery", False):
             batch = wt_batch.encode_batch(policy, batch)
-    logits = policy.action_logits(batch).float().cpu()
+    if record is None:
+        logits = policy.action_logits(batch).float().cpu()
+    else:
+        from experiments.mahjong_wu_scores import Scores
+
+        inputs = policy._inputs(batch)
+        logits, _, pred = policy(inputs, actor_only=True, predictions=True)
+        # These outputs are already used by the public Actor. No extra forward,
+        # oracle inputs or per-table GPU synchronizations.
+        width = logits.size(1)
+        packed = torch.cat(
+            (
+                logits.float(),
+                pred[:, :3, :49].float().sigmoid().flatten(1),
+                inputs[4][:, :, 0],
+            ),
+            1,
+        ).cpu()
+        logits = packed[:, :width]
+        for t, row in zip(tables, packed, strict=True):
+            if t.choices[0].kind == "discard":
+                record[t] = Scores(
+                    row[: len(t.choices)],
+                    row[width:-14].view(3, 49).numpy(),
+                    row[-14:].numpy(),
+                )
     return [
         choose_greedy(t.choices, row[: len(t.choices)], policy)
         for t, row in zip(tables, logits, strict=True)
@@ -76,6 +101,7 @@ def play(
     publish,
     events=False,
     failed=None,
+    record_scores=False,
 ):
     """Advance mixed lineups on the same table engine, then verify off-stream."""
     began = perf_counter()
@@ -88,7 +114,7 @@ def play(
     def drain(wait=False):
         nonlocal done
         while pending and (wait or pending[0][1].done() or len(pending) >= workers * 2):
-            job, future = pending.pop(0)
+            job, future, entries = pending.pop(0)
             try:
                 data = future.result()
             except (ValueError, TypeError, KeyError, IndexError, AssertionError) as exc:
@@ -97,6 +123,8 @@ def play(
                 failed(job, exc)
                 stats["failed"] += 1
                 continue
+            if entries:
+                data["wu_scores"] = entries
             publish(job, data)
             done += 1
 
@@ -113,6 +141,7 @@ def play(
             }
             moves = {t: [] for t in active}
             scores = {t: [] for t in active}
+            saved = defaultdict(list)
             lanes = list(active)
             wu_wall.deal(lanes)
             walls = wu_wall.WallPool()
@@ -123,6 +152,7 @@ def play(
             while active:
                 groups = defaultdict(list)
                 selected = {}
+                readings = {}
                 for t, (i, focus) in active.items():
                     if len(t.choices) == 1:
                         selected[t] = 0, 0.0
@@ -161,6 +191,8 @@ def play(
                                     t.close_sessions()
                                 stats["failed"] += 1
                                 actions.append(None)
+                    elif record_scores and name == candidate:
+                        actions = decisions(policies[name], group, record=readings)
                     else:
                         actions = decisions(policies[name], group)
                     elapsed = perf_counter() - before
@@ -175,6 +207,8 @@ def play(
                 before = perf_counter()
                 for t, (a, duration) in selected.items():
                     c = t.choices[a]
+                    if t in readings:
+                        saved[t].append((len(moves[t]), readings[t]))
                     moves[t].append(
                         {
                             "seat": t.turn,
@@ -213,6 +247,7 @@ def play(
                                 t.scores(),
                                 scores.pop(t),
                             ),
+                            saved.pop(t, None),
                         )
                     )
                 if fresh:

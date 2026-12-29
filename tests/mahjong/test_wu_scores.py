@@ -1,0 +1,211 @@
+"""Frozen reviews, public arena decisions and paired riichi continuations."""
+
+import json
+from collections import Counter, defaultdict
+
+import numpy as np
+import torch
+
+from experiments import mahjong_arena_batch as arena
+from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_wu_audit as audit
+from experiments import mahjong_wu_defense as defense
+from experiments import mahjong_wu_rank_audit as rank
+from experiments import mahjong_wu_scores as scores
+from play.mahjong.table import Table
+from vlm_rl.envs.mahjong import opponents, wt_batch, wu_table, wu_wall
+from vlm_rl.envs.mahjong import wu_rollout as w
+from vlm_rl.rollout import PolicyStep, Rollout
+
+from .test_riichi_kan import READY, deal
+from .test_t_inputs import policy
+
+
+def test_review_uses_only_selected_live_rows_in_training_order(monkeypatch):
+    model = policy("WU").eval()
+    obs = [model.encode(deal(READY, [n]).observation) for n in (33, 32, 31, 30)]
+    c = w.Capture(check=True, review=True)
+    for k, (batch, lanes) in enumerate(((obs[:3], [0, 2]), (obs[3:], [0]))):
+        x = model._inputs(batch)
+        logits = torch.full(x[2].shape[:2], -torch.inf)
+        logits[:, 0] = 0
+        logits[:, 1] = torch.arange(len(batch)) + k
+        vectors = torch.zeros(*logits.shape, 4)
+        vectors[:, 1, 0] = logits[:, 1] / 4
+        vectors[:, 1, 3] = -logits[:, 1]
+        ids = torch.tensor(lanes)
+        c.append(
+            batch,
+            x,
+            lanes,
+            (ids, ids, torch.zeros(len(ids), 3)),
+            review=(logits, vectors),
+        )
+        vectors.zero_()
+        logits.zero_()
+
+    def path(batch):
+        return Rollout(
+            tuple(PolicyStep(o, 0, 0.0, -1.0, 0.0) for o in batch), 0.0, True, False
+        )
+
+    pair = cf.Comparison(0, 1, 1000, "chi", (1000, 1000), 10)
+    old = {("branch", id(o)): pair for o in obs[2:]}
+    bank = c.finish([path([obs[3], obs[0], obs[2]])], supervision=old)
+    assert bank.review[0].tolist() == [0, 2]
+    a, b, d = (w.Row(bank, i) for i in range(3))
+    assert w.review_scores([a, b], torch.empty(2, 2)) is None
+    logits, q = w.review_scores([d, a], torch.empty(2, 44))
+    assert logits[:, 1].tolist() == [2, 1] and logits[:, 2:].isneginf().all()
+    assert q[:, 1, 3].tolist() == [-2, -1]
+
+    class Frozen:
+        central = decision_tokens = True
+        _inputs = model._inputs
+
+    sup = {("branch", id(o)): pair for o in (a, d)}
+    stats = {}
+    audit_batches = []
+    before = cf.review_before(
+        Frozen(),
+        [path([a, b, d])],
+        sup,
+        tempo_gain=0.5,
+        scale=8000,
+        metrics=stats,
+        audit_batches=audit_batches,
+    )
+    assert stats["prism_review_reused"] == 2 and before[3] == [2, 2]
+    assert [sup["branch", id(o)].q_target_gap for o in (a, d)] == [1500, 2500]
+    assert audit_batches[0].actions[:, 1, 4].tolist() == [-1, -2]
+    called = []
+
+    def fresh(rows):
+        called.append(len(rows))
+        return torch.tensor([[2.0, 1.0]] * len(rows))
+
+    monkeypatch.setattr(model, "action_logits", fresh)
+    cf.review_after(model, before)
+    assert called == [2]
+    # The cap cannot silently substitute another step's predictions.
+    tiny = w.ReviewCapture(limit=1)
+    tiny.add(1, 0, logits, q, torch.tensor([0]))
+    assert not tiny.batches
+
+
+@torch.inference_mode()
+def test_native_arena_decision_round_trip_and_digest(tmp_path):
+    m = policy("WU").eval()
+    with wt_batch.feature_backend("cpu"):
+        tables = [arena.EventLane(i, 169) for i in (1222, 1223)]
+        wu_wall.deal(tables)
+        walls = wu_wall.WallPool()
+        walls.reset(tables)
+        wu_table.Engine(tables, walls).deal(tables)
+        plain = arena.decisions(m, tables)
+        recorded = {}
+        actions = arena.decisions(m, tables, record=recorded)
+        assert actions == plain
+        game = tmp_path / "game.json"
+        idx = next(i for i, t in enumerate(tables) if t in recorded)
+        t, k = tables[idx], actions[idx]
+        row = {
+            "index": k,
+            "forced": False,
+            "action": ["discard", int(t.choices[k].tiles[0])],
+        }
+        data = {"moves": [row]}
+        game.write_text(json.dumps(data))
+        scores.save(game, "abc", [(0, recorded[t])])
+        loaded = scores.load(game, data, "abc")
+        assert loaded[id(row)].logits.shape == (len(t.choices),)
+        assert loaded[id(row)].prob.shape == (3, 49)
+        np.testing.assert_array_equal(loaded[id(row)].shanten, recorded[t].shanten)
+        table = Table((), 1222 + idx, 169)
+        v = table.observation
+        label = opponents.discard_targets(table.board, v)
+        stats = defaultdict(Counter)
+        defense.probe(
+            None, [(row, v, label, set(), None, [])], stats, lambda s: "bot", loaded
+        )
+        assert stats["sources"]["saved"] == 1
+        assert scores.load(game, data, "other") == {}
+        game.write_text(json.dumps(data) + " ")
+        assert scores.load(game, data, "abc") == {}
+
+
+def test_existing_audit_supplies_only_matching_actor_and_q(tmp_path):
+    game = tmp_path / "mahjax" / "7-ppo.json"
+    game.parent.mkdir()
+    game.write_text("{}")
+    dest = tmp_path / "audit.npz"
+    meta = {
+        "version": audit.VERSION,
+        "model": "abc",
+        "opponent": "mahjax",
+        "seed": 7,
+        "side": "ppo",
+        "oracle": True,
+        "game_sha256": scores.review.digest(game),
+    }
+    positions = [{"move": k, "wu": not k, "voluntary": True} for k in range(2)]
+    audit.pack(
+        dest,
+        meta=audit.encoded(meta),
+        positions=audit.encoded(positions),
+        actor=np.ones((2, 3)),
+        q=np.ones((2, 3, 4)),
+        greedy=np.array([2, 1]),
+        opponents=np.zeros((2, 3, 49)),
+        shanten=np.zeros((2, 14)),
+    )
+    found = scores.archived(dest, game, "abc")
+    assert list(found) == [0] and np.all(found[0].prob == 0.5)
+    frozen = scores.archived(dest, game, "abc", oracle=True)
+    assert list(frozen) == [0] and frozen[0][2] == 2
+    assert frozen[0][1].shape == (3, 4)
+
+
+def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
+    t = deal(READY, [31])
+    d = next(i for i, m in enumerate(t.choices) if m.kind == "riichi")
+    h = next(
+        i
+        for i, m in enumerate(t.choices)
+        if m.kind == "discard" and m.tiles == t.choices[d].tiles
+    )
+    info = {
+        "actions": [{"index": d}, {"index": h}],
+        "seed": 3,
+        "nonce": 37,
+        "seat": 0,
+        "threat": "closed",
+        "opponent": "test",
+        "round": 7,
+        "rank": 1,
+    }
+    rank.visibility([(t, info)], policy("WU").eval())
+    a, b = info["actions"]
+    assert a["waits"] and a["waits"].keys() == b["waits"].keys()
+    assert all(v["pending"] is not None for v in a["waits"].values())
+    assert all(v["pending"] is None for v in b["waits"].values())
+    forks = list(rank.branches([(t, info)], 2))
+    for i in (0, 2):
+        x, y = (item[0] for item in forks[i : i + 2])
+        assert x.log[-1]["tiles"] == y.log[-1]["tiles"]
+        np.testing.assert_array_equal(
+            x._state.game.mahjong_tiles, y._state.game.mahjong_tiles
+        )
+    for j, (table, _, _) in enumerate(forks):
+        table.phase = "end" if j == 0 else "round"
+        if j >= 2:
+            table.log.append({"kind": "discard", "seat": 0})
+        table.result = {
+            "wins": [] if j in (1, 3) else [{"seat": 2, "from": 0}],
+            "delta": [0] * 4,
+        }
+    rank.finish(forks, None, None)
+    out = rank.riichi_outcomes(json.loads(json.dumps([info])))["test 전체"]
+    assert out["walls"] == 2 and out["passed"] == 1
+    assert out["declare_direct"] == out["declare_later"] == out["declare_only"] == 1
+    assert not out["hold_later"]

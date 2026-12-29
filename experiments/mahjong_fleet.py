@@ -598,6 +598,10 @@ def execute(ticket, device, models, native):
         wu_rollout.Capture(
             check=models["check"] or os.getenv("WU_CHECK_LINKS") == "1",
             ipc=device == "cuda",
+            review=kw.get("start") == "normal"
+            and kw.get("prism_selection")
+            and kw.get("branches_per_match")
+            and os.getenv("WU_REUSE_REVIEW", "1") != "0",
         )
         if models.get("device_rows")
         else None
@@ -666,7 +670,9 @@ def execute(ticket, device, models, native):
             worker["prefetch_slack_seconds"] = (
                 ticket.meta["published_ns"] - ready_ns
             ) / 1e9
-    bank = capture.finish(paths) if capture is not None else None
+    bank = (
+        capture.finish(paths, supervision=supervision) if capture is not None else None
+    )
     if bank is not None:
         if bank.truth is not None and capture.check:
             from vlm_rl.envs.mahjong import wu_link

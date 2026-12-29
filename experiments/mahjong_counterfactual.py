@@ -25,6 +25,7 @@ from vlm_rl.envs.mahjong import (
     wu_inputs,
     wu_resident,
     wu_review,
+    wu_rollout,
     wu_table,
     wu_turn,
     wu_wall,
@@ -1239,8 +1240,9 @@ def review_before(
     batch_size=None,
     practice=False,
     audit_batches=None,
+    metrics=None,
 ):
-    """Re-evaluate only the measured observations. No more environment steps."""
+    """Freeze pre-update scores for measured roots, preferring the live decision."""
     rows = [
         (s, comparison)
         for path in paths
@@ -1253,10 +1255,19 @@ def review_before(
     # the compact, measured rows need batching, not a second rollout lookup.
     previous, entropy, legal = [], [], []
     limit = batch_size or len(rows)
+    if metrics is not None:
+        metrics["prism_review_reused"] = 0
     for start in range(0, len(rows), limit):
         part = rows[start : start + limit]
         old, uncertainty, counts = _review_batch(
-            policy, part, supervision, tempo_gain, scale, practice, audit_batches
+            policy,
+            part,
+            supervision,
+            tempo_gain,
+            scale,
+            practice,
+            audit_batches,
+            metrics,
         )
         rows[start : start + limit] = part
         previous.extend(old)
@@ -1266,23 +1277,38 @@ def review_before(
 
 
 def _review_batch(
-    policy, rows, supervision, tempo_gain, scale, practice, audit_batches
+    policy, rows, supervision, tempo_gain, scale, practice, audit_batches, metrics
 ):
     obs = [s.obs for s, _ in rows]
+    cached = None
+    inputs = None
+    if (
+        not practice
+        and isinstance(obs[0], wu_rollout.Row)
+        and obs[0].bank.review is not None
+    ):
+        inputs = policy._inputs(obs)
+        cached = wu_rollout.review_scores(obs, inputs[2])
+        if cached is not None and metrics is not None:
+            metrics["prism_review_reused"] += len(obs)
     if tempo_gain is None:
-        logits = policy.action_logits(obs)
+        logits = policy.action_logits(obs) if cached is None else cached[0]
     else:
         if not (0 < tempo_gain <= 1 and scale and scale > 0):
             raise ValueError("invalid TEMPO gain or Q scale")
         # Freeze once before the first PPO minibatch. Retain the unsmoothed
         # observations for actor preference, audits and review selection.
-        inputs = policy._inputs(obs)
+        if inputs is None:
+            inputs = policy._inputs(obs)
         central = getattr(policy, "central", None) is not None
         vectors = central and not practice
         kwargs = (
             ({"practice": True} if practice else {"vector_q": True}) if central else {}
         )
-        logits, _, q = policy(inputs, action_values=True, **kwargs)
+        if cached is None:
+            logits, _, q = policy(inputs, action_values=True, **kwargs)
+        else:
+            logits, q = cached
         audit = None
         if getattr(policy, "decision_tokens", False):
             # One bounded read per review batch. The learner still uses only
