@@ -774,7 +774,7 @@ bash scripts/mahjong_wu.sh arena-audit summary --out "$out/audit" \
 
 ### 두 모델을 같은 패산에서 비교하기
 
-`duel`은 각 모델이 두 자리씩 맡아 자리를 바꾸는 네 명 대국이다. 기본 32쌍은 64반장이다. 첫 인수는 A, 둘째는 B며 평균순위 차이 A−B가 음수면 A가 우세하다. 결과는 기본적으로 `runs/wu-arena/` 아래에 저장된다. 같은 설정으로 재실행하면 완료한 대국을 재사용한다.
+`duel`은 같은 시드와 시작 패산으로 두 반장을 한 쌍으로 진행한다. 첫 반장은 A 한 자리와 B 세 자리, 둘째 반장은 같은 기준 좌석에 B를 놓고 나머지 세 자리를 A가 맡는다. 기본 32쌍은 64반장이다. 첫 인수는 A, 둘째는 B며 평균순위 차이 A−B가 음수면 A가 우세하다. 결과는 기본적으로 `runs/wu-arena/` 아래에 저장된다. 같은 설정으로 재실행하면 완료한 대국을 재사용한다.
 
 ```bash
 new=runs/wu-ftt-outcomes
@@ -784,6 +784,15 @@ bash scripts/mahjong_wu.sh duel "$new@176" "$old@176"
 bash scripts/mahjong_wu.sh duel "$new" core
 bash scripts/mahjong_wu.sh duel "$old@176" web --pairs 4
 ```
+
+학습과 분리된 GPU 노드에서 두 WU 모델을 128쌍 대결시키려면 다음처럼 실행한다.
+
+```bash
+bash scripts/mahjong_wu.sh duel runs/wu-ftt-192-suits runs/wu-vrpo-6x128 \
+  --pairs 128 --arena-gpus 1 --arena-tables 256 --workers 4
+```
+
+`--arena-tables`는 동시에 진행할 탁 수의 상한이다. CPU 기본은 32탁, GPU 기본은 256탁이다. 두 WU 모델의 배치 추론은 한 프로세스에서 진행하며 패보 검증에는 `--workers` 중 최대 4개를 쓴다. 외부 CPU 플레이어를 상대할 때는 워커 수를 더 늘릴 수 있다. `--arena-gpus`와 `--arena-jobs`는 여러 상대를 동시에 평가할 때 대결별로 장치를 배정한다. 한 상대와의 대결은 GPU 한 장을 쓴다.
 
 실행 폴더는 마지막 저장본, `폴더@회차`는 해당 중간 아레나에 보존된 `model.pt`를 사용한다. 독립 모델 파일도 지정할 수 있다. `core`는 mahjax와 epsilon이다. 각 상대를 따로 지정하거나 wh, wt, miai-c, mortal도 지정할 수 있다. 처음에는 시작 좌석이 균형을 이루는 4쌍으로 확인할 수 있다.
 
