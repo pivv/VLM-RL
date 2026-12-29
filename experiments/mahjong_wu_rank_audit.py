@@ -1093,6 +1093,11 @@ def main():
         type=Path,
         help="recompute branch diagnostics from a previous JSON report",
     )
+    p.add_argument(
+        "--forecast",
+        action="store_true",
+        help="score the actor's per-action final placement forecast on recorded WU decisions",
+    )
     p.add_argument("--step", type=int)
     p.add_argument("--opponents", nargs="+", default=["mahjax", "epsilon"])
     p.add_argument("--pairs", type=int, default=0)
@@ -1117,12 +1122,15 @@ def main():
         help="pair WU declarations with a hold on exactly the same tile through hand settlement",
     )
     p.add_argument(
-        "--audit", type=Path, help="Reuse matching arena-audit --oracle records"
+        "--audit",
+        type=Path,
+        help="reuse matching arena-audit records, with --oracle required for Q",
     )
     args = p.parse_args()
     if args.from_report:
         if (
             args.step is not None
+            or args.forecast
             or args.grp
             or args.samples
             or args.pairs
@@ -1134,6 +1142,12 @@ def main():
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
+            if report.get("forecast"):
+                from experiments.mahjong_wu_placement import display
+
+                print(f"저장 {report['step']}회  {report['model'][:10]}")
+                display(report["forecast"])
+                return
             if report.get("riichi"):
                 riichi_outcomes(report["riichi"])
                 return
@@ -1148,6 +1162,10 @@ def main():
         return
     if args.step is None:
         p.error("--out requires --step")
+    if args.forecast and (args.samples or args.riichi):
+        p.error(
+            "--forecast measures recorded moves and cannot use --samples or --riichi"
+        )
     if args.riichi and (not args.samples or args.grp or args.audit):
         p.error("--riichi requires --samples and cannot use --grp or --audit")
     if min(args.step, args.trials, args.batch) < 1 or min(args.pairs, args.samples) < 0:
@@ -1155,7 +1173,7 @@ def main():
     if args.report and (args.report.exists() or not args.report.parent.is_dir()):
         p.error(f"기존 폴더에 새 결과 파일 이름을 지정하세요  {args.report}")
     args.arena = args.out / "arena-progress" / f"{args.step:04}"
-    args.oracle = True
+    args.oracle = not args.forecast
     try:
         jobs = list(audit._games(args))
         if not jobs:
@@ -1165,7 +1183,19 @@ def main():
             "step": args.step,
             "model": jobs[0][2]["model"],
         }
-        if args.riichi:
+        if args.forecast:
+            from experiments.mahjong_wu_placement import evaluate as evaluate_forecasts
+
+            print(
+                f"저장 {args.step}회  {report['model'][:10]}  행동별 순위 예측",
+                flush=True,
+            )
+            judge, source = evaluator(args.out, args.step) if args.grp else (None, None)
+            if args.grp:
+                print(f"국 시작 기준  {source}")
+                report["grp"] = source
+            report["forecast"] = evaluate_forecasts(args, jobs, read_game, judge)
+        elif args.riichi:
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
             samples = declarations(jobs, args.samples, args.seed)
@@ -1173,11 +1203,11 @@ def main():
             report.update(riichi=rows, summary=riichi_outcomes(rows))
         else:
             report["real"] = actual(jobs, boards)
-        if args.grp or (args.samples and not args.riichi):
+        if (args.grp and not args.forecast) or (args.samples and not args.riichi):
             judge, source = evaluator(args.out, args.step)
             print(f"국 정산 후 순위 보상 추정  {source}")
             report["grp"] = source
-        if args.grp:
+        if args.grp and not args.forecast:
             report["calibration"] = calibration(boards, judge)
         if args.samples and not args.riichi:
             print(

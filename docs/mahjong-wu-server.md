@@ -557,6 +557,18 @@ bash scripts/mahjong_wu.sh rank-audit --out=runs/wu-ftt-192-suits --step 150 --g
 bash scripts/mahjong_wu.sh arena-defense --out=runs/wu-ftt-192-suits --step 150 --riichi
 ```
 
+**Actor에 들어가는 행동별 최종 순위 확률 검증**은 기존 FTT에서도 가능하다. 저장 176회 패보로 예측값을 확인하려면 다음과 같이 실행한다.
+
+```bash
+out=runs/wu-ftt-192-suits
+report="$out/placement-0176-$(date +%s).json"
+bash scripts/mahjong_wu.sh rank-audit --out "$out" --step 176 --forecast --grp --device cuda --report "$report"
+```
+
+- 기본 상대는 MahJax와 epsilon이다. 일부만 보려면 `--opponents mahjax --pairs 4`를 붙인다. 기존 `audit-0176/`에 패보와 모델 해시가 일치하는 순위 기록이 있으면 재사용한다. 다른 경로는 `--audit`으로 지정한다. 나머지는 대결 당시 가중치로 WU의 공개 관측과 자기 손패만 사용해 재추론한다. 새 반장을 진행하지 않는다. 기존 JSON 파일은 `bash scripts/mahjong_wu.sh rank-audit --from-report "$report"`로 다시 볼 수 있다.
+- 실제로 선택한 행동 직전의 1~4위 확률을 그 자리의 최종 순위와 비교한다. 강제 행동과 화료로 순위가 확정되는 경우는 제외한다. 전체 표의 단위는 행동이라 한 반장의 순위가 여러 번 쓰인다. 남3·남4국은 국 시작 순위로 나누고 각 좌석이 해당 국에서 처음으로 평가받은 행동만 사용한다. 선언과 같은 패 보류는 각각 실제 선택된 국면의 성능을 보여 준다. 두 선택의 효과를 비교하려면 별도 `--riichi --samples` 분석을 사용한다.
+- 적중률은 확률이 가장 높은 순위가 맞은 비율이다. 4위 AUC는 높을수록, 음의 로그우도(NLL)와 Brier는 낮을수록 좋다. 4분류 Brier는 네 순위의 제곱오차를 합산한 뒤 평균한다. Brier4는 4위 여부만 본다. `--grp`를 주면 같은 표본에서 국 시작 점수판의 GRP와 비교한다. 당시 GRP가 없으면 진행도 기준을 사용한다. WU에는 행동 시점의 추가 정보가 있다. 4위 Brier 차이의 신뢰구간은 같은 시드 두 반장을 묶어 재표집한다.
+
 리치 기회와 선언 확률 표만 복사하려면 다음처럼 조회한다. 저장된 모델과 아레나 패보를 사용하므로 학습 재개 전에 실행할 수 있다. 기본값은 CPU다.
 
 ```bash
