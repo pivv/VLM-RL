@@ -25,6 +25,47 @@ def fields(events, dealer):
     )
 
 
+def test_batched_rivers_match_independent_histories_with_repeated_faces():
+    rng = torch.Generator().manual_seed(365)
+    discard, riichi = KINDS.index("discard"), KINDS.index("riichi")
+    events = torch.zeros(5, 96, 9, dtype=torch.long)
+    dealers = torch.eye(4)[torch.arange(len(events)) % 4]
+    expected = torch.zeros(*events.shape[:2], safety.RIVER_CONTEXT)
+    for b, length in enumerate((0, 1, 28, 79, 96)):
+        rivers = [set() for _ in range(4)]
+        announced = [0] * 4
+        moved = [0] * 4
+        previous = [0] * 34
+        for i, (seat, face, kind, red) in enumerate(
+            torch.randint(4, (length, 4), generator=rng).tolist(), 1
+        ):
+            role = KINDS.index("pon") if kind == 0 else discard
+            if kind == 1 and not announced[seat]:
+                role = riichi
+            row = events[b, i - 1]
+            row[0], row[1], row[5], row[6] = role, face + 1 + 34 * (red == 0), seat, i
+            if role in (discard, riichi):
+                flags = expected[b, i - 1]
+                for target in range(4):
+                    flags[4 * target + 3] = bool(announced[target])
+                    if target == seat:
+                        continue
+                    if face in rivers[target]:
+                        flags[4 * target] = 1
+                    elif announced[target] and previous[face] > announced[target]:
+                        flags[4 * target + 1] = 1
+                    elif previous[face] > moved[target]:
+                        flags[4 * target + 2] = 1
+                flags[16] = dealers[b, seat]
+                if role == riichi:
+                    flags[17 + any(announced)] = 1
+                    announced[seat] = i
+                previous[face] = i
+                rivers[seat].add(face)
+            moved[seat] = i
+    torch.testing.assert_close(fields(events, dealers), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("observer", range(4))
 def test_before_each_discard_matches_public_rule_engine_in_all_seats(observer):
     # The first 5m is red. A later copy is in the same river class.

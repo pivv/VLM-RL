@@ -660,30 +660,26 @@ class TileReader(nn.Module):
             face = face + green
         face = self.face(face)
 
-        def face_tokens(seats, visible):
-            query = (
-                self.player(seats)[:, :, None]
-                + (face + self.local(self.local_fields(visible)))[:, None]
-            )
+        public_fields = self.local_fields(public_seen)
+        private_fields = self.local_fields(seen)
+
+        def face_tokens(seats, fields):
+            player = self.player(seats)[:, :, None]
+            query = player + (face + self.local(fields))[:, None]
             if self.final_read is not None:
                 # Self is the public observer. Only the other seats start with
                 # our concealed blockers in their local tile/neighbour counts.
-                correction = self.local(
-                    self.local_fields(seen) - self.local_fields(public_seen)
-                )
+                correction = self.local(private_fields - public_fields)
                 query = torch.cat((query[:, :1], query[:, 1:] + correction[:, None]), 1)
-            return query
+            return query, player
 
-        def read(seats, visible, keys, mask, *, private_first=False):
-            query = face_tokens(seats, visible)
+        def read(seats, fields, keys, mask, *, private_first=False):
+            query, _ = face_tokens(seats, fields)
             if private_first:
                 # Opponent queries can condition their very first read of
                 # the river on private blockers. Never mix seats in attention.
                 q = (
-                    query[:, 1:]
-                    + self.local(
-                        self.local_fields(seen) - self.local_fields(public_seen)
-                    )[:, None]
+                    query[:, 1:] + self.local(private_fields - public_fields)[:, None]
                 ).flatten(1, 2)
                 private = self.memory(hand)
                 delta = self.private_read(
@@ -711,7 +707,7 @@ class TileReader(nn.Module):
 
         # Isolate the public self prediction at every attention layer.
         if self.final_read == "unified":
-            q = face_tokens(players, public_seen)
+            q, player = face_tokens(players, public_fields)
             if opening:
                 # Public face history is now contextualized. The private
                 # count correction in face_tokens starts only at this depth.
@@ -723,7 +719,7 @@ class TileReader(nn.Module):
             if self.seat_summary is not None:
                 # Same learned seed for every seat. The public seat identifies
                 # the speaker. The last row has no face ID or tile count prior.
-                summary = self.player(players)[:, :, None] + self.seat_summary
+                summary = player + self.seat_summary
                 q = torch.cat((q, summary), 2)
             private_padding = ids == 0
             if isinstance(personal, tc.MatchupHand):
@@ -738,22 +734,22 @@ class TileReader(nn.Module):
                 personal,
             )
         elif self.private_read is None:
-            own = read(players[:, :1], public_seen, kv, padding)
+            own = read(players[:, :1], public_fields, kv, padding)
             other = read(
                 players[:, 1:],
-                seen,
+                private_fields,
                 torch.cat((kv, self.memory(hand)), 1),
                 torch.cat((padding, ids == 0), 1),
             )
         elif self.early_hand:
-            shared = read(players, public_seen, kv, padding, private_first=True)
+            shared = read(players, public_fields, kv, padding, private_first=True)
             own, other = shared[:, :1], shared[:, 1:]
         else:
-            shared = read(players, public_seen, kv, padding)
+            shared = read(players, public_fields, kv, padding)
             own = shared[:, :1]
             local = shared[:, 1:]
             if self.final_read is None:
-                difference = self.local_fields(seen) - self.local_fields(public_seen)
+                difference = private_fields - public_fields
                 local = local + self.local(difference)[:, None]
             q = local.flatten(1, 2)
             private = self.memory(hand)

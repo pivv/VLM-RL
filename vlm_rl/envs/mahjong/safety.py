@@ -154,29 +154,34 @@ def discard_context(events, dealers, discard, riichi):
     throw = (role == discard) | reach
     face = (events[..., 1] - 1) % 34
     owner = seat[..., None] == torch.arange(4, device=seat.device)
-    step = torch.arange(1, seat.size(1) + 1, device=seat.device, dtype=torch.int32)[
-        None, :, None
-    ]
+    end = seat.size(1) + 1
+    step = torch.arange(1, end, device=seat.device, dtype=torch.int32)[None]
 
     def before(mask):
         # Use 0 for absent observations and number events from 1.
-        last = (step * mask).cummax(1).values
-        return F.pad(last[:, :-1], (0, 0, 1, 0))
+        last = (step[..., None] * mask).cummax(1).values
+        return F.pad(last, (0, 0, 1, 0))[:, :-1]
 
-    played = (face[..., None] == torch.arange(34, device=seat.device)) & throw[
-        ..., None
-    ]
-    previous = before(played).gather(2, face[..., None])
+    # Group throws by face, then by time. Restore the preceding key to each
+    # original position. Keys from earlier faces decode to a negative time.
+    base = face.to(step.dtype) * end
+    ordered, index = (base + step).masked_fill(~throw, -1).sort(1)
+    preceding = F.pad(ordered, (1, 0), value=-1)[:, :-1]
+    prior = torch.empty_like(ordered).scatter_(1, index, preceding)
+    previous = (prior - base).clamp_min_(0)[..., None]
     last_move = before(owner & move[..., None])
     declaration = before(owner & reach[..., None])
     declared = declaration > 0
-    # Track each seat's river independently, including multiple owners of
-    # the same face. Do not use a tile's physical copy number.
-    per_seat = (owner[..., None] & played[:, :, None, :]).flatten(2)
-    rivers = before(per_seat).unflatten(-1, (4, 34))
-    river = (
-        rivers.gather(-1, face[..., None, None].expand(-1, -1, 4, 1)).squeeze(-1) > 0
+    # River membership needs only the first throw per (face, seat). Strict
+    # comparison excludes the current discard and every later observation.
+    first_throw = step.new_full((len(events), 34 * 4), end)
+    first_throw.scatter_reduce_(
+        1, face * 4 + seat, step.expand_as(face).masked_fill(~throw, end), reduce="amin"
     )
+    times = first_throw.view(len(events), 34, 4).gather(
+        1, face[..., None].expand(-1, -1, 4)
+    )
+    river = times < step[..., None]
     against = throw[..., None] & ~owner
     after = declared & (previous > declaration) & ~river
     cycle = (previous > last_move) & ~river & ~after

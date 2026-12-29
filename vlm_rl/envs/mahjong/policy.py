@@ -2735,16 +2735,21 @@ class MahjongPolicy(DiscreteActorCritic):
 
         def encode_hand(tower, encoder, inputs, padding, private, safe, early=None):
             if self.table_context:
-                if suits is not None:
+                if layout is not None:
+                    # Fixed sets only occupy unused pointer rows. Embed the
+                    # full hand once and add action facts to playable rows.
+                    inputs = layout.tokens
+                elif suits is not None:
                     inputs = model_tokens[:, :PAD_HAND]
-                tiles = _tile_embeddings(tower, inputs) + tower.shape_projection(shape)
+                embedded = _tile_embeddings(tower, inputs)
+                tiles = embedded[:, :PAD_HAND] + tower.shape_projection(shape)
                 tiles = tiles + safe(evidence)
                 if early is not None:
                     tiles = tiles + early[0]
                 hand_padding = padding[:, 1:]
                 if layout is not None:
                     # Only the original, actionable rows receive after-action facts.
-                    tiles = layout.merge(tiles, _tile_embeddings(tower, layout.tokens))
+                    tiles = layout.merge(tiles, embedded)
                     hand_padding = layout.tokens[..., 0] == 0
                 if self.decision_tokens:
                     # Preserve one-based hand indices only. The first encoder
