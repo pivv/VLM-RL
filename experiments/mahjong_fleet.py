@@ -476,6 +476,7 @@ def practice_options(options, group):
         "suit_swap",
         "drill_block",
         "call_offset",
+        "riichi_offset",
         "coverage",
         "shape_pass",
         "single_round",

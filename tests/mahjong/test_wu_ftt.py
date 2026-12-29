@@ -55,6 +55,7 @@ def test_ftt_server_preset_and_staged_resume():
     assert reader.passage is not None and reader.passage.in_features == 12
     assert model.actor_passage.in_features == 36
     assert reader.face_key is not None and reader.hand_ron is None
+    assert cfg["wu_riichi_drill"] == "2x"
     assert cfg["wu_defense_weight"] == 1.5
     assert cfg["wu_ron_pair_weight"] == 0.2
     assert cfg["wu_predictor_lr_factor"] == 0.5
@@ -64,27 +65,30 @@ def test_ftt_server_preset_and_staged_resume():
     assert plan.count("mahjax 64반장") == 28
     assert "저장 후 정지" not in plan
     assert cfg["wu_matches"] == 18_000_000
-    assert "352회  일반 2,000,000반장  wh 64반장" in plan
+    assert "357회  일반 2,000,000반장  wh 64반장" in plan
     assert cfg["wu_eval_through"] == 2_000_000
     jobs = scale.from_config(vars(build(cfg)))
     defense_at = scale.plan_fields(jobs)["defense_prism_from"]
-    assert defense_at == 43
+    assert defense_at == 45
     assert jobs[defense_at - 1].task == "normal"
     assert jobs[defense_at - 1].offset == 19200
-    assert scale.stop_at(jobs, 102400) == (111, 102400)
-    assert jobs[111].offset == 102400 and jobs[111].task == "normal"
-    assert scale.stop_at(jobs, 204800) == (124, 204800)
-    assert scale.stop_at(jobs, 2_000_000) == (352, 2_000_000)
-    assert jobs[352].offset == 2_000_000
-    assert len(jobs) == 2306
+    assert scale.stop_at(jobs, 102400) == (116, 102400)
+    assert jobs[116].offset == 102400 and jobs[116].task == "normal"
+    assert scale.stop_at(jobs, 204800) == (129, 204800)
+    assert scale.stop_at(jobs, 2_000_000) == (357, 2_000_000)
+    assert jobs[357].offset == 2_000_000
+    assert len(jobs) == 2311
+    assert scale.totals(jobs) == {"matches": 18_000_000, "practice_rounds": 960_000}
+    assert "리치 판단 96,000국 (연습의 10.0%)" in plan
+    assert [j.size for j in jobs if j.task == "riichi_drill"] == [9_600] * 5
     assert scale.stop_at(jobs, 18000000) == (len(jobs), 18000000)
     with pytest.raises(ValueError, match="exceeds"):
         scale.stop_at(jobs, 18000001)
     assert [
         (s.step, s.matches)
         for s in arena.plan_for_run(cfg)
-        if s.step <= 124 and "mahjax" in dict(s.pairs)
-    ] == [(105, 54400), (111, 102400), (124, 204800)]
+        if s.step <= 129 and "mahjax" in dict(s.pairs)
+    ] == [(110, 54400), (116, 102400), (129, 204800)]
 
 
 def test_arena_load_drops_collection_perturbations(tmp_path):
@@ -322,6 +326,24 @@ def test_short_and_full_ftt_use_the_same_schedule():
         == s.model
         for s in marks
     )
+
+
+def test_mixed_riichi_drill_is_opt_in_for_legacy_ftt_checkpoints():
+    old = setup("--ftt-model", "--wu-riichi-drill", "wide")
+    old.pop("wu_riichi_drill")
+    resumed = options.settings(cli("--ftt-model"), 2, old, completed=3)
+    assert resumed["wu_riichi_drill"] == "wide"
+    cfg = ppo.training_config(build(resumed))
+    assert "wu_riichi_drill" not in cfg
+    mixed_cfg = options.settings(
+        cli("--ftt-model", "--wu-riichi-drill", "mixed"), 2, old, completed=3
+    )
+    updated = ppo.training_config(build(mixed_cfg))
+    assert updated == dict(cfg, wu_riichi_drill="mixed")
+    assert ppo.compatible_resume(cfg, updated, completed=3)
+    assert options.settings(cli(), 2, mixed_cfg, completed=4) == mixed_cfg
+    with pytest.raises(ValueError, match="wu_riichi_drill"):
+        options.settings(cli("--wu-riichi-drill", "wide"), 2, mixed_cfg, completed=4)
 
 
 def test_resume_never_changes_an_existing_recipe():
@@ -607,6 +629,7 @@ def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
             )
     legacy = dict(cfg, wu_predictor_lr_factor=1)
     legacy.pop("wu_eval_through")
+    legacy.pop("wu_riichi_drill")
     legacy.pop("schedule")
     resumed = options.settings(args, 8, legacy, completed=124)
     assert resumed["wu_predictor_lr_factor"] == 1

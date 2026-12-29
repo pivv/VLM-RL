@@ -252,6 +252,8 @@ def preflight(args, mark=print):
                 f"LR {plan.lr} → {plan.final_lr}  일반 {matches:,}반장 기준 선형 감쇠, 연습 중 유지"
             )
         jobs = scale.from_config(vars(plan))
+        if not verbose and plan.wu_riichi_drill in scale.RIICHI_EXTRA:
+            scale.describe_riichi(jobs)
         if target is not None:
             args.until, pause = scale.stop_at(jobs, target)
             if completed > args.until:

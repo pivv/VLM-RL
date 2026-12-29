@@ -25,6 +25,7 @@ TASKS = {
     "one_away": "1샨텐",
     "mixed": "혼합",
     "wait_drill": "다면대기",
+    "riichi_drill": "리치 판단",
     "kokushi_drill": "국사무쌍",
     "yao9_drill": "구종구패",
     "call_drill": "울기",
@@ -330,21 +331,38 @@ def show_practice_riichi(rows):
     line("최근 일반 10회 이내", normal[-10:])
     print("첫 기회와 선언 전후 방총은 새 기록만 사용. - 는 기록 또는 해당 표본 없음.")
     print("선언패 방총은 전체 선언 기준. 이후 방총은 선언패 방총을 뺀 선언 기준.")
-    for width in (3, 5):
-        prefix = f"scenario.riichi_{width}."
+    for kind, title in (
+        ("3", "다면대기 3면"),
+        ("5", "다면대기 5면"),
+        ("noten_1", "상대 노텐 1샨텐"),
+        ("noten_2", "상대 노텐 2샨텐"),
+        ("noten_3", "상대 노텐 3샨텐"),
+        ("dama", "상대 다마텐"),
+        ("chase", "상대 선제 리치"),
+    ):
+        prefix = f"scenario.riichi_{kind}."
 
         def count(field, prefix=prefix):
             return sum(
-                r.get(prefix + field, 0) for r in practice if r["start"] == "wait_drill"
+                r.get(prefix + field, 0)
+                for r in practice
+                if r["start"] in ("wait_drill", "riichi_drill")
             )
 
+        if offers := count("first_opportunities"):
+            declared, direct = count("first_declared"), count("direct")
+            print(
+                f"{title}  첫 선언 {declared:,}/{offers:,} ({rate(declared, offers)})"
+                f"  선언패 방총 {rate(direct, declared)}"
+                f"  통과 후 방총 {rate(count('later'), declared - direct)}"
+            )
         better, worse, tie = (
             count(f) for f in ("second_better", "first_better", "ties")
         )
         n = better + worse + tie
         if n:
             print(
-                f"다면대기 {width}면 같은 패 PRISM {n:,}건  선언 우세 {rate(better, n)}  보류 우세 {rate(worse, n)}  동률 {rate(tie, n)}"
+                f"{title} 같은 패 PRISM {n:,}건  선언 우세 {rate(better, n)}  보류 우세 {rate(worse, n)}  동률 {rate(tie, n)}"
             )
 
 

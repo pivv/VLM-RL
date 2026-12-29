@@ -125,18 +125,27 @@ def log_metrics(path, row):
     print(summary, flush=True)
 
 
-def _riichi_settlement(counts, decisions, log, wins):
+def _riichi_settlement(counts, decisions, log, wins, *, exercise=None):
     """One entry per learner who had a choice. Multiple ron claims share a payer."""
     payer = next((w["from"] for w in wins if "from" in w), None)
     for seat, (first, declared) in decisions.items():
         counts["riichi.first"] += 1
         counts["riichi.first_declared"] += first
+        if exercise:
+            # Later re-declarations after holding the first tile belong to
+            # the overall totals, not to this opening's declaration cohort.
+            prefix = f"scenario.{exercise}."
+            counts[prefix + "first_opportunities"] += 1
+            counts[prefix + "first_declared"] += first
         if not declared:
             continue
         counts["riichi.declared"] += 1
         if payer == seat:
             move = next(m for m in reversed(log) if m["seat"] == seat)
-            counts["riichi.direct" if move["kind"] == "riichi" else "riichi.later"] += 1
+            outcome = "direct" if move["kind"] == "riichi" else "later"
+            counts["riichi." + outcome] += 1
+            if exercise and first:
+                counts[prefix + outcome] += 1
 
 
 def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
@@ -181,6 +190,7 @@ def play(
     record_grp=False,
     drill_block=None,
     call_offset=None,
+    riichi_offset=None,
     coverage=None,
     shape_pass=0,
     single_round=False,
@@ -228,6 +238,13 @@ def play(
         raise ValueError("a designated seat requires a single-hand drill")
     if contexts is not None and (not single_round or start not in SHAPE_DRILLS):
         raise ValueError("practice contexts are only for single-hand shape drills")
+    if (riichi_offset is not None or start == "riichi_drill") and not (
+        focus_only
+        and start in ("wait_drill", "riichi_drill")
+        and drill_block is not None
+        and riichi_offset is not None
+    ):
+        raise ValueError("mixed riichi starts require focused wait drills")
     if single_round:
         if not training or start == "normal" or not round_rewards:
             raise ValueError(
@@ -266,6 +283,7 @@ def play(
         )
     if start not in (
         *DRILLS,
+        "riichi_drill",
         "endgame",
         "defense",
         "tenpai",
@@ -322,6 +340,7 @@ def play(
     drill_seats = {}
     exercise_rows = {}
     riichi_choices = {} if use_wu and training else None
+    riichi_starts = {}
     selectors = {}
     defense = {}
     tactics = {}
@@ -440,7 +459,7 @@ def play(
                 exercises[seed, focus] = name, pair
                 counts[f"scenario.{name}.offers"] += 1
                 continue
-            if start in DRILLS:
+            if start in DRILLS or start == "riichi_drill":
                 block = drill_block if drill_block is not None else seed // 8 * 8
                 # Larger practice batches contain independent eight-case
                 # groups. Calls instead use one continuous schedule index.
@@ -456,13 +475,26 @@ def play(
                     % 32
                     < 8
                 )
-                table, name, pair = decision_table(
-                    seed,
-                    game_type,
-                    "ippatsu_drill" if ippatsu else start,
-                    block,
-                    call_offset=call_offset,
-                )
+                if riichi_offset is not None:
+                    from experiments.mahjong_riichi_drills import (
+                        focused_table,
+                        wait_table,
+                    )
+
+                    index = riichi_offset + seed - drill_block
+                    table, name, pair = (
+                        focused_table(seed, game_type, index)
+                        if start == "riichi_drill"
+                        else wait_table(seed, game_type, block, index)
+                    )
+                else:
+                    table, name, pair = decision_table(
+                        seed,
+                        game_type,
+                        "ippatsu_drill" if ippatsu else start,
+                        block,
+                        call_offset=call_offset,
+                    )
                 tables[seed, focus] = table
                 drill_seats[seed] = table.turn
                 exercises[seed, focus] = (name, pair)
@@ -1653,6 +1685,8 @@ def play(
                             if a == pair[1]
                             else "other"
                         )
+                        if riichi_offset is not None and name.startswith("riichi_"):
+                            riichi_starts[key] = name
                         counts[f"scenario.{name}.{chosen}"] += 1
                         exercise_rows[id(o)] = name
                     if key in endgame_offers:
@@ -1731,7 +1765,11 @@ def play(
                     result = t.result
                     if riichi_choices is not None and key in riichi_choices:
                         _riichi_settlement(
-                            counts, riichi_choices.pop(key), t.log, result["wins"]
+                            counts,
+                            riichi_choices.pop(key),
+                            t.log,
+                            result["wins"],
+                            exercise=riichi_starts.pop(key, None),
                         )
                     if key in scenarios:
                         scenarios[key].log_result(counts, result)
@@ -3943,6 +3981,7 @@ def training_config(args):
         "wu_matches": None,
         "wu_eval_through": None,
         "wu_curriculum": None,
+        "wu_riichi_drill": None,
         "wu_drills": 1,
         "wu_packing": "",
         "calculated_hand": False,
@@ -3981,6 +4020,8 @@ def training_config(args):
         config.pop("wu_matches")
     if args.wu_curriculum == "phased":
         config.pop("wu_curriculum")
+    if args.wu_riichi_drill == "wide":
+        config.pop("wu_riichi_drill")
     if not args.branches_per_match:
         for k in ("branches_per_match", "branch_weight", "branch_repeats"):
             del config[k]
@@ -4059,6 +4100,8 @@ def compatible_resume(previous, config, *, completed=None):
     """Allow a longer run only when every previously scheduled update is unchanged."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
     if old.get("decision_tokens") and old.get("wu_tables"):
+        if config.get("wu_riichi_drill") == "mixed":
+            old.setdefault("wu_riichi_drill", "mixed")
         for key in UPGRADES:
             if config.get(key):
                 old[key] = True
@@ -4220,6 +4263,7 @@ def next_practice(args, index, games):
             "suit_swap": args.suit_swap,
             "drill_block": first if args.decision_drills else None,
             "call_offset": scheduled_start(args, index)[1],
+            "riichi_offset": wu.riichi_offset(args, job),
             "coverage": (first + job.size, job.offset // 2, args.seed)
             if job.extra
             else None,
@@ -4434,9 +4478,12 @@ def main(argv=None, *, runtime=None):
     risk_after = schedule_updates // 2
     if args.wu_lr == "ftt":
         risk_after = (
-            wu.plan(args.wu_tables, args.wu_drills, curriculum=args.wu_curriculum)[
-                -1
-            ].clock
+            wu.plan(
+                args.wu_tables,
+                args.wu_drills,
+                curriculum=args.wu_curriculum,
+                riichi_drill=args.wu_riichi_drill,
+            )[-1].clock
             // 2
         )
     start = perf_counter()
@@ -4597,6 +4644,7 @@ def main(argv=None, *, runtime=None):
                     record_grp=True,
                     drill_block=first if args.decision_drills else None,
                     call_offset=call_offset,
+                    riichi_offset=wu.riichi_offset(args, job),
                     coverage=coverage,
                     shape_pass=wu.shape_pass(args, job),
                     single_round=single_round,

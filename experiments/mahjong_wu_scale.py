@@ -18,6 +18,7 @@ PPO_BATCH = 2048
 PRACTICE_BATCHES = (PPO_BATCH, 4096, 8192)
 MICRO_BATCH = 256
 PRISM_BATCH = 1024
+RIICHI_EXTRA = {"mixed": 0, "1.5x": 24_000, "2x": 48_000}
 PHASES = (
     "역·텐파이",
     "조패·다면대기",
@@ -34,6 +35,7 @@ SCHEDULE_KEYS = (
     "wu_matches",
     "wu_eval_through",
     "wu_curriculum",
+    "wu_riichi_drill",
     "wu_predictor_lr_factor",
     "wu_ron_pair_weight",
     "wu_defense_weight",
@@ -79,6 +81,11 @@ def schedule_options(parser):
         choices=("spiral", "phased"),
         help="five mixed passes or legacy themed phases",
     )
+    parser.add_argument(
+        "--wu-riichi-drill",
+        choices=("wide", *RIICHI_EXTRA),
+        help="legacy wide waits, matched opponents (mixed), or 1.5x/2x declaration comparisons (new FTT default 2x)",
+    )
 
 
 def schedule_flags(cfg):
@@ -122,6 +129,14 @@ def schedule_config(args, mode, saved=None, completed=0):
     curriculum = setting(
         "wu_curriculum", "spiral" if lr == "ftt" and not previous else "phased"
     )
+    # Opting in mid-run changes only the remaining wait exercises. Never
+    # silently replace the curriculum of a checkpoint predating the switch.
+    drill = getattr(args, "wu_riichi_drill", None)
+    if not (drill == "mixed" and previous.get("wu_riichi_drill", "wide") == "wide"):
+        drill = setting(
+            "wu_riichi_drill",
+            "2x" if not previous and getattr(args, "ftt_model", False) else "wide",
+        )
     horizon = setting("wu_lr_horizon", MAHJAX_MATCHES if lr == "ftt" else None)
     if horizon is not None and (lr != "ftt" or horizon <= 0):
         raise ValueError("--wu-lr-horizon requires FTT and a positive match count")
@@ -133,6 +148,7 @@ def schedule_config(args, mode, saved=None, completed=0):
         "wu_matches": matches,
         "wu_eval_through": setting("wu_eval_through", None),
         "wu_curriculum": curriculum,
+        "wu_riichi_drill": drill,
         "wu_lr_horizon": horizon,
     }
 
@@ -163,7 +179,9 @@ def schedule_tables(run):
     )
 
 
-def _elastic_plan(tables, multiplier, packing, matches, curriculum, eval_through):
+def _elastic_plan(
+    tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+):
     """Split immutable full-node jobs only at uncommitted collection boundaries."""
     changes = {}
     for entry in packing.split(","):
@@ -178,7 +196,9 @@ def _elastic_plan(tables, multiplier, packing, matches, curriculum, eval_through
     if 0 not in changes or tables % 2048:
         raise ValueError("expected a full-node WU schedule and an initial GPU count")
     jobs = []
-    for base in plan(tables, multiplier, "0x4", matches, curriculum):
+    for base in plan(
+        tables, multiplier, "0x4", matches, curriculum, riichi_drill=riichi_drill
+    ):
         used = 0
         while used < base.size:
             if len(jobs) in changes:
@@ -196,6 +216,8 @@ def _elastic_plan(tables, multiplier, packing, matches, curriculum, eval_through
                 limit = limit * factor * 5 // 16
             else:
                 limit = limit * factor // 2
+                if base.task == "riichi_drill":
+                    limit -= limit % 24
             size = min(base.size - used, limit)
             jobs.append(
                 replace(
@@ -220,6 +242,7 @@ def plan(
     matches=MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
     """Interleave drills in proportion to their old frequency within each phase.
 
@@ -243,7 +266,7 @@ def plan(
         )
     if elastic:
         return _elastic_plan(
-            tables, multiplier, packing, matches, curriculum, eval_through
+            tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
         )
     # Each spiral pass gets one fifth of every exercise. Keep the original
     # normal budgets so checkpoints are comparable by actual matches played.
@@ -261,11 +284,20 @@ def plan(
                 "normal": weights["normal"],
                 **{t: n // passes for t, n in drills.items()},
             }
-        for order, (task, freq) in enumerate(weights.items()):
-            total = freq * 100 * (8 if task == "normal" else 32 * multiplier)
+        budgets = {
+            task: freq * 100 * (8 if task == "normal" else 32 * multiplier)
+            for task, freq in weights.items()
+        }
+        extra = RIICHI_EXTRA.get(riichi_drill, 0)
+        if extra and phase < passes:
+            budgets["riichi_drill"] = extra * multiplier // passes
+        for order, (task, total) in enumerate(budgets.items()):
             if phase == len(WC_PHASES):
                 total = matches - done["normal"]
             batch = {"normal": tables, "yaku": tables * 5 // 16}.get(task, tables // 2)
+            if task == "riichi_drill":
+                # Keep triples together even when changing the worker count.
+                batch -= batch % 24
             rounds = ceil(total / batch)
             for k in range(rounds):
                 # Start each block with a league sample. Keep the same network
@@ -345,6 +377,7 @@ def plan_options(cfg):
         "matches": cfg.get("wu_matches", MATCHES),
         "curriculum": cfg.get("wu_curriculum", "phased"),
         "eval_through": cfg.get("wu_eval_through"),
+        "riichi_drill": cfg.get("wu_riichi_drill") or "wide",
     }
 
 
@@ -386,6 +419,16 @@ def shape_pass(args, job):
     return 0
 
 
+def riichi_offset(args, job):
+    if (
+        job
+        and job.task in ("wait_drill", "riichi_drill")
+        and getattr(args, "wu_riichi_drill", None) in RIICHI_EXTRA
+    ):
+        return job.offset
+    return None
+
+
 def totals(rows):
     return {
         "matches": sum(x.size for x in rows if x.task == "normal"),
@@ -401,9 +444,12 @@ def match_counts(
     matches=MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
     """Cumulative real games at each update. Drills never advance the LR clock."""
-    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
+    jobs = plan(
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+    )
     seen = 0
     progress = []
     for job in jobs:
@@ -421,9 +467,10 @@ def match_progress(
     matches=MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
     counts = match_counts(
-        tables, multiplier, packing, matches, curriculum, eval_through
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
     )
     return tuple(n / matches if n > counts[0] else 0.0 for n in counts)
 
@@ -550,6 +597,17 @@ def configure(args):
     args.save_every = max(args.save_every, ceil(jobs[-1].clock / 128))
 
 
+def describe_riichi(jobs):
+    wide = sum(j.size for j in jobs if j.task == "wait_drill") // 8
+    per = wide + sum(j.size for j in jobs if j.task == "riichi_drill") // 3
+    n = wide + 3 * per
+    gaps = "/".join(f"{(per + 2 - i) // 3:,}" for i in range(3))
+    print(
+        f"리치 판단 {n:,}국 (연습의 {n / totals(jobs)['practice_rounds']:.1%})  "
+        f"친 2순 다면대기 {wide:,}국  상대 노텐·다마텐·리치 각 {per:,}국  노텐 1·2·3샨텐 {gaps}국"
+    )
+
+
 def describe(
     tables,
     multiplier,
@@ -559,10 +617,13 @@ def describe(
     curriculum="phased",
     until_matches=None,
     eval_through=None,
+    riichi_drill="wide",
 ):
     from experiments.mahjong_wu_evaluation import stages
 
-    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
+    jobs = plan(
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+    )
     until = len(jobs)
     if until_matches is not None:
         until, pause = stop_at(jobs, until_matches)
@@ -576,8 +637,17 @@ def describe(
             f"{phase + 1}. {name}  {len(rows)}회 갱신  연습 {budget['practice_rounds']:,}국  일반 {budget['matches']:,}반장"
         )
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
+    if riichi_drill in RIICHI_EXTRA:
+        describe_riichi(jobs)
     for stage in stages(
-        tables, multiplier, suite, packing, matches, curriculum, eval_through
+        tables,
+        multiplier,
+        suite,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
     ):
         if stage.pairs and stage.step <= until:
             print(
@@ -585,7 +655,7 @@ def describe(
                 ", ".join(f"{n} {p * 2}반장" for n, p in stage.pairs),
             )
     for step, filename in milestones(
-        tables, multiplier, packing, matches, curriculum, eval_through
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
     ).items():
         print(f"저장 {step}회  일반 {totals(jobs[:step])['matches']:,}반장  {filename}")
 
@@ -598,8 +668,11 @@ def milestones(
     matches=MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
-    jobs = plan(tables, multiplier, packing, matches, curriculum, eval_through)
+    jobs = plan(
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+    )
     return {
         sum(x.phase <= end for x in jobs): name
         for end, name in (

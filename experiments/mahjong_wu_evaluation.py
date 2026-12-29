@@ -40,12 +40,15 @@ def stages(
     matches=scale.MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
     if not tables:
         return ()
-    plan = scale.plan(tables, multiplier, packing, matches, curriculum, eval_through)
+    plan = scale.plan(
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+    )
     files = scale.milestones(
-        tables, multiplier, packing, matches, curriculum, eval_through
+        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
     )
     rows = []
     matches = 0
@@ -97,6 +100,7 @@ def checkpoint_name(
     matches=scale.MATCHES,
     curriculum="phased",
     eval_through=None,
+    riichi_drill="wide",
 ):
     return next(
         (
@@ -108,6 +112,7 @@ def checkpoint_name(
                 matches=matches,
                 curriculum=curriculum,
                 eval_through=eval_through,
+                riichi_drill=riichi_drill,
             )
             if s.step == step
         ),
