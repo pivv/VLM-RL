@@ -96,6 +96,7 @@ def profile(row):
         session.get("prism_actions", "?"),
         session.get("prediction_prism_rate"),
         describe(session.get("prism_keep", {})),
+        session.get("rank_prism", False),
     )
 
 
@@ -111,7 +112,7 @@ def show(rows, last):
         if profile(row) != chosen:
             break
         selected.append(row)
-    actions, rate, overrides = chosen
+    actions, rate, overrides, standings = chosen
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     print(
         f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  후보 {actions}  오판 슬롯 {flag}  유지율 {overrides}"
@@ -129,6 +130,7 @@ def show(rows, last):
                         "prism_filtered.",
                         "prediction_prism.",
                         "wait_switch.",
+                        "standing.",
                         "defense.",
                         "review.",
                     )
@@ -244,6 +246,14 @@ def show(rows, last):
                     )
                 ]
             )
+        )
+    if c["standing.matches"]:
+        from experiments.mahjong_wu_standings import show as show_standings
+
+        show_standings(c, total)
+    elif standings:
+        print(
+            "순위 PRISM  요청됨 · 적용 기록 없음 (일반 수비 활성화 및 수집 설정 확인)"
         )
     if c["wait_switch.matches"]:
         print(

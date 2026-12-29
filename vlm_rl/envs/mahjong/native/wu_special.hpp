@@ -12,7 +12,7 @@ enum Type {
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
     Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
 };
-enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256 };
+enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256, Standings=512 };
 struct Root {
     int version,kind,a,b;
     unsigned lo,hi;
@@ -278,7 +278,116 @@ struct WaitBank {
         keep=1;
     }
 };
+inline int rank_at(const Output& o,int seat,int first=0) {
+    int rank=0;
+    for(int j=0;j<4;++j) rank+=o.score[j]>o.score[seat] ||
+        (o.score[j]==o.score[seat] && (j+4-first)%4<(seat+4-first)%4);
+    return rank;
+}
+// One extra late decision per hanchan. Separating rank and round prevents
+// long repeats from winning the lottery just because they offer more turns.
+enum StandingKind { ChaseFourth, SaveThird, ChaseFirst, ProtectFirst, RaiseValue, ChangeWait };
+struct Standing {
+    Root root;
+    int actor,critic,seat,hand,gap,flags;
+    unsigned priority;
+};
+struct StandingBank {
+    Standing top[8][2];
+    unsigned seed;
+    void observe(const Output& o,int hand,int v,int a,int actor,int critic,
+                 const long long* x,const long long* rows,int n,const float* shape,
+                 const float* risk,unsigned key,int& keep) {
+        if(v<=0 || o.round<6 || o.round>7 || o.kind!=Cut || o.n>28 ||
+           (o.p[o.turn].flags&Reached) || x[11*a]!=1 || actor<0 || critic<0 ||
+           actor>=o.n || critic>=o.n || x[11*actor]!=1 || x[11*critic]!=1) return;
+        int s=o.turn,first=(o.dealer+16-o.round)%4,rank=rank_at(o,s,first);
+        int gap=0;
+        for(int j=0;j<4;++j)
+            if(rank_at(o,j,first)==(rank==3?2:3))
+                gap=rank==3?o.score[j]-o.score[s]:o.score[s]-o.score[j];
+        int u=int(x[11*a+2])-1;
+        if(u<0 || u>=14) return;
+        // Compare legal live ron/tsumo projections, including direct-hit
+        // thresholds and tie order. Never condition on the future wall.
+        struct Quote { int ron,tsumo; Bits waits; };
+        Quote quotes[28]={};
+        for(int j=0;j<n;++j) {
+            auto y=rows+232*j;
+            int i=int(y[0])-1;
+            if(i<0 || i>=o.n || y[22]<=0 || y[2]<=0 || (y[3]!=1 && y[3]!=2)) continue;
+            int& price=y[3]==1?quotes[i].ron:quotes[i].tsumo;
+            if(y[23]>price) price=int(y[23]);
+            quotes[i].waits|=one<<((y[2]+33)%34);
+        }
+        seed=mix_review(key^0xe4315a21u);
+        unsigned id=mix_review(seed^unsigned(v));
+        int cross[28]={};
+        for(int i=0;i<o.n;++i) if(quotes[i].waits) {
+            wu_resident::Route r={};
+            r.ron=quotes[i].ron; r.tsumo=quotes[i].tsumo;
+            cross[i]=wu_resident::overtake(o,r);
+        }
+        // Always keep an independent alternative, even if Q and Actor agree.
+        // In non-last seats use both proactive and defensive contrasts.
+        wu_resident::Pick attack,fold,value,wait;
+        for(int i=0;i<o.n;++i) {
+            if(i==a || x[11*i]!=1) continue;
+            int p=int(x[11*i+2])-1;
+            if(p<0 || p>=14) continue;
+            bool same=o.choices[i].tile()/4==o.choices[a].tile()/4;
+            if(same && o.choices[i].kind()==o.choices[a].kind()) continue;
+            float sh=shape[6*p],outs=shape[6*p+4];
+            int price=quotes[i].ron>quotes[i].tsumo?quotes[i].ron:quotes[i].tsumo;
+            if(cross[i]&~cross[a]) value.consider(i,-price,-outs,risk[p]);
+            if(quotes[i].waits && quotes[a].waits && quotes[i].waits!=quotes[a].waits)
+                wait.consider(i,-price,-outs,risk[p]);
+            if(!same && risk[p]+.001f<risk[u])
+                fold.consider(i,risk[p],sh,-outs);
+            if(!same || cross[i]!=cross[a] || quotes[i].ron!=quotes[a].ron)
+                attack.consider(i,sh,-outs,-price);
+        }
+        int kind=rank==3?ChaseFourth:rank==2?SaveThird:rank==1?ChaseFirst:ProtectFirst;
+        int alt=attack.index;
+        unsigned level=0;
+        if(rank<3 && fold.index>=0 && (rank!=1 || value.index<0 || (id&1))) {
+            alt=fold.index;level=gap<=80?3:1;
+        } else if(value.index>=0) {
+            alt=value.index;level=3;
+            if(rank==3) kind=RaiseValue;
+        } else if(wait.index>=0) {
+            alt=wait.index;level=2;
+            if(rank==3) kind=ChangeWait;
+        } else if(rank==3 && quotes[a].waits && !cross[a] && o.dealer!=s && alt>=0 &&
+                  shape[6*(x[11*alt+2]-1)]>shape[6*u]) {
+            // Break a cheap tenpai only as a candidate. Do not declare it better.
+            kind=RaiseValue;level=2;
+        }
+        if(alt<0) return;
+        unsigned priority=(level<<28)|(id>>4);
+        auto& pair=top[2*rank+o.round-6];
+        int k=(!pair[0].root.version || priority>pair[0].priority)?0:1;
+        if(k && pair[1].root.version && priority<=pair[1].priority) return;
+        if(!k) pair[1]=pair[0];
+        pair[k]={{v,Types+2+2*Readings+Guards+kind,a,alt,id,mix_review(id+83)},
+                 actor,critic,s,hand,gap,(s==o.dealer?1:0)|(value.index==alt?2:0),priority};
+        keep=1;
+    }
+    void settle(const Output& o,int hand,int first) {
+        // Half of seeds preferentially retain a fall from any non-last
+        // position. Include losses to tsumo and draws, not only deal-ins.
+        for(int b=0;b<6;++b) for(auto& c:top[b])
+            if(c.root.version && c.hand==hand && rank_at(o,c.seat,first)==3) {
+                c.flags|=4;
+                if(seed&1) c.priority|=1u<<31;
+            }
+        for(int b=0;b<6;++b) if(top[b][1].priority>top[b][0].priority) {
+            auto temp=top[b][1];top[b][1]=top[b][0];top[b][0]=temp;
+        }
+    }
+};
 struct State {
+    StandingBank standings;
     WaitBank waits;
     GuardBank guards;
     ReadingsBank readings;
@@ -299,21 +408,17 @@ struct Result {
     unsigned guard_mask,offered;
     Root wait_pair;
     int wait_seen,wait_matched;
+    Root placement;
+    int rank_bucket,rank_actor,rank_critic,rank_gap,rank_flags;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)<=512);
+static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==134*4);
 struct Page { alignas(8) int row[2048]; };
-struct Report { int row[128]; };
+struct Report { int row[144]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
     for(int i=n;i;i>>=1) --shift;
     int x; do {x=int(rng.sample()>>shift);} while(x>=n);
     return x;
-}
-inline int rank_at(const Output& o,int seat,int first=0) {
-    int rank=0;
-    for(int j=0;j<4;++j) rank+=o.score[j]>o.score[seat] ||
-        (o.score[j]==o.score[seat] && (j+4-first)%4<(seat+4-first)%4);
-    return rank;
 }
 inline void remember(int* seats,int& n,int s) {
     for(int i=0;i<n;++i) if(seats[i]==s) return;
@@ -389,6 +494,9 @@ struct Sampler {
         bool cut=o.kind==Cut;
         if((flags&Defense) && cut) defense(s,o,v,a,r,actor,critic,x,risk,keep);
         if(o.n<2) return;
+        if((flags&Standings) && risk)
+            st.standings.observe(o,st.hand,v,a,actor,critic,x,outcomes,count,shape,risk,
+                                  unsigned(config[8+lanes+lane]),keep);
         if((flags&Cover) && cut && prediction && labels && risk && yaku) {
             st.guards.key=mix_review(unsigned(config[8+lanes+lane])^0xa36495d7u);
             st.guards.observe(o,v,a,x,shape,risk,*labels,*prediction,*yaku,keep);
@@ -477,6 +585,7 @@ struct Sampler {
         }
         if(flags&Predict) st.readings.settle(t,wins);
         const int first=(o.dealer+16-o.round)%4;
+        if(flags&Standings) st.standings.settle(o,st.hand,first);
         for(int j=0;j<st.nseat;++j) {
             int s=st.seats[j];
             auto q=st.recent[s];
@@ -673,6 +782,31 @@ struct Sampler {
                    v==out.guard.version) continue;
                 out.wait_pair=entry.root;
                 out.wait_matched=int(entry.priority>>30);
+                break;
+            }
+        }
+        if(flags&Standings) {
+            auto& bank=st.standings;
+            // Requested mix: 35% S4 last, 25% S3 last, 20% third,
+            // 10% second, 10% first. Prefer a real drop in the protection
+            // arm on half the seeds. Fall back only to available strata.
+            unsigned draw=mix_review(bank.seed+41)%100;
+            int wanted=draw<35?7:draw<60?6:2*(draw<80?2:draw<90?1:0)+int(draw%2);
+            unsigned best=0;
+            for(int b=0;b<8;++b) for(auto& c:bank.top[b]) {
+                int v=c.root.version;
+                if(blocked(v) || v==out.width.version || v==out.forecast.version ||
+                   v==out.guard.version || v==out.wait_pair.version) continue;
+                unsigned p=mix_review(bank.seed+unsigned(b))>>5;
+                if(b/2==wanted/2) p|=1u<<28;
+                if(b==wanted) p|=1u<<29;
+                if(draw>=60 && (bank.seed&1) && (c.flags&4)) p|=1u<<30;
+                if((b>=6)==(wanted>=6)) p|=1u<<31;
+                if(!out.placement.version || p>best) {
+                    best=p;out.placement=c.root;out.rank_bucket=b;
+                    out.rank_actor=c.actor;out.rank_critic=c.critic;
+                    out.rank_gap=c.gap;out.rank_flags=c.flags;
+                }
                 break;
             }
         }

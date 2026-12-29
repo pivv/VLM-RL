@@ -752,6 +752,7 @@ def play(
             prediction=prediction_prism,
             coverage=six and guard_prism,
             compare_waits=keep_rates.get("wait_switch", 0) > 0,
+            standings=six and central and os.getenv("WU_RANK_PRISM") == "1",
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -1151,6 +1152,14 @@ def play(
                     review_counts["wait_switch.collision"] += 1
                 else:
                     selected[seed][0].append(wait)
+            if special is not None and (rank := special.placements.pop(seed, None)):
+                if any(
+                    r.obs_id == rank.obs_id for group in selected[seed] for r in group
+                ):
+                    review_counts["standing.collision"] += 1
+                else:
+                    rank.standing.include(rank, options.get(rank.obs_id))
+                    selected[seed][0].append(rank)
             if keep_rates:
                 selected[seed] = mahjong_wu_prism.retain(
                     selected[seed], keep_rates, review_counts

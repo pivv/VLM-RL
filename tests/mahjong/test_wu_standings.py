@@ -1,0 +1,300 @@
+"""Late-game sampling, retained branches and placement diagnostics."""
+
+from collections import Counter
+from random import Random
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from experiments import mahjong_wu_prism as prism
+from experiments.mahjong_counterfactual import Root
+from experiments.mahjong_wu_special import Specialty
+from experiments.mahjong_wu_standings import Standing
+from play.mahjong.table import Table
+from vlm_rl.envs.mahjong import wt_batch
+
+from .test_wu_tables import imported
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_native_standings(enabled):
+    with wt_batch.feature_backend("cpu"):
+        n = 7
+        tables = imported([Table((), 710, 169) for _ in range(n)])
+        pool = tables[0].pool
+        slots = torch.arange(n) * 2
+        state = pool.states[::2]
+        state[:, 38] = 17
+        state[:, 0] = torch.tensor([5, 6, 7, 6, 7, 6, 7])
+        state[:, 1] = state[:, 0] % 4
+        seat = tables[0].turn
+        for i, score in enumerate((100, 100, 100, 140, 200, 350, 100)):
+            state[i, 4:8] = torch.tensor([score, 300, 180, 135]).roll(seat)
+        flow = SimpleNamespace(
+            keys=[(i, 0) for i in range(n)], slots=slots, edges=torch.arange(n)
+        )
+        bank = Specialty(
+            SimpleNamespace(pool=pool, budget=2),
+            flow,
+            {i: SimpleNamespace(rng=Random(i)) for i in range(n)},
+            {},
+            {},
+            {},
+            True,
+            None,
+            (),
+            prediction=False,
+            standings=enabled,
+        )
+        specs = np.zeros((n, 21), np.int32)
+        specs[:, 0] = slots.numpy()
+        review = np.zeros((n, 32), np.int32)
+        review[:, 6:13] = -1
+        choices = np.zeros((n, len(tables[0].choices), 11), np.int64)
+        cuts = {}
+        for i, c in enumerate(tables[0].choices):
+            if c.kind == "discard":
+                cuts.setdefault(c.tiles[0] // 4, i)
+        a, b = list(cuts.values())[:2]
+        for i in (a, b):
+            choices[:, i, 0] = 1
+            choices[:, i, 2] = (
+                tables[0].observation.hand.index(tables[0].choices[i].tiles[0]) + 1
+            )
+        outcomes = np.zeros((n, 2, 232), np.int64)
+        outcomes[1, 0, [0, 2, 3, 22, 23]] = (b + 1, 1, 1, 1, 40)
+        outcomes[2, 0, [0, 2, 3, 22, 23]] = (a + 1, 2, 1, 1, 10)
+        outcomes[2, 1, [0, 2, 3, 22, 23]] = (b + 1, 3, 1, 1, 10)
+        risk = np.zeros((n, 14), np.float32)
+        risk[:, choices[0, a, 2] - 1] = 0.2
+        keep = bank.step(
+            specs,
+            review,
+            np.zeros((n, 8), np.int32),
+            choices,
+            outcomes,
+            np.zeros((n, 14, 6), np.float32),
+            None,
+            np.full((n, 2), a, np.int64),
+            None,
+            None,
+            risk=risk,
+            actions=np.full(n, a, np.int64),
+        )
+        state[3:6, 4 + seat] = 95
+        _, report = bank.close(flow, None, [], tables)
+        counts = Counter()
+        for i, row in enumerate(report):
+            bank.references[i][17] = (123, tables[i])
+            bank.bind(i, SimpleNamespace(saved=[], finals=[]), row, counts)
+        if not enabled:
+            assert not bank.placements and not counts["standing.matches"]
+            return
+        assert counts["standing.matches"] == 7 and counts["standing.nominated"] == 6
+        assert all(keep[1:])
+        assert [bank.placements[i].kind for i in range(1, 7)] == [
+            "comeback_value",
+            "comeback_wait",
+            "escape_third",
+            "challenge_first",
+            "protect_first",
+            "comeback_fourth",
+        ]
+        assert [bank.placements[i].standing.bucket for i in range(1, 7)] == [
+            6,
+            7,
+            4,
+            3,
+            0,
+            7,
+        ]
+        assert bank.placements[1].standing.flags & 2
+        for i, r in bank.placements.items():
+            assert r.actions == (a, b)
+            assert bool(r.standing.flags & 4) == (i in (3, 4, 5))
+        assert bank.placements[3].standing.gap == 5
+
+
+def test_standing_keeps_rule_when_favorites_agree_and_separates_settings(capsys):
+    tag = Standing(5, 2, 3, 52, 4)
+    root = Root(5, 102, "escape_third", (0, 1), None, 0, standing=tag)
+    hint = [127, 0, 0, 0, 0, 0, 2, 3, 4, 5, 1, -1, -1, 0, 0]
+    tag.include(root, hint)
+    assert root.actions == (0, 1, 2, 3, 4, 5)
+    with pytest.raises(ValueError, match="invalid"):
+        tag.include(root, [3, *hint[1:]])
+    counts = Counter()
+    tag.account(
+        root,
+        [
+            SimpleNamespace(alternative=i, gap=g)
+            for i, g in enumerate([8, 1, 4, -2, 0], 1)
+        ],
+        counts,
+    )
+    assert counts["standing.s4.3.q"] == counts["standing.s4.3.other"] == 1
+    assert counts["standing.s4.3.medium"] == counts["standing.s4.3.dropped"] == 1
+    row = dict(
+        start="normal",
+        iteration=2,
+        branch_steps=1000,
+        learner_session={"rank_prism": True},
+        **{
+            "standing.matches": 1,
+            "branch_kind.escape_third": 1,
+            "prism_kind.escape_third.steps": 125,
+        },
+        **counts,
+    )
+    prism.show([dict(row, iteration=1, learner_session={}), row], 10)
+    log = capsys.readouterr().out
+    assert "남4국 3위" in log and "대상 1반장" in log and "2~2회" in log
+    assert "분기 스텝 125 (12.5%)" in log
+    assert not prism.retain(([root], []), prism.parse_keep("escape_third=0"), counts)[0]
+
+
+def test_south_entry_renchan_and_repeated_drop():
+    from experiments import mahjong_wu_rank_audit as audit
+
+    base = [34000, 26000, 20000, 20000]
+    lost = [34000, 26000, 19000, 21000]
+    game = {
+        "ranks": [1, 2, 4, 3],
+        "rounds": [
+            {"round": 5, "scores": base},
+            {"round": 6, "scores": lost, "wins": []},
+            {"round": 6, "scores": base},
+            {"round": 7, "scores": base},
+            {
+                "round": 8,
+                "scores": lost,
+                "wins": [{"seat": 3, "from": 2}],
+                "actions": [{"kind": "riichi", "seat": 3}],
+            },
+        ],
+    }
+    c = Counter()
+    audit.entries(game, [False, False, True, True], c)
+    for r in (6, 7):
+        assert c[True, r, 3, 4] == c[True, r, 4, 3] == 1
+        assert c[True, r, "riichi"] == 1
+        assert not c[True, r, "draw"]
+        assert (
+            sum(
+                c[owner, r, i, j]
+                for owner in (True, False)
+                for i in range(1, 5)
+                for j in range(1, 5)
+            )
+            == 4
+        )
+    assert audit.drop_cause(game["rounds"][-1], 0) == "other"
+    assert audit.drop_cause({"wins": [{"seat": 2}]}, 0) == "tsumo"
+
+
+def test_terminal_paired_trials_and_q_coverage():
+    from experiments import mahjong_wu_rank_audit as audit
+
+    from .test_wu_scale import build, cli, options, policy_from_config, ppo
+
+    model = policy_from_config(
+        ppo.training_config(
+            build(options.settings(cli("--critic-mode", "vrpo", "--reader-passage"), 2))
+        )
+    ).eval()
+    t = Table((), 710, 169, defer_deal=True)
+    t.board.current_round = 7
+    t.board.oya = 3
+    t.board.player_scores[:] = [340, 260, 210, 190]
+    t.deal()
+    while t.observation.remaining > 0 or t.choices[0].kind != "discard":
+        t.play(0)
+    wall = t._state.game.mahjong_tiles.copy()
+    info = {"seed": 710, "nonce": 43, "seat": t.turn, "rank": t.turn + 1}
+    rows = audit.evaluate([(t, info)], model, None, 2, 12)
+    assert t.phase == "play" and np.array_equal(t._state.game.mahjong_tiles, wall)
+    assert len(info["trials"]) == 2 and len(info["top"]) == 3
+    for trial in info["trials"]:
+        # The arena lists physical copies. The policy masks equivalent copies.
+        assert {t.choices[a["action"]].tiles[0] // 4 for a in trial} == {
+            c.tiles[0] // 4 for c in t.choices
+        }
+        assert len(trial) == len({a["action"] for a in trial}) == len(info["actions"])
+        assert all(1 <= x["rank"] <= 4 and "grp" not in x for x in trial)
+    c = audit.outcomes(rows)[info["rank"]]
+    assert c["walls"] == 2 and c["roots"] == 1
+
+    # One wall has an escape only outside the top three. On the other no
+    # action can save the player, so that trial is not in the denominator.
+    row = {
+        "rank": 4,
+        "actor": 3,
+        "q": 0,
+        "top": [0, 1, 2],
+        "trials": [
+            [{"action": i, "rank": r} for i, r in enumerate(ranks)]
+            for ranks in ((4, 4, 4, 3), (4, 4, 4, 4))
+        ],
+    }
+    c = audit.outcomes([row])[4]
+    assert c["pivotal"] == c["worse"] == 1 and not c["exit"]
+
+
+def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from experiments import mahjong_wu as wu
+
+    out = tmp_path / "wu"
+    monkeypatch.setattr(wu, "watch", lambda *args: 0)
+    monkeypatch.setattr(
+        wu,
+        "preflight",
+        lambda *args: {
+            "profile": "large",
+            "device": "cuda",
+            "critic_mode": "vrpo",
+            "gpus": list(range(8)),
+            "schedule": ["normal"] * 3,
+            "started": "prior",
+            "revision": "sample",
+        },
+    )
+    for name in ("WU_PRISM_ACTIONS", "WU_NATIVE_PRISM", "WU_SPECIAL_PRISM"):
+        monkeypatch.delenv(name, raising=False)
+
+    def run(*flags):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "wu",
+                "train",
+                "--out",
+                str(out),
+                "--skip-checks",
+                "--critic-mode",
+                "vrpo",
+                "--ftt-model",
+                *flags,
+            ],
+        )
+        wu.main()
+        return json.loads((out / "run.json").read_bytes())
+
+    old = run("--no-rank-prism")
+    assert not old["sessions"][-1]["rank_prism"]
+    del old["sessions"][-1]["rank_prism"]
+    (out / "run.json").write_text(json.dumps(old))
+    updated = run("--rank-prism")
+    assert updated["sessions"][-1]["rank_prism"]
+    assert (
+        updated["schedule"] == old["schedule"]
+        and updated["sessions"][0] == old["sessions"][0]
+    )
+    assert run()["sessions"][-1]["rank_prism"]
+    assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
+    assert not run()["sessions"][-1]["rank_prism"]

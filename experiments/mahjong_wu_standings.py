@@ -1,0 +1,104 @@
+"""Selection metadata and paired first-settlement diagnostics for WU endgames."""
+
+from dataclasses import dataclass
+
+# Same order as wu_special::StandingKind. These tags are never policy inputs.
+KINDS = (
+    "comeback_fourth",
+    "escape_third",
+    "challenge_first",
+    "protect_first",
+    "comeback_value",
+    "comeback_wait",
+)
+
+
+@dataclass(frozen=True)
+class Standing:
+    bucket: int  # 2 * zero-based rank + (0 for South 3, 1 for South 4)
+    actor: int
+    critic: int
+    gap: int  # hundreds of points between the player and third/last
+    flags: int  # dealer, higher reachable rank, actually fell to last this hand
+
+    @property
+    def rank(self):
+        return self.bucket // 2 + 1
+
+    def include(self, root, hint):
+        # Leave the original and independent arms first for TEMPO. Compare
+        # both full-action favorites (including declarations) on every wall,
+        # then fill remaining slots with the usual distinct Q discard types.
+        from vlm_rl.envs.mahjong.wu_contrasts import HINTS, SIX_HINTS
+
+        if hint is None or len(hint) != SIX_HINTS:
+            raise ValueError("missing WU rank PRISM action hints")
+        legal = int(hint[0]) | (int(hint[1]) << 27)
+        actions = list(dict.fromkeys((*root.actions, self.actor, self.critic)))
+        if any(i < 0 or not (legal >> i & 1) for i in actions):
+            raise ValueError("invalid WU rank PRISM action")
+        if hint[HINTS + 4]:
+            for i in map(int, hint[HINTS + 1 : HINTS + 4]):
+                if i >= 0 and i not in actions and len(actions) < 6 and legal >> i & 1:
+                    actions.append(i)
+        root.actions = tuple(actions)
+
+    def account(self, root, comparisons, counts):
+        gaps = {root.actions[0]: 0, **{c.alternative: c.gap for c in comparisons}}
+        delta = gaps[self.critic] - gaps[self.actor]
+        outcome = (
+            "agree"
+            if self.actor == self.critic
+            else ("q" if delta > 0 else "actor" if delta < 0 else "tie")
+        )
+        prefix = f"standing.s{3 + self.bucket % 2}.{self.rank}."
+        counts[prefix + "n"] += 1
+        counts[prefix + outcome] += 1
+        counts[prefix + "other"] += int(
+            max(gaps.values()) > max(gaps[self.actor], gaps[self.critic])
+        )
+        counts[prefix + "dropped"] += int(bool(self.flags & 4))
+        counts[prefix + "dealer"] += int(bool(self.flags & 1))
+        counts[prefix + "cross"] += int(bool(self.flags & 2))
+        counts[
+            prefix
+            + ("close" if self.gap <= 39 else "medium" if self.gap < 80 else "far")
+        ] += 1
+
+
+def show(counts, branch_steps):
+    def total(k):
+        return sum(
+            counts[f"standing.s{s}.{r}.{k}"] for s in (3, 4) for r in range(1, 5)
+        )
+
+    measured = branch_steps and all(
+        not counts[f"branch_kind.{k}"] or f"prism_kind.{k}.steps" in counts
+        for k in KINDS
+    )
+    steps = sum(counts[f"prism_kind.{k}.steps"] for k in KINDS)
+    cost = f"{steps:,} ({steps / branch_steps:.1%})" if measured else "기록 없음"
+    print(
+        f"순위 PRISM  대상 {counts['standing.matches']:,}반장  후보 {counts['standing.nominated']:,}  "
+        f"중복 {counts['standing.collision']:,}  실행 {total('n'):,}  친 {total('dealer'):,}  "
+        f"추가 역전 경로 {total('cross'):,}  분기 스텝 {cost}"
+    )
+    if not total("n"):
+        return
+    print(
+        "순위 PRISM  국·현재순위   실행   원국 4위 추락   일치    Q우세   Actor우세    동률   둘보다 우세한 대안"
+    )
+    for s in (3, 4):
+        for r in (4, 3, 2, 1):
+            row = [
+                counts[f"standing.s{s}.{r}.{k}"]
+                for k in ("n", "dropped", "agree", "q", "actor", "tie", "other")
+            ]
+            if row[0]:
+                print(f"순위 PRISM  남{s}국 {r}위  " + " ".join(f"{v:8,}" for v in row))
+    print(
+        f"순위 PRISM  4위와의 차이(4위는 3위 기준)  ≤3900 {total('close'):,}  4000~7900 {total('medium'):,}  8000+ {total('far'):,}"
+    )
+    print(
+        "순위 PRISM  추락은 원래 국 정산 기준. 우세는 분기 국 정산 시 종국 순위 보상 또는 GRP 추정치 기준."
+    )

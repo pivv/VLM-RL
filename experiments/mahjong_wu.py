@@ -904,6 +904,7 @@ def watch(args, info):
             "practice_minibatch",
             "practice_ddp",
             "prism_actions",
+            "rank_prism",
             "prism_keep",
             "prediction_prism_rate",
         )
@@ -917,6 +918,7 @@ def watch(args, info):
             env={
                 **os.environ,
                 "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_RANK_PRISM": str(int(session.get("rank_prism", False))),
                 "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
                 "WU_PREDICTION_PRISM": str(
                     int(session.get("prediction_prism_rate", 0.5) > 0)
@@ -1065,6 +1067,27 @@ def train(args):
             " 일반 유지율",
             prism.describe(sampling["prism_keep"]),
         )
+        rank_prism = args.rank_prism
+        if rank_prism is None:
+            rank_prism = previous.get("rank_prism", args.ftt_model)
+        if rank_prism and (
+            prism_actions != "six"
+            or (args.critic_mode or old.get("critic_mode")) != "vrpo"
+            or args.device != "cuda"
+            or any(
+                os.getenv(k, "1") == "0"
+                for k in ("WU_SPECIAL_PRISM", "WU_NATIVE_PRISM")
+            )
+        ):
+            if args.rank_prism:
+                raise SystemExit(
+                    "순위 PRISM은 CUDA VRPO, six 및 native/special PRISM이 필요합니다."
+                )
+            rank_prism = False
+        if rank_prism:
+            print(
+                "순위 PRISM  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 60% · 1~3위 40% 우선"
+            )
         if prism_actions == "six":
             print(
                 "타패 최대 6개  기존 두 수 유지 · 일반 수비 시작 후 내 Q 상위 3개 · 그 외 Actor 상위 3개"
@@ -1138,6 +1161,7 @@ def train(args):
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
+                "rank_prism": rank_prism,
                 **sampling,
             }
         )
@@ -1355,6 +1379,12 @@ def _main():
             )
         if action == "train":
             options.options(cmd)
+            cmd.add_argument(
+                "--rank-prism",
+                action=argparse.BooleanOptionalAction,
+                default=None,
+                help="one South 3/4 placement contrast per normal match (FTT default, persists on resume)",
+            )
             cmd.add_argument(
                 "--prism-keep",
                 help="replace normal PRISM keep rates, e.g. discard=0.5,pressure=0 or default",

@@ -13,6 +13,7 @@ import numpy as np
 
 from experiments import mahjong_counterfactual as cf
 from experiments.mahjong_rare import FAMILY, FLAT
+from experiments.mahjong_wu_standings import KINDS, Standing
 from experiments.mahjong_yaku_review import GOALS
 from vlm_rl.envs.mahjong import latency, wu_review
 from vlm_rl.envs.mahjong.wu_resident import run, upload, zeros
@@ -77,7 +78,7 @@ GUARDS = (
     "flush",
     "yakuman",
 )
-NAMES += tuple("defense_mix_" + name for name in GUARDS) + ("wait_switch",)
+NAMES += tuple("defense_mix_" + name for name in GUARDS) + ("wait_switch",) + KINDS
 
 
 def enabled():
@@ -125,6 +126,7 @@ class Specialty:
         prediction=True,
         coverage=False,
         compare_waits=False,
+        standings=False,
     ):
         self.pool = pool = reservoir.pool
         self.n = len(flow.keys)
@@ -141,6 +143,8 @@ class Specialty:
         )
         self.coverage = bool(coverage and self.defense)
         self.compare_waits = bool(compare_waits and self.tactics)
+        self.standings = bool(standings and self.defense)
+        self.placements = {}
         self.waits = {}
         self.guards = {}
         self.nominations = {}
@@ -154,7 +158,7 @@ class Specialty:
             if x
         )
         config[0] |= 64 * int(self.prediction) | 128 * int(self.coverage)
-        config[0] |= 256 * int(self.compare_waits)
+        config[0] |= 256 * int(self.compare_waits) | 512 * int(self.standings)
         for j, name in enumerate(GOALS):
             if focus and name in focus:
                 config[1 + j] = 29 if focus[name] == "weak" else 36
@@ -248,7 +252,7 @@ class Specialty:
             if delta is not None
             else slots.new_zeros((n, 4))
         )
-        out = zeros(self.pool, max(1, len(finished)), 128)
+        out = zeros(self.pool, max(1, len(finished)), 144)
         run(
             self.pool,
             "wu_special_close",
@@ -325,6 +329,12 @@ class Specialty:
                 counts["wait_switch.equal_copies"] += int(bool(report[122] & 2))
                 counts["wait_switch.equal_both"] += int(report[122] == 3)
                 self.waits[seed] = candidate[0]
+        if self.standings:
+            counts["standing.matches"] += 1
+            if candidate := roots(report[123:129]):
+                counts["standing.nominated"] += 1
+                candidate[0].standing = Standing(*map(int, report[129:134]))
+                self.placements[seed] = candidate[0]
         seen = report[30:73]
         if self.defense:
             counts["defense.matches"] += 1
