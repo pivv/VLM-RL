@@ -34,7 +34,7 @@ def collection_options(parser):
 MICRO_BATCHES = (128, 256, 512, *range(1024, 8193, 1024))
 
 # Defaults for checkpoints that predate the explicit Actor inputs.
-UPGRADES = ("opponent_style", "meld_visibility", "action_outcomes")
+UPGRADES = ("opponent_style", "meld_visibility", "action_outcomes", "oracle_draws")
 LEGACY_EVIDENCE = {
     "reader_passage": False,
     "reader_discard_sources": False,
@@ -44,6 +44,7 @@ LEGACY_EVIDENCE = {
     "canonical_suits": False,
     "opponent_style": False,
     "action_outcomes": False,
+    "oracle_draws": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -65,6 +66,7 @@ VRPO_EVIDENCE = {
     "canonical_suits": False,
     "opponent_style": False,
     "action_outcomes": False,
+    "oracle_draws": False,
     "pair_hands": False,
     "early_faces": False,
     "meld_visibility": False,
@@ -185,6 +187,10 @@ def evidence_options(parser):
             "share suit and conditional flush, dragon and wind yaku predictions across sets",
         ),
         ("actor_later_calls", "use conditional later call forecasts on hand tiles"),
+        (
+            "oracle_draws",
+            "use calculated draw odds and wait switches in the independent Critic",
+        ),
         ("oracle_predictor", "include the public predictor in the VRPO Critic"),
     ):
         parser.add_argument(
@@ -260,6 +266,7 @@ FTT_MODEL = {
     "canonical_suits": True,
     "opponent_style": True,
     "action_outcomes": True,
+    "oracle_draws": True,
     "pair_hands": True,
     "early_faces": True,
     "meld_visibility": True,
@@ -379,6 +386,8 @@ def settings(args, count, saved=None, *, completed=0):
         defaults = {k: v for k, v in FTT_MODEL.items() if getattr(args, k) is None}
         if args.predictor_width is not None and args.reader_width is None:
             defaults["reader_width"] = args.predictor_width
+        if args.oracle_predictor or args.oracle_forecast is False:
+            defaults.pop("oracle_draws", None)
         if args.reader_passage is False:
             defaults.pop("reader_discard_sources", None)
         if args.hand_ron:
@@ -492,6 +501,10 @@ def settings(args, count, saved=None, *, completed=0):
     direct = getattr(args, "oracle_risk", None)
     if direct is None:
         direct = saved.get("oracle_risk", evidence["oracle_predictor"])
+    if evidence["oracle_draws"] and (not oracle or evidence["oracle_predictor"]):
+        raise ValueError(
+            "--oracle-draws requires --oracle-forecast and --no-oracle-predictor"
+        )
     if direct and not evidence["oracle_predictor"]:
         raise ValueError("--oracle-risk requires --oracle-predictor")
     if saved and (

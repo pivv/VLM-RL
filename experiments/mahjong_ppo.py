@@ -125,6 +125,20 @@ def log_metrics(path, row):
     print(summary, flush=True)
 
 
+def _riichi_settlement(counts, decisions, log, wins):
+    """One entry per learner who had a choice. Multiple ron claims share a payer."""
+    payer = next((w["from"] for w in wins if "from" in w), None)
+    for seat, (first, declared) in decisions.items():
+        counts["riichi.first"] += 1
+        counts["riichi.first_declared"] += first
+        if not declared:
+            continue
+        counts["riichi.declared"] += 1
+        if payer == seat:
+            move = next(m for m in reversed(log) if m["seat"] == seat)
+            counts["riichi.direct" if move["kind"] == "riichi" else "riichi.later"] += 1
+
+
 def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
     """Pay table score changes early, preserving the exact final objective.
 
@@ -307,6 +321,7 @@ def play(
     liability_exercises = {}
     drill_seats = {}
     exercise_rows = {}
+    riichi_choices = {} if use_wu and training else None
     selectors = {}
     defense = {}
     tactics = {}
@@ -1652,6 +1667,11 @@ def play(
                         counts["actions." + c.kind] += 1
                         for kind in {choice.kind for choice in t.choices}:
                             counts["offers." + kind] += 1
+                            if kind == "riichi" and riichi_choices is not None:
+                                offered = riichi_choices.setdefault(key, {})
+                                now = c.kind == "riichi"
+                                first = offered[seat][0] if seat in offered else now
+                                offered[seat] = (first, now)
                     if training and learner and len(t.choices) > 1:
                         paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                         if flow is not None and rollout_cache is None:
@@ -1709,6 +1729,10 @@ def play(
                         continue
                     counts["rounds"] += 1
                     result = t.result
+                    if riichi_choices is not None and key in riichi_choices:
+                        _riichi_settlement(
+                            counts, riichi_choices.pop(key), t.log, result["wins"]
+                        )
                     if key in scenarios:
                         scenarios[key].log_result(counts, result)
                     if key in liability_exercises:
@@ -4001,6 +4025,12 @@ def upgrade_opponent_style(policy, saved):
             "actor_outcome_seats.",
             "actions.draw_encoder.switch.",
         )
+    if policy.oracle_draws and not saved["config"].get("oracle_draws"):
+        prefixes += (
+            "critic_features.actions.draw_encoder.switch.",
+            "critic_calculation.draw.",
+            "central.forecast.draw.",
+        )
     if policy.meld_visibility and not saved["config"].get("meld_visibility"):
         prefixes += ("actor_meld_visibility.",)
     if not prefixes:
@@ -4292,6 +4322,7 @@ def main(argv=None, *, runtime=None):
         canonical_suits=args.canonical_suits,
         opponent_style=args.opponent_style,
         action_outcomes=args.action_outcomes,
+        oracle_draws=args.oracle_draws,
         pair_hands=args.pair_hands,
         early_faces=args.early_faces,
         meld_visibility=args.meld_visibility,

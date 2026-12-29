@@ -209,7 +209,7 @@ bash scripts/mahjong_wu.sh train-arena --gpus 2 --skip-checks \
 
 새 `ftt`의 기본 폴더는 `runs/wu-ftt-192-suits`이다. 기존 `runs/wu-ftt-events`를 지정하면 저장된 구조와 학습 설정을 이어 쓴다. 새 구조를 실험할 때는 별도 폴더를 쓴다.
 
-새 FTT의 Transformer는 Actor 6층, 중앙 Critic 4층, 예측기 4층 모두 폭 192다. Actor의 쯔모 게이트는 2층 뒤, Critic의 게이트는 1층 뒤에 있다. 입력 특징과 출력 헤드에는 폭 128을 쓰고 개별 쯔모 전망은 폭 24로 계산한다. 기본 구성은 총 5,717,573개 파라미터다.
+새 FTT의 Transformer는 Actor 6층, 중앙 Critic 4층, 예측기 4층 모두 폭 192다. Actor의 쯔모 게이트는 2층 뒤, Critic의 게이트는 1층 뒤에 있다. 입력 특징과 출력 헤드에는 폭 128을 쓰고 개별 쯔모 전망은 폭 24로 계산한다. 기본 구성은 총 5,717,877개 파라미터다.
 
 - 예측기 첫 층에서 자리마다 공개 34패와 그 자리의 버림패·부로·좌석 토큰이 서로를 읽는다. 판과 도라 정보는 공통이다. 버림패에는 그 패를 **버리기 직전** 누구의 현물인지, 리치 뒤 통과했는지, 동순에 통과했는지 표시한다. 현재 시점의 안전 여부는 34패에서 따로 계산한다.
 - 첫 층부터 상대별로 내 손패 14칸과 비교 토큰 1개를 둔다. 세 묶음은 가중치를 공유하며 서로 읽지 않는다. 1~2층에서는 같은 묶음과 공통 판 토큰, 해당 상대 좌석만 직접 읽는다. 2층의 상대 좌석에는 첫 층에서 읽은 그 자리의 공개 정보가 요약되어 있다.
@@ -327,6 +327,14 @@ bash scripts/mahjong_wu.sh train --gpus 2 --out /workspace/runs/wu-02 \
 
 큰 단계 순서를 유지하고 단계 안에서 과제별 묶음을 교대로 배치한다. 역별 지정 연습 8만 국은 56개 항목에 1,428~1,429회씩 배정한다. 이는 제시 횟수이며 실제 선택이나 성공 횟수는 로그에서 따로 확인한다. 합성 연습은 한 국 정산으로 끝낸다. 상대 예측기와 GRP에는 일반 대국만 사용한다. `--drill-multiplier 10`은 연습량만 늘린다. 일반 대국 사이의 연습 갱신도 늘어나므로 기본 실험과 구분한다.
 
+리치 성향은 연습 과제별로 나누고 연습을 섞은 기간, 연습 종료 후, 최근 일반 자기대국과 비교한다.
+
+```bash
+bash scripts/mahjong_wu.sh status --out runs/wu-ftt-192-suits --practice-riichi
+```
+
+리치 기회에는 같은 국에서 보류한 뒤 다시 선택한 경우도 들어간다. 첫 기회 선언율과 선언패·이후 방총률은 새 코드가 수집한 국만 사용한다. 이전 저장본도 기회·선언 집계와 다면대기 PRISM 기록이 있으면 조회할 수 있다. 다면대기 3면·5면의 같은 패 비교는 첫 타패를 같게 두고 선언과 보류의 정산을 비교한다. 이후 다시 선언할 수 있다. 합성 연습의 국당 점수 우세와 일반 대국의 최종 순위는 구분해 해석한다.
+
 학습을 실행하기 전에 다음 명령으로 PPO만 비교할 수 있다.
 
 ```bash
@@ -421,13 +429,14 @@ FTT는 다섯 번째 일반 갱신부터 수비 검토를 켠다. 일반 타패�
 
 #### 상대별 공수와 직격 시 역전 예측
 
-새 FTT에서는 아래 기능이 기본이다. 기존 192차원 무늬 정렬 모델에 예측 출력을 추가할 때만 저장 후 정지하고 다음 명령을 쓴다. 기존 가중치와 Adam 상태를 유지하며 추가 Actor 입력 가중치는 0으로 시작한다. 확장한 체크포인트에는 새 설정이 저장되며 다시 끌 수 없다. 기존에 사용한 층별 폭과 손패 배치는 유지한다. 34패의 첫 층 합류와 상대별 손패 세 벌을 적용하려면 새 폴더에서 시작한다.
+새 FTT에서는 아래 기능이 기본이다. 기존 192차원 무늬 정렬 모델에 예측 출력을 추가할 때만 저장 후 정지하고 다음 명령을 쓴다. 기존 가중치와 Adam 상태를 유지하며 추가 Actor·Critic 입력 가중치는 0으로 시작한다. 확장한 체크포인트에는 새 설정이 저장되며 다시 끌 수 없다. 기존에 사용한 층별 폭과 손패 배치는 유지한다. 34패의 첫 층 합류와 상대별 손패 세 벌을 적용하려면 새 폴더에서 시작한다.
 
 ```bash
 git pull --ff-only
-bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-suits --gpus 8 --rank-prism --opponent-style --meld-visibility --action-outcomes --skip-e2e
+bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-suits --gpus 8 --rank-prism --opponent-style --meld-visibility --action-outcomes --oracle-draws --skip-e2e
 ```
 
+- `--oracle-draws`를 켜면 두 모델이 같은 타패와 좌석에 다음 한 장의 쯔모 전망을 연결한다. Actor는 공개 정보와 내 손패로 잔여 장수를 계산하고 상대의 대기는 예측기로 추정한다. Critic은 네 명의 손패를 모두 빼고 실제 상대 대기를 계산한다. 둘 다 적5와 일반 5를 구별하고 남은 쯔모가 없으면 0으로 둔다. 대기 변경과 후리텐 회피는 같은 계산 결과를 쓰며 패산 순서는 읽지 않는다. 기존 실행에 이 기능만 추가할 때는 독립 오라클 Critic을 쓰는 폴더에서 `--oracle-draws`만 추가한다.
 - 실제로 선택한 행동 유형에만 국 결과를 연결한다. Actor는 상대별 확률·타점·조건부 역전 확률과 발생 확률을 곱한 값, 선택 간 차이를 받는다. 오라클 Critic에는 이 예측을 넣지 않는다. 일반 타패는 유형별 예측을 공유하며 각 패의 즉시 위험은 별도로 평가한다.
 - 상대의 다음 타패를 리치 유무와 좌석별로 나눈다. 미확인패로 최선 샨텐을 택한 경우를 공격, 위험패 대안이 있는데 안전패로 샨텐을 희생한 경우를 수비로 분류한다. 판단 보류와 안전패 없음은 분리한다. 이미 리치한 상대는 공격 유지로 고정한다. 상대가 리치할 수 있는 멘젠 상태에서는 다음 타패가 리치, 미리치 텐파이, 그 외일 확률을 본다.
 - 같은 패로 리치를 보류하거나 선언하는 선택, 울기 패스와 치·퐁·대명깡, 일반 타패의 밀기와 내리기를 구분한다. 내 타패를 상대가 울었는지는 별도의 결과로 기록한다. 안깡과 가깡은 울기 선택에서 제외한다. 치·퐁은 후속 타패 추론에서 공개 정보로 읽은 내 텐파이와 대기도 사용한다. 대명깡 후 새로 뽑을 패는 읽지 않는다. 각 선택의 학습에는 실제로 선택한 쪽의 결과만 사용한다. 행동을 강제로 바꾼 실험의 효과와는 차이가 날 수 있다.
@@ -796,7 +805,23 @@ bash scripts/mahjong_wu.sh duel runs/wu-ftt-192-suits runs/wu-vrpo-6x128 \
 
 실행 폴더는 마지막 저장본, `폴더@회차`는 해당 중간 아레나에 보존된 `model.pt`를 사용한다. 독립 모델 파일도 지정할 수 있다. `core`는 mahjax와 epsilon이다. 각 상대를 따로 지정하거나 wh, wt, miai-c, mortal도 지정할 수 있다. 처음에는 시작 좌석이 균형을 이루는 4쌍으로 확인할 수 있다.
 
-기본 대국은 CPU에서 진행한다. 웹 AI는 CPU 전용이며 기존 웹 대국의 자동 선택 정책을 쓴다. GPU 대국이 필요하면 학습과 겹치지 않는 장치만 보이도록 하고 `--arena-gpus 1`을 붙인다. 웹 가중치는 인터넷이 되는 노드에서 `bash scripts/mahjong_wu.sh prepare-web --player`로 미리 받아도 된다. 오프라인 노드에서는 `hand_model`과 `thrown_model`을 함께 옮기고 `prepare-web --player /복사본/상위폴더`를 실행한다.
+다음은 상대별 실행 예시다. `--arena-gpus`는 체크포인트의 배치 추론에 쓰며 외부 플레이어는 자체 실행 방식을 유지한다.
+
+```bash
+a=runs/wu-ftt-192-suits
+bash scripts/mahjong_wu.sh duel "$a" web --workers 8 --pairs 32
+bash scripts/mahjong_wu.sh duel "$a" wh --arena-gpus 1
+bash scripts/mahjong_wu.sh duel "$a" wt --arena-gpus 1
+bash scripts/mahjong_wu.sh duel "$a" mahjax --arena-gpus 1 --workers 8
+bash scripts/mahjong_wu.sh duel "$a" epsilon --arena-gpus 1 --workers 4
+bash scripts/mahjong_wu.sh duel "$a" miai-c --arena-gpus 1 --workers 4
+bash scripts/mahjong_wu.sh duel "$a" mortal --arena-gpus 1 --workers 4
+bash scripts/mahjong_wu.sh duel "$a" core --arena-gpus 2 --arena-jobs 2 --workers 4
+```
+
+`standard`는 `core`에 wh와 wt를 더한다. `all`은 여기에 miai, miai-a, miai-c, miai-h를 더한다. miai-b는 miai의 별칭이다. web과 mortal은 개별 지정한다. epsilon은 워커별로 JVM을 띄우므로 메모리 사용량을 확인한다. miai와 mortal은 상대별로 연결 하나를 공유한다.
+
+기본 대국은 CPU에서 진행한다. 웹 AI는 CPU 전용이며 기존 웹 대국의 자동 선택 정책을 쓴다. 이 경우 `--arena-tables`는 무시되며 동시 대국 수는 `--workers`와 총 반장 수 중 작은 값까지 늘릴 수 있다. GPU 대국이 필요하면 학습과 겹치지 않는 장치만 보이도록 하고 `--arena-gpus 1`을 붙인다. 웹 가중치는 인터넷이 되는 노드에서 `bash scripts/mahjong_wu.sh prepare-web --player`로 미리 받아도 된다. 오프라인 노드에서는 `hand_model`과 `thrown_model`을 함께 옮기고 `prepare-web --player /복사본/상위폴더`를 실행한다.
 
 ### 기존 패보로 웹 예측 대조
 

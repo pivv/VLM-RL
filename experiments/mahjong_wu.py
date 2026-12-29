@@ -159,6 +159,10 @@ def preflight(args, mark=print):
             print(
                 f"손패 묶음은 첫 층부터 판·해당 상대 좌석 참조  {start}층부터 내 자리와 해당 상대의 34패·버림패·부로 참조"
             )
+    if plan.oracle_draws:
+        print(
+            "Critic  네 자리 잔여패 기준 다음 쯔모 전망 · 대기 변경 · 후리텐 회피  예측기 입력 없음"
+        )
     if plan.action_outcomes:
         print("선택 유형별 론·방총·쯔모 확률과 타점·역전, 상대 리치·다마·부로 반응")
     if plan.meld_visibility:
@@ -1406,6 +1410,11 @@ def _main():
                 help="refresh the read-only display, Ctrl+C exits only this monitor",
             )
             mode.add_argument(
+                "--practice-riichi",
+                action="store_true",
+                help="compare riichi opportunities, later deal-ins and wait drill contrasts with normal self-play",
+            )
+            mode.add_argument(
                 "--responses",
                 type=int,
                 nargs="?",
@@ -1578,9 +1587,11 @@ def _main():
         signal.signal(signal.SIGHUP, stop)
         train(args)
     elif args.action == "status":
-        window = args.prism is not None or args.responses is not None
+        window = (
+            args.prism is not None or args.responses is not None or args.practice_riichi
+        )
         if args.through is not None and not window:
-            p.error("--through requires --prism or --responses")
+            p.error("--through requires --prism, --responses or --practice-riichi")
         if args.effect is not None and args.prism is None:
             p.error("--effect requires --prism")
         if window:
@@ -1595,6 +1606,8 @@ def _main():
                     p.error("--through requires a saved update")
                 step = args.through
             rows = review.committed(args.out / "metrics.jsonl", step)
+            if args.practice_riichi:
+                return display.show_practice_riichi(rows)
             if args.responses is not None:
                 return display.show_responses(rows, args.responses)
             return prism.show(rows, args.prism, effect=args.effect)

@@ -601,6 +601,57 @@ def test_predictor_empty_and_old_metrics(out, monkeypatch, capsys):
     assert not display.predictor_summary([{"iteration": 1, "start": "normal"}])
 
 
+def test_practice_riichi_uses_saved_counts_and_separates_old_denominators(
+    out, monkeypatch, capsys
+):
+    def row(i, task):
+        return {
+            "iteration": i,
+            "start": task,
+            "seat_rounds": 100,
+            "dealt_in": 6,
+            "actions.riichi": 10,
+            "offers.riichi": 20,
+            "practice_rounds": 0 if task == "normal" else 100,
+        }
+
+    records = [
+        row(1, "normal"),
+        row(2, "wait_drill"),
+        row(3, "wait_drill"),
+        row(4, "normal"),
+        row(5, "normal"),
+    ]
+    records[1].update(
+        {
+            "scenario.riichi_3.second_better": 3,
+            "scenario.riichi_3.first_better": 1,
+            "scenario.riichi_3.ties": 1,
+        }
+    )
+    records[2].update(
+        {
+            "riichi.first": 12,
+            "riichi.first_declared": 9,
+            "riichi.declared": 10,
+            "riichi.direct": 2,
+            "riichi.later": 1,
+        }
+    )
+    write_json(out / "commit-0004.json", {"step": 4})
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    argv = ["wu", "status", "--out", str(out), "--practice-riichi"]
+    monkeypatch.setattr(sys, "argv", argv)
+    wu.main()
+    view = " ".join(capsys.readouterr().out.split())
+    assert "다면대기 20/40 (50.0%) 6.0% 75.0% 20.0% 12.5%" in view
+    assert "일반 4회~ 10/20 (50.0%) 6.0% - - -" in view
+    assert "3면 같은 패 PRISM 5건 선언 우세 60.0% 보류 우세 20.0% 동률 20.0%" in view
+    monkeypatch.setattr(sys, "argv", argv + ["--through", "2"])
+    wu.main()
+    assert "75.0%" not in capsys.readouterr().out
+
+
 def test_response_status_pools_only_committed_normal_measurements(
     out, monkeypatch, capsys
 ):

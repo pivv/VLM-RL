@@ -286,6 +286,68 @@ def show_responses(rows, limit):
     )
 
 
+def show_practice_riichi(rows):
+    """Count main-play opportunities separately from paired PRISM evaluations."""
+    rows = [r for r in rows if not r.get("metrics_incomplete")]
+    practice = [r for r in rows if r.get("practice_rounds")]
+    normal = [r for r in rows if r.get("start") == "normal"]
+    if not practice and not normal:
+        print("저장된 리치 기록 없음")
+        return
+
+    def rate(a, b):
+        return f"{a / b:.1%}" if b else "-"
+
+    print(
+        "학습 좌석  선언/기회(반복 포함)  전체 방총/국  첫 기회 선언율  선언패 방총  통과 후 방총"
+    )
+
+    def line(title, records):
+        if not records:
+            return
+
+        def total(key):
+            return sum(r.get(key, 0) for r in records)
+
+        n, d = total("offers.riichi"), total("actions.riichi")
+        first = rate(total("riichi.first_declared"), total("riichi.first"))
+        count, direct = total("riichi.declared"), total("riichi.direct")
+        later = total("riichi.later")
+        samples = f"{d:,}/{n:,} ({rate(d, n)})" if n else "-"
+        dealt = rate(total("dealt_in"), total("seat_rounds"))
+        print(
+            f"{title}  {samples}  {dealt}  {first}  {rate(direct, count)}  {rate(later, count - direct)}"
+        )
+
+    line("연습 전체", practice)
+    for task, name in TASKS.items():
+        if task != "normal":
+            line("  " + name, [r for r in practice if r["start"] == task])
+    if practice:
+        last = practice[-1]["iteration"]
+        line(f"일반 ~{last}회", [r for r in normal if r["iteration"] <= last])
+        line(f"일반 {last + 1}회~", [r for r in normal if r["iteration"] > last])
+    line("최근 일반 10회 이내", normal[-10:])
+    print("첫 기회와 선언 전후 방총은 새 기록만 사용. - 는 기록 또는 해당 표본 없음.")
+    print("선언패 방총은 전체 선언 기준. 이후 방총은 선언패 방총을 뺀 선언 기준.")
+    for width in (3, 5):
+        prefix = f"scenario.riichi_{width}."
+
+        def count(field, prefix=prefix):
+            return sum(
+                r.get(prefix + field, 0) for r in practice if r["start"] == "wait_drill"
+            )
+
+        better, worse, tie = (
+            count(f) for f in ("second_better", "first_better", "ties")
+        )
+        n = better + worse + tie
+        if n:
+            print(
+                f"다면대기 {width}면 같은 패 PRISM {n:,}건  선언 우세 {rate(better, n)}  보류 우세 {rate(worse, n)}  동률 {rate(tie, n)}"
+            )
+
+
 def show_predictor(rows):
     samples = predictor_rows(rows)
     latest = next(samples, None)

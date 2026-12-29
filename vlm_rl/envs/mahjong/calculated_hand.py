@@ -20,6 +20,28 @@ INPUTS = FACTS + 1  # calibrated probability, on discards only
 ORACLE_FIELDS = QUOTE_END + FACTS - EXPOSURE.stop
 
 
+def _fixed_draw(choices, rows, scale, held=None):
+    """Aggregate legal tsumo quotes by action, keeping red and ordinary fives separate."""
+    legal = (rows[..., yd.MODE] == yd.TSUMO) & (rows[..., yd.KNOWN] > 0)
+    copies = rows[..., yd.UNSEEN].float()
+    if held is not None:
+        copies = (copies - held.gather(1, rows[..., yd.WAIT].long())).clamp_min(0)
+    total = copies.new_zeros(len(rows), choices.size(1) + 1)
+    total.scatter_add_(1, rows[..., yd.PARENT].long(), copies * legal)
+    return (total[:, 1:] * scale).clamp_max(1)
+
+
+@torch.no_grad()
+def oracle_draw_chances(state, choices, rows, stock, hands):
+    """Remove the other concealed hands from both quote mass and draw pool."""
+    codes = hands.flatten(1).long()
+    held = state.new_zeros(len(hands), 69)
+    held.scatter_add_(1, codes, (codes != 0).to(held.dtype))
+    remaining = 4 * stock[..., 3].float().sum(1, keepdim=True)
+    scale = (state[:, 19:20] > 0) / remaining.clamp_min(1)
+    return _fixed_draw(choices, rows, scale, held)
+
+
 @torch.no_grad()
 def draw_chances(state, choices, rows, ready, local):
     """One exchangeable unseen draw, not the probability of winning the round.
@@ -30,11 +52,7 @@ def draw_chances(state, choices, rows, ready, local):
     """
     unseen = 4 * (1 - state[:, 54:88].float()).clamp_min(0)
     scale = (state[:, 19:20] > 0) / unseen.sum(1, keepdim=True).clamp_min(1)
-    legal = (rows[..., yd.MODE] == yd.TSUMO) & (rows[..., yd.KNOWN] > 0)
-    copies = rows[..., yd.UNSEEN].float() * legal
-    total = copies.new_zeros(len(rows), choices.size(1) + 1)
-    total.scatter_add_(1, rows[..., yd.PARENT].long(), copies)
-    own = (total[:, 1:] * scale).clamp_max(1)
+    own = _fixed_draw(choices, rows, scale)
     if local is None:
         return own, own.new_zeros(len(rows), 3)
     tenpai = torch.where(state[:, 5:8] > 0, 1.0, ready.float())
@@ -144,7 +162,7 @@ class CalculatedInput(nn.Module):
         self.reach = None if oracle else nn.Linear(width, width, bias=False)
         nn.init.xavier_uniform_(self.project.weight, gain=0.2)
 
-    def forward(self, values, ranks, opened, choices, inventory):
+    def forward(self, values, ranks, opened, choices, inventory, *, draw=None):
         if self.oracle:
             inputs = oracle_fields(values)
         else:
@@ -153,6 +171,8 @@ class CalculatedInput(nn.Module):
             inputs = torch.cat((values, ranks, opened * call[..., None]), -1)
         delta = self.project(inputs.detach())
         if self.reach is None:
+            if draw is not None:
+                delta = delta + self.draw(draw[..., None])
             # WU keeps pass and riichi on their own decision rows.
             cut = (choices[..., 0] == 1) & (choices[..., 1] != 1)
             slots = (choices[..., 2:3] - 1).clamp_min(0)

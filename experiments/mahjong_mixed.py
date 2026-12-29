@@ -81,6 +81,7 @@ def policy_from_config(cfg):
                 "canonical_suits",
                 "opponent_style",
                 "action_outcomes",
+                "oracle_draws",
                 "pair_hands",
                 "early_faces",
                 "meld_visibility",

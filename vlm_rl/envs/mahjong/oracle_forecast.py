@@ -166,8 +166,15 @@ class Forecast(nn.Module):
         self.face = nn.Linear(4 * 5, width, bias=False)
         self.payment = nn.Linear(3 * 3, width, bias=False)
 
-    def forward(self, packet, stock, hand):
+    def forward(self, packet, stock, hand, *, live=None):
         seats, faces = facts(packet, stock)
+        seat_update = self.seat(seats)
+        if live is not None:
+            # facts stores structural wait mass in units of 34 * 4 copies.
+            # The mover's probability depends on the cut and goes on its action.
+            remaining = stock[..., 3].sum(1, keepdim=True).clamp_min(0.25)
+            chance = seats[:, 1:, 6:7] * (34 * live / remaining)[..., None]
+            seat_update = seat_update + pad(self.draw(chance), (0, 0, 1, 0))
         quotes = (
             packet[:, 1:, QUOTES::2].float()
             + 256 * packet[:, 1:, QUOTES + 1 :: 2].float()
@@ -177,4 +184,4 @@ class Forecast(nn.Module):
         )
         delta = self.payment(evidence.transpose(1, 2).flatten(2))
         hand = hand + pad(delta, (0, 0, 1, hand.size(1) - 1 - PAD_HAND))
-        return self.seat(seats), self.face(faces), hand
+        return seat_update, self.face(faces), hand

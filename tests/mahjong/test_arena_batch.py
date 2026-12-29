@@ -93,17 +93,18 @@ def test_paired_match_is_replayable_with_external_seats():
 
 
 @pytest.mark.parametrize("suite", ["all", "core"])
-def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch, suite):
-    assert compare.adapter(Path("web")) == "web"
+def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch, suite, tmp_path):
+    model = tmp_path / "model.pt"
+    model.touch()
     parser = argparse.ArgumentParser()
     compare.options(parser)
-    args = parser.parse_args(["web", suite, "--arena-gpus", "2"])
+    args = parser.parse_args([str(model), suite, "--arena-gpus", "2"])
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     barrier = Barrier(2, timeout=10)
     completed = []
 
     def match(local, a, b, out):
-        assert a == Path("web") and local.arena_tables == 256
+        assert a == model and local.arena_tables == 256
         completed.append((local.gpu_index, b.name))
         barrier.wait()
 
@@ -111,6 +112,26 @@ def test_concurrent_opponents_use_separate_gpu_slots(monkeypatch, suite):
     compare.compare(args)
     assert {b for _, b in completed} == set(compare.SUITES[suite])
     assert {slot for slot, _ in completed} == {0, 1}
+
+
+@pytest.mark.parametrize("players", [("web", "mahjax"), ("mahjax", "web")])
+def test_web_uses_cpu_workers(monkeypatch, players, capsys):
+    assert compare.adapter(Path("web")) == "web"
+    parser = argparse.ArgumentParser()
+    compare.options(parser)
+    with pytest.raises(ValueError, match="CPU"):
+        compare.compare(parser.parse_args([*players, "--arena-gpus", "1"]))
+    calls = []
+    monkeypatch.setattr(compare, "match", lambda args, *_: calls.append(args))
+    compare.compare(
+        parser.parse_args(
+            [*players, "--workers", "8", "--pairs", "2", "--arena-tables", "64"]
+        )
+    )
+    assert len(calls) == 1
+    assert calls[0].gpu_index is None
+    assert calls[0].arena_tables == 0 and calls[0].workers == 8
+    assert "최대 4탁" in capsys.readouterr().out
 
 
 def test_behavior_keeps_natural_and_counted_yakuman_separate():

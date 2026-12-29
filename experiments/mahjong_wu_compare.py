@@ -38,7 +38,9 @@ STAGES = {
 def resources(p):
     p.add_argument("--arena-gpus", type=int, help="GPU slots for matchups (0 for CPU)")
     p.add_argument(
-        "--arena-tables", type=int, help="tables per matchup, 0 for scalar CPU"
+        "--arena-tables",
+        type=int,
+        help="tables per matchup, 0 for scalar CPU (web uses --workers)",
     )
     p.add_argument("--arena-jobs", type=int, help="concurrent opponent processes")
 
@@ -133,7 +135,8 @@ def compare(args):
         raise ValueError("invalid arena resources")
     if args.verify_only:
         devices = 0
-    if devices and ("web" in (candidate, adapter(args.b))):
+    web = "web" in (candidate, adapter(args.b))
+    if devices and web:
         raise ValueError("웹 AI는 CPU 대국만 지원합니다. --arena-gpus를 빼세요.")
     if devices:
         import torch
@@ -153,11 +156,12 @@ def compare(args):
     if jobs < 1:
         raise ValueError("--arena-jobs must be positive")
     jobs = min(len(refs), jobs)
-    tables = args.arena_tables
+    tables = 0 if web else args.arena_tables
     if tables is None:
         tables = 256 if devices else 32
+    limit = min(2 * args.pairs, tables or args.workers)
     print(
-        f"대결 {len(refs)}종  동시 {jobs}종  CPU 한도 {cpus}  GPU {devices}  상대당 최대 {tables}탁  CPU 워커 {args.workers}",
+        f"대결 {len(refs)}종  동시 {jobs}종  CPU 한도 {cpus}  GPU {devices}  상대당 최대 {limit}탁  CPU 워커 {args.workers}",
         flush=True,
     )
     slots = SimpleQueue()

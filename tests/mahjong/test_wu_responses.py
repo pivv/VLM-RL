@@ -243,17 +243,23 @@ def test_upgrade_preserves_decision_and_adam_state():
         "--reader-width",
         "32",
         "--no-early-faces",
+        "--no-oracle-draws",
     )
-    for flag in ("pair_hands", "early_faces", "action_outcomes"):
+    for flag in ("pair_hands", "early_faces", "action_outcomes", "oracle_draws"):
         old.pop(flag)
     new = options.settings(
         cli(
-            "--ftt-model", "--opponent-style", "--meld-visibility", "--action-outcomes"
+            "--ftt-model",
+            "--opponent-style",
+            "--meld-visibility",
+            "--action-outcomes",
+            "--oracle-draws",
         ),
         2,
         old,
         completed=176,
     )
+    assert new["oracle_draws"]
     assert new["action_outcomes"] and not new["pair_hands"] and not new["early_faces"]
     assert new["arch"]["reader_width"] == 32
     prev, cfg = (ppo.training_config(build(s)) for s in (old, new))
@@ -469,6 +475,106 @@ def test_fixed_ron_thresholds_and_next_draw_outlook():
     assert not any(
         v.any() for v in calc.draw_chances(state, choices, rows, ready, local)
     )
+
+
+def test_training_riichi_settlement_counts_double_ron_once_and_excludes_nonlearners():
+    from collections import Counter
+
+    counts = Counter()
+    log = [
+        {"seat": 0, "kind": "riichi"},
+        {"seat": 1, "kind": "ron"},
+        {"seat": 3, "kind": "ron"},
+    ]
+    wins = [{"from": 0}, {"from": 0}]
+    ppo._riichi_settlement(counts, {0: (False, True), 2: (False, False)}, log, wins)
+    assert counts["riichi.direct"] == 1 and not counts["riichi.later"]
+    log.insert(1, {"seat": 0, "kind": "discard"})
+    ppo._riichi_settlement(counts, {0: (True, True)}, log, wins)
+    ppo._riichi_settlement(counts, {2: (False, False)}, log, wins)
+    assert counts["riichi.first"] == 4 and counts["riichi.first_declared"] == 1
+    assert counts["riichi.declared"] == 2
+    assert counts["riichi.direct"] == counts["riichi.later"] == 1
+
+
+def test_draw_quotes_keep_action_and_red_five_identity_with_oracle_stock():
+    from vlm_rl.envs.mahjong import calculated_hand as calc
+    from vlm_rl.envs.mahjong import vrpo
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    state = torch.zeros(2, 90)
+    state[0, 19] = 1
+    state[:, 54:88] = 1
+    state[:, 58:60] = 0
+    hands = torch.tensor([[[39, 5], [6, 0], [0, 0]]] * 2)
+    stock = vrpo.inventory(state, hands)
+    choices = torch.tensor([[[1, 0, 1], [1, 1, 1], [3, 0, 0]]] * 2)
+    rows = torch.zeros(2, 6, 232, dtype=torch.long)
+    rows[..., yd.PARENT] = torch.tensor([1, 1, 1, 2, 3, 0])
+    rows[..., yd.MODE] = torch.tensor(
+        [yd.TSUMO, yd.TSUMO, yd.RON, yd.TSUMO, yd.TSUMO, 0]
+    )
+    rows[..., yd.WAIT] = torch.tensor([5, 39, 5, 39, 6, 0])
+    rows[..., yd.UNSEEN] = torch.tensor([3, 1, 3, 1, 4, 0])
+    rows[..., yd.KNOWN] = 1
+    own, _ = calc.draw_chances(state, choices, rows, None, None)
+    hidden = calc.oracle_draw_chances(state, choices, rows, stock, hands)
+    torch.testing.assert_close(own[0], torch.tensor([4 / 8, 1 / 8, 4 / 8]))
+    torch.testing.assert_close(hidden[0], torch.tensor([2 / 5, 0, 3 / 5]))
+    assert not own[1].any() and not hidden[1].any()
+    empty = torch.zeros_like(hands)
+    torch.testing.assert_close(
+        own,
+        calc.oracle_draw_chances(
+            state, choices, rows, vrpo.inventory(state, empty), empty
+        ),
+    )
+
+
+def test_ftt_outcomes_change_actor_only_and_critic_reads_calculated_draws():
+    from vlm_rl.envs.mahjong import oracle_forecast as oracle
+    from vlm_rl.envs.mahjong import vrpo, wu_table
+
+    from .test_grouped_responses import chi_table
+
+    model = build_policy()
+    assert model.oracle_draws and not model.oracle_predictor
+    tables = [deal(READY, [31]), chi_table()]
+    x = model._inputs([t.observation for t in tables])
+    rows = torch.stack(
+        [torch.as_tensor(wu_table.Lane.from_table(t)._snap) for t in tables]
+    )
+    packet = oracle.packet(rows, vrpo.encode_hands(rows))
+    packet[0, 1, oracle.MAP : oracle.QUOTES] = 1
+    x[17][..., 3] |= 128 | 256
+    kw = {"action_values": True, "vector_q": True, "predictions": True}
+    act, _, _, q = model((*x, packet), **kw)
+    q.sum().backward()
+    for head in (
+        model.critic_features.actions.draw_encoder.switch,
+        model.central.forecast.draw,
+        model.critic_calculation.draw,
+    ):
+        assert head.weight.grad.abs().sum() > 0
+    assert model.opponents.responses.future.weight.grad is None
+    assert model.actor_outcomes.weight.grad is None
+    with torch.no_grad():
+        model.actor_outcomes.weight.normal_(std=0.1)
+        model.actor_outcome_seats.weight.normal_(std=0.1)
+        act, _, _, q = model((*x, packet), **kw)
+        model.opponents.responses.future.bias.add_(2)
+        changed, _, _, after = model((*x, packet), **kw)
+        for a, b in zip(act, changed):
+            assert not torch.equal(a, b)
+        assert torch.equal(q, after)
+        model.critic_calculation.draw.weight.normal_(std=0.1)
+        model.central.forecast.draw.weight.normal_(std=0.1)
+        model.critic_features.actions.draw_encoder.switch.weight.normal_(std=0.1)
+        again, _, _, updated = model((*x, packet), **kw)
+        assert torch.equal(changed, again)
+        assert not torch.equal(after, updated)
+        prefix = model((*x, packet[:1]), _wu_critic_rows=1, **kw)[-1]
+        torch.testing.assert_close(updated[:1], prefix, rtol=1e-5, atol=1e-5)
 
 
 def test_personal_noten_metrics_use_selected_cut_and_known_later_outcome():

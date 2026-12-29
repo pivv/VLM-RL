@@ -575,6 +575,7 @@ class MahjongPolicy(DiscreteActorCritic):
         canonical_suits=False,
         opponent_style=False,
         action_outcomes=False,
+        oracle_draws=False,
         pair_hands=False,
         early_faces=False,
         meld_visibility=False,
@@ -1615,6 +1616,23 @@ class MahjongPolicy(DiscreteActorCritic):
         if not oracle_predictor:
             with torch.random.fork_rng(devices=[]):
                 self._build_oracle_inputs(width)
+        self.oracle_draws = oracle_draws
+        if oracle_draws:
+            if oracle_predictor or not oracle_forecast:
+                raise ValueError(
+                    "oracle_draws requires an independent four-seat oracle"
+                )
+            with torch.random.fork_rng(devices=[]):
+                draw = self.critic_features.actions.draw_encoder
+                draw.switch = nn.Linear(2, draw.face.size(-1), bias=False)
+                self.critic_calculation.draw = nn.Linear(1, width, bias=False)
+                self.central.forecast.draw = nn.Linear(1, width, bias=False)
+                for head in (
+                    draw.switch,
+                    self.critic_calculation.draw,
+                    self.central.forecast.draw,
+                ):
+                    nn.init.zeros_(head.weight)
         self.canonical_suits = canonical_suits
         if canonical_suits:
             if not (decision_tokens and self.calculated_hand and reader_layers):
@@ -3218,8 +3236,17 @@ class MahjongPolicy(DiscreteActorCritic):
                         actor_early[1] + seen * calls[..., None],
                     )
                 if not actor_only and not self.oracle_predictor:
+                    draw = None
+                    if self.oracle_draws and oracle_stock is not None:
+                        # Only the live prefix has private hands in mixed PRISM batches.
+                        n = len(oracle_stock)
+                        draw = calc.oracle_draw_chances(
+                            state[:n], c[:n], extra[1][:n], oracle_stock, private_hands
+                        )
+                        if _wu_critic_rows is not None:
+                            draw = F.pad(draw, (0, 0, 0, len(c) - n))
                     critic_early = self.critic_calculation(
-                        values, None, None, c, inventory
+                        values, None, None, c, inventory, draw=draw
                     )
                 elif not actor_only:
                     critic_early = self.critic_forecast.early(
@@ -3577,7 +3604,12 @@ class MahjongPolicy(DiscreteActorCritic):
                                 face_input = face_passage
                             if critic and standing is not None:
                                 seat_delta, face_delta, hand = self.central.forecast(
-                                    standing, stock, hand
+                                    standing,
+                                    stock,
+                                    hand,
+                                    live=take(state)[:, 19:20] > 0
+                                    if self.oracle_draws
+                                    else None,
                                 )
                                 seat_input = seat_input + seat_delta
                                 face_input = face_input + face_delta
