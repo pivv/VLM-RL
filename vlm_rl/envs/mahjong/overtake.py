@@ -3,6 +3,7 @@
 import torch
 
 from . import score_forecast as sf
+from . import wu_fast
 from . import yaku_distance as yd
 
 # Each rival has three different requirements, depending on who pays.
@@ -23,7 +24,7 @@ def projected(scores, targets):
     probability of winning against that player. Zero for rivals already behind.
     """
     need, chasing = requirements(targets)
-    bins = scores.points.new_tensor(sf.POINTS, dtype=torch.float32)
+    bins = wu_fast.constant(scores.points, sf.POINTS, dtype=torch.float32)
     eligible = (bins >= need[..., None]) & chasing[..., None, None]
     return (
         scores.points.float().softmax(-1)

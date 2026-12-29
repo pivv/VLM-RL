@@ -97,13 +97,24 @@ def after_action(visible, choices, faces):
     return fixed[:, :1] + amount * (1 + terminal.long()), opened[:, :1] | newly_open
 
 
+def _point_targets(value, bins):
+    anchors = wu_fast.constant(value, bins, dtype=torch.float32)
+    hi = torch.searchsorted(anchors, value.contiguous()).clamp_(1, len(bins) - 1)
+    indices = torch.stack((hi - 1, hi), -1)
+    lo, upper = anchors[indices].unbind(-1)
+    frac = ((value - lo) / (upper - lo)).clamp(0, 1)
+    return indices, torch.stack((1 - frac, frac), -1)
+
+
 def point_distribution(value, bins=POINTS):
-    anchors = value.new_tensor(bins, dtype=torch.float32)
-    hi = torch.searchsorted(anchors, value.contiguous()).clamp(1, len(bins) - 1)
-    frac = ((value - anchors[hi - 1]) / (anchors[hi] - anchors[hi - 1])).clamp(0, 1)[
-        ..., None
-    ]
-    return (1 - frac) * F.one_hot(hi - 1, len(bins)) + frac * F.one_hot(hi, len(bins))
+    indices, weights = _point_targets(value, bins)
+    return weights.new_zeros((*value.shape, len(bins))).scatter_(-1, indices, weights)
+
+
+def point_loss(logits, value, bins=POINTS):
+    """Keep the full softmax denominator but only read the two target bins."""
+    indices, weights = _point_targets(value, bins)
+    return -(weights * logits.log_softmax(-1).gather(-1, indices)).sum(-1)
 
 
 class Scores(NamedTuple):
@@ -131,12 +142,12 @@ class Scores(NamedTuple):
     def expected_points(self):
         return (
             self.points.softmax(-1)
-            * self.points.new_tensor(POINTS, dtype=torch.float32)
+            * wu_fast.constant(self.points, POINTS, dtype=torch.float32)
         ).sum(-1)
 
     @torch.no_grad()
     def expected_han(self):
-        return (self.han.softmax(-1) * self.han.new_tensor(range(1, 14))).sum(-1)
+        return (self.han.softmax(-1) * wu_fast.constant(self.han, range(1, 14))).sum(-1)
 
     def weighted_han(self):
         return (
@@ -190,13 +201,11 @@ def distribution_losses(pred, values, who):
             logits.movedim(-1, 1), index.long().clamp_min(0), reduction="none"
         )
 
-    mix = values[..., 3:].clamp_min(0) / values.new_tensor(LIMITS)
+    mix = values[..., 3:].clamp_min(0) / wu_fast.constant(values, LIMITS)
     return {
         f"forecast_{who}_han": mean(category(pred.han, han - 1)),
         f"forecast_{who}_fu": mean(category(pred.fu, fu), valid & (fu >= 0)),
-        f"forecast_{who}_points": mean(
-            -(point_distribution(amount) * pred.points.log_softmax(-1)).sum(-1)
-        ),
+        f"forecast_{who}_points": mean(point_loss(pred.points, amount)),
         f"forecast_{who}_contribution": mean(
             F.binary_cross_entropy_with_logits(
                 pred.contribution, mix.clamp_max(1), reduction="none"

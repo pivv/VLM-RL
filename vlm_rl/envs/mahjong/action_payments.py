@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from . import score_forecast as sf
+from . import wu_fast
 
 # Tsumo shares start below the cheapest ron. The high end covers stacked yakuman.
 AMOUNTS = (100, 300, 500, 700, *sf.POINTS)
@@ -67,7 +68,7 @@ class Payments(NamedTuple):
 
     @torch.no_grad()
     def expected(self):
-        values = self.amount.new_tensor(AMOUNTS, dtype=torch.float32)
+        values = wu_fast.constant(self.amount, AMOUNTS, dtype=torch.float32)
         return self.pay.sigmoid() * (self.amount.softmax(-1) * values).sum(-1)
 
     @torch.no_grad()
@@ -131,7 +132,7 @@ def losses(pred, index, labels, known):
     classification = F.binary_cross_entropy_with_logits(
         pay, (y > 0).float(), reduction="none"
     )
-    price = -(sf.point_distribution(y, AMOUNTS) * amount.log_softmax(-1)).sum(-1)
+    price = sf.point_loss(amount, y, AMOUNTS)
     return {
         "forecast_payment": classification.masked_fill(~observed, 0).sum()
         / observed.sum().clamp_min(1),

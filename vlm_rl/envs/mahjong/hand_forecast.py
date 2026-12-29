@@ -808,11 +808,12 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
             "chinitsu_chiitoitsu",
             "honitsu_yakuhai",
         }
-        scale = logits.new_tensor(
+        scale = wu_fast.constant(
+            logits,
             [
                 rare_yaku_weight if name in rare else 1.0
                 for name in GOALS[: logits.size(-1)]
-            ]
+            ],
         )
         cost = F.binary_cross_entropy_with_logits(
             logits, target.clamp_min(0), reduction="none"

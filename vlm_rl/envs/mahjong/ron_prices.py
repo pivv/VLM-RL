@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from .score_forecast import point_distribution
+from .score_forecast import point_loss
 
 ANCHORS = (1000, 2000, 2900, 3900, 5200, 8000, 12000, 16000, 24000, 32000, 48000)
 FIELDS = 3 * len(ANCHORS)
@@ -44,5 +44,4 @@ def features(logits, codes):
 
 def cost(logits, codes, payments):
     # Linear interpolation preserves the conditional expectation in range.
-    labels = point_distribution(payments.float() * 100, ANCHORS)
-    return -(labels * held(logits, codes).float().log_softmax(-1)).sum(-1)
+    return point_loss(held(logits, codes).float(), payments.float() * 100, ANCHORS)

@@ -7,6 +7,7 @@ from vlm_rl.envs.mahjong import (
     event_forecast,
     hand_forecast,
     score_forecast,
+    wu_fast,
 )
 from vlm_rl.envs.mahjong import opponents as op
 from vlm_rl.envs.mahjong.constants import PAD_HAND
@@ -281,7 +282,9 @@ class Predictions:
             prices = linked[:256, 1145:1196].reshape(-1, 3, 17).float()
             amounts = prices[..., 2] * 100
             logits = rivals.scores.points[:256].float()
-            expected = logits.softmax(-1) @ logits.new_tensor(score_forecast.POINTS)
+            expected = logits.softmax(-1) @ wu_fast.constant(
+                logits, score_forecast.POINTS
+            )
             valid = (amounts > 0) & observed[:, None]
             self.errors["win_points"] = self.errors.get("win_points", 0) + torch.stack(
                 [

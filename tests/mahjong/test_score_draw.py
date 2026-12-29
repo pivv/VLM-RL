@@ -228,3 +228,31 @@ def test_settled_rival_with_realistic_han_and_fu_updates_only_its_slot():
     grad = torch.autograd.grad(losses["forecast_opponent_fu"], pr.players.scores.fu)[0]
     assert grad[0, 1, sf.FU.index(40)] < 0
     assert not grad[0, [0, 2]].any()
+
+
+def test_sparse_price_loss_matches_dense_labels_and_gradients():
+    from vlm_rl.envs.mahjong import action_payments, ron_prices
+
+    for bins in (sf.POINTS, ron_prices.ANCHORS, action_payments.AMOUNTS):
+        anchors = torch.tensor(bins, dtype=torch.float32)
+        y = torch.stack((anchors, anchors - 250, anchors + 100, anchors * -1)).T
+        hi = torch.searchsorted(anchors, y.contiguous()).clamp(1, len(bins) - 1)
+        frac = ((y - anchors[hi - 1]) / (anchors[hi] - anchors[hi - 1])).clamp(0, 1)[
+            ..., None
+        ]
+        labels = (1 - frac) * torch.nn.functional.one_hot(hi - 1, len(bins))
+        labels += frac * torch.nn.functional.one_hot(hi, len(bins))
+        with torch.inference_mode():
+            torch.testing.assert_close(
+                sf.point_distribution(y, bins), labels, atol=0, rtol=0
+            )
+        logits = torch.randn_like(labels, requires_grad=True)
+        expected = -(labels * logits.log_softmax(-1)).sum(-1)
+        actual = sf.point_loss(logits, y, bins)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), logits),
+            torch.autograd.grad(expected.sum(), logits),
+            atol=0,
+            rtol=0,
+        )

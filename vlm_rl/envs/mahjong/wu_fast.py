@@ -32,8 +32,8 @@ def _constant(device, dtype, values):
         return torch.tensor(values, dtype=dtype, device=device)
 
 
-def constant(like, values):
-    return _constant(like.device, like.dtype, tuple(values))
+def constant(like, values, *, dtype=None):
+    return _constant(like.device, dtype or like.dtype, tuple(values))
 
 
 def columns(x, *indices):
