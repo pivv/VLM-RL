@@ -1196,7 +1196,7 @@ def play(
                 "roll-in requires resident WU, PRISM batches and repeated trials"
             )
         prism_pipeline = True
-        rollin = rollout_cache.rollin = Archive()
+        rollin = rollout_cache.rollin = Archive(ipc=rollout_cache.ipc)
     trial_args = {
         "rollin": rollin,
         "repeats": branch_repeats,

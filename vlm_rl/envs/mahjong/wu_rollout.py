@@ -5,6 +5,7 @@ indices and dimensions on the host. No logits or learned latent vectors are
 cached here. Every optimizer step runs the complete model again.
 """
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import numpy as np
@@ -41,13 +42,57 @@ def sizes(obs):
     )
 
 
+class TransferBlocks:
+    """Collector-only storage. Packet offsets remain a single logical int32 stream."""
+
+    def __init__(self, words=64 * 1024**2):
+        self.words = words  # 256 MiB per block, independent of the match length
+        self.parts = []
+        self.size = 0
+
+    @property
+    def nbytes(self):
+        return self.size * 4
+
+    def append(self, packet):
+        if packet.dtype != torch.int32 or packet.ndim != 1:
+            raise ValueError("invalid WU transfer packet")
+        while packet.numel():
+            pos = self.size % self.words
+            if not pos:
+                self.parts.append(packet.new_empty(self.words))
+            n = min(packet.numel(), self.words - pos)
+            self.parts[-1][pos : pos + n].copy_(packet[:n])
+            self.size += n
+            packet = packet[n:]
+
+    def owned(self, device):
+        if (
+            not self.size
+            or len(self.parts) != (self.size + self.words - 1) // self.words
+        ):
+            raise ValueError("incomplete WU transfer blocks")
+        out = torch.empty(self.size, dtype=torch.int32, device=device)
+        for i, part in enumerate(self.parts):
+            if (
+                part.device != device
+                or part.dtype != out.dtype
+                or part.shape != (self.words,)
+            ):
+                raise ValueError("invalid WU transfer block")
+            section = out[i * self.words : (i + 1) * self.words]
+            section.copy_(part[: section.numel()])
+        return out
+
+
 class Capture:
-    def __init__(self, *, check=False):
+    def __init__(self, *, check=False, ipc=False):
         self.check = check
         self.grp = None
         self.rewards = None
         self.timeline = None
-        self.blocks = []
+        self.ipc = ipc
+        self.blocks = TransferBlocks() if ipc else []
         self.lookup = {}
         self.offset = 0
         self.schema = None
@@ -138,8 +183,18 @@ class Capture:
         self.layouts.append([x.size(1) for x in words])
         return packet, layout
 
+    def finish_packets(self):
+        # The receiving learner already needs its own contiguous allocation.
+        # Never materialize another full bank in the producing CUDA process.
+        if self.ipc:
+            data, self.blocks = self.blocks, TransferBlocks()
+            return data
+        data = torch.cat(self.blocks)
+        self.blocks.clear()
+        return data
+
     def finish(self, paths):
-        if not self.blocks:
+        if not self.offset:
             if any(p.steps for p in paths):
                 raise ValueError("missing WU input capture")
             return None
@@ -161,8 +216,7 @@ class Capture:
         )
         if len(rows) != len(self.lookup):
             raise ValueError("WU capture and trainable steps differ")
-        data = torch.cat(self.blocks)
-        self.blocks.clear()
+        data = self.finish_packets()
         self.overflow.clear()
         rewards = frozen = truth = None
         order = self.device_order
@@ -178,7 +232,7 @@ class Capture:
                     dtype=torch.long,
                 )
                 if order is None:
-                    order = reference.to(data.device, non_blocking=True)
+                    order = reference.to(self.rewards.device, non_blocking=True)
                 else:
                     torch.testing.assert_close(order.cpu(), reference)
             rewards = self.rewards.index_select(0, order)
@@ -211,7 +265,7 @@ class Capture:
 
 @dataclass(eq=False)
 class Bank:
-    data: torch.Tensor
+    data: torch.Tensor | TransferBlocks
     rows: np.ndarray
     layouts: np.ndarray
     schema: list
@@ -340,7 +394,8 @@ def gather(batch, device):
 
 def offer(link, job, index, bank):
     """Only an inherited socket can carry a local device allocation."""
-    if bank is not None and bank.data.device.type == "cpu":
+    blocked = bank is not None and isinstance(bank.data, TransferBlocks)
+    if bank is not None and not blocked and bank.data.device.type == "cpu":
         bank.data = bank.data.numpy()
         if bank.rollin is not None:
             bank.rollin.data = bank.rollin.data.numpy()
@@ -354,6 +409,15 @@ def offer(link, job, index, bank):
         if bank.frozen is not None:
             bank.frozen = bank.frozen.numpy()
     link.send((job, index, bank))
+    if blocked and bank.rollin is not None:
+        if link.recv() != (job, index, "main"):
+            raise RuntimeError("stale WU main bank acknowledgement")
+        device = bank.data.parts[0].device
+        bank.data.parts.clear()
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                torch.cuda.empty_cache()
+        link.send((job, index, "released"))
     if link.recv() != (job, index):
         raise RuntimeError("stale WU device acknowledgement")
 
@@ -383,12 +447,35 @@ def accept(link, job, index, timeout):
             if bank.frozen is not None:
                 bank.frozen = torch.from_numpy(bank.frozen)
         else:
-            if bank.data.device.index != index:
+            blocked = isinstance(bank.data, TransferBlocks)
+            device = bank.data.parts[0].device if blocked else bank.data.device
+            if device.type == "cuda" and device.index != index:
                 raise RuntimeError("collector CUDA device mismatch")
-            with torch.cuda.device(bank.data.device):
-                owned = bank.data.clone()
+            with torch.cuda.device(device) if device.type == "cuda" else nullcontext():
+                if blocked:
+                    owned = bank.data.owned(device)
+                    # Release the IPC views only after the last copy finishes.
+                    if device.type == "cuda":
+                        torch.cuda.current_stream().synchronize()
+                    bank.data = owned
+                    if bank.rollin is not None:
+                        link.send((job, index, "main"))
+                        if not link.poll(min(timeout, 120)) or link.recv() != (
+                            job,
+                            index,
+                            "released",
+                        ):
+                            raise RuntimeError("missing WU main bank release")
+                else:
+                    owned = bank.data.clone()
                 if bank.rollin is not None:
-                    bank.rollin.data = bank.rollin.data.clone()
+                    if blocked:
+                        extra = bank.rollin.data.owned(device)
+                        if device.type == "cuda":
+                            torch.cuda.current_stream().synchronize()
+                        bank.rollin.data = extra
+                    else:
+                        bank.rollin.data = bank.rollin.data.clone()
                     bank.rollin.frozen = bank.rollin.frozen.clone()
                 if bank.grp is not None:
                     bank.grp = bank.grp.clone()
@@ -398,7 +485,8 @@ def accept(link, job, index, timeout):
                     bank.truth = bank.truth.clone()
                 if bank.frozen is not None:
                     bank.frozen = bank.frozen.clone()
-                torch.cuda.current_stream().synchronize()
+                if device.type == "cuda":
+                    torch.cuda.current_stream().synchronize()
                 bank.data = owned
     if (
         bank is not None

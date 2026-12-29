@@ -595,7 +595,10 @@ def execute(ticket, device, models, native):
     supervision = {}
     report("탁 초기화", current=0, total=len(group))
     capture = (
-        wu_rollout.Capture(check=models["check"] or os.getenv("WU_CHECK_LINKS") == "1")
+        wu_rollout.Capture(
+            check=models["check"] or os.getenv("WU_CHECK_LINKS") == "1",
+            ipc=device == "cuda",
+        )
         if models.get("device_rows")
         else None
     )
@@ -686,9 +689,8 @@ def execute(ticket, device, models, native):
             input_mib=bank.data.nbytes / 2**20, rollout_mib=stats["device_mib"]
         )
         if device == "cuda":
-            # finish() concatenates all input packets and retires the pieces.
-            # Return their cached storage before the IPC receiver clones the
-            # bank into learner-owned memory on this same device.
+            # Only fixed-size input blocks cross IPC. Make temporary storage
+            # available to the learner before it assembles its private bank.
             before = time.perf_counter()
             torch.cuda.empty_cache()
             worker.update(

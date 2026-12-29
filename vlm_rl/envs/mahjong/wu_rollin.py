@@ -40,8 +40,8 @@ def centered(pay, widths, repeats):
 
 
 class Archive:
-    def __init__(self):
-        self.capture = Capture()
+    def __init__(self, *, ipc=False):
+        self.capture = Capture(ipc=ipc)
         self.rows = []
         self.results = []
         self.n = 0
@@ -75,13 +75,13 @@ class Archive:
         if len(frozen) != self.n:
             raise RuntimeError("unfinished WU roll-in")
         bank = Bank(
-            torch.cat(c.blocks),
+            c.finish_packets(),
             np.concatenate(self.rows),
             np.asarray(c.layouts, dtype=np.int64),
             c.schema,
             frozen=frozen,
         )
-        c.blocks.clear()
+        c.overflow.clear()
         self.results.clear()
         self.rows.clear()
         return bank
