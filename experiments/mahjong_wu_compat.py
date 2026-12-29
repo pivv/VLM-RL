@@ -1445,7 +1445,7 @@ def main():
     args = parser.parse_args()
     if vars(args).pop("rollin"):
         os.environ.setdefault("WU_DEVICE_INPUTS", "1")
-        os.environ.setdefault("WU_PRISM_ACTIONS", "six")
+        os.environ.setdefault("WU_PRISM_ACTIONS", "seven")
         print(json.dumps(check_rollin(args.device, args.seed, args.tables)))
         return
     trace = vars(args).pop("trace_ops")

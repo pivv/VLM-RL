@@ -253,6 +253,11 @@ def show(rows, last):
             print(
                 f"타패 비교 {c['defense.cuts']:,}지점  Q 상위 3개 사용 {c['defense.q_ranked']:,}  무작위 추가 {c['defense.random_added']:,}  6행동 {c['defense.sixth']:,}회"
             )
+            if actions == "seven":
+                print(
+                    f"타패 비교  기존 대안과 추가 규칙 2개 확보 {c['defense.rule2']:,}/{c['defense.cuts']:,}  "
+                    f"7행동 {c['defense.seventh']:,}회"
+                )
         if c["defense.q_eligible"]:
             print(
                 f"론·회피 모두 가능한 지점 {c['defense.q_eligible']:,}  내 Q 1위 론 가능 {c['defense.q_hit']:,}/{c['defense.q_known']:,}  Actor 1위와 일치 {c['defense.q_agree']:,}"

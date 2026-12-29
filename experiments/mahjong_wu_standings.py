@@ -1,6 +1,7 @@
 """Paired first-settlement diagnostics for WU endgames and riichi decisions."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from random import Random
 
 # Same order as wu_special::StandingKind. These tags are never policy inputs.
 KINDS = (
@@ -36,9 +37,9 @@ def cases(mask):
 def _include(root, hint, retreat, *required):
     # Keep the primary pair first for TEMPO, then required contrasts and
     # distinct legal Q proposals, up to the existing six-action limit.
-    from vlm_rl.envs.mahjong.wu_contrasts import HINTS, SIX_HINTS
+    from vlm_rl.envs.mahjong.wu_contrasts import SEVEN_HINTS, SIX_HINTS
 
-    if hint is None or len(hint) != SIX_HINTS:
+    if hint is None or len(hint) not in (SIX_HINTS, SEVEN_HINTS):
         raise ValueError("missing WU rank PRISM action hints")
     legal = int(hint[0]) | (int(hint[1]) << 27)
     actions = list(dict.fromkeys((*root.actions, *required)))
@@ -46,8 +47,8 @@ def _include(root, hint, retreat, *required):
         actions.append(retreat)
     if any(i < 0 or not (legal >> i & 1) for i in actions):
         raise ValueError("invalid WU rank PRISM action")
-    if hint[HINTS + 4]:
-        for i in map(int, hint[HINTS + 1 : HINTS + 4]):
+    if hint[-5] or len(hint) == SEVEN_HINTS:
+        for i in map(int, hint[-8:-5]):
             if i >= 0 and i not in actions and len(actions) < 6 and legal >> i & 1:
                 actions.append(i)
     root.actions = tuple(actions)
@@ -116,34 +117,96 @@ class Standing:
     gap: int  # hundreds of points between the player and third/last
     flags: int  # sampler metadata from StandingBank, never a policy input
     retreat: int = -1
+    support: int = -1  # complementary rule, from native review
+    exploration: int | None = None  # v3 unmeasured, v4 -1 if no unused face
+    top: tuple[int, ...] = ()  # executed Q discard shortlist, before exploration
 
     @property
     def rank(self):
         return self.bucket // 2 + 1
 
     def include(self, root, hint):
-        # Leave the original and independent arms first for TEMPO. Compare
-        # both full-action favorites (including declarations) on every wall,
-        # then fill remaining slots with the usual distinct Q discard types.
-        _include(root, hint, self.retreat, self.actor, self.critic)
+        from vlm_rl.envs.mahjong.wu_contrasts import SEVEN_HINTS
+
+        if hint is None or len(hint) != SEVEN_HINTS:
+            return _include(root, hint, self.retreat, self.actor, self.critic)
+        # First six: original, complementary rule pair, top three discard
+        # types. Reinvest overlaps in full-action favorites when possible.
+        _include(root, hint, self.support)
+        legal = int(hint[0]) | (int(hint[1]) << 27)
+        choices = root.table.choices
+        actions = list(root.actions)
+        for i in (self.critic, self.actor):
+            if (
+                len(actions) < 6
+                and i not in actions
+                and 0 <= i < len(choices)
+                and legal >> i & 1
+            ):
+                actions.append(i)
+        seen = {choices[i].tiles[0] // 4 for i in actions}
+        pool = {}
+        for i, c in enumerate(choices):
+            if c.kind == "discard" and legal >> i & 1 and c.tiles[0] // 4 not in seen:
+                pool.setdefault(c.tiles[0] // 4, i)
+        extra = -1
+        if pool:
+            extra = Random(f"wu-rank:{root.seed}:{root.nonce}").choice(
+                list(pool.values())
+            )
+            actions.append(extra)
+        top = tuple(int(i) for i in hint[-8:-5] if i >= 0) if hint[-5] else ()
+        root.standing = replace(self, exploration=extra, top=top)
+        root.actions = tuple(actions)
 
     def account(self, root, comparisons, counts):
         gaps = {root.actions[0]: 0, **{c.alternative: c.gap for c in comparisons}}
-        delta = gaps[self.critic] - gaps[self.actor]
-        outcome = (
-            "agree"
-            if self.actor == self.critic
-            else ("q" if delta > 0 else "actor" if delta < 0 else "tie")
-        )
         prefix = f"standing.s{3 + self.bucket % 2}.{self.rank}."
         counts[prefix + "n"] += 1
-        counts[prefix + outcome] += 1
-        counts[prefix + "other"] += int(
-            max(gaps.values()) > max(gaps[self.actor], gaps[self.critic])
-        )
+        if self.exploration is not None:
+            counts["standing.rule2"] += int(self.support in gaps)
+            counts["standing.oracle_safe"] += int(bool(self.flags & 512))
+            counts["standing.random_added"] += int(self.exploration in gaps)
+            counts["standing.seventh"] += int(len(gaps) == 7)
+            if self.top and all(i in gaps for i in self.top):
+                # Hold the original action and the same walls fixed. Count
+                # strict improvements only, not ties.
+                baseline = max(0, *(gaps[i] for i in self.top))
+                for name, candidates in (
+                    ("rules", (root.actions[1], self.support)),
+                    ("random", (self.exploration,)),
+                ):
+                    extra = [
+                        gaps[i] for i in candidates if i in gaps and i not in self.top
+                    ]
+                    if extra:
+                        counts[f"standing.{name}_outside"] += 1
+                        counts[f"standing.{name}_better"] += int(max(extra) > baseline)
+        if self.critic in gaps and self.actor in gaps:
+            delta = gaps[self.critic] - gaps[self.actor]
+            outcome = (
+                "agree"
+                if self.actor == self.critic
+                else ("q" if delta > 0 else "actor" if delta < 0 else "tie")
+            )
+            counts[prefix + outcome] += 1
+            counts[prefix + "other"] += int(
+                max(gaps.values()) > max(gaps[self.actor], gaps[self.critic])
+            )
+        else:
+            counts[prefix + "unpaired"] += 1
         counts[prefix + "dropped"] += int(bool(self.flags & 4))
         counts[prefix + "dealer"] += int(bool(self.flags & 1))
-        counts[prefix + "cross"] += int(bool(self.flags & 2))
+        counts[prefix + "cross"] += int(
+            bool(
+                self.flags & 2
+                or (
+                    self.exploration is not None
+                    and self.flags & 1024
+                    and self.support in gaps
+                )
+            )
+        )
         if self.flags & 8:
             # Normalize the gap to riichi minus dama, irrespective of which
             # action was sampled by PPO. Context tags can overlap.
@@ -159,7 +222,7 @@ class Standing:
             ):
                 if on:
                     counts[f"standing.pair.{key}.{winner}"] += 1
-            if self.retreat >= 0:
+            if self.retreat in gaps:
                 counts["standing.retreat"] += 1
                 counts["standing.retreat_better"] += int(
                     gaps[self.retreat] > max(0, comparisons[0].gap)
@@ -189,6 +252,17 @@ def show(counts, branch_steps):
     )
     if not total("n"):
         return
+    if "standing.rule2" in counts:
+        print(
+            f"순위 PRISM  규칙 2개 {counts['standing.rule2']:,}/{total('n'):,}  "
+            f"오라클 회피 {counts['standing.oracle_safe']:,}  무작위 추가 {counts['standing.random_added']:,}  "
+            f"7행동 {counts['standing.seventh']:,}회  Q·Actor 1위 미비교 {total('unpaired'):,}"
+        )
+        print(
+            "순위 PRISM  실제 선택과 Q 상위 타패를 모두 앞선 지점 / Q 밖 후보가 있던 지점  "
+            f"규칙 {counts['standing.rules_better']:,}/{counts['standing.rules_outside']:,}  "
+            f"무작위 {counts['standing.random_better']:,}/{counts['standing.random_outside']:,}"
+        )
     print(
         "순위 PRISM  국·현재순위   실행   원국 4위 추락   일치    Q우세   Actor우세    동률   둘보다 우세한 대안"
     )

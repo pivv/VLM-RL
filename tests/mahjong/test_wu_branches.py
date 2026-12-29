@@ -29,6 +29,7 @@ def _roots():
         (811, 4, 4),
         (912, 7, 2),
         (1013, 5, 3),
+        (1114, 6, 7),
     ]:
         t = Table((), seed, 169)
         while (
@@ -110,6 +111,8 @@ def test_joined_prism_preserves_settlements_and_rollins(monkeypatch, device):
             return labels, counts, bank
 
     labels, counts, baseline = run(False)
+    assert counts["branch_rollouts"] == 2 * sum(len(r.actions) for r in roots)
+    assert len(labels["branch", 1114].contrasts()) == 6
 
     def reject_fork(table):
         pytest.fail("device-only waves must not mirror each PRISM arm in Python")

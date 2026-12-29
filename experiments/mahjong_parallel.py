@@ -168,7 +168,7 @@ def infer(
             dispatch.preview.capture = capture[0]
         if getattr(dispatch, "standing_source", None) is not None:
             oracle_forecast.remember(dispatch, inputs, actions)
-        if getattr(dispatch, "six", False):
+        if getattr(dispatch, "ranked", False):
             dispatch.prism_logits = logits
             dispatch.prism_q = output[-1] if forecast == "defense" else None
         dispatch.submit(

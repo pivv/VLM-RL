@@ -207,8 +207,8 @@ def test_native_standings(enabled):
         for i, c in enumerate(tables[0].choices):
             if c.kind == "discard":
                 cuts.setdefault(c.tiles[0] // 4, i)
-        a, b = list(cuts.values())[:2]
-        for i in (a, b):
+        a, b, twin, attack, trap = list(cuts.values())[:5]
+        for i in (a, b, attack, trap):
             choices[:, i, 0] = 1
             choices[:, i, 2] = (
                 tables[0].observation.hand.index(tables[0].choices[i].tiles[0]) + 1
@@ -217,13 +217,18 @@ def test_native_standings(enabled):
         outcomes[1, 0, [0, 2, 3, 22, 23]] = (b + 1, 1, 1, 1, 40)
         outcomes[2, 0, [0, 2, 3, 22, 23]] = (a + 1, 2, 1, 1, 10)
         outcomes[2, 1, [0, 2, 3, 22, 23]] = (b + 1, 3, 1, 1, 10)
+        # A third-place retreat can also raise a rank via a different cut.
+        outcomes[3, 0, [0, 2, 3, 22, 23]] = (attack + 1, 1, 1, 1, 40)
         risk = np.zeros((n, 14), np.float32)
+        risk[:, choices[0, attack, 2] - 1] = 0.1
+        risk[:, choices[0, trap, 2] - 1] = 0.05
         # Same hand slot, opposite declaration flags, cheaper retreat elsewhere.
-        twin = list(cuts.values())[2]
         choices[7, a, 1] = 1
         choices[7, twin, :3] = [1, -1, choices[7, a, 2]]
         labels = np.zeros((n, 926), np.int16)
         labels[7, 0] = 1
+        # Seed 6 draws the oracle check. The lowest public risk would deal in.
+        labels[6, 0] = labels[6, 35 + choices[6, trap, 2] - 1] = 1
         risk[:, choices[0, a, 2] - 1] = 0.2
         keep = bank.step(
             specs,
@@ -267,12 +272,18 @@ def test_native_standings(enabled):
             7,
         ]
         assert bank.placements[1].standing.flags & 2
+        assert bank.placements[1].standing.support == trap
+        assert bank.placements[3].standing.support == attack
+        assert bank.placements[3].standing.flags & 1024
+        assert bank.placements[6].standing.support == attack
+        assert bank.placements[6].standing.flags & 512
         for i, r in bank.placements.items():
             assert r.actions == (a, twin if i == 7 else b)
             assert bool(r.standing.flags & 4) == (i in (3, 4, 5))
         assert bank.placements[3].standing.gap == 5
         pair = bank.placements[7]
         assert pair.kind == "escape_third" and pair.standing.retreat == b
+        assert pair.standing.support == b
         assert pair.standing.flags & (8 | 16 | 64 | 256) == 8 | 16 | 64 | 256
         pair.standing.include(pair, [(1 << 27) - 1, *([0] * 14)])
         assert pair.actions == (a, twin, b)
@@ -287,6 +298,44 @@ def test_native_standings(enabled):
         assert (
             counts["standing.pair.third.dama"] == counts["standing.retreat_better"] == 1
         )
+
+
+def test_seven_standing_keeps_both_rules_top_three_and_exploration(capsys):
+    choices = [SimpleNamespace(kind="discard", tiles=[4 * i]) for i in range(10)]
+    choices[1] = SimpleNamespace(kind="riichi", tiles=[0])
+    choices[8] = SimpleNamespace(kind="discard", tiles=[4 * 5 + 1])
+    table = SimpleNamespace(choices=choices)
+    tag = Standing(5, 9, 3, 30, 8, 2, 2)
+    hint = [511, 0, *([-1] * 6), 0, 3, 4, 5, 1, -1, -1, 0, 0]
+    counts = Counter()
+    for _ in range(2):
+        root = Root(5, 10, "escape_third", (0, 1), table, 45, standing=tag)
+        tag.include(root, hint)
+        assert root.actions[:6] == (0, 1, 2, 3, 4, 5)
+        assert root.actions[6] in (6, 7)
+        assert root.standing.exploration == root.actions[6]
+        root.standing.account(
+            root,
+            [SimpleNamespace(alternative=i, gap=int(i == 2)) for i in root.actions[1:]],
+            counts,
+        )
+    assert counts["standing.rule2"] == counts["standing.seventh"] == 2
+    assert counts["standing.random_added"] == counts["standing.s4.3.unpaired"] == 2
+    assert counts["standing.rules_better"] == counts["standing.rules_outside"] == 2
+    assert (
+        not counts["standing.random_better"] and counts["standing.random_outside"] == 2
+    )
+    assert not counts["standing.s4.3.tie"]
+    from experiments.mahjong_wu_standings import show
+
+    show(counts, 0)
+    assert "규칙 2개 2/2" in capsys.readouterr().out
+    # Q overlaps the original pair, and there is no unseen legal face.
+    tag = Standing(5, 2, 3, 30, 0, support=2)
+    root = Root(5, 10, "escape_third", (0, 1), table, 45, standing=tag)
+    hint[0], hint[-8:-5] = 15, [0, 2, 3]
+    tag.include(root, hint)
+    assert root.actions == (0, 1, 2, 3) and root.standing.exploration == -1
 
 
 def test_standing_keeps_rule_when_favorites_agree_and_separates_settings(capsys):
@@ -584,12 +633,14 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
     assert updated["sessions"][-1]["rank_prism"]
-    assert updated["sessions"][-1]["rank_prism_version"] == 3
+    assert updated["sessions"][-1]["rank_prism_version"] == 4
     assert (
         updated["schedule"] == old["schedule"]
         and updated["sessions"][0] == old["sessions"][0]
     )
     assert run()["sessions"][-1]["rank_prism"]
+    monkeypatch.setenv("WU_PRISM_ACTIONS", "six")
+    assert run()["sessions"][-1]["rank_prism_version"] == 3
     assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
     assert not run()["sessions"][-1]["rank_prism"]
 

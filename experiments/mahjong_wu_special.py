@@ -347,7 +347,9 @@ class Specialty:
             counts["standing.matches"] += 1
             if candidate := roots(report[123:129]):
                 counts["standing.nominated"] += 1
-                candidate[0].standing = Standing(*map(int, report[129:135]))
+                candidate[0].standing = Standing(
+                    *map(int, report[129:135]), int(report[143])
+                )
                 self.placements[seed] = candidate[0]
             if self.tactics and self.split and report[142]:
                 for key in ("all", *cases(int(report[142]))):

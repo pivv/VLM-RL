@@ -362,7 +362,7 @@ inline int rank_at(const Output& o,int seat,int first=0) {
 enum StandingKind { ChaseFourth, SaveThird, ChaseFirst, ProtectFirst, RaiseValue, ChangeWait };
 struct Standing {
     Root root;
-    int actor,critic,seat,hand,gap,flags,retreat;
+    int actor,critic,seat,hand,gap,flags,retreat,support;
     unsigned priority;
 };
 struct StandingBank {
@@ -430,6 +430,7 @@ struct StandingBank {
         // commitment. Keep a different, lower-risk discard if one exists.
         // Hidden tenpai only stratifies positions, never ranks the actions.
         int flags=s==o.dealer?1:0,retreat=-1;
+        bool defensive=false;
         if(rank<3) for(int j=0;j<3;++j) {
             auto& p=o.p[(s+j+1)%4];
             if(p.flags&Reached) continue;
@@ -442,6 +443,7 @@ struct StandingBank {
             flags|=8|(declared==a?256:0)|(quotes[declared].copies<=4?16:0);
             level=3+(gap<=39)+!!(flags&16)+!!(flags&32)+!!(flags&(64|128));
         } else if(rank<3 && fold.index>=0 && (rank!=1 || value.index<0 || (id&1))) {
+            defensive=true;
             alt=fold.index;level=gap<=80?3:1;
             if(rank==2) level+=(gap<=39)+!!(flags&(64|128));
         } else if(value.index>=0) {
@@ -460,9 +462,39 @@ struct StandingBank {
         auto& pair=top[2*rank+o.round-6];
         int k=(!pair[0].root.version || priority>pair[0].priority)?0:1;
         if(k && pair[1].root.version && priority<=pair[1].priority) return;
+        // Only for a retained position. Complement a retreat with an attack
+        // (prefer a newly reachable rank), or an attack with a different
+        // low-risk cut. The declaration pair keeps its cheaper escape.
+        wu_resident::Pick support,escape;
+        bool check=labels && !defensive && retreat<0 && mix_review(id+79)%10<3;
+        bool exposed=false;
+        for(int i=0;i<o.n;++i) {
+            if(x[11*i]!=1) continue;
+            int p=int(x[11*i+2])-1;
+            if(p<0 || p>=14) continue;
+            bool safe=check;
+            if(check) for(int j=0;j<3;++j) {
+                const auto* row=labels->players[j];
+                safe&=row[0]==0 || (row[0]==1 && row[35+p]==0);
+                exposed|=row[0]==1 && row[35+p]==1;
+            }
+            int face=o.choices[i].tile()/4;
+            if(face==o.choices[a].tile()/4 || face==o.choices[alt].tile()/4) continue;
+            float sh=shape[6*p],outs=shape[6*p+4];
+            if(defensive) {
+                int price=quotes[i].ron>quotes[i].tsumo?quotes[i].ron:quotes[i].tsumo;
+                support.consider(i,(cross[i]&~cross[a])?-1:sh,-outs,-price);
+            } else if(o.choices[i].kind()==Cut) {
+                support.consider(i,risk[p],sh,-outs);
+                if(safe) escape.consider(i,risk[p],sh,-outs);
+            }
+        }
+        int extra=retreat>=0?retreat:support.index;
+        if(exposed && escape.index>=0) {extra=escape.index;flags|=512;}
+        if(defensive && extra>=0 && (cross[extra]&~cross[a])) flags|=1024;
         if(!k) pair[1]=pair[0];
         pair[k]={{v,Types+2+2*Readings+Guards+kind,a,alt,id,mix_review(id+83)},
-                 actor,critic,s,hand,gap,flags|(value.index==alt?2:0),retreat,priority};
+                 actor,critic,s,hand,gap,flags|(value.index==alt?2:0),retreat,extra,priority};
         keep=1;
     }
     void settle(const Output& o,int hand,int first) {
@@ -505,8 +537,9 @@ struct Result {
     int rank_bucket,rank_actor,rank_critic,rank_gap,rank_flags,rank_retreat;
     Commitment commitment;
     unsigned commitment_offered;
+    int rank_support;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==143*4);
+static_assert(sizeof(Root)==24 && sizeof(State)<=8192 && sizeof(Result)==144*4);
 struct Page { alignas(8) int row[2048]; };
 struct Report { int row[144]; };
 inline int below(Wall& rng,int n) {
@@ -907,6 +940,7 @@ struct Sampler {
                     out.rank_actor=c.actor;out.rank_critic=c.critic;
                     out.rank_gap=c.gap;out.rank_flags=c.flags;
                     out.rank_retreat=c.retreat;
+                    out.rank_support=c.support;
                 }
                 break;
             }

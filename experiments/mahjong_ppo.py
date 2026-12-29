@@ -713,9 +713,12 @@ def play(
         else async_review
     )
     actions_mode = os.getenv("WU_PRISM_ACTIONS", "pair")
-    wide = eligible and bool(selectors) and actions_mode in ("wide", "six")
-    six = wide and actions_mode == "six"
-    hint_width = wu_contrasts.SIX_HINTS if six else wu_contrasts.HINTS
+    wide = eligible and bool(selectors) and actions_mode in ("wide", "six", "seven")
+    ranked = wide and actions_mode in ("six", "seven")
+    hint_width = {
+        "seven": wu_contrasts.SEVEN_HINTS,
+        "six": wu_contrasts.SIX_HINTS,
+    }.get(actions_mode, wu_contrasts.HINTS)
     hints = defaultdict(dict)
     keep_rates = {}
     if start == "normal" and selectors and os.getenv("WU_PRISM_KEEP"):
@@ -750,9 +753,9 @@ def play(
             yaku_focus,
             rank_utility,
             prediction=prediction_prism,
-            coverage=six and guard_prism,
+            coverage=ranked and guard_prism,
             compare_waits=keep_rates.get("wait_switch", 0) > 0,
-            standings=six and central and os.getenv("WU_RANK_PRISM") == "1",
+            standings=ranked and central and os.getenv("WU_RANK_PRISM") == "1",
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -1322,7 +1325,8 @@ def play(
             dispatch.practice = live_critic and not central
             dispatch.link_previews = True
             dispatch.wide = wide and model is policy
-            dispatch.six = six and model is policy
+            dispatch.ranked = ranked and model is policy
+            dispatch.seven = dispatch.ranked and actions_mode == "seven"
             dispatch.device_inputs = device_inputs
         if flow is not None and dispatch is not None:
             flow.bind(

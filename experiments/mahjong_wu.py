@@ -1043,9 +1043,9 @@ def _await_previous_learner(out, timeout=15):
 def train(args):
     from experiments.rollout_pool import lock
 
-    prism_actions = os.getenv("WU_PRISM_ACTIONS", "six")
-    if prism_actions not in ("six", "wide", "pair"):
-        raise ValueError("WU_PRISM_ACTIONS must be six, wide or pair")
+    prism_actions = os.getenv("WU_PRISM_ACTIONS", "seven")
+    if prism_actions not in ("seven", "six", "wide", "pair"):
+        raise ValueError("WU_PRISM_ACTIONS must be seven, six, wide or pair")
 
     out = args.out
     review.name(out.name)
@@ -1072,7 +1072,7 @@ def train(args):
         if rank_prism is None:
             rank_prism = previous.get("rank_prism", args.ftt_model)
         if rank_prism and (
-            prism_actions != "six"
+            prism_actions not in ("six", "seven")
             or (args.critic_mode or old.get("critic_mode")) != "vrpo"
             or args.device != "cuda"
             or any(
@@ -1082,20 +1082,30 @@ def train(args):
         ):
             if args.rank_prism:
                 raise SystemExit(
-                    "순위 PRISM은 CUDA VRPO, six 및 native/special PRISM이 필요합니다."
+                    "순위 PRISM은 CUDA VRPO, seven 또는 six 및 native/special PRISM이 필요합니다."
                 )
             rank_prism = False
+        rank_version = (4 if prism_actions == "seven" else 3) if rank_prism else 0
         if rank_prism:
             print(
-                "순위 PRISM v3  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
+                f"순위 PRISM v{rank_version}  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
             )
+            if rank_version == 4:
+                print(
+                    "순위 PRISM  실제 선택 포함 최대 7행동 · 규칙 대안 2개 · 상위 타패 3개 · 남는 패종 중 무작위 1개"
+                )
             print(
                 "리치 PRISM  기존 리치·다마 슬롯에서 선언패·이후 방총, 남4국 선두, 상대 리치·부로·다마와 대조군 검토"
             )
-        if prism_actions == "six":
+        if prism_actions in ("six", "seven"):
+            limit = 7 if prism_actions == "seven" else 6
             print(
-                "타패 최대 6개  기존 두 수 유지 · 일반 수비 시작 후 내 Q 상위 3개 · 그 외 Actor 상위 3개"
+                f"타패 최대 {limit}개  기존 두 수 유지 · 일반 수비 시작 후 내 Q 상위 3개 · 그 외 Actor 상위 3개"
             )
+            if limit == 7:
+                print(
+                    "일반 타패  원래 비교 대안에 규칙 대안 1개 추가 · 중복 시 빈자리 보충"
+                )
             print("일반 수비 PRISM 반장당 최대 1지점 추가 · 무작위 타패 1개 10% 추첨")
         if rate := sampling["prism_keep"].get("wait_switch"):
             print(
@@ -1166,7 +1176,7 @@ def train(args):
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
                 "rank_prism": rank_prism,
-                "rank_prism_version": 3 if rank_prism else 0,
+                "rank_prism_version": rank_version,
                 **sampling,
             }
         )

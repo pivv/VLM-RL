@@ -12,6 +12,9 @@ HINTS = 6
 # Actor favorite, three proposals, rank source, two non-ron Q picks,
 # Q favorite's ron exposure and whether its top three contain an exit.
 SIX_HINTS = HINTS + 9
+# Two more public hand candidates for when the original pair and Q consume
+# the shortlist. The last nine columns have the same layout in both modes.
+SEVEN_HINTS = SIX_HINTS + 2
 
 
 @torch.no_grad()
@@ -25,6 +28,9 @@ def hints(
     q=None,
     labels=None,
     hand=None,
+    *,
+    seven=False,
+    risk=None,
 ):
     """Batch on the inference device. Only the existing review report leaves it."""
     n, width = choices.shape[:2]
@@ -81,18 +87,46 @@ def hints(
     ).any(-1)
     distance += 0.5 * changed.float()
     cuts = allowed & (kind == 1) & (flag != 1) & (slot >= 1) & (slot <= 14)
-    legal = cuts & (idx != ref) & (distance > 0)
+    legal = cuts & (idx != ref)
+    if not seven:
+        legal &= distance > 0
     # A dead hand with zero outs should not automatically outrank every
     # reasonable cut. Prefer a comparable shanten and keep recovery options.
     priority = distance / (1 + 3 * (shanten - shanten.gather(1, ref)).abs())
-    order = priority.masked_fill(~legal, -1).argsort(
+    limit = 6 if seven else 4
+    if seven and risk is not None:
+        # Keep a public low-risk fallback when shape and routes are unchanged.
+        priority = torch.where(distance > 0, priority, -risk.gather(1, slots))
+    order = priority.masked_fill(~legal, -torch.inf).argsort(
         dim=1, descending=True, stable=True
-    )[:, :4]
-    ranked = order.masked_fill(~legal.gather(1, order), -1)
+    )
+    if seven or logits is not None:
+        ids = slots + 1 if hand is None else hand.long().gather(1, slots)
+        faces = (ids - 1).remainder(34)
+
+    def first_by_type(order, eligible):
+        # A drawn copy and a held copy must not consume two proposals.
+        first = idx.new_full((n, 34), width)
+        first.scatter_reduce_(
+            1,
+            faces.gather(1, order),
+            idx.expand_as(order).masked_fill(~eligible.gather(1, order), width),
+            reduce="amin",
+        )
+        return first
+
+    if seven:
+        rank = first_by_type(order, legal).topk(limit, largest=False).values
+        ranked = order.gather(1, rank.clamp_max(width - 1)).masked_fill(
+            rank == width, -1
+        )
+    else:
+        order = order[:, :limit]
+        ranked = order.masked_fill(~legal.gather(1, order), -1)
     cols = [
         low[:, None],
         high[:, None],
-        torch.nn.functional.pad(ranked, (0, 4 - ranked.size(1)), value=-1),
+        torch.nn.functional.pad(ranked, (0, limit - ranked.size(1)), value=-1),
     ]
     if logits is not None:
         # Do not use the result labels to rank the critic or to change play.
@@ -107,16 +141,8 @@ def hints(
             masked = torch.where(use_q, q.masked_fill(~cuts, -torch.inf), masked)
         # Choose one action per tile type, keeping the higher-ranked red/plain
         # or drawn/held variant. No device-to-host synchronization.
-        ids = slots + 1 if hand is None else hand.long().gather(1, slots)
-        faces = (ids - 1).remainder(34)
         order = masked.argsort(dim=1, descending=True, stable=True)
-        first = idx.new_full((n, 34), width)
-        first.scatter_reduce_(
-            1,
-            faces.gather(1, order),
-            idx.expand_as(order).masked_fill(~cuts.gather(1, order), width),
-            reduce="amin",
-        )
+        first = first_by_type(order, cuts)
         rank = first.topk(3, largest=False).values
         top = order.gather(1, rank.clamp_max(width - 1))
         valid = rank < width
@@ -173,15 +199,18 @@ def hints(
     return torch.cat(cols, 1).int()
 
 
-def six_discards(root, hint, bits):
-    """Keep the comparison pair, add own Q top 3 and occasionally explore."""
+def ranked_discards(root, hint, bits):
+    """Keep the comparison pair and Q top 3, then add rules and exploration."""
     choices = root.table.choices
     selected = list(root.actions)
     seen = {choices[i].tiles[0] // 4 for i in selected}
-    actor, *proposals, use_q, q1, q2, hit, has_exit = map(int, hint[HINTS:])
+    seven = len(hint) == SEVEN_HINTS
+    capacity = 6 if seven else 5
+    hand = hint[2:-9]
+    actor, *proposals, use_q, q1, q2, hit, has_exit = map(int, hint[-9:])
     best = proposals[0] if use_q else -1
     pool = {}
-    for index in (*proposals, q1, q2, *hint[2:HINTS], *range(len(choices))):
+    for index in (*proposals, q1, q2, *hand, *range(len(choices))):
         i = int(index)
         if not 0 <= i < len(choices) or not bits & (1 << i):
             continue
@@ -193,8 +222,9 @@ def six_discards(root, hint, bits):
     for i in proposals:
         if i in pool.values():
             selected.append(pool.pop(choices[i].tiles[0] // 4))
-    # The original comparison can already include up to two of the top
-    # three. Reinvest overlap without displacing either mandatory action.
+    # Seven reserves one more rule even with zero overlap. Reinvest any
+    # overlap without displacing either mandatory action or a Q proposal.
+    before_rules = len(selected)
     draw = rng.randrange(10)
     explore = rng.randrange(10) == 0
     mode, suggested = "hand", ()
@@ -205,28 +235,41 @@ def six_discards(root, hint, bits):
             mode, suggested = "safe1", (q1,)
     added = 0
     for i in suggested:
-        if len(selected) < 5 and i in pool.values():
+        if len(selected) < capacity and i in pool.values():
             selected.append(pool.pop(choices[i].tiles[0] // 4))
             added += 1
-    weights = {int(i): w for i, w in zip(hint[2:HINTS], (8, 4, 2, 1))}
-    while pool and len(selected) < 5:
+    weights = {}
+    for i, w in zip(hand, (8, 4, 2, 1, 0.5, 0.25)):
+        i = int(i)
+        if seven and 0 <= i < len(choices) and choices[i].kind == "discard":
+            i = pool.get(choices[i].tiles[0] // 4, -1)
+        weights.setdefault(i, w)
+    while pool and len(selected) < capacity:
         w = [weights.get(i, 0) for i in pool.values()]
         if not any(w):
             break
         face = rng.choices(list(pool), weights=w)[0]
         selected.append(pool.pop(face))
+    rules_added = len(selected) - before_rules
     random_added = bool(explore and pool)
     if random_added:
         selected.append(rng.choice(list(pool.values())))
     root.actions = tuple(selected)
     root.sampling = (mode, added, actor, best, hit, has_exit, random_added, q1 >= 0)
+    if seven:
+        root.sampling += (rules_added,)
 
 
 def account(root, comparisons, counts):
     """Compare realized PRISM returns when both favorites were evaluated."""
-    mode, added, actor, best, hit, has_exit, random_added, eligible = root.sampling
+    mode, added, actor, best, hit, has_exit, random_added, eligible, *extra = (
+        root.sampling
+    )
     counts["defense.cuts"] += 1
     counts["defense.sixth"] += int(len(root.actions) == 6)
+    if extra:
+        counts["defense.rule2"] += int(extra[0] > 0)
+        counts["defense.seventh"] += int(len(root.actions) == 7)
     counts["defense.random_added"] += int(random_added)
     if best < 0:
         return
@@ -272,8 +315,8 @@ def expand(root, hint):
             )
         )
     elif all(choices[i].kind == "discard" for i in root.actions):
-        if len(hint) == SIX_HINTS:
-            return six_discards(root, hint, bits)
+        if len(hint) in (SIX_HINTS, SEVEN_HINTS):
+            return ranked_discards(root, hint, bits)
         faces = {choices[i].tiles[0] // 4 for i in root.actions}
         pool = []
         for value in hint[2:]:

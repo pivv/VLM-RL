@@ -528,6 +528,8 @@ class Dispatch:
                     getattr(self, "prism_q", None),
                     truth if labels else None,
                     inputs[1][:, :14, 1],
+                    seven=getattr(self, "seven", False),
+                    risk=risk,
                 )
                 self.review = (
                     torch.cat((self.review, ranked), 1)

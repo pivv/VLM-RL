@@ -309,6 +309,58 @@ def test_six_uses_own_q_without_leaking_ron_targets_into_its_top_three():
     assert hints()[wu_contrasts.HINTS :] == [0, 0, 1, 2, 0, -1, -1, -1, -1]
 
 
+def test_seven_reserves_second_rule_even_when_q_and_original_pair_are_disjoint():
+    choices = torch.zeros(1, 10, 11, dtype=torch.long)
+    choices[0, :, 0] = 1
+    choices[0, :, 2] = torch.arange(1, 11)
+    choices[0, 9, 1] = 1
+    hand = torch.tensor([[1, 2, 3, 4, 5, 39, 6, 7, 8, 9]])
+    table = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                kind="riichi" if i == 9 else "discard", tiles=[4 * ((tile - 1) % 34)]
+            )
+            for i, tile in enumerate(hand[0].tolist())
+        ]
+    )
+    hint = wu_contrasts.hints(
+        choices,
+        torch.zeros(1, 14, 6),
+        torch.zeros(1, 14, 3),
+        torch.zeros(1, 0, 232),
+        torch.tensor([0]),
+        torch.zeros(1, 10),
+        torch.tensor([[0.0, 1.0, 7.0, 6.0, 4.0, 8.0, 2.0, 3.0, 0.0, 10.0]]),
+        hand=hand,
+        seven=True,
+        risk=torch.arange(14).float()[None],
+    )[0].tolist()
+    assert len(hint) == wu_contrasts.SEVEN_HINTS
+    assert hint[2:8] == [1, 2, 3, 4, 6, 7]
+    assert hint[-8:-5] == [5, 2, 3]
+    counts = Counter()
+    for seed in range(500):
+        root = cf.Root(seed, 2, "discard", (0, 1), table, 99)
+        alternate = replace(root)
+        wu_contrasts.expand(root, hint)
+        wu_contrasts.expand(alternate, hint)
+        assert root.actions == alternate.actions
+        assert root.actions[:5] == (0, 1, 5, 2, 3)
+        assert root.actions[5] in (6, 7)
+        assert len(set(root.actions)) == len(root.actions) in (6, 7)
+        assert not set(root.actions) & {4, 9}
+        wu_contrasts.account(root, [], counts)
+    assert counts["defense.rule2"] == 500
+    assert 20 < counts["defense.random_added"] == counts["defense.seventh"] < 80
+    # With only five legal faces left, never duplicate the Q representative.
+    hint[0] = 63
+    root = cf.Root(1, 2, "discard", (0, 1), table, 99)
+    wu_contrasts.expand(root, hint)
+    assert root.actions == (0, 1, 5, 2, 3)
+    wu_contrasts.account(root, [], counts)
+    assert counts["defense.rule2"] == 500
+
+
 def test_six_original_pair_outside_top_three_and_short_hand():
     table = SimpleNamespace(
         choices=[SimpleNamespace(kind="discard", tiles=[i * 4]) for i in range(8)]

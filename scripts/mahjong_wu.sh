@@ -104,7 +104,7 @@ if [[ "${1:-}" == launch ]]; then
             exit 2
         fi
     done
-    export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-six}"
+    export WU_PRISM_ACTIONS="${WU_PRISM_ACTIONS:-seven}"
     if [[ "$skip_checks" == 1 ]]; then
         echo "WU 호환성 검사 1~3 생략"
         exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
