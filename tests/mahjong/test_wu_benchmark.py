@@ -668,7 +668,12 @@ def test_since_restart_projects_only_new_full_normal_updates(
         dict(full, start="wait_drill", practice_rounds=16_384, update_seconds=9999),
         dict(full, matches=1408),
         full,
-        dict(full, update_seconds=366.8),
+        dict(
+            full,
+            update_seconds=366.8,
+            learner_pid=99,
+            learner_before_collect_mib=[512, 34000],
+        ),
         dict(full, update_seconds=9999),
     ]
     (tmp_path / "metrics.jsonl").write_text(
@@ -690,6 +695,7 @@ def test_since_restart_projects_only_new_full_normal_updates(
         "일반 자기대국 1,800만 반장 예상  18일 5시간 30분 → 9일 2시간 45분"
     )
     assert "2.00배" in text and "1,000만" not in text
+    assert "학습기 PID 99  GPU별 할당(MiB) G0 512  G1 34,000" in text
     assert "PRISM 사전·사후 평가 평균 20.0초  기준 대비 -32.4초" in text
     assert "수집값 재사용 180/200행 (90.0%)  재추론 20행" in text
     assert "PPO 동률 생략 제외  54,184 → 54,184행/s  1.00배" in text

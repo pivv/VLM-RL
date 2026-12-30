@@ -264,6 +264,38 @@ def test_practice_prefetch_matches_live_dispatch(tmp_path):
     assert dispatch({"single_round": False}) == [seeds[i::8] for i in range(8)]
 
 
+def test_collection_oom_reports_learner_memory_before_receiving_shards(monkeypatch):
+    from unittest.mock import Mock
+
+    opts = SimpleNamespace(
+        shards=2, check_features=False, lease=60, timeout=5, device="cuda"
+    )
+    pool = Mock()
+    runtime = SimpleNamespace(
+        opts=opts,
+        links={},
+        config={"wu_tables": 2},
+        pool=pool,
+        device_rows=True,
+        poll=None,
+    )
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    mib = [12, 34000]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda i: mib[i] * 2**20)
+
+    def fail(*args, **kwargs):
+        mib[0] += 5000
+        raise RuntimeError("torch.OutOfMemoryError: CUDA out of memory")
+
+    pool.wait.side_effect = fail
+    with pytest.raises(RuntimeError, match="CUDA out of memory") as caught:
+        fleet.Runtime.collect(
+            runtime, torch.nn.Linear(1, 1), [1, 2], supervision=None, rival=None
+        )
+    assert "[12, 34000]" in caught.value.__notes__[0]
+    pool.close.assert_called_once_with(pool.publish.return_value)
+
+
 def test_practice_batch_resume_and_ddp(monkeypatch):
     legacy = options.settings(cli("--critic-mode", "vrpo"), 8)
     assert legacy.pop("practice_minibatch") == 2048

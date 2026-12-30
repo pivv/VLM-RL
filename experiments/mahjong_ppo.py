@@ -4851,14 +4851,7 @@ def main(argv=None, *, runtime=None):
                 if job and review is not None:
                     stats["prism_review_batch"] = review_batch
                     stats["prism_review_rows"] = len(review[0])
-                    # The review now owns the pre-update scores. Do not send
-                    # the worker's temporary CPU copies to every PPO rank.
-                    for bank in {
-                        s.obs.bank
-                        for s, _ in review[0]
-                        if isinstance(s.obs, wu_rollout.Row)
-                    }:
-                        bank.review = None
+                    wu_rollout.release_review_scores(review[0])
                 before_update = perf_counter()
                 # Synthetic hidden hands are useful for decisions, not supervision.
                 # Keep both predictions in the forward pass. Omit the loss graphs

@@ -364,8 +364,15 @@ class Runtime:
         # The learner and collector are different CUDA processes on the
         # same cards. Relinquish idle blocks only at the handover, never
         # between rollout batches or PPO minibatches.
+        learner_mib = []
         if getattr(self.opts, "device", None) == "cuda":
             torch.cuda.empty_cache()
+            if plan["device_rows"]:
+                # Sample before any new banks arrive. Live allocations from
+                # the previous update cannot be reclaimed by empty_cache().
+                learner_mib = [
+                    round(torch.cuda.memory_allocated(i) / 2**20) for i in range(count)
+                ]
         publish = time.perf_counter()
         meta = self.pool.publish(lambda f: torch.save(plan, f), count, self.opts.lease)
         published = time.perf_counter()
@@ -414,6 +421,12 @@ class Runtime:
                 signals=self.links if plan["device_rows"] else None,
             )
             size = sum(path.stat().st_size for path in files)
+        except RuntimeError as exc:
+            if learner_mib and "CUDA out of memory" in str(exc):
+                exc.add_note(
+                    f"수집 시작 시 학습기 PID {os.getpid()}  GPU별 할당(MiB) {learner_mib}"
+                )
+            raise
         finally:
             self.pool.close(meta)
         # Worker completion order never changes PPO shuffling or replay IDs.
@@ -426,6 +439,9 @@ class Runtime:
         tails = [s.pop("prism_tail_seconds", 0.0) for s in stats]
         workers = [s.pop("worker_timing", {}) for s in stats]
         result = merge(stats)
+        if learner_mib:
+            result["learner_pid"] = os.getpid()
+            result["learner_before_collect_mib"] = learner_mib
         if self.config.get("wu_tables"):
             result["publish_seconds"] = published - publish
             for j, w in enumerate(workers):
@@ -816,8 +832,14 @@ def work(out, device):
                             del bank
                             if device == "cuda":
                                 torch.cuda.empty_cache()
-                    except Exception:
+                    except Exception as exc:
                         if pool.current() == meta:
+                            if device == "cuda" and isinstance(
+                                exc, torch.cuda.OutOfMemoryError
+                            ):
+                                exc.add_note(
+                                    f"수집기 PID {os.getpid()}  GPU {torch.cuda.current_device()}  조각 {ticket.index}"
+                                )
                             ticket.error(format_exc())
                             raise
             except FileNotFoundError:

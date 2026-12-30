@@ -174,6 +174,14 @@ def review_scores(batch, choices):
     return packed[..., 0], packed[..., 1:]
 
 
+def release_review_scores(rows):
+    """Drop temporary CPU scores before dispatching PPO to all ranks."""
+    # Keep the loop variable here. In the training loop it would retain the
+    # last GPU's entire rollout and roll-in through the next collection.
+    for bank in {s.obs.bank for s, _ in rows if isinstance(s.obs, Row)}:
+        bank.review = None
+
+
 class Capture:
     def __init__(self, *, check=False, ipc=False, review=False):
         self.check = check

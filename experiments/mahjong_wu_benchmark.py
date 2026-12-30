@@ -578,6 +578,11 @@ def restart_summary(rows, info, args):
     print(
         f"이번 실행 {version}  GPU {len(devices)}장  일반 {size:,}반장당 {wu['wall_seconds']['total'] / len(current):.1f}초"
     )
+    if memory := current[-1].get("learner_before_collect_mib"):
+        print(
+            f"최근 수집 시작 시 학습기 PID {current[-1]['learner_pid']}  GPU별 할당(MiB) "
+            + "  ".join(f"G{i} {m:,}" for i, m in enumerate(memory))
+        )
     seconds = wu["wall_seconds"]
     if "prism_before" in seconds and "prism_after" in seconds:
         times = (seconds["prism_before"] + seconds["prism_after"]) / len(current)

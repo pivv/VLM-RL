@@ -1,6 +1,7 @@
 """Frozen reviews, public arena decisions and paired riichi continuations."""
 
 import json
+import weakref
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -19,6 +20,26 @@ from vlm_rl.rollout import PolicyStep, Rollout
 
 from .test_riichi_kan import READY, deal
 from .test_t_inputs import policy
+
+
+def test_review_release_does_not_pin_a_rollout_or_its_rollin():
+    def sample():
+        bank = w.Bank(torch.ones(1), None, None, [])
+        bank.rollin = w.Bank(torch.ones(1), None, None, [])
+        bank.review = (np.array([0]), np.zeros((1, 1, 5)))
+        return PolicyStep(w.Row(bank, 0), 0, 0.0, -1.0, 0.0), None
+
+    rows = [sample() for _ in range(8)]
+    tensors = [
+        weakref.ref(b.data)
+        for step, _ in rows
+        for b in (step.obs.bank, step.obs.bank.rollin)
+    ]
+    w.release_review_scores(rows + rows[:1])
+    assert all(step.obs.bank.review is None for step, _ in rows)
+    assert all(ref() is not None for ref in tensors)
+    del rows
+    assert all(ref() is None for ref in tensors)
 
 
 def test_review_uses_only_selected_live_rows_in_training_order(monkeypatch):
@@ -76,6 +97,8 @@ def test_review_uses_only_selected_live_rows_in_training_order(monkeypatch):
         audit_batches=audit_batches,
     )
     assert stats["prism_review_reused"] == 2 and before[3] == [2, 2]
+    w.release_review_scores(before[0])
+    assert bank.review is None
     assert [sup["branch", id(o)].q_target_gap for o in (a, d)] == [1500, 2500]
     assert audit_batches[0].actions[:, 1, 4].tolist() == [-1, -2]
     called = []
