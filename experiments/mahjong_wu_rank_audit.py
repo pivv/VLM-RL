@@ -412,46 +412,69 @@ def candidates(tables, model, batch, frozen=None):
         }
 
 
-def declarations(jobs, n, seed):
-    """Uniform sample of actual declarations, without selecting for later payment."""
+def declarations(jobs, n, seed, *, include_holds=False):
+    """Sample recorded choices without selecting for the outcome of the hand."""
     from experiments.mahjong_wu_riichi import threat
 
     rng = Random(seed)
-    options = []
-    for i, job in enumerate(jobs):
-        data, owners = read_game(job)
-        options.extend(
-            (i, k)
-            for k, row in enumerate(data["moves"])
-            if owners[row["seat"]] and row["action"][0] == "riichi"
-        )
-    if not options:
-        raise ValueError("비교할 WU 리치 선언이 없습니다.")
-    chosen = defaultdict(list)
-    for i, k in rng.sample(options, min(n, len(options))):
-        chosen[i].append(k)
+    # The move log alone tells us about declarations. A voluntary hold
+    # requires replay to establish that this exact physical tile was legal.
+    if include_holds:
+        chosen = dict.fromkeys(range(len(jobs)))
+    else:
+        chosen = defaultdict(list)
+        options = []
+        for i, job in enumerate(jobs):
+            data, owners = read_game(job)
+            options.extend(
+                (i, k)
+                for k, row in enumerate(data["moves"])
+                if owners[row["seat"]] and row["action"][0] == "riichi"
+            )
+        for i, k in rng.sample(options, min(n, len(options))):
+            chosen[i].append(k)
     samples = []
-    for i, moves in chosen.items():
+    eligible = 0
+    for progress, (i, moves) in enumerate(chosen.items(), 1):
         job = jobs[i]
-        data, _ = read_game(job)
+        data, owners = read_game(job)
         seed = job[2]["seed"]
+        if moves is None:
+            moves = [
+                k
+                for k, row in enumerate(data["moves"])
+                if owners[row["seat"]]
+                and not row["forced"]
+                and row["action"][0] in ("riichi", "discard")
+            ]
         selected = {id(data["moves"][k]): k for k in moves}
 
         def inspect(t, row, selected=selected, job=job, seed=seed):
+            nonlocal eligible
             if id(row) not in selected:
                 return
             index = row["index"]
-            declared = t.choices[index]
-            hold = next(
+            actual = t.choices[index]
+            declaring = actual.kind == "riichi"
+            other = "discard" if declaring else "riichi"
+            alternate = next(
                 (
                     j
                     for j, a in enumerate(t.choices)
-                    if a.kind == "discard" and a.tiles == declared.tiles
+                    if a.kind == other and a.tiles == actual.tiles
                 ),
                 None,
             )
-            if declared.kind != "riichi" or hold is None:
+            if alternate is None:
+                if not declaring and include_holds:
+                    return
                 raise ValueError("동일 실물 패 리치·보류 대조 실패")
+            # Reservoir sampling bounds retained tables even on a large arena.
+            eligible += 1
+            slot = eligible - 1 if eligible <= n else rng.randrange(eligible)
+            if slot >= n:
+                return
+            declare, hold = (index, alternate) if declaring else (alternate, index)
             info = {
                 "seed": seed,
                 "opponent": job[2]["opponent"],
@@ -461,12 +484,17 @@ def declarations(jobs, n, seed):
                 "seat": t.turn,
                 "move": selected[id(row)],
                 "rank": placement.index(t.scores(), t.turn) + 1,
-                "tile": int(declared.tiles[0]),
+                "tile": int(actual.tiles[0]),
+                "recorded": index,
                 "threat": threat(t.observation),
                 "nonce": rng.getrandbits(53),
-                "actions": [{"index": index}, {"index": hold}],
+                "actions": [{"index": declare}, {"index": hold}],
             }
-            samples.append((cf.fork_table(t), info))
+            sample = (cf.fork_table(t), info)
+            if slot < len(samples):
+                samples[slot] = sample
+            else:
+                samples.append(sample)
 
         game = play_match(
             Table((), seed, 169),
@@ -479,6 +507,18 @@ def declarations(jobs, n, seed):
         )
         if game["scores"] != data["match"]["scores"]:
             raise ValueError(f"패보 재생 결과 불일치  {job[0]}")
+        if include_holds and (progress == 1 or progress % 16 == 0):
+            print(
+                f"리치 기회 재생  {progress:,}/{len(chosen):,}반장  대상 {eligible:,}건"
+            )
+    if not samples:
+        raise ValueError("같은 패로 선언·보류를 비교할 WU 타패가 없습니다.")
+    if include_holds:
+        held = sum(r["recorded"] == r["actions"][1]["index"] for _, r in samples)
+        print(
+            f"WU 리치 기회 {eligible:,}건 중 실전 선언 {len(samples) - held:,}건 · 보류 {held:,}건"
+        )
+        return samples
     print(
         f"WU 실전 선언 {len(options):,}건 중 {len(samples):,}건  같은 패로 선언·보류 비교"
     )
@@ -513,10 +553,12 @@ def visibility(samples, model):
             reached = x[0][:, 5:8] > 0
             next_fold = raw[..., 22].sigmoid().masked_fill(reached[..., None], 0)
             draw = raw[..., 11].mean(1).sigmoid().cpu()
+            rival_draw = raw[..., 14].sigmoid().cpu()
             switches = next_fold.cpu()
             for i, (_, info) in enumerate(samples):
                 for arm, action in zip((1, 0), info["actions"], strict=True):
                     action["self_draw"] = draw[i, arm].item()
+                    action["rival_draw_by_seat"] = rival_draw[i, :, arm].tolist()
                     action["switch_after_push"] = switches[i, :, arm].tolist()
         for (_, info), prediction in zip(samples, outcomes, strict=True):
             # Relative seats. Conditional payment is separate from P(deal in).
@@ -644,6 +686,9 @@ def finish(active, model, evaluator):
                             and w.get("from") in range(4)
                             and w["from"] != s
                         ],
+                        rival_draw=any(
+                            w.get("kind") == "tsumo" and w["seat"] != s for w in wins
+                        ),
                         redeclared=any(
                             a["kind"] == "riichi" and a["seat"] == s
                             for a in t.log[first + 1 :]
@@ -721,10 +766,121 @@ def evaluate(samples, model, evaluator, trials, batch, *, riichi=False):
     return [info for _, info in samples]
 
 
+def riichi_gaps(rows):
+    """Test the predicted effect of declaring on matched continuation outcomes."""
+    from experiments.mahjong_wu_placement import paired_interval
+
+    observations = defaultdict(list)
+    for row in rows:
+        reach, hold = row["actions"]
+        if not all("later_by_seat" in a for a in (reach, hold)):
+            continue
+        # Both arms share a wall. Their seat averages are expected winner
+        # counts / 3, which remain additive in the presence of double ron.
+        predictions = np.asarray([reach["later_by_seat"], hold["later_by_seat"]])
+        if predictions.shape != (2, 3, 2) or not np.isfinite(predictions).all():
+            raise ValueError("상대별 선언·보류 예측 형식 오류")
+        hit, ron = (predictions[0] - predictions[1]).mean(axis=0)
+        held = row.get("recorded") == hold["index"]
+        draws = all(
+            "rival_draw_by_seat" in t and "self_draw" in t for t in (reach, hold)
+        )
+        if draws:
+            rival_draw = (
+                sum(reach["rival_draw_by_seat"]) - sum(hold["rival_draw_by_seat"])
+            ) / 3
+            self_draw = reach["self_draw"] - hold["self_draw"]
+
+        def observe(key, p, y, seed=row["seed"], held=held):
+            observations[key].append((seed, held, p, y))
+
+        for a, b in row["trials"]:
+            if a["direct"] or b["direct"]:
+                continue
+            if not all("later_to" in t and "ron_from" in t for t in (a, b)):
+                continue
+            observe("hit", hit, (len(a["later_to"]) - len(b["later_to"])) / 3)
+            observe("ron", ron, (len(a["ron_from"]) - len(b["ron_from"])) / 3)
+            if draws and "rival_draw" in a and "rival_draw" in b:
+                observe(
+                    "rival_draw", rival_draw, (a["rival_draw"] - b["rival_draw"]) / 3
+                )
+                observe(
+                    "self_draw",
+                    self_draw,
+                    int(a["won"] and not a["ron_from"])
+                    - int(b["won"] and not b["ron_from"]),
+                )
+    if not observations:
+        return {}
+    nseeds = len({r[0] for r in observations["hit"]})
+    print(
+        f"리치 차이  선언−보류  상대 한 자리 평균 · 내 쯔모는 선택당 1건  양쪽 통과 {len(observations['hit']):,}패산  "
+        f"시드 {nseeds:,}개  "
+        + ("시드별 재표집 95% CI" if nseeds > 1 else "신뢰구간 생략")
+    )
+    summary = {}
+
+    def show(key, title, seeds, predicted, observed, mask):
+        if not mask.any():
+            return
+        # Work in percentage points. Compare each gap to predicting zero
+        # on the same walls, keeping both lineups and all trials together.
+        p, y = 100 * predicted[mask], 100 * observed[mask]
+        gain = y**2 - (p - y) ** 2
+        sample = seeds[mask]
+        error_ci = paired_interval(sample, p - y)
+        gain_ci = paired_interval(sample, gain)
+        summary[key] = {
+            "walls": len(p),
+            "seeds": len(np.unique(sample)),
+            "predicted_pp": float(p.mean()),
+            "observed_pp": float(y.mean()),
+            "error_pp": float((p - y).mean()),
+            "error_ci_pp": error_ci,
+            "gain_pp2": float(gain.mean()),
+            "gain_ci_pp2": gain_ci,
+        }
+
+        def interval(bounds):
+            return f" [{bounds[0]:+.2f}, {bounds[1]:+.2f}]" if bounds else ""
+
+        print(
+            f"리치 차이  {title} {len(p):,}패산  예측 {p.mean():+.2f}%p  분기 {y.mean():+.2f}%p  "
+            f"오차 {(p - y).mean():+.2f}%p{interval(error_ci)}"
+        )
+        if key in ("hit", "ron"):
+            print(
+                f"리치 차이  {title}  차이 0 대비 제곱오차 감소 {gain.mean():+.2f}"
+                f"{interval(gain_ci)} (%p)²  양수면 개선"
+            )
+
+    labels = {
+        "hit": "이후 방총",
+        "ron": "내 론",
+        "rival_draw": "상대 쯔모",
+        "self_draw": "내 쯔모",
+    }
+    for key, samples in observations.items():
+        seeds, held, p, y = map(np.asarray, zip(*samples, strict=True))
+        show(key, labels[key], seeds, p, y, np.ones_like(held))
+        if key == "hit":
+            show("hit_lower", "방총 감소 예상", seeds, p, y, p < 0)
+            show("hit_higher", "방총 증가 예상", seeds, p, y, p > 0)
+            if held.any() and not held.all():
+                show("hit_declared", "실전 선언 국면 방총", seeds, p, y, ~held)
+                show("hit_held", "실전 보류 국면 방총", seeds, p, y, held)
+    return summary
+
+
 def riichi_outcomes(rows):
     stats = defaultdict(Counter)
+    observed_holds = sum(
+        "recorded" in r and r["recorded"] == r["actions"][1]["index"] for r in rows
+    )
     print(
-        "실전 WU가 리치한 국면  첫 타패 후 전원 당시 WU로 국 종료까지 진행  보류 후 재선언 가능"
+        f"실전 WU 선언 {len(rows) - observed_holds:,}지점 · 보류 {observed_holds:,}지점  "
+        "첫 타패 후 전원 당시 WU로 국 종료까지 진행  보류 후 재선언 가능"
     )
     print(
         "이후 방총은 두 선택 모두 첫 타패가 통과한 패산 기준. 화료율·국당 순증감은 전체 패산 기준."
@@ -1122,11 +1278,18 @@ def main():
         help="pair WU declarations with a hold on exactly the same tile through hand settlement",
     )
     p.add_argument(
+        "--include-holds",
+        action="store_true",
+        help="also sample WU discards on which declaring on that tile was legal",
+    )
+    p.add_argument(
         "--audit",
         type=Path,
         help="reuse matching arena-audit records, with --oracle required for Q",
     )
     args = p.parse_args()
+    if args.include_holds and not args.riichi:
+        p.error("--include-holds requires --riichi")
     if args.from_report:
         if (
             args.step is not None
@@ -1150,6 +1313,7 @@ def main():
                 return
             if report.get("riichi"):
                 riichi_outcomes(report["riichi"])
+                riichi_gaps(report["riichi"])
                 return
             if not report.get("branches"):
                 p.error("종국 분기가 저장된 --samples 결과 파일이 필요합니다.")
@@ -1198,9 +1362,15 @@ def main():
         elif args.riichi:
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
-            samples = declarations(jobs, args.samples, args.seed)
+            samples = declarations(
+                jobs, args.samples, args.seed, include_holds=args.include_holds
+            )
             rows = evaluate(samples, model, None, args.trials, args.batch, riichi=True)
-            report.update(riichi=rows, summary=riichi_outcomes(rows))
+            report.update(
+                riichi=rows,
+                summary=riichi_outcomes(rows),
+                riichi_gaps=riichi_gaps(rows),
+            )
         else:
             report["real"] = actual(jobs, boards)
         if (args.grp and not args.forecast) or (args.samples and not args.riichi):

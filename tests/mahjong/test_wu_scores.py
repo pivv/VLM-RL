@@ -276,3 +276,92 @@ def test_pairing_discards_the_same_tile_and_conditions_on_both_passing():
     del b["fixed_ron_waits"]
     out = rank.riichi_outcomes([info])["test 전체"]
     assert out["hold_full"] == 1 and "held_copy_n" not in out
+
+
+def test_riichi_sample_includes_only_holds_on_the_actual_declarable_tile(monkeypatch):
+    t = deal(READY, [33])
+    d = next(i for i, c in enumerate(t.choices) if c.kind == "riichi")
+    h = next(
+        i
+        for i, c in enumerate(t.choices)
+        if c.kind == "discard" and c.tiles == t.choices[d].tiles
+    )
+    unavailable = next(
+        i
+        for i, c in enumerate(t.choices)
+        if c.kind == "discard"
+        and not any(r.kind == "riichi" and r.tiles == c.tiles for r in t.choices)
+    )
+    moves = [
+        {
+            "action": [t.choices[i].kind],
+            "index": i,
+            "seat": 0,
+            "forced": False,
+            "deal": 0,
+        }
+        for i in (h, unavailable, d)
+    ]
+    data = {"moves": moves, "match": {"scores": t.scores()}}
+    monkeypatch.setattr(rank, "read_game", lambda job: (data, [True] * 4))
+
+    def replay(*args, inspect_move):
+        for row in moves:
+            inspect_move(t, row)
+        return data["match"]
+
+    monkeypatch.setattr(rank, "play_match", replay)
+    jobs = [(None, None, {"opponent": "test", "side": "ppo", "seed": 5}, {})]
+    assert len(rank.declarations(jobs, 5, 1)) == 1
+    samples = rank.declarations(jobs, 5, 1, include_holds=True)
+    assert [r["recorded"] for _, r in samples] == [h, d]
+    assert all(r["actions"] == [{"index": d}, {"index": h}] for _, r in samples)
+    assert len(rank.declarations(jobs, 1, 1, include_holds=True)) == 1
+
+
+def test_riichi_gap_uses_only_paired_passes_and_clusters_on_arena_seed():
+    # Each trial and action share the same seat order. A double ron has
+    # two winners, while an immediate hit censors both counterfactuals.
+    reach = {"index": 2, "later_by_seat": [[0.4, 0.2]] * 3}
+    hold = {"index": 1, "later_by_seat": [[0.2, 0.3]] * 3}
+    hit = {"direct": False, "later_to": [0, 2], "ron_from": []}
+    win = {"direct": False, "later_to": [], "ron_from": [1]}
+    direct = {"direct": True}
+    a = {
+        "seed": 7,
+        "actions": [reach, hold],
+        "trials": [[hit, win], [direct, win], [hit, direct]],
+    }
+    b = {"seed": 8, "actions": [hold, reach], "recorded": 2, "trials": [[win, hit]]}
+    old = {"seed": 9, "actions": [{}, {}], "trials": [[hit, win]]}
+    assert rank.riichi_gaps([old]) == {}
+    result = rank.riichi_gaps([a, a, b, old])
+    assert result["hit"]["walls"] == 3 and result["hit"]["seeds"] == 2
+    assert result["hit_declared"]["walls"] == 2 and result["hit_held"]["walls"] == 1
+    assert result["hit_declared"]["gain_ci_pp2"] is None
+    np.testing.assert_allclose(result["hit_higher"]["predicted_pp"], 20)
+    np.testing.assert_allclose(result["hit_lower"]["observed_pp"], -200 / 3)
+    np.testing.assert_allclose(result["hit"]["error_ci_pp"], [-140 / 3, 140 / 3])
+    np.testing.assert_allclose(result["ron"]["observed_pp"], -100 / 9)
+    assert result["hit"]["gain_pp2"] > 0 and result["ron"]["gain_pp2"] > 0
+    a["trials"] = [[win, hit]]
+    assert rank.riichi_gaps([a])["hit"]["gain_pp2"] < 0
+    a["trials"] = [[win, direct]]
+    assert rank.riichi_gaps([a]) == {}
+
+    reach.update(self_draw=0.3, rival_draw_by_seat=[0.2, 0.1, 0.1])
+    hold.update(self_draw=0.1, rival_draw_by_seat=[0.3, 0.1, 0.1])
+    draw = {
+        "direct": False,
+        "later_to": [],
+        "ron_from": [],
+        "won": True,
+        "rival_draw": False,
+    }
+    a["trials"] = [[draw, draw | {"won": False, "rival_draw": True}]]
+    result = rank.riichi_gaps([a])
+    np.testing.assert_allclose(result["self_draw"]["predicted_pp"], 20)
+    np.testing.assert_allclose(result["self_draw"]["observed_pp"], 100)
+    np.testing.assert_allclose(result["rival_draw"]["predicted_pp"], -10 / 3)
+    np.testing.assert_allclose(result["rival_draw"]["observed_pp"], -100 / 3)
+    assert result["hit"]["observed_pp"] == result["ron"]["observed_pp"] == 0
