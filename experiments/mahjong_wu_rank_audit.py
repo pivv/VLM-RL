@@ -1458,7 +1458,7 @@ def main():
                 report["grp"] = source
             report["forecast"] = evaluate_forecasts(args, jobs, read_game, judge)
         elif checking:
-            from experiments.mahjong_wu_args import EVENT_RATES
+            from experiments.mahjong_wu_args import rates_at
 
             if args.actor_check:
                 from experiments import mahjong_wu_sensitivity as check
@@ -1470,7 +1470,7 @@ def main():
                 key = "noise"
 
             cfg = json.loads((args.out / "run.json").read_bytes())
-            rates = tuple(float(cfg.get(k, 0)) for k in EVENT_RATES)
+            rates = rates_at(cfg, args.step)
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
             samples = declarations(jobs, args.samples, args.seed, all_offers=True)

@@ -477,18 +477,24 @@ class Responses(nn.Module):
         ].float()
 
     @staticmethod
-    def observed_personal(logits, ids, linked):
-        arm = linked[:, 1223].long()
-        option = linked[:, 1224:1225]
-        chosen = (ids > 0) & (ids == option)
-        position = torch.arange(4, 4 + ids.size(1), device=ids.device)
+    def personal_index(ids, arm, option):
+        """Route action classes and one-based physical calls to the private heads."""
+        chosen = (ids > 0) & (ids == option[..., None])
+        position = torch.arange(4, 4 + ids.size(-1), device=ids.device)
         call = (arm >= 2) & (arm <= 5)
         index = torch.where(
             call,
-            (chosen * position).sum(1),
+            (chosen * position).sum(-1),
             torch.where(arm >= 6, arm - 4, arm.clamp_min(0)),
         )
-        valid = (arm >= 0) & (~call | chosen.any(1))
+        valid = (arm >= 0) & (~call | chosen.any(-1))
+        return index, valid
+
+    @staticmethod
+    def observed_personal(logits, ids, linked):
+        index, valid = Responses.personal_index(
+            ids, linked[:, 1223].long(), linked[:, 1224]
+        )
         return logits[
             torch.arange(len(index), device=index.device), :, index
         ].float(), valid

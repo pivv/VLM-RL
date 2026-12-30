@@ -55,6 +55,7 @@ from experiments.mahjong_wu_args import (
     check_event_rates,
     evidence_options,
 )
+from experiments.mahjong_wu_prism import response_weight
 from experiments.mahjong_wu_riichi import record_choice as record_riichi_choice
 from experiments.mahjong_wu_schedule import Progress, check_history
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
@@ -1310,6 +1311,11 @@ def play(
         "counts": counts,
         "grp": grp if grp_branches else None,
         "paired_walls": paired_walls,
+        "response_labels": use_linked
+        and start == "normal"
+        and track_forecast
+        and getattr(policy, "placement_outcomes", False)
+        and response_weight() > 0,
         "rank_labels": track_forecast
         and getattr(policy, "placement_outcomes", False)
         and start == "normal",
@@ -2540,9 +2546,11 @@ def minibatch_update(
     histogram = not central and getattr(policy, "value_head", "mse") == "hlgauss"
     adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(1e-8)
     forecast = bool(aux_weight and policy.has_forecast)
-    rank_index = rank_trials = None
+    rank_index = rank_trials = response_trials = None
     if forecast and n_pairs and getattr(policy, "placement_outcomes", False):
-        rank_index, rank_trials = cf.placement_bank(steps, supervision, device)
+        rank_index, rank_trials, response_trials = cf.placement_bank(
+            steps, supervision, device, responses=True
+        )
     with_heads = bool(
         aux_weight
         or call_weight
@@ -2590,6 +2598,7 @@ def minibatch_update(
         "pair_bank": pair_bank,
         "rank_index": rank_index,
         "rank_trials": rank_trials,
+        "response_trials": response_trials,
         "vector_targets": frozen[:, 4:].float() if central else None,
     }
     extra = sum(len(b.rows) for b in wu_rollin.banks(plan))
@@ -2627,6 +2636,10 @@ def minibatch_update(
             policy, optimizer, ddp_config, plan, tensors, options, progress
         )
     if result is None:
+        if plan and response_trials is not None:
+            # The loss consumes the original shanten and safety fields on
+            # the reduction device when local DDP is unavailable.
+            plan.replica_devices = ()
         result = _optimize(
             policy,
             optimizer,
@@ -2709,6 +2722,7 @@ def _optimize(
     pair_bank,
     rank_index=None,
     rank_trials=None,
+    response_trials=None,
     critic_lr=None,
     predictor_lr=None,
     ron_pair_weight=0.0,
@@ -2768,6 +2782,10 @@ def _optimize(
     from experiments.mahjong_wu_diagnostics import Predictions
 
     probes = Predictions()
+    if response_trials is not None:
+        from vlm_rl.envs.mahjong import wu_trial_loss
+
+        trial_weight = response_weight()
     suffix = wu_rollin.learner(plan, device, forward, rollin_scale)
     distributed = isinstance(forward, torch.nn.parallel.DistributedDataParallel)
     request_join = os.getenv("WU_JOIN_ROLLIN") == "1"
@@ -2792,15 +2810,23 @@ def _optimize(
             (suffix[-1] != 0).float().sum() if suffix else old.new_zeros(())
         )
         # Split into nearly equal batches so the tail isn't over-weighted.
-        stream = plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
+        if plan and response_trials is not None and len(plan.shards) == 1:
+            stream = plan.epoch(size, microbatch, sparse=rank_index)
+        else:
+            stream = (
+                plan.epoch(size, microbatch) if plan else batches(n, size, microbatch)
+            )
         if isinstance(forward, torch.nn.parallel.DistributedDataParallel):
             stream = _sync_last_microbatch(stream, forward)
         if timing:
             timing.mark()
         for micro_index, item in enumerate(stream):
             review = ()
+            roots = None
             if plan:
-                ix, logical, first, last, inputs, linked = item
+                ix, logical, first, last, inputs, linked = item[:6]
+                if len(item) > 6:
+                    roots = item[6]
                 selected = chosen_ids.index_select(0, ix)
                 if plan.reviews is not None:
                     review = plan.reviews.index_select(0, ix)
@@ -2945,6 +2971,18 @@ def _optimize(
                         if getattr(policy, "wait_profiles", False)
                         else None,
                     )
+                    if response_trials is not None and linked is not None:
+                        auxiliary.update(
+                            wu_trial_loss.auxiliary(
+                                pred[3],
+                                inputs,
+                                linked,
+                                rank_index.index_select(0, ix),
+                                response_trials,
+                                trial_weight,
+                                roots,
+                            )
+                        )
                     if forecast:
                         # Fresh outcomes only. Older replay has a different
                         # continuation policy, particularly across curriculum stages.
@@ -3544,11 +3582,13 @@ def parse_args(argv=None):
     for key, legacy in (LEGACY_EVIDENCE | dict.fromkeys(EVENT_RATES, 0.0)).items():
         prior = (previous or {}).get(key, legacy)
         if getattr(args, key) is None:
-            setattr(args, key, prior)
+            clean = key in EVENT_RATES and args.placement_outcomes
+            setattr(args, key, 0.0 if clean else prior)
         if (
             previous is not None
             and getattr(args, key) != prior
             and not (key in UPGRADES and getattr(args, key))
+            and not (key in EVENT_RATES and getattr(args, key) == 0)
         ):
             ap.error(f"changing {key} requires a new run")
         if not args.decision_tokens and getattr(args, key) != legacy:
@@ -4255,6 +4295,9 @@ def compatible_resume(previous, config, *, completed=None):
     if old.get("decision_tokens") and old.get("wu_tables"):
         if config.get("wu_riichi_drill") == "mixed":
             old.setdefault("wu_riichi_drill", "mixed")
+        for key in EVENT_RATES:
+            if key not in config:
+                old.pop(key, None)
         for key in UPGRADES:
             if config.get(key):
                 old[key] = True
@@ -4870,6 +4913,12 @@ def main(argv=None, *, runtime=None):
                     stats["ppo_clip"] = clip
                 collected = perf_counter()
                 stats["start"] = start_mode
+                if (
+                    getattr(policy, "placement_outcomes", False)
+                    and start_mode == "normal"
+                ):
+                    stats["prism_response_weight"] = response_weight()
+                    stats["event_rates"] = {k: getattr(args, k) for k in EVENT_RATES}
                 if args.drill_batch:
                     stats["reward_source"] = "round_delta" if single_round else "match"
                 if online:

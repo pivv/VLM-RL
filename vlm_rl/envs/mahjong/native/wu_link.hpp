@@ -86,11 +86,11 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
 // quiet board, safety against at least one seat. Other entries refer only
 // to that particular observer. Never use hidden waits to infer intention.
 inline void response(Event& e,const Output& pre,int action,const wu_resident::Labels* raw,
-                     const long long* outcomes,int width,int grouped) {
+                     const long long* outcomes,int width,int grouped,const uint8_t* safety=nullptr) {
     int s=pre.turn;
     const auto& me=pre.p[s];
     for(int j=0;j<4;++j) e.stance[j]=-1;
-    if(!raw || pre.kind!=Cut || pre.n<=1 || (me.flags&Reached)) return;
+    if((!raw && !safety) || pre.kind!=Cut || pre.n<=1 || (me.flags&Reached)) return;
     int best=99,chosen=99,before=99,chosen_safe=0,any_safe=0,any_risk=0;
     int seen=0,first=-1,attack=99,retreat=-1;
     for(int i=0;i<width;++i) {
@@ -105,8 +105,14 @@ inline void response(Event& e,const Output& pre,int action,const wu_resident::La
         if(sh<best) best=sh;
         if((me.flags&Drawn) && face==me.hand[me.size-1]/4) before=sh;
         int safe=0;
+        int pos=0;
+        if(safety) {
+            while(pos<me.size && me.hand[pos]!=a.tile()) ++pos;
+            if(pos>=me.size) continue;
+        }
         for(int j=0;j<3;++j)
-            if(raw->players[j][101+face]>0) safe|=1<<((s+j+1)%4);
+            if(safety ? safety[3*pos+j]!=0 : raw->players[j][101+face]>0)
+                safe|=1<<((s+j+1)%4);
         if(e.pressure ? (safe&e.pressure)==e.pressure : safe!=0) safe|=1<<s;
         if(a.kind()==Cut) {
             if(safe&(1<<s)) { if(sh>retreat) retreat=sh; }
@@ -218,6 +224,37 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
         }
     }
 }
+// Identical accounting for the observed decision and each paired trial.
+// No GRP values, end-of-match predictions or hidden inputs are features.
+template<class Targets>
+inline void personal_outcome(const Event& e,const Event& end,int j,int called,int who,Targets* y) {
+    int s=e.seat,k=e.kind,p=(s+j+1)%4;
+    y->later_hit[j]=end.payer==s && end.winner[p]!=0;
+    y->later_ron[j]=end.payer==p && end.winner[s]!=0;
+    if(y->later_hit[j]) y->later_points[j]=end.paid[p];
+    if(y->later_ron[j]) y->ron_gain[j]=end.paid[s];
+    y->self_draw=(end.winner[s]&3)==2;
+    if(y->self_draw) {
+        y->draw_gain=end.paid[s];
+        if(e.before[s]>e.before[p]) y->draw_up[j]=end.after[s]<end.after[p];
+    }
+    if((end.winner[p]&3)==2) {
+        y->draw_paid[j]=end.paid[s];
+        y->draw_value[j]=end.paid[p];
+        if(e.before[s]<e.before[p]) y->draw_down[j]=end.after[s]>end.after[p];
+    }
+    // An accepted meld is an overlapping outcome of a cut,
+    // never an input to the decision that offered the tile.
+    if(k==Cut || k==Reach)
+        y->triggered[j]=called>=Chi && called<=Open && who==p;
+    // Compare with the order BEFORE our choice (also before the
+    // riichi deposit). Only the corresponding payer/winner can
+    // supply a conditional reversal. Other pairs stay unlabelled.
+    if(y->later_ron[j] && e.before[s]>e.before[p])
+        y->reversal[j]=end.after[s]<end.after[p];
+    if(y->later_hit[j] && e.before[s]<e.before[p])
+        y->reversal[j]=end.after[s]>end.after[p];
+}
 struct Future {
     int next[4], ready[4], held[4][3], called, who, yaku[4];
     Bits later[4][4];
@@ -272,33 +309,7 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
             // declarations, a second turn by the observer and end of hand.
             // Ron is settled in a later response event. A ron against the
             // last discard by this seat is immediate, even after several passes.
-            if(tracked && !direct) {
-                y->later_hit[j]=end.payer==s && end.winner[p]!=0;
-                y->later_ron[j]=end.payer==p && end.winner[s]!=0;
-                if(y->later_hit[j]) y->later_points[j]=end.paid[p];
-                if(y->later_ron[j]) y->ron_gain[j]=end.paid[s];
-                y->self_draw=(end.winner[s]&3)==2;
-                if(y->self_draw) {
-                    y->draw_gain=end.paid[s];
-                    if(e.before[s]>e.before[p]) y->draw_up[j]=end.after[s]<end.after[p];
-                }
-                if((end.winner[p]&3)==2) {
-                    y->draw_paid[j]=end.paid[s];
-                    y->draw_value[j]=end.paid[p];
-                    if(e.before[s]<e.before[p]) y->draw_down[j]=end.after[s]>end.after[p];
-                }
-                // An accepted meld is an overlapping outcome of a cut,
-                // never an input to the decision that offered the tile.
-                if(k==Cut || k==Reach)
-                    y->triggered[j]=f.called>=Chi && f.called<=Open && f.who==p;
-                // Compare with the order BEFORE our choice (also before the
-                // riichi deposit). Only the corresponding payer/winner can
-                // supply a conditional reversal. Other pairs stay unlabelled.
-                if(y->later_ron[j] && e.before[s]>e.before[p])
-                    y->reversal[j]=end.after[s]<end.after[p];
-                if(y->later_hit[j] && e.before[s]<e.before[p])
-                    y->reversal[j]=end.after[s]>end.after[p];
-            }
+            if(tracked && !direct) personal_outcome(e,end,j,f.called,f.who,y);
             const auto* reply=f.next_cut[p];
             if((k==Cut || k==Reach || call) && y->valid && !(e.pressure&(1<<s)) &&
                reply && !(e.pressure&(1<<p)) &&
@@ -418,3 +429,132 @@ extern "C" void wu_resolve(
     }
 #endif
 }
+
+// PRISM only. One small trace per live arm, never a second PPO trajectory.
+// Keep the first eligible response by each seat, not a log of all later moves.
+namespace wu_link {
+struct Trial {
+    int seat, kind, action, begin, pressure, eligible, before[4], stance[4], declare[4];
+};
+struct Result {
+    // Same order as Truth[1207:1251], followed by three rival draw flags.
+    int16_t declare[3], branch, later_hit[3], later_ron[3], later_points[3],
+            personal[3], arm, option, reversal[3], ron_gain[3], self_draw,
+            draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3],
+            draw_value[3], switched[3], rival_draw[3];
+};
+static_assert(sizeof(Trial)==18*4 && sizeof(Result)==47*2);
+inline bool offer(const Player& p,const Output& o,int s) {
+    return !(p.flags&Reached) && p.closed() && o.live>=4 && o.score[s]>=10;
+}
+inline void begin_trial(const Table& t,int a,Trial& r) {
+    const auto& o=t.o;
+    int s=o.turn,k=o.choices[a].kind();
+    r.seat=s;r.action=a;
+    // Pass at a ron, tsumo or kan prompt is not declining an open meld.
+    bool call=o.kind>=Chi && o.kind<=Open;
+    r.kind=(call || k==Cut || k==Reach) && o.n>1 && !(o.p[s].flags&Reached) ? k : -1;
+    r.begin=t.length+(k!=Pass);
+    r.pressure=k==Reach ? 1<<s : 0;
+    r.eligible=0;
+    for(int j=0;j<4;++j) {
+        if(o.p[j].flags&Reached) r.pressure|=1<<j;
+        if(offer(o.p[j],o,j)) r.eligible|=1<<j;
+        r.before[j]=wu_resident::place(o,j,nullptr);
+        r.stance[j]=r.declare[j]=-1;
+    }
+}
+inline void reply(const Table& t,int action,const long long* rows,int width,
+                  const uint8_t* safety,Trial& r) {
+    const auto& o=t.o;
+    int p=o.turn,s=r.seat;
+    if(r.kind<0 || o.kind!=Cut || p==s || r.stance[p]!=-1 || r.pressure&(1<<p)) return;
+    // Close this seat even when the first discard is uninformative.
+    r.stance[p]=-2;
+    int limit=1+(r.kind==Chi || r.kind==Pon);
+    for(int i=r.begin;i<t.length;++i) {
+        const auto& a=t.history[i];
+        int who=(a.code>>12)&3;
+        if(a.kind()==Reach || (a.kind()==Cut && (who==p || (who==s && !--limit)))) return;
+    }
+    Event e={};
+    e.pressure=r.pressure;
+    response(e,o,action,nullptr,rows,width,1,safety);
+    r.stance[p]=e.stance[s]>=0?e.stance[s]:-2;
+    if((r.eligible&(1<<p)) && offer(o.p[p],o,p)) {
+        for(int i=0;i<width;++i) if(rows[i*232]==action+1) {
+            r.declare[p]=o.choices[action].kind()==Reach?1:rows[i*232+15]==0?2:0;
+            break;
+        }
+    }
+}
+inline void finish_trial(const Trial& r,const Output& pre,const Table& t,Result& y) {
+    int s=r.seat,k=r.kind;
+    if(k<0) return;
+    int called=-1,who=-1;
+    if(t.length>r.begin) {
+        called=t.history[r.begin].kind();
+        who=(t.history[r.begin].code>>12)&3;
+    }
+    if(k==Pass && who==s && called>=Chi && called<=Open) return;
+    // The public discard class is recovered from the original PPO inputs.
+    y.arm=k==Cut ? 8 : k==Reach ? 1 : k==Pass ? 2 : k-Chi+3;
+    y.option=r.action+1;
+    Event e={},end={};
+    e.seat=s;e.kind=k;
+    const auto& post=t.o;
+    end.payer=-1;
+    if(post.result==8 && post.accepted>0) {
+        if(post.wins[0].source!=post.wins[0].seat) end.payer=post.wins[0].source;
+        for(int j=0;j<post.accepted;++j) won(end,pre,post,j);
+    }
+    int cuts=0;
+    for(int i=r.begin;i<t.length;++i) {
+        int kind=t.history[i].kind();
+        if(kind==Cut || kind==Reach || kind==Closed || kind==Added) ++cuts;
+    }
+    bool direct=end.payer==s && (((k==Cut || k==Reach) && !cuts) ||
+                                  ((k==Chi || k==Pon) && cuts==1));
+    for(int p=0;p<4;++p) {
+        e.before[p]=r.before[p];
+        end.after[p]=wu_resident::place(post,p,nullptr);
+    }
+    for(int j=0;j<3;++j) {
+        int p=(s+j+1)%4;
+        if(!direct) {
+            personal_outcome(e,end,j,called,who,&y);
+            y.rival_draw[j]=(end.winner[p]&3)==2;
+        }
+        if(r.stance[p]>=0) y.personal[j]=r.stance[p];
+        y.declare[j]=r.declare[p];
+    }
+}
+} // namespace wu_link
+
+#ifdef __CUDACC_RTC__
+#define WU_TRIAL_KERNEL extern "C" __global__ void
+#define WU_TRIAL_ROWS int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n)
+#else
+#define WU_TRIAL_KERNEL extern "C" void
+#define WU_TRIAL_ROWS for(int i=0;i<n;++i)
+#endif
+WU_TRIAL_KERNEL wu_trial_start(const wu_table::Table* states,const int* actions,wu_link::Trial* trials,int n) {
+    WU_TRIAL_ROWS { wu_link::begin_trial(states[2*i],actions[i],trials[i]); }
+}
+WU_TRIAL_KERNEL wu_trial_reply(const wu_table::Table* states,const wu_resident::Spec* specs,
+                              const long long* actions,const long long* rows,int width,
+                              const uint8_t* safety,wu_link::Trial* trials,int n) {
+    WU_TRIAL_ROWS {
+        int slot=specs[i].slot;
+        wu_link::reply(states[slot],int(actions[i]),rows+232*width*i,width,safety+42*i,trials[slot/2]);
+    }
+}
+WU_TRIAL_KERNEL wu_trial_finish(const wu_table::Table* states,const long long* slots,
+                               const wu_link::Trial* trials,wu_link::Result* out,int n) {
+    WU_TRIAL_ROWS {
+        int slot=int(slots[i]);
+        wu_link::finish_trial(trials[i],states[slot^1].o,states[slot],out[i]);
+    }
+}
+#undef WU_TRIAL_ROWS
+#undef WU_TRIAL_KERNEL

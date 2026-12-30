@@ -13,6 +13,16 @@ EXTRA_GAP = "vrpo_policy_gap_extra"
 Q2_KEEP = {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1.0}
 
 
+def response_weight(value=None):
+    """Relative to the existing private prediction tasks, never the PPO reward."""
+    if value is None:
+        value = os.getenv("WU_PRISM_RESPONSE_WEIGHT", "0.10")
+    value = float(value)
+    if not 0 <= value <= 1:
+        raise ValueError("--prism-response-weight must be in [0, 1]")
+    return value
+
+
 def parse_keep(value):
     """A supplied list replaces all overrides. Unlisted categories retain 100%."""
     if value in ("", "default"):
@@ -142,6 +152,7 @@ def profile(row):
         standings,
         layout,
         bool(row.get("defense.response.matches")),
+        row.get("prism_response_weight", session.get("prism_response_weight", 0)),
     )
 
 
@@ -154,12 +165,12 @@ def allocation(layout):
 
 
 def summary(key):
-    actions, rate, overrides, standings, layout, push_fold = key
+    actions, rate, overrides, standings, layout, push_fold, weight = key
     extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
-        f"{extra}오판 슬롯 {flag}  유지율 {overrides}"
+        f"{extra}오판 슬롯 {flag}  유지율 {overrides}  나 vs 상대 보조 ×{weight:g}"
     )
 
 
@@ -295,10 +306,23 @@ def show(rows, last, *, effect=None):
         ):
             break
         selected.append(row)
-    actions, rate, _overrides, standings, _layout, push_fold = chosen
+    actions, rate, _overrides, standings, _layout, push_fold, _weight = chosen
     print(
         f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  {summary(chosen)}"
     )
+    if _weight:
+        measured = [r for r in selected if "aux_prism_response" in r]
+        n = len(measured)
+        trials = sum(r.get("prism_response_trials", 0) for r in selected)
+        result = (
+            (
+                f"결과 {sum(r['aux_prism_response'] for r in measured) / n:.6f}  "
+                f"차이 {sum(r['aux_prism_response_gap'] for r in measured) / n:.6f}"
+            )
+            if n
+            else "손실 미측정"
+        )
+        print(f"나 vs 상대  수집 {trials:,}분기  보조 손실 갱신 평균  {result}")
     c = Counter()
     for r in selected:
         c.update(

@@ -126,11 +126,34 @@ def evidence_settings(args, mode, saved=None):
         value = getattr(args, key, None)
         active = enabled and (key != "event_shuffle" or evidence["river_risk"])
         prior = saved.get(key, 0.0 if saved or not active or mode != "vrpo" else rate)
-        if saved and value is not None and value != prior:
+        # Placement resumes with clean Actor inputs even if the old run
+        # deliberately perturbed public forecasts. Keep legacy recipes intact.
+        if value is None and evidence["placement_outcomes"]:
+            value = 0.0
+        if saved and value is not None and value != prior and value != 0.0:
             raise ValueError(f"changing {key} requires a new run")
         evidence[key] = prior if value is None else value
     check_event_rates(evidence)
     return evidence
+
+
+def event_history(saved, config, completed):
+    """Old manifests used the same rates for every saved checkpoint."""
+    history = list(saved.get("event_history", []))
+    if saved and not history:
+        history.append(dict(first=1, **{k: saved.get(k, 0.0) for k in EVENT_RATES}))
+    rates = {k: config.get(k, 0.0) for k in EVENT_RATES}
+    while history and history[-1]["first"] > completed:
+        history.pop()
+    if not history or any(history[-1][k] != v for k, v in rates.items()):
+        history.append(dict(first=completed + 1, **rates))
+    return history
+
+
+def rates_at(config, step):
+    history = config.get("event_history", [])
+    source = next((row for row in reversed(history) if row["first"] <= step), config)
+    return tuple(float(source.get(k, 0)) for k in EVENT_RATES)
 
 
 def check_event_rates(config):
@@ -659,7 +682,9 @@ def settings(args, count, saved=None, *, completed=0):
     if saved and any(
         saved.get(k, v) != v
         for k, v in config.items()
-        if not (elastic and k == "shards") and k not in UPGRADES
+        if not (elastic and k == "shards")
+        and k not in UPGRADES
+        and k not in EVENT_RATES
     ):
         raise ValueError(
             "WU settings changed. Choose a new --out or resume without overrides"

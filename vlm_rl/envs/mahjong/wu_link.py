@@ -167,3 +167,58 @@ def validate(data, paths, supervision):
         np.testing.assert_array_equal(price, t.opponent_scores)
         np.testing.assert_array_equal(row[1196:1199], t.turns)
         np.testing.assert_array_equal(row[event_forecast.LABELS], t.meld_goals)
+
+
+TRIAL_FIELDS = 47
+
+
+def begin_trials(pool, actions):
+    """Save just the root classification context, never individual trial histories."""
+    pool.trials = wu_resident.zeros(pool, len(actions), 18)
+    chosen = wu_resident.upload(pool, np.asarray(actions, dtype=np.int32))
+    wu_resident.run(pool, "wu_trial_start", len(actions), chosen, pool.trials)
+
+
+def trial_reply(pool, specs, actions, inputs):
+    """Read the already computed public safety flags and shanten rows before play."""
+    rows, safety = inputs[7], inputs[8]
+    if (
+        rows.size(-1) != 232
+        or safety.shape[1:] != (14, 3)
+        or specs.shape != (len(actions), 21)
+    ):
+        raise ValueError("invalid PRISM response layout")
+
+    def array(t, dtype):
+        t = torch.as_tensor(t).to(dtype).contiguous()
+        return t if pool.cuda else t.cpu().numpy()
+
+    wu_resident.run(
+        pool,
+        "wu_trial_reply",
+        len(actions),
+        array(specs, torch.int32),
+        array(actions, torch.long),
+        array(rows, torch.long),
+        rows.size(1),
+        array(safety, torch.uint8),
+        pool.trials,
+    )
+
+
+def finish_trials(pool, slots):
+    from . import wu_review
+
+    out = torch.full(
+        (len(slots), TRIAL_FIELDS), -1, dtype=torch.int16, device=slots.device
+    )
+    slots = slots.long().contiguous()
+    wu_resident.run(
+        pool,
+        "wu_trial_finish",
+        len(slots),
+        slots if pool.cuda else slots.numpy(),
+        pool.trials,
+        out if pool.cuda else out.numpy(),
+    )
+    return wu_review.stage_report(out) if pool.cuda else (None, out)

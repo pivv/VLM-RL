@@ -228,6 +228,8 @@ def preflight(args, mark=print):
         print(
             f"일반·PRISM  상대 한 자리 예측 일부 가림 {plan.event_mask:.1%}  확신도 변경 {plan.event_noise:.1%}  대기 교환 시도 {plan.event_shuffle:.1%}"
         )
+    else:
+        print("일반·PRISM  Actor 예측 교란 끔")
     if plan.critic_mode == "vrpo":
         from vlm_rl.envs.mahjong.vrpo import PRACTICE_LR_FACTOR
 
@@ -959,6 +961,7 @@ def watch(args, info):
             "prism_layout",
             "rank_prism",
             "rank_prism_version",
+            "prism_response_weight",
             "prism_keep",
             "prediction_prism_rate",
         )
@@ -972,6 +975,9 @@ def watch(args, info):
             env={
                 **os.environ,
                 "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_PRISM_RESPONSE_WEIGHT": str(
+                    session.get("prism_response_weight", 0)
+                ),
                 "WU_PRISM_LAYOUT": session.get("prism_layout", "classic"),
                 "WU_RANK_PRISM": str(int(session.get("rank_prism", False))),
                 "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
@@ -1181,6 +1187,14 @@ def train(args):
             print("일반 대국 PRISM 오판 검토 꺼짐")
         with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
             info = preflight(args, mark)
+        if info.get("placement_outcomes"):
+            weight = getattr(args, "prism_response_weight", None)
+            if weight is None:
+                weight = previous.get("prism_response_weight")
+            sampling["prism_response_weight"] = prism.response_weight(weight)
+            print(
+                f"일반 PRISM 나 vs 상대 보조 ×{sampling['prism_response_weight']:g}  결과 80% · 차이 20%"
+            )
         if meta.exists():
             pointer = review.latest(out)
             done = review.read(pointer)["step"] if pointer else 0
@@ -1214,6 +1228,12 @@ def train(args):
                 print("WU E2E 생략  본 학습 시작", flush=True)
             else:
                 e2e(args, info)
+        info["event_history"] = options.event_history(old, info, done if old else 0)
+        if info.get("placement_outcomes"):
+            rates = tuple(info[k] for k in options.EVENT_RATES)
+            print(
+                f"예측기 입력  가림 {rates[0]:.1%}  확신도 변경 {rates[1]:.1%}  대기 교환 {rates[2]:.1%}"
+            )
         info.setdefault("sessions", []).append(
             {
                 "start": now(),
@@ -1511,6 +1531,11 @@ def _main():
             cmd.add_argument(
                 "--prism-keep",
                 help="replace normal PRISM keep rates, e.g. defense_sacrifice=0.5,hand_change=0.5,wait_switch=1 or default",
+            )
+            cmd.add_argument(
+                "--prism-response-weight",
+                type=prism.response_weight,
+                help="normal placement training only, PRISM personal supervision multiplier (0 disables, default 0.1)",
             )
             cmd.add_argument(
                 "--prediction-prism-rate",

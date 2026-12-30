@@ -76,14 +76,29 @@ def local_plan(plan, shard, schedule, tensors):
             return selected.to(local.device, non_blocking=True)
 
     local.reviews = select(plan.reviews)
-    # Only the per-step index follows the shard permutation. Its compact
-    # lookup table is shared across steps and has no rollout dimension.
-    return local, {
-        key: value.to(local.device, non_blocking=True)
-        if key == "rank_trials" and value is not None
-        else select(value)
+    # Share an index for both kinds of labels. Transfer only this shard's
+    # roots, retaining the empty row on ranks with no PRISM comparison.
+    lookup = ("rank_trials", "response_trials")
+    data = {
+        key: select(value)
         for key, value in tensors.items()
+        if key not in lookup and key != "rank_index"
     }
+    index = tensors.get("rank_index")
+    if index is not None:
+        source = index.index_select(0, ids)
+        present = source != 0
+        compact = present.cumsum(0, dtype=torch.int32).masked_fill_(~present, 0)
+        data["rank_index"] = compact.to(local.device, non_blocking=True)
+        selected = torch.cat((source.new_zeros(1), source[present]))
+        for key in lookup:
+            if tensors.get(key) is not None:
+                data[key] = (
+                    tensors[key]
+                    .index_select(0, selected)
+                    .to(local.device, non_blocking=True)
+                )
+    return local, data
 
 
 def _learn(

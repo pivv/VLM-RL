@@ -135,7 +135,13 @@ def main_group(requests):
             job.dispatch.prepared_forward = inputs, (logits, *heads)
         else:
             job.dispatch.joint_logits = logits
-            if getattr(job.dispatch, "rollin", None) is not None:
+            pool = getattr(job.dispatch, "branch_pool", None) or getattr(
+                job.dispatch, "pool", None
+            )
+            if (
+                getattr(job.dispatch, "rollin", None) is not None
+                or getattr(pool, "trials", None) is not None
+            ):
                 job.dispatch.rollin_inputs = inputs
         start = end
 

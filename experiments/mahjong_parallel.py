@@ -76,10 +76,11 @@ def infer(
     if getattr(getattr(dispatch, "pool", None), "cuda", False):
         u = u.to(dispatch.pool.states.device, non_blocking=True)
     if actor_only:
+        trace = getattr(getattr(dispatch, "pool", None), "trials", None) is not None
         logits = getattr(dispatch, "joint_logits", None)
         if logits is not None:
             dispatch.joint_logits = None
-        elif getattr(dispatch, "rollin", None) is not None:
+        elif trace or getattr(dispatch, "rollin", None) is not None:
             inputs = model._inputs(obs)
             dispatch.rollin_inputs = inputs
             logits = model(inputs, actor_only=True)[0]
@@ -96,6 +97,12 @@ def infer(
     actions, lp = sample_actions(logits, u)
     if actor_only:
         if dispatch is not None:
+            if trace and dispatch.specs is not None:
+                from vlm_rl.envs.mahjong import wu_link
+
+                wu_link.trial_reply(
+                    dispatch.pool, dispatch.specs, actions, dispatch.rollin_inputs
+                )
             if getattr(dispatch, "rollin", None) is not None:
                 wave, take, index = dispatch.rollin
                 wave.record(dispatch.rollin_inputs, actions, lp, take, index)

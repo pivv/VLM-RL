@@ -311,7 +311,7 @@ class DeviceBatches:
         self.token_slots = 0
         self.token_capacity = 0
 
-    def batches(self, sizes, *, nonzero=None):
+    def batches(self, sizes, *, nonzero=None, sparse=None):
         # Determine the same proportional counts before the epoch, including
         # uneven final microbatches. Never download a permutation.
         remaining = np.array([len(s.rows) for s in self.shards])
@@ -357,6 +357,22 @@ class DeviceBatches:
             sizes[perm] = np.diff(host[perm], prepend=0)
             orders = [(compact, host - sizes, widths)]
             wu_fast.skip_rollin_ties(int(self.n - sizes.sum()))
+        if sparse is not None:
+            # Positions inside each shuffled microbatch, not rollout IDs. A
+            # single compaction per epoch keeps nonzero() off the PPO hot path.
+            if (
+                len(self.shards) != 1
+                or nonzero is not None
+                or sparse.shape != (self.n,)
+            ):
+                raise ValueError("sparse labels require a single unfiltered shard")
+            order, starts, _ = orders[0]
+            ids = self.shards[0].rows[:, 0].index_select(0, order)
+            positions = sparse.index_select(0, ids).nonzero().flatten()
+            ends = torch.from_numpy(np.stack((starts, starts + counts[0]), 1)).to(
+                order.device
+            )
+            intervals = torch.searchsorted(positions, ends).cpu().tolist()
         bounds = None
         if len(self.shards) == 1 and self.shards[0].extents is not None:
             order, starts, _ = orders[0]
@@ -386,7 +402,11 @@ class DeviceBatches:
                 dims = (width, None, quotes, options, draws)
             self.token_slots += k * width
             self.token_capacity += k * self.max_tokens
-            yield self._assemble(parts, k, width, dims)
+            batch = self._assemble(parts, k, width, dims)
+            if sparse is not None:
+                lo, hi = intervals[j]
+                batch = (*batch, positions[lo:hi] - int(starts[j]))
+            yield batch
 
     def _assemble(self, parts, k, width, dims=None):
         # A replica on every collection device is the common case. Only
@@ -425,7 +445,7 @@ class DeviceBatches:
             result.append(decode_field(field, *spec))
         return tuple(result)
 
-    def epoch(self, size, microbatch):
+    def epoch(self, size, microbatch, *, sparse=None):
         if hasattr(self, "partition"):
             schedule = self.partition
         else:
@@ -434,8 +454,6 @@ class DeviceBatches:
                 for logical, _, _ in _splits(self.n, size)
                 for k, first, last in _splits(logical, microbatch)
             ]
-        stream = self.batches([row[0] for row in schedule])
-        for (_, logical, first, last), (ids, inputs, truth) in zip(
-            schedule, stream, strict=True
-        ):
-            yield ids, logical, first, last, inputs, truth
+        stream = self.batches([row[0] for row in schedule], sparse=sparse)
+        for (_, logical, first, last), batch in zip(schedule, stream, strict=True):
+            yield batch[0], logical, first, last, *batch[1:]

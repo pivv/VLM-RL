@@ -14,7 +14,7 @@ from experiments import mahjong_wu_graph as accel
 from experiments import mahjong_wu_joint as joint
 from experiments.mahjong_parallel import sample_actions
 from experiments.mahjong_wu_schedule import TrialSchedule
-from vlm_rl.envs.mahjong import latency, wt_batch, wu_review
+from vlm_rl.envs.mahjong import latency, wt_batch, wu_link, wu_review
 
 
 @latency.timed("environment")
@@ -54,6 +54,12 @@ class Joined(TrialSchedule):
         self.utilities = first.utilities
         self.engine = copy(first.engine)
         self.engine.walls = copy(first.engine.walls)
+        if getattr(first.engine, "trials", None) is not None:
+            self.engine.trials = torch.cat(
+                [torch.as_tensor(w.engine.trials) for w in waves]
+            )
+            if not self.engine.cuda:
+                self.engine.trials = self.engine.trials.numpy()
         if len(self.models) != 1 or any(
             w.models != self.models
             or w.rolling is None
@@ -110,6 +116,8 @@ class Joined(TrialSchedule):
             w.states = self.states[2 * start : 2 * end]
             w.engine.states = w.states if self.engine.cuda else w.states.numpy()
             w.slot = self.slot[start:end] - 2 * start
+            if getattr(self.engine, "trials", None) is not None:
+                w.engine.trials = self.engine.trials[start:end]
             w.tick = self.tick
             w.ended = self.ended[start:end]
             w.rng.state = self.rng.state[4 * start : 4 * end]
@@ -225,6 +233,8 @@ class Joined(TrialSchedule):
             d = work.dispatch
             u = self.uniforms.index_select(0, self.order[: len(d.tables)])
             actions, lp = sample_actions(d.joint_logits, u)
+            if getattr(self.engine, "trials", None) is not None:
+                wu_link.trial_reply(self.engine, d.specs, actions, d.rollin_inputs)
             if d.rollin is not None:
                 self.record(d, actions, lp)
             slot, wall = d.specs[:, 0], d.specs[:, 1]

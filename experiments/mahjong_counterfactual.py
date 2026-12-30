@@ -24,6 +24,7 @@ from vlm_rl.envs.mahjong import (
     latency,
     placement,
     wu_inputs,
+    wu_link,
     wu_resident,
     wu_review,
     wu_rollout,
@@ -49,6 +50,8 @@ class Comparison:
     audit: dict | None = None
     effect_tags: tuple[str, ...] = ()
     rank_trials: tuple[int, ...] = ()  # alternative seat rank (0..3), +4 at match end
+
+    response_trials: bytes = b""  # root only, [wall, physical action, private outcome]
 
     def contrasts(self):
         return (self, *self.additional)
@@ -533,6 +536,7 @@ def trial_batches(
     rollin=None,
     joined=False,
     rank_labels=False,
+    response_labels=False,
 ):
     """Run every arm to settlement, batching by frozen model across tables.
 
@@ -610,6 +614,9 @@ def trial_batches(
                 paired_rng=True,
                 trial_walls=direct,
             )
+    trial_trace = response_labels and resident and active and predict is infer
+    if trial_trace:
+        wu_link.begin_trials(engine, [roots[i].actions[a] for i, _, a, *_ in active])
     if rollin is not None and active and schedule is None:
         raise ValueError("WU roll-in requires the resident PRISM schedule")
     device_moves = pipeline and resident and engine.cuda
@@ -650,6 +657,7 @@ def trial_batches(
         else [[[0.0] * width for _ in range(repeats)] for _ in roots]
     )
     settled = {} if rank_labels else None
+    final_slots = {} if trial_trace and schedule is None else None
     pending = []
     previous_steps = steps if device_moves else 0
     while active:
@@ -671,6 +679,8 @@ def trial_batches(
                 index, trial, arm, t, streams = row
                 if t.phase != "play":
                     seat = roots[index].table.turn
+                    if final_slots is not None:
+                        final_slots[t.slot // 2] = t.slot
                     if rank_labels and arm:
                         start = (t.board.oya - t.board.current_round) % 4
                         rank = placement.index(t.scores(), seat, start)
@@ -716,7 +726,8 @@ def trial_batches(
                 if resident
                 and predict is infer
                 and (
-                    lanes[0].pool.cuda
+                    trial_trace
+                    or lanes[0].pool.cuda
                     or wu_inputs.enabled(lanes[0].pool)
                     or rollin is not None
                 )
@@ -838,6 +849,17 @@ def trial_batches(
 
     if not roots:
         return
+    outcomes = None
+    if trial_trace:
+        slots = (
+            schedule.slot
+            if schedule is not None
+            else torch.tensor(
+                [final_slots[i] for i in range(len(engine.trials))],
+                device=torch.as_tensor(engine.states).device,
+            )
+        )
+        pending_outcomes, outcomes = wu_link.finish_trials(engine, slots)
     means = None
     if schedule is not None:
         ready, metrics = schedule.outcomes(
@@ -884,13 +906,18 @@ def trial_batches(
         if rank_labels:
             ranks = [[settled[i, j, t] for t in range(repeats)] for i, j in pairs]
 
+    if outcomes is not None:
+        if pending_outcomes is not None:
+            wu_review.wait_report(pending_outcomes, "prism_outcomes_wait_ns")
+        counts["prism_response_trials"] += len(outcomes)
+        outcomes = outcomes.numpy()
     if rank_labels:
         counts["prism_hand_rank_trials"] += len(ranks) * repeats
         counts["prism_final_rank_trials"] += sum(x >= 4 for row in ranks for x in row)
     counts["branch_steps"] += steps
     counts["branch_rollouts"] += sum(len(r.actions) for r in roots) * repeats
     counts["branch_pairs"] += len(roots)
-    cursor = 0
+    cursor = offset = 0
     for i, root in enumerate(roots):
         comparisons = []
         if schedule is not None:
@@ -922,11 +949,16 @@ def trial_batches(
                     rank_trials=tuple(ranks[cursor - 1]) if rank_labels else (),
                 )
             )
+        end = offset + repeats * len(root.actions)
         first = replace(
             comparisons[0],
+            response_trials=outcomes[offset:end].tobytes()
+            if outcomes is not None
+            else b"",
             additional=tuple(comparisons[1:]),
             effect_tags=effect.tags(root),
         )
+        offset = end
         labels["branch", root.obs_id] = first
         if first.additional:
             counts["branch_extra_actions"] += len(first.additional)
@@ -1484,13 +1516,15 @@ def review_after(policy, review, *, batch_size=None, audit_batches=None):
     )
 
 
-def placement_bank(steps, supervision, device):
+def placement_bank(steps, supervision, device, *, responses=False):
     """Keep repeated rank labels sparse. Only observations with PRISM get trial rows."""
-    roots, trials = [], []
+    roots, trials, comparisons = [], [], []
     for i, step in enumerate(steps):
         pair = supervision.get(("branch", id(step.obs)))
         if pair is not None and pair.rank_trials:
             roots.append(i)
+            if responses:
+                comparisons.append(pair)
             trials.append(
                 [
                     (c.alternative, rank)
@@ -1499,17 +1533,22 @@ def placement_bank(steps, supervision, device):
                 ]
             )
     if not roots:
-        return None, None
+        return (None, None, None) if responses else (None, None)
     index = np.zeros(len(steps), dtype=np.int32)
     index[roots] = np.arange(1, len(roots) + 1)
     # Index zero is the common empty row. A missing trial is not first place.
     packed = np.full((len(roots) + 1, max(map(len, trials)), 2), -1, dtype=np.int16)
     for i, row in enumerate(trials, 1):
         packed[i, : len(row)] = row
-    return (
+    result = (
         torch.from_numpy(index).to(device, non_blocking=True),
         torch.from_numpy(packed).to(device, non_blocking=True),
     )
+    if responses:
+        from vlm_rl.envs.mahjong import wu_trial_loss
+
+        return *result, wu_trial_loss.bank(comparisons, device)
+    return result
 
 
 def comparison_bank(steps, supervision, device):

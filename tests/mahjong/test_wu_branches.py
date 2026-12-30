@@ -79,6 +79,8 @@ def test_joined_prism_preserves_settlements_and_rollins(monkeypatch, device):
             coalesce=True,
             joined=joined,
             rollin=archive,
+            rank_labels=True,
+            response_labels=True,
         )
         queue = cf.PairedPipeline(
             4, play, repeats=2, sources=len(roots), arm_budget=16, joined=joined
@@ -113,6 +115,11 @@ def test_joined_prism_preserves_settlements_and_rollins(monkeypatch, device):
     labels, counts, baseline = run(False)
     assert counts["branch_rollouts"] == 2 * sum(len(r.actions) for r in roots)
     assert len(labels["branch", 1114].contrasts()) == 6
+    assert counts["prism_response_trials"] == counts["branch_rollouts"]
+    trials = np.frombuffer(labels["branch", 1114].response_trials, np.int16).reshape(
+        2, 7, 47
+    )
+    np.testing.assert_array_equal(trials[..., 17], np.tile(np.arange(1, 8), (2, 1)))
 
     def reject_fork(table):
         pytest.fail("device-only waves must not mirror each PRISM arm in Python")
