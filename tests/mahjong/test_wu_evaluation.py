@@ -44,6 +44,34 @@ def test_stable_schedule_and_previous():
     assert len(ev.stages(8192, 10)) == len(jobs)
 
 
+def test_late_ftt_replaces_local_references_only_in_standard_interim():
+    from experiments import mahjong_wu_compare as compare
+
+    def plan(suite):
+        return ev.stages(8192, 1, suite, "0x4x8", 18_000_000, "spiral", 2_000_000, "2x")
+
+    standard, full, core = map(plan, ("standard", "all", "core"))
+    assert standard[-1].pairs == ()
+    after = [s for s in standard if s.matches > 204_800 and s.pairs]
+    assert len(after) == 27
+    assert (after[0].step, after[0].matches) == (155, 409_600)
+    for s, f, c in zip(standard, full, core, strict=True):
+        assert (s.step, s.matches, s.model) == (f.step, f.matches, f.model)
+        assert s.model == c.model
+        assert set(dict(c.pairs)).issubset({"mahjax", "epsilon"})
+        if s.matches == 204_800:
+            assert dict(s.pairs) == dict.fromkeys(
+                ("wh", "previous", "wt", "mahjax", "epsilon"), 128
+            )
+        if s in after:
+            assert s.pairs == tuple((k, n) for k, n in f.pairs if k not in ("wh", "wt"))
+            assert tuple(dict(s.pairs)) == ("previous", "mahjax", "epsilon", "miai-c")
+    assert compare.SUITES["standard"] == ("wh", "wt", "mahjax", "epsilon")
+    assert compare._preflight_players("standard").count("miai-c") == 1
+    assert compare._preflight_players("all") == compare.SUITES["all"]
+    assert compare._preflight_players("core") == compare.CORE
+
+
 def test_core_only_at_milestones(tmp_path):
     run = {"tables_per_gpu": 1024, "shards": 2}
     with ev.alongside(tmp_path, False, 2, "core"):
@@ -51,6 +79,62 @@ def test_core_only_at_milestones(tmp_path):
     assert [s.matches for s in jobs if s.pairs] == [54400, 102400]
     assert all(dict(s.pairs) == {"mahjax": 16, "epsilon": 16} for s in jobs if s.pairs)
     assert [s.model for s in jobs] == [s.model for s in ev.stages(2048, 1)]
+
+
+def test_interim_timing_uses_matching_cpu_games_and_resumed_progress(
+    tmp_path, monkeypatch, capsys
+):
+    from experiments import mahjong_wu as wu
+
+    run = {
+        "tables_per_gpu": 1024,
+        "shards": 8,
+        "wu_matches": 18_000_000,
+        "wu_eval_through": 2_000_000,
+        "wu_packing": "0x4x8",
+        "wu_curriculum": "spiral",
+        "wu_riichi_drill": "2x",
+    }
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / "commit-0132.json", {"step": 132})
+    for s in ev.plan_for_run(run):
+        if s.step >= 129:
+            break
+        for name, n in s.pairs:
+            gpu = s.step == 126
+            ev.journal(
+                tmp_path,
+                {
+                    "type": "arena",
+                    "id": [s.step, name],
+                    "step": s.step,
+                    "opponent": name,
+                    "result": {"pairs": n},
+                    "timing": {
+                        "games": 2 * n,
+                        "elapsed": 1 if gpu else 20 * n,
+                        "device": "cuda" if gpu else "cpu",
+                        "tables": 32,
+                    },
+                },
+            )
+    folder = tmp_path / "arena-progress/0129/wh"
+    folder.mkdir(parents=True)
+    log = folder / "match.log"
+    log.write_text("대결 1종\n[past] cpu  완료 18/156반장  진행 14탁  정산 312국\n")
+    args = ["wu", "arena-results", "--out", str(tmp_path), "--timing"]
+    monkeypatch.setattr("sys.argv", args)
+    with ev.lock(folder / "compare.lock"):
+        wu.main()
+    printed = capsys.readouterr().out
+    assert "처리 118/1,280반장  남은 대결 약 3시간 13분" in printed
+    assert "118/256반장  남은 시간 약 23분 0초" in printed
+    assert "처리 0/256반장  측정 가능한 상대만 약 32분 0초" in printed
+    assert "miai-c" in printed and "시간 미측정" in printed
+    assert "181회" not in printed
+    monkeypatch.setattr("sys.argv", args + ["--step", "116", "--opponent", "epsilon"])
+    wu.main()
+    assert "64/64반장  완료  실측 10분 40초" in capsys.readouterr().out
 
 
 def test_pending_progress_tracks_live_tables_without_reusing_old_attempt(

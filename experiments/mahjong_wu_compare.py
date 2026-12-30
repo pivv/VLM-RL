@@ -229,7 +229,7 @@ def adapter(path):
 def setup_opponent(opponent, env):
     from experiments.rollout_pool import lock
 
-    if opponent in ("miai-a", "miai-c"):
+    if opponent == "miai-a":
         opponent = "miai"
     refs = ROOT / "runs/refs"
     refs.mkdir(parents=True, exist_ok=True)
@@ -238,11 +238,16 @@ def setup_opponent(opponent, env):
         or (opponent in CORE and (refs / "players/.wu-core-ready").exists())
     ):
         env = dict(env, WU_ARENA_OFFLINE="1")
-    family = "miai" if opponent == "miai-h" else opponent
+    family = "miai" if opponent in ("miai-h", "miai-c") else opponent
     with lock(refs / f"{family}.lock"):
         subprocess.run(
             ["bash", "scripts/mahjong_opponents.sh", opponent], env=env, check=True
         )
+
+
+def _preflight_players(suite):
+    # Include late FTT opponents even when the final tournament is unchanged.
+    return (*SUITES[suite], "miai-c") if suite == "standard" else SUITES[suite]
 
 
 def prepare(check_only, mortal=False, suite="standard"):
@@ -270,11 +275,12 @@ def prepare(check_only, mortal=False, suite="standard"):
     )
     # Use the JDK in the shared checkout even if the CPU node has a system JDK.
     env.pop("JAVA_HOME", None)
-    for name in (*SUITES[suite], *(["mortal"] if mortal else [])):
+    players = _preflight_players(suite)
+    for name in (*players, *(["mortal"] if mortal else [])):
         if name in REFERENCES:
             continue
         print(f"{name}  {'오프라인 검사' if check_only else '준비'}", flush=True)
-        if name not in ("miai-a", "miai-c"):
+        if name not in ("miai-a", "miai-c") or "miai" not in players:
             setup_opponent(name, env)
         subprocess.run(
             ["bash", "scripts/mahjong_arena.sh", name, "--check-only"],
@@ -285,9 +291,7 @@ def prepare(check_only, mortal=False, suite="standard"):
         marker = ".wu-ready" if suite == "all" else ".wu-core-ready"
         (ROOT / "runs/refs/players" / marker).touch()
     print(
-        "WU 대결 준비 완료  "
-        + ", ".join(SUITES[suite])
-        + (", Mortal-S42" if mortal else "")
+        "WU 대결 준비 완료  " + ", ".join(players) + (", Mortal-S42" if mortal else "")
     )
 
 
@@ -500,7 +504,7 @@ def smoke(devices, mortal=False, suite="standard"):
         WU_ARENA_OFFLINE="1",
         CUDA_VISIBLE_DEVICES="",
     )
-    for name in (*SUITES[suite], *(["mortal"] if mortal else [])):
+    for name in (*_preflight_players(suite), *(["mortal"] if mortal else [])):
         if name in REFERENCES:
             continue
         try:

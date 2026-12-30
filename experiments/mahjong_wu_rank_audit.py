@@ -1318,6 +1318,11 @@ def main():
     p.add_argument("--report", type=Path)
     p.add_argument("--model", type=Path)
     p.add_argument(
+        "--compare-step",
+        type=int,
+        help="rescore a saved --riichi report with another checkpoint on identical decisions and walls",
+    )
+    p.add_argument(
         "--riichi",
         action="store_true",
         help="pair WU declarations with a hold on exactly the same tile through hand settlement",
@@ -1371,6 +1376,16 @@ def main():
         help="score the declaration gate against an existing matching --riichi report",
     )
     args = p.parse_args()
+    if args.compare_step is not None and (
+        not args.from_report
+        or args.compare_step < 1
+        or args.batch < 1
+        or args.discard_check
+        or args.paired_riichi
+    ):
+        p.error(
+            "--compare-step requires --from-report with saved riichi trials and a positive step and batch"
+        )
     if args.discard_examples < 0 or (
         args.discard_group != "all" and not args.discard_check
     ):
@@ -1410,11 +1425,38 @@ def main():
             or args.model
             or args.audit
             or args.riichi
-            or (args.report and not args.discard_check)
+            or (args.report and not (args.discard_check or args.compare_step))
         ):
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
+            if args.compare_step:
+                from experiments.mahjong_wu_gap_check import compare
+
+                if args.report and (
+                    args.report.exists() or not args.report.parent.is_dir()
+                ):
+                    p.error(
+                        f"기존 폴더에 새 결과 파일 이름을 지정하세요  {args.report}"
+                    )
+                result = compare(args, report, read_game)
+                if args.report:
+                    with args.report.open("x") as f:
+                        json.dump(
+                            {"gap_check": result},
+                            f,
+                            ensure_ascii=False,
+                            allow_nan=False,
+                        )
+                    print(f"결과 저장  {args.report}")
+                return
+            if report.get("gap_check"):
+                from experiments.mahjong_wu_gap_check import display
+
+                if args.discard_check or args.paired_riichi:
+                    p.error("use the original decision report for this check")
+                display(report["gap_check"])
+                return
             if report.get("discard_check"):
                 from experiments.mahjong_wu_discard_check import display
 

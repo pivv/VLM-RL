@@ -1,0 +1,277 @@
+"""Rescore frozen riichi/hold trials without changing the continuation policy."""
+
+from argparse import Namespace
+
+import numpy as np
+import torch
+
+from experiments import mahjong_wu_audit as audit
+from experiments import mahjong_wu_evaluation as arena
+from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_discard_check import decisions
+from experiments.mahjong_wu_placement import paired_interval
+from vlm_rl.envs.mahjong import wt_batch
+
+
+def _forecast(action):
+    p = np.asarray(action["later_by_seat"])
+    if p.shape != (3, 2) or len(action["rival_draw_by_seat"]) != 3:
+        raise ValueError("상대별 리치 예측 형식 오류")
+    return [
+        *p[:, 0],
+        *p[:, 1],
+        action["self_draw"],
+        np.mean(action["rival_draw_by_seat"]),
+    ]
+
+
+def _events(arm):
+    # Archived trials preserve winners of each ron but only a flag for rival draws.
+    return [
+        *(int(j in arm[k]) for k in ("later_to", "ron_from") for j in range(3)),
+        int(arm["won"] and not arm["ron_from"]),
+        int(arm["rival_draw"]) / 3,
+    ]
+
+
+def score(rows, forecasts):
+    """Matched MSE reductions. Keep the three rival-specific targets distinct."""
+    sites, events = [], []
+    for i, row in enumerate(rows):
+        expected = [a["index"] for a in row["actions"]]
+        for trial in row["trials"]:
+            if [a["action"] for a in trial] != expected:
+                raise ValueError("저장된 선언·보류 분기 순서 불일치")
+            if any(a["direct"] for a in trial):
+                continue
+            sites.append(i)
+            events.append([_events(a) for a in trial])
+    if not sites:
+        raise ValueError("첫 타패를 양쪽 모두 통과한 분기가 없습니다.")
+    seeds = np.array([rows[i]["seed"] for i in sites])
+    pressure = np.array([rows[i]["threat"] == "reach" for i in sites])
+    order = sorted(forecasts)
+    values = np.array([forecasts[k] for k in order], dtype=float)
+    if (
+        values.shape != (len(order), len(rows), 2, 8)
+        or not np.isfinite(values).all()
+        or ((values < 0) | (values > 1)).any()
+    ):
+        raise ValueError("유효하지 않은 리치 예측값")
+    # [reference + checkpoints, walls, actions, event fields]
+    all_values = np.concatenate([np.asarray(events)[None], values[:, sites]], axis=0)
+    gaps = 100 * (all_values[:, :, 0] - all_values[:, :, 1])
+    results = []
+
+    def measure(label, delta, mask):
+        if not mask.any():
+            return
+        y = delta[0, mask]
+        p = delta[1:, mask]
+        error = p - y
+        mse = np.square(error).mean(-1)
+        gain = np.square(y).mean(-1) - mse
+        change = mse[:-1] - mse[1:]
+        results.append(
+            {
+                "label": label,
+                "walls": int(mask.sum()),
+                "actual": float(y.mean()),
+                "predictions": p.mean((1, 2)).tolist(),
+                "biases": error.mean((1, 2)).tolist(),
+                "vs_zero": gain.mean(1).tolist(),
+                "vs_zero_ci": paired_interval(seeds[mask], gain[-1]),
+                "gains": change.mean(1).tolist(),
+                "intervals": [paired_interval(seeds[mask], d) for d in change],
+            }
+        )
+
+    all_walls = np.ones(len(sites), dtype=bool)
+    measure("이후 방총", gaps[..., :3], all_walls)
+    measure("내 론", gaps[..., 3:6], all_walls)
+    measure("내 쯔모", gaps[..., 6:7], all_walls)
+    measure("상대 쯔모 평균", gaps[..., 7:], all_walls)
+    # Also reproduce the original rank-audit metric, which averages seats
+    # before squaring and can therefore hide errors in the identity of a rival.
+    measure("방총 자리평균", gaps[..., :3].mean(-1, keepdims=True), all_walls)
+    measure("내 론 자리평균", gaps[..., 3:6].mean(-1, keepdims=True), all_walls)
+    measure("상대 리치 방총", gaps[..., :3], pressure)
+    measure("리치 없음 방총", gaps[..., :3], ~pressure)
+    return {
+        "steps": order,
+        "sites": len(set(sites)),
+        "walls": len(sites),
+        "seeds": len(np.unique(seeds)),
+        "results": results,
+    }
+
+
+def _replay(out, report, read_game):
+    rows = report["riichi"]
+    source = report["step"]
+    jobs = list(
+        audit._games(
+            Namespace(
+                out=out,
+                arena=out / "arena-progress" / f"{source:04}",
+                opponents=list(dict.fromkeys(review.name(r["opponent"]) for r in rows)),
+                pairs=0,
+                oracle=False,
+            )
+        )
+    )
+    if not jobs or jobs[0][2]["model"] != report["model"]:
+        raise ValueError("리치 보고서와 아레나 가중치 불일치")
+    # Replay only recorded decisions. No resampling, continuation or oracle input.
+    views = []
+    ordered = []
+    for view, _, row in decisions(jobs, read_game, "all", 0, 0, rows):
+        indices = [a["index"] for a in row["actions"]]
+        if (
+            len(indices) != 2
+            or row["recorded"] not in indices
+            or any(
+                not 0 <= i < len(view.choices)
+                or view.choices[i].kind != kind
+                or tuple(view.choices[i].tiles) != (row["tile"],)
+                for i, kind in zip(indices, ("riichi", "discard"), strict=True)
+            )
+        ):
+            raise ValueError("패보와 리치·보류 행동 불일치")
+        views.append(view)
+        ordered.append(row)
+    return views, ordered
+
+
+@torch.inference_mode()
+def _predict(views, model, batch, step):
+    if not model.opponent_style or not model.action_outcomes or model.opponent_history:
+        raise ValueError("나 vs 상대 리치·보류 결과 예측이 필요한 점검입니다.")
+    predictions = []
+    with wt_batch.feature_backend("cpu"):
+        for start in range(0, len(views), batch):
+            # Identical inputs and arm ordering to rank-audit --riichi visibility().
+            x = model._inputs(
+                [model.encode(v, followups={}) for v in views[start : start + batch]]
+            )
+            _, _, profile = model(x, actor_only=True, wait_predictions=True)
+            raw = profile.matchup_logits[:, :, :2].float()
+            p = torch.cat(
+                (
+                    raw[..., 0].sigmoid().transpose(1, 2),
+                    raw[..., 1].sigmoid().transpose(1, 2),
+                    raw[..., 11].mean(1).sigmoid().unsqueeze(-1),
+                    raw[..., 14].sigmoid().mean(1).unsqueeze(-1),
+                ),
+                -1,
+            )
+            predictions.extend(p.flip(1).cpu().tolist())
+            print(
+                f"리치 예측  {step}회  {len(predictions):,}/{len(views):,}지점",
+                flush=True,
+            )
+    return predictions
+
+
+def _history(out, source, target):
+    low, high = sorted((source, target))
+    latest = review.latest(out)
+    if not latest or review.read(latest)["step"] < high:
+        raise ValueError(f"{high}회 저장이 아직 완료되지 않았습니다.")
+    stages = {
+        s.step: out / "models" / s.model
+        for s in arena.plan_for_run(review.read(out / "run.json"), out)
+    }
+    if target not in stages or not stages[target].is_file():
+        raise ValueError(f"{target}회 중간 아레나 모델이 없습니다.")
+    metrics = review.committed(out / "metrics.jsonl", high)
+    normal = [r for r in metrics if r.get("start") == "normal"]
+    active = [
+        r
+        for r in normal
+        if r.get(
+            "prism_response_weight",
+            (r.get("learner_session") or {}).get("prism_response_weight", 0),
+        )
+        > 0
+    ]
+    first = active[0]["iteration"] if active else None
+    chosen = {target: stages[target]}
+    if first and low < first <= high:
+        # Use the last available pre-change checkpoint as an extra baseline.
+        before = [s for s, p in stages.items() if low < s < first and p.is_file()]
+        if before:
+            chosen[max(before)] = stages[max(before)]
+    span = [r for r in active if low < r["iteration"] <= high]
+    measured = [r for r in span if "aux_prism_response_gap" in r]
+    return chosen, {
+        "first": first,
+        "active": len(span),
+        "measured": len(measured),
+        "trials": sum(r.get("prism_response_trials", 0) for r in span),
+    }
+
+
+def compare(args, report, read_game):
+    if not report.get("riichi") or report["step"] == args.compare_step:
+        raise ValueError("다른 회차와 비교할 --riichi 보고서가 필요합니다.")
+    out = args.from_report.parent
+    source = report["step"]
+    chosen, history = _history(out, source, args.compare_step)
+    print(
+        f"저장 {source}회 패보와 분기 재사용  비교 {sorted(chosen)}  {args.device}",
+        flush=True,
+    )
+    views, rows = _replay(out, report, read_game)
+    forecasts = {source: [[_forecast(a) for a in r["actions"]] for r in rows]}
+    hashes = {source: report["model"]}
+    for step, path in sorted(chosen.items()):
+        hashes[step] = review.digest(path)
+        model = audit._load_model(path, args.device, False).eval()
+        forecasts[step] = _predict(views, model, args.batch, step)
+        del model
+    data = dict(score(rows, forecasts), history=history, source=source, hashes=hashes)
+    display(data)
+    return data
+
+
+def display(data):
+    def ci(bounds):
+        return f" [{bounds[0]:+.2f}, {bounds[1]:+.2f}]" if bounds else ""
+
+    h = data["history"]
+    first = f"{h['first']}회" if h["first"] else f"{data['steps'][-1]}회까지 기록 없음"
+    print(
+        f"PRISM 보조 시작 {first}  비교 구간 적용 {h['active']}갱신  차이 손실 기록 {h['measured']}갱신  수집 {h['trials']:,}분기"
+    )
+    if not h["measured"]:
+        print(
+            "구간 내 차이 손실 기록이 없어 이번 비교로 보조 학습의 효과를 판단할 수 없습니다."
+        )
+    print(
+        f"선언−보류  {data['source']}회 속행 고정  양쪽 통과 {data['sites']:,}지점 {data['walls']:,}패산  시드 {data['seeds']:,}개"
+    )
+    steps = data["steps"]
+    print(
+        "저장 순서  "
+        + " → ".join(map(str, steps))
+        + "회  평균 차이 단위 %p  제곱오차 감소 단위 (%p)²"
+    )
+    for item in data["results"]:
+        values = " → ".join(f"{p:+.2f}" for p in item["predictions"])
+        gains = "  ".join(
+            f"{steps[i]}→{steps[i + 1]} {g:+.2f}{ci(item['intervals'][i])}"
+            for i, g in enumerate(item["gains"])
+        )
+        print(
+            f"{item['label']}  {item['walls']:,}패산  분기 {item['actual']:+.2f}  예측 {values}  오차 감소 {gains}  최신 0 대비 {item['vs_zero'][-1]:+.2f}{ci(item['vs_zero_ci'])}"
+        )
+    print(
+        "양수면 개선. 최신 0 대비는 두 선택의 확률 차이를 0으로 예측한 경우와 비교. 대괄호는 시드별 재표집 95% CI."
+    )
+    print(
+        "방총·론은 상대별로 오차를 계산. 자리평균은 세 자리 평균 후 계산. 상대 쯔모는 세 자리 평균만 사용."
+    )
+    print(
+        "일반 학습·교란 설정 등도 함께 달라질 수 있어 차이 손실만의 인과 효과는 미측정."
+    )

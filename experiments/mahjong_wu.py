@@ -1375,6 +1375,11 @@ def _main():
         "--summary", action="store_true", help="One row per checkpoint and opponent"
     )
     view.add_argument(
+        "--timing",
+        action="store_true",
+        help="Interim arena progress and CPU time by opponent",
+    )
+    view.add_argument(
         "--detail",
         action="store_true",
         help="Show both lineups, settlement and decision statistics",
@@ -1611,6 +1616,7 @@ def _main():
             args.out,
             brief=args.brief,
             summary=args.summary,
+            timing=args.timing,
             detail=args.detail,
             only_step=args.step,
             opponent=args.opponent,

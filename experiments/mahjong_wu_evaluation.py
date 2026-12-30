@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+from statistics import median
 from threading import Event, Thread
 
 from experiments import mahjong_wu_arena_report as report_view
@@ -99,6 +100,15 @@ def stages(
         if suite == "core":
             if (step in files or games) and step != len(plan):
                 pairs = dict.fromkeys(CORE, 16)
+        elif (
+            extended
+            and suite == "standard"
+            and scale.MATCHES < matches
+            and step != len(plan)
+        ):
+            # Preserve the 204,800 baseline, including its seed block. Use
+            # the previous arena snapshot and three fixed opponents thereafter.
+            pairs = dict.fromkeys(("previous", *CORE, "miai-c"), 32)
         elif step != len(plan):
             large = step in files or matches >= scale.MATCHES
             pairs["wh"] = 32 if large else 16
@@ -163,7 +173,7 @@ def plan_for_run(run, out=None):
     )
 
 
-def match_progress(folder, games):
+def match_progress(folder, games, *, live=None):
     """Read the current attempt's last complete lines, including pre-finish ticks."""
     from experiments.mahjong_wu_display import duration
 
@@ -189,11 +199,19 @@ def match_progress(folder, games):
             fields.append(f"{scope}완료 {done}/{total}반장  정산 {hands}국")
             if active:
                 fields.append(f"진행 {tables}탁")
+                if live is not None and 0 <= int(done) <= int(total) <= games:
+                    # A batch tick only counts games missing at restart.
+                    live["done"] = games - int(total) + int(done)
             break
         if line.startswith(f"[{folder.name}] ") and (
             count := re.search(r"(\d+/\d+반장)$", line)
         ):
             fields.append(f"완료 {count[1]}")
+            if active and live is not None:
+                # Individual game lines count all verified games including replays.
+                done, total = map(int, count[1].split("/"))
+                if 0 <= done <= total == games:
+                    live["done"] = done
             break
     fields.append(f"로그 {duration(time.time() - stat.st_mtime)} 전")
     return "  ".join(fields)
@@ -205,7 +223,7 @@ def requested_pairs(report):
     )
 
 
-def arena_status(out, manifest, step, *, details=False):
+def arena_status(out, manifest, step, *, details=False, live=None):
 
     journal = out / "arena.jsonl"
     matches = {}
@@ -239,6 +257,9 @@ def arena_status(out, manifest, step, *, details=False):
                     "ci": result.get("rank_gap_95"),
                     "error": row.get("error"),
                 }
+                if live is not None:
+                    matches[key]["timing"] = row.get("timing") or {}
+                    matches[key]["requested"] = requested.get(key, 0) * 2
                 if details and result.get("pairs"):
                     config = row.get("config", {})
                     behavior = row.get("behavior", {})
@@ -285,11 +306,11 @@ def arena_status(out, manifest, step, *, details=False):
         if stage > step:
             state = "저장 전"
         elif (stage, name) in requested:
-            state = f"기존 {2 * requested[stage, name]}반장  추가 평가  {match_progress(folder, games)}"
+            state = f"기존 {2 * requested[stage, name]}반장  추가 평가  {match_progress(folder, games, live=live)}"
         elif (folder / "comparison.json").exists():
             state = "결과 기록 중"
         else:
-            state = match_progress(folder, games)
+            state = match_progress(folder, games, live=live)
     return {"results": list(matches.values()), "next": pending, "state": state}
 
 
@@ -310,11 +331,94 @@ def next_match(status):
     return f"다음 {stage}회  일반 {normal:,}반장  {name} {n}반장  {status['state']}"
 
 
+def _show_timing(stages, status, live, step, only_step, opponent, last):
+    from experiments.mahjong_wu_display import duration
+
+    rows = {(r["step"], r["opponent"]): r for r in status["results"]}
+    pending = status["next"]
+    plan = [
+        s for s in stages if s.pairs and (not opponent or opponent in dict(s.pairs))
+    ]
+    if only_step:
+        plan = [s for s in plan if s.step == only_step]
+    elif last:
+        plan = [s for s in plan if s.step <= step][-last:]
+    elif pending:
+        plan = [s for s in plan if s.step >= pending[0]][:2]
+    else:
+        plan = plan[-1:]
+    if not plan:
+        print("조건에 맞는 중간 아레나 일정 없음")
+        return
+    if (
+        pending
+        and (not opponent or opponent == pending[2])
+        and any(s.step == pending[0] for s in plan)
+    ):
+        print(next_match(status))
+    print(
+        "상대별 예상은 이전 CPU 32탁 대결 최대 3회의 반장당 시간 중앙값 기준. 준비·재검증 시간 제외."
+    )
+    for stage in plan:
+        total = done = 0
+        remaining = 0.0
+        incomplete = False
+        lines = []
+        for name, pairs in stage.pairs:
+            if opponent and opponent != name:
+                continue
+            games = 2 * pairs
+            key = stage.step, name
+            row = rows.get(key, {})
+            completed = min(games, row.get("requested", 0))
+            if pending and key == (pending[0], pending[2]):
+                completed = max(completed, live.get("done", 0))
+            total += games
+            done += completed
+            timing = row.get("timing", {})
+            if completed == games:
+                cost = "완료"
+                if timing.get("games") == games and timing.get("elapsed"):
+                    cost += f"  실측 {duration(timing['elapsed'])}"
+            elif row.get("error"):
+                cost = "실패"
+                incomplete = True
+            else:
+                rates = [
+                    t["elapsed"] / t["games"]
+                    for (i, rival), r in sorted(rows.items())
+                    if i < stage.step
+                    and rival == name
+                    and (t := r["timing"])
+                    and t.get("device") == "cpu"
+                    and t.get("tables") == 32
+                    and t.get("games", 0) >= 32
+                    and t.get("elapsed", 0) > 0
+                ]
+                if rates:
+                    estimate = median(rates[-3:]) * (games - completed)
+                    cost = f"남은 시간 약 {duration(estimate)}"
+                    remaining += estimate
+                else:
+                    cost = "시간 미측정"
+                    incomplete = True
+            lines.append(f"  {name:<9} {completed:,}/{games:,}반장  {cost}")
+        suffix = ""
+        if remaining:
+            scope = "측정 가능한 상대만" if incomplete else "남은 대결"
+            suffix = f"  {scope} 약 {duration(remaining)}"
+        print(
+            f"{stage.step}회  일반 {stage.matches:,}반장  처리 {done:,}/{total:,}반장{suffix}"
+        )
+        print("\n".join(lines))
+
+
 def show_results(
     out,
     *,
     brief=False,
     summary=False,
+    timing=False,
     detail=False,
     only_step=None,
     opponent=None,
@@ -327,7 +431,14 @@ def show_results(
     if not pointer or not (out / "run.json").is_file():
         raise SystemExit(f"저장된 WU 실행을 찾을 수 없습니다. {out}")
     step = review.read(pointer)["step"]
-    status = arena_status(out, review.read(out / "run.json"), step, details=not brief)
+    run = review.read(out / "run.json")
+    if timing:
+        live = {}
+        status = arena_status(out, run, step, live=live)
+        return _show_timing(
+            plan_for_run(run, out), status, live, step, only_step, opponent, last
+        )
+    status = arena_status(out, run, step, details=not brief)
     print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
     games = sorted(
         (
