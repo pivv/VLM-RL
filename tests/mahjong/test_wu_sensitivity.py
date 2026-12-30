@@ -67,6 +67,10 @@ def test_frozen_actor_probes_reach_both_sides_and_restore_model(capsys):
             len(row["input_max_delta"]) + 1 == len(row["p"]) == len(data["probes"]) + 3
         )
         assert all(v > 0 for v in row["input_max_delta"][:4])
+    brief = check.evaluate(samples, model, (0, 1, 0), 2, 3, 1222, brief=True)
+    assert len(brief["probes"]) == 4
+    for a, b in zip(data["rows"], brief["rows"], strict=True):
+        assert b["p"] == a["p"][:5] + a["p"][-2:]
     check.display(json.loads(json.dumps(data)))
     log = capsys.readouterr().out
     assert "상대 리치  선언 여부 재현" in log
@@ -78,6 +82,14 @@ def test_frozen_actor_probes_reach_both_sides_and_restore_model(capsys):
                 wt_batch.encode_batch(model, [t.observation for t, _ in samples])
             )
         )
+        from types import SimpleNamespace
+
+        state = SimpleNamespace()
+        check.forward(model, x, capture=state)
+        for key, factor in (("no_pair", None), ("hit", 2), ("swap", None)):
+            cached = check.forward(model, x, key, factor, cached=state.opponents)
+            fresh = check.forward(model, x, key, factor)
+            torch.testing.assert_close(cached, fresh, rtol=0, atol=0)
         # Perturbation before the removal should no longer reach the policy,
         # including the indirect path via the placement estimator.
         for mask, keys in (

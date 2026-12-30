@@ -1344,11 +1344,18 @@ def main():
         help="compare clean, noisy and removed forecasts on identical riichi offers",
     )
     p.add_argument(
+        "--actor-brief",
+        action="store_true",
+        help="only removals, declaration/hold swap and noise in --actor-check",
+    )
+    p.add_argument(
         "--paired-riichi",
         type=Path,
         help="score the declaration gate against an existing matching --riichi report",
     )
     args = p.parse_args()
+    if args.actor_brief and not args.actor_check:
+        p.error("--actor-brief requires --actor-check")
     if args.paired_riichi and not (args.actor_check or args.from_report):
         p.error("--paired-riichi requires --actor-check or its saved report")
 
@@ -1468,7 +1475,13 @@ def main():
             model = audit._load_model(path, args.device, False).eval()
             samples = declarations(jobs, args.samples, args.seed, all_offers=True)
             report[key] = check.evaluate(
-                samples, model, rates, args.trials, args.batch, args.seed
+                samples,
+                model,
+                rates,
+                args.trials,
+                args.batch,
+                args.seed,
+                **({"brief": True} if args.actor_brief else {}),
             )
             if args.noise_check:
                 check.display(report[key])

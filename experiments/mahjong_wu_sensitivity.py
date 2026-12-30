@@ -2,6 +2,9 @@
 
 from contextlib import ExitStack, contextmanager
 from functools import partial
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -230,14 +233,20 @@ def perturb(model, rates, seed):
         model.event_seed.fill_(saved_seed)
 
 
-def forward(model, x, key=None, factor=None):
+def forward(model, x, key=None, factor=None, *, capture=None, cached=None):
     """Tap the actual projection inputs downstream of masks and action routing."""
     fields = []
 
-    def capture(module, args):
+    def capture_fields(module, args):
         fields.append(args[0].flatten(1))
 
     with ExitStack() as hooks:
+        # Responses and event perturbations run downstream of the expensive
+        # reader. Recompute whenever a probe edits a module inside that reader.
+        if cached is not None and key not in ("ready", "ron", "no_risk", "no_reader"):
+            hooks.enter_context(
+                patch.object(model, "_opponent_outputs", lambda *args: cached)
+            )
         if key in REMOVALS:
             hooks.enter_context(remove_forecasts(model, key))
         elif key:
@@ -251,13 +260,13 @@ def forward(model, x, key=None, factor=None):
             model.actor_outcomes,
             model.actor_decoder.forecast.project,
         ):
-            hooks.enter_context(layer.register_forward_pre_hook(capture))
-        logits = model(x, actor_only=True)[0].float()
+            hooks.enter_context(layer.register_forward_pre_hook(capture_fields))
+        logits = model(x, actor_only=True, _capture=capture)[0].float()
     return logits, torch.cat(fields, 1)
 
 
 @torch.inference_mode()
-def evaluate(samples, model, rates, trials, batch, seed):
+def evaluate(samples, model, rates, trials, batch, seed, *, brief=False):
     if (
         not all(
             getattr(model, field, False)
@@ -279,31 +288,57 @@ def evaluate(samples, model, rates, trials, batch, seed):
         )
     if model.training or model.event_training is not None:
         raise ValueError("Actor 교란을 끈 평가 모드가 필요합니다.")
-    probes = [(key, factor) for key in LABELS for factor in (0.5, 2.0)]
+    probes = [] if brief else [(key, factor) for key in LABELS for factor in (0.5, 2.0)]
     probes = [(key, None) for key in REMOVALS] + [("swap", None)] + probes
     if not any(rates):
         trials = 0
     rows = []
+    started = monotonic()
+    passes = 2 + len(probes) + trials
+    print(
+        f"Actor 입력 점검 시작  {len(samples):,}기회  장치 {next(model.parameters()).device}  배치 {batch}  배치당 {passes}회 추론",
+        flush=True,
+    )
     with wt_batch.feature_backend("cpu"):
         for offset in range(0, len(samples), batch):
             chunk = samples[offset : offset + batch]
             views = [table.observation for table, _ in chunk]
-            # Freeze both clean discard previews. Strip the single-use reader cache
-            # so every variant (including baseline) executes the same reader.
+            print(
+                f"Actor 입력 준비  {offset + 1:,}~{offset + len(chunk):,}/{len(samples):,}기회",
+                flush=True,
+            )
+            # Keep the same clean discard previews throughout this batch.
             x = tuple(model._inputs(wt_batch.encode_batch(model, views)))
-            base, reference = forward(model, x)
+            frozen = SimpleNamespace()
+            base, reference = forward(model, x, capture=frozen)
+            last = monotonic()
+            print(
+                f"Actor 기준 완료  1/{passes}  경과 {last - started:.1f}초", flush=True
+            )
+
+            def progress(done):
+                nonlocal last
+                if monotonic() - last >= 5:
+                    last = monotonic()
+                    print(
+                        f"Actor 입력 점검  이번 배치 {done}/{passes}  경과 {last - started:.1f}초",
+                        flush=True,
+                    )
+
             logits, changes = [base], []
             for key, factor in probes:
-                scores, fields = forward(model, x, key, factor)
+                scores, fields = forward(model, x, key, factor, cached=frozen.opponents)
                 logits.append(scores)
                 changes.append((fields - reference).abs().amax(1))
+                progress(len(logits))
             kinds = []
             for trial in range(trials):
                 with perturb(model, rates, seed + trial):
                     kinds.append(attempts(model, x))
-                    scores, fields = forward(model, x)
+                    scores, fields = forward(model, x, cached=frozen.opponents)
                 logits.append(scores)
                 changes.append((fields - reference).abs().amax(1))
+                progress(len(logits))
             clean, fields = forward(model, x)
             if not torch.allclose(base, clean, atol=1e-6, rtol=0) or not torch.allclose(
                 reference, fields, atol=1e-6, rtol=0
@@ -407,6 +442,8 @@ def display(data):
         for j, (key, _) in enumerate(data["probes"], 1):
             if key in REMOVALS or key == "swap":
                 show(REMOVALS.get(key, "선언↔보류 교환"), np.array([j]))
+    if not any(key in LABELS for key, _ in data["probes"]):
+        return
     print("\n선언 확률 변화  전체 기회 기준  평균Δ / 평균|Δ|  (%p)")
     print(
         "입력                     절반                    두 배                  두 배 시 전환"
