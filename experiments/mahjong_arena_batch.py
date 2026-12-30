@@ -24,9 +24,8 @@ class EventLane(ArenaEvents, wu_table.Lane):
             self.advance_events(n)
 
 
-@torch.inference_mode()
-def decisions(policy, tables, *, record=None):
-    """One GPU-to-host read per policy batch, including combined riichi moves."""
+def encode(policy, tables):
+    """Build a fresh batch, including this policy's own discard previews."""
     if getattr(policy, "decision_tokens", False):
         dispatch = wu_resident.Dispatch(tables)
         dispatch.device_inputs = True
@@ -35,6 +34,13 @@ def decisions(policy, tables, *, record=None):
         batch = [t.observation for t in tables]
         if getattr(policy, "draw_recovery", False):
             batch = wt_batch.encode_batch(policy, batch)
+    return batch
+
+
+@torch.inference_mode()
+def decisions(policy, tables, *, record=None):
+    """One GPU-to-host read per policy batch, including combined riichi moves."""
+    batch = encode(policy, tables)
     if record is None:
         logits = policy.action_logits(batch).float().cpu()
     else:
@@ -85,6 +91,7 @@ def play(
     events=False,
     failed=None,
     record_scores=False,
+    candidate_decisions=None,
 ):
     """Advance mixed lineups on the same table engine, then verify off-stream."""
     began = perf_counter()
@@ -174,6 +181,10 @@ def play(
                                     t.close_sessions()
                                 stats["failed"] += 1
                                 actions.append(None)
+                    elif candidate_decisions is not None and name == candidate:
+                        actions = candidate_decisions(
+                            policies[name], group, [active[t] for t in group]
+                        )
                     elif record_scores and name == candidate:
                         actions = decisions(policies[name], group, record=readings)
                     else:

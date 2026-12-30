@@ -131,6 +131,14 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == pair-audit ]]; then
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then
+        case " $* " in
+            *" --device cuda "*|*" --device=cuda "*) export PYTHON_BIN=.venv-cuda/bin/python ;;
+        esac
+    fi
+    exec bash scripts/mahjong_arena.sh "$@"
+fi
 if [[ "${1:-}" == compare-speed ]]; then
     shift
     exec "$py" -u -m experiments.mahjong_wu_benchmark "$@"
