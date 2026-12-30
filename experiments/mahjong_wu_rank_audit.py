@@ -521,7 +521,7 @@ def declarations(jobs, n, seed, *, include_holds=False, all_offers=False):
         if not samples:
             raise ValueError("리치 가능한 WU 타패가 없습니다.")
         print(
-            f"WU 전체 리치 기회 {eligible:,}건  선언 {declarations_seen:,}건  교란 대조 {len(samples):,}건"
+            f"WU 전체 리치 기회 {eligible:,}건  선언 {declarations_seen:,}건  분석 표본 {len(samples):,}건"
         )
         return samples
     if not samples:
@@ -785,6 +785,7 @@ def riichi_gaps(rows):
     from experiments.mahjong_wu_placement import paired_interval
 
     observations = defaultdict(list)
+    threats, hits = [], []
     for row in rows:
         reach, hold = row["actions"]
         if not all("later_by_seat" in a for a in (reach, hold)):
@@ -814,6 +815,8 @@ def riichi_gaps(rows):
             if not all("later_to" in t and "ron_from" in t for t in (a, b)):
                 continue
             observe("hit", hit, (len(a["later_to"]) - len(b["later_to"])) / 3)
+            threats.append(row.get("threat", ""))
+            hits.append((bool(a["later_to"]), bool(b["later_to"])))
             observe("ron", ron, (len(a["ron_from"]) - len(b["ron_from"])) / 3)
             if draws and "rival_draw" in a and "rival_draw" in b:
                 observe(
@@ -879,6 +882,34 @@ def riichi_gaps(rows):
         seeds, held, p, y = map(np.asarray, zip(*samples, strict=True))
         show(key, labels[key], seeds, p, y, np.ones_like(held))
         if key == "hit":
+            # Marginal probabilities cannot identify P(any ron) in a multi-ron
+            # game. Only the observed paired continuations identify this gap.
+            for group, label, mask in (
+                ("all", "전체", np.ones_like(held)),
+                ("reach", "상대 리치", np.asarray(threats) == "reach"),
+                ("quiet", "리치 없음", np.isin(threats, ("open", "closed"))),
+            ):
+                if not mask.any():
+                    continue
+                if group != "all":
+                    show(f"hit_{group}", f"{label} 자리별 방총", seeds, p, y, mask)
+                a, b = np.asarray(hits, dtype=int)[mask].T
+                delta = 100 * (a - b)
+                ci = paired_interval(seeds[mask], delta)
+                summary[f"any_hit_{group}"] = {
+                    "walls": len(a),
+                    "seeds": len(np.unique(seeds[mask])),
+                    "declare": int(a.sum()),
+                    "hold": int(b.sum()),
+                    "observed_pp": float(delta.mean()),
+                    "observed_ci_pp": ci,
+                }
+                print(
+                    f"리치 차이  복수 론 1건  {label}  선언 {a.sum():,}/{len(a):,} "
+                    f"({a.mean():.2%})  보류 {b.sum():,}/{len(b):,} ({b.mean():.2%})  "
+                    f"차이 {delta.mean():+.2f}%p"
+                    + (f"  95% CI [{ci[0]:+.2f}, {ci[1]:+.2f}]" if ci else "")
+                )
             show("hit_lower", "방총 감소 예상", seeds, p, y, p < 0)
             show("hit_higher", "방총 증가 예상", seeds, p, y, p > 0)
             if held.any() and not held.all():
@@ -1301,17 +1332,42 @@ def main():
         type=Path,
         help="reuse matching arena-audit records, with --oracle required for Q",
     )
-    p.add_argument(
+    checks = p.add_mutually_exclusive_group()
+    checks.add_argument(
         "--noise-check",
         action="store_true",
         help="compare all riichi opportunities with the run's Actor perturbations (--trials seeds)",
     )
+    checks.add_argument(
+        "--actor-check",
+        action="store_true",
+        help="compare clean, noisy and removed forecasts on identical riichi offers",
+    )
+    p.add_argument(
+        "--paired-riichi",
+        type=Path,
+        help="score the declaration gate against an existing matching --riichi report",
+    )
     args = p.parse_args()
-    if args.noise_check and (
+    if args.paired_riichi and not (args.actor_check or args.from_report):
+        p.error("--paired-riichi requires --actor-check or its saved report")
+
+    def display_actor(report):
+        from experiments import mahjong_wu_sensitivity as sensitivity
+
+        print(f"저장 {report['step']}회  {report['model'][:10]}")
+        sensitivity.display(report["actor_check"])
+        if args.paired_riichi:
+            sensitivity.compare_branches(
+                report, json.loads(args.paired_riichi.read_bytes())
+            )
+
+    checking = args.noise_check or args.actor_check
+    if checking and (
         not args.samples or args.riichi or args.forecast or args.grp or args.audit
     ):
         p.error(
-            "--noise-check requires --samples and runs separately from branch audits"
+            "--noise-check or --actor-check requires --samples and runs separately from branch audits"
         )
     if args.include_holds and not args.riichi:
         p.error("--include-holds requires --riichi")
@@ -1330,6 +1386,11 @@ def main():
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
+            if report.get("actor_check"):
+                display_actor(report)
+                return
+            if args.paired_riichi:
+                p.error("--paired-riichi requires a saved --actor-check report")
             if report.get("noise"):
                 from experiments.mahjong_wu_noise import display
 
@@ -1389,19 +1450,28 @@ def main():
                 print(f"국 시작 기준  {source}")
                 report["grp"] = source
             report["forecast"] = evaluate_forecasts(args, jobs, read_game, judge)
-        elif args.noise_check:
-            from experiments import mahjong_wu_noise as noise
+        elif checking:
             from experiments.mahjong_wu_args import EVENT_RATES
+
+            if args.actor_check:
+                from experiments import mahjong_wu_sensitivity as check
+
+                key = "actor_check"
+            else:
+                from experiments import mahjong_wu_noise as check
+
+                key = "noise"
 
             cfg = json.loads((args.out / "run.json").read_bytes())
             rates = tuple(float(cfg.get(k, 0)) for k in EVENT_RATES)
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
             samples = declarations(jobs, args.samples, args.seed, all_offers=True)
-            report["noise"] = noise.evaluate(
+            report[key] = check.evaluate(
                 samples, model, rates, args.trials, args.batch, args.seed
             )
-            noise.display(report["noise"])
+            if args.noise_check:
+                check.display(report[key])
         elif args.riichi:
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
@@ -1416,7 +1486,7 @@ def main():
             )
         else:
             report["real"] = actual(jobs, boards)
-        rank_branches = args.samples and not (args.riichi or args.noise_check)
+        rank_branches = args.samples and not (args.riichi or checking)
         if (args.grp and not args.forecast) or rank_branches:
             judge, source = evaluator(args.out, args.step)
             print(f"국 정산 후 순위 보상 추정  {source}")
@@ -1443,7 +1513,9 @@ def main():
                     report, stream, ensure_ascii=False, allow_nan=False, default=int
                 )
             print(f"결과 저장  {args.report}")
-    except (FileNotFoundError, FileExistsError, ValueError) as error:
+        if args.actor_check:
+            display_actor(report)
+    except (OSError, ValueError, KeyError) as error:
         p.error(str(error))
 
 

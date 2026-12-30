@@ -338,7 +338,15 @@ def test_riichi_gap_uses_only_paired_passes_and_clusters_on_arena_seed():
     b = {"seed": 8, "actions": [hold, reach], "recorded": 2, "trials": [[win, hit]]}
     old = {"seed": 9, "actions": [{}, {}], "trials": [[hit, win]]}
     assert rank.riichi_gaps([old]) == {}
+    a["threat"], b["threat"] = "reach", "open"
     result = rank.riichi_gaps([a, a, b, old])
+    assert result["any_hit_all"]["declare"] == 2
+    assert result["any_hit_all"]["hold"] == 1
+    assert result["any_hit_reach"]["observed_pp"] == 100
+    assert result["any_hit_reach"]["observed_ci_pp"] is None
+    assert result["any_hit_quiet"]["observed_pp"] == -100
+    assert result["any_hit_all"]["observed_ci_pp"] == [-100, 100]
+    np.testing.assert_allclose(result["hit_reach"]["observed_pp"], 200 / 3)
     assert result["hit"]["walls"] == 3 and result["hit"]["seeds"] == 2
     assert result["hit_declared"]["walls"] == 2 and result["hit_held"]["walls"] == 1
     assert result["hit_declared"]["gain_ci_pp2"] is None
