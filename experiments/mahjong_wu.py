@@ -1375,6 +1375,11 @@ def _main():
         "--summary", action="store_true", help="One row per checkpoint and opponent"
     )
     view.add_argument(
+        "--predictor",
+        action="store_true",
+        help="Compare WU self-play with each arena opponent using saved predictions (default: most recent completed matchup per opponent)",
+    )
+    view.add_argument(
         "--timing",
         action="store_true",
         help="Interim arena progress and CPU time by opponent",
@@ -1388,7 +1393,11 @@ def _main():
     results.add_argument(
         "--opponent", help="One opponent, for example mahjax or previous"
     )
-    results.add_argument("--last", type=int, help="Last N matching checkpoints")
+    results.add_argument(
+        "--last",
+        type=int,
+        help="Last N matching checkpoints (per opponent for --predictor)",
+    )
     monitor = commands.add_parser(
         "arena-watch", help="evaluate missed interim checkpoints"
     )
@@ -1467,7 +1476,7 @@ def _main():
                 "--through",
                 type=int,
                 metavar="STEP",
-                help="end the PRISM or response comparison window at this saved update",
+                help="end the PRISM, self-play or response window at this saved update",
             )
             cmd.add_argument(
                 "--effect",
@@ -1500,6 +1509,14 @@ def _main():
                 "--practice-riichi",
                 action="store_true",
                 help="compare riichi opportunities, later deal-ins and wait drill contrasts with normal self-play",
+            )
+            mode.add_argument(
+                "--selfplay",
+                type=int,
+                nargs="?",
+                const=5,
+                metavar="N",
+                help="watch-friendly behavior and riichi summary for the last N saved normal updates",
             )
             mode.add_argument(
                 "--responses",
@@ -1617,6 +1634,7 @@ def _main():
             brief=args.brief,
             summary=args.summary,
             timing=args.timing,
+            predictor=args.predictor,
             detail=args.detail,
             only_step=args.step,
             opponent=args.opponent,
@@ -1697,16 +1715,19 @@ def _main():
         window = (
             args.prism is not None
             or args.prism_history
+            or args.selfplay is not None
             or args.responses is not None
             or args.practice_riichi
         )
         if args.through is not None and not window:
             p.error(
-                "--through requires --prism, --prism-history, --responses or --practice-riichi"
+                "--through requires --prism, --prism-history, --selfplay, --responses or --practice-riichi"
             )
         if args.effect is not None and args.prism is None:
             p.error("--effect requires --prism")
         if window:
+            if args.selfplay is not None and args.selfplay < 1:
+                p.error("positive self-play window required")
             if args.responses is not None and args.responses < 1:
                 p.error("positive response window required")
             if args.prism is not None and args.prism < 1:
@@ -1717,6 +1738,10 @@ def _main():
                 if not 1 <= args.through <= step:
                     p.error("--through requires a saved update")
                 step = args.through
+            if args.selfplay is not None:
+                return display.show_selfplay(
+                    review.recent_normal(args.out, step, args.selfplay)
+                )
             rows = review.committed(args.out / "metrics.jsonl", step)
             if args.prism_history:
                 return prism.history(rows)

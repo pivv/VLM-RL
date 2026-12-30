@@ -15,6 +15,7 @@ from queue import SimpleQueue
 import numpy as np
 import torch
 
+from experiments import mahjong_arena_forecast
 from experiments.mahjong_arena_stats import Behavior
 from experiments.mahjong_mixed import load
 from experiments.mahjong_pairs import play_match
@@ -596,6 +597,8 @@ def main(argv=None):
             raise ValueError(f"유효 대결 쌍이 없습니다. {a.out / 'excluded.json'} 확인")
         if len(pairs) + len(excluded) != a.games:
             raise RuntimeError("arena pair accounting mismatch")
+    for stats in behavior.values():
+        mahjong_arena_forecast.finalize(stats)
     dump(a.out / "behavior.json", behavior)
     if pairs:
         report = paired_summary(pairs)

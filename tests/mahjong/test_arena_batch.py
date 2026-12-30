@@ -227,6 +227,7 @@ def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch):
                         torch.zeros(len(t.choices)),
                         torch.full((3, 49), 0.5).numpy(),
                         torch.zeros(14).numpy(),
+                        torch.full((3, 2, 3), 0.25).numpy(),
                     )
         return [0] * len(tables)
 
@@ -254,6 +255,9 @@ def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch):
     observed = read()
     assert observed["ppo"]["forecast.tenpai.n"] > 0
     assert observed["ppo"]["forecast.ron.n"] > 0
+    assert observed["ppo"]["forecast.response_hold_later_hit.n"] > 0
+    assert not any(k.startswith("bin.") for k in observed["ppo"])
     assert "forecast.ron.n" not in observed["past"]
+    assert "forecast.response_hold_later_hit.n" not in observed["past"]
     arena.main(cmd + ["--verify-only"])
     assert read() == observed

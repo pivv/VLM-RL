@@ -419,6 +419,7 @@ def show_results(
     brief=False,
     summary=False,
     timing=False,
+    predictor=False,
     detail=False,
     only_step=None,
     opponent=None,
@@ -438,8 +439,7 @@ def show_results(
         return _show_timing(
             plan_for_run(run, out), status, live, step, only_step, opponent, last
         )
-    status = arena_status(out, run, step, details=not brief)
-    print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
+    status = arena_status(out, run, step, details=predictor or not brief)
     games = sorted(
         (
             r
@@ -449,9 +449,17 @@ def show_results(
         ),
         key=lambda r: r["step"],
     )
+    if predictor:
+        if only_step and only_step > step:
+            raise SystemExit("--step requires a saved update")
+        report_view.predictor_tables(out, run, step, games, only_step, last or 1)
+        if not only_step and status["next"]:
+            print(next_match(status))
+        return
     if last:
         kept = set(sorted({g["step"] for g in games})[-last:])
         games = [g for g in games if g["step"] in kept]
+    print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
     if summary or detail:
         print(
             "단독은 한 자리, 세 자리는 나머지 세 좌석의 평균  7단 배점은 1~4위 +90/+45/0/−135 pt  순증감은 25,000점 기준"

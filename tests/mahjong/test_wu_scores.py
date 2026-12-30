@@ -5,6 +5,7 @@ import weakref
 from collections import Counter, defaultdict
 
 import numpy as np
+import pytest
 import torch
 
 from experiments import mahjong_arena_batch as arena
@@ -116,9 +117,12 @@ def test_review_uses_only_selected_live_rows_in_training_order(monkeypatch):
     assert not tiny.batches
 
 
+@pytest.mark.parametrize("personal", (False, True))
 @torch.inference_mode()
-def test_native_arena_decision_round_trip_and_digest(tmp_path):
-    m = policy("WU").eval()
+def test_native_arena_decision_round_trip_and_digest(tmp_path, personal):
+    from .test_wu_responses import build_policy
+
+    m = build_policy() if personal else policy("WU").eval()
     with wt_batch.feature_backend("cpu"):
         tables = [arena.EventLane(i, 169) for i in (1222, 1223)]
         wu_wall.deal(tables)
@@ -144,6 +148,15 @@ def test_native_arena_decision_round_trip_and_digest(tmp_path):
         assert loaded[id(row)].logits.shape == (len(t.choices),)
         assert loaded[id(row)].prob.shape == (3, 49)
         np.testing.assert_array_equal(loaded[id(row)].shanten, recorded[t].shanten)
+        if personal:
+            raw = m._inputs([Table((), 1222 + idx, 169).observation])
+            _, _, profile = m(raw, actor_only=True, wait_predictions=True)
+            expected = profile.matchup_logits[0, :, :2, :][..., [0, 1, 22]].sigmoid()
+            np.testing.assert_allclose(
+                loaded[id(row)].personal, expected.numpy(), atol=1e-6
+            )
+        else:
+            assert loaded[id(row)].personal is None
         table = Table((), 1222 + idx, 169)
         v = table.observation
         label = opponents.discard_targets(table.board, v)

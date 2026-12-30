@@ -41,25 +41,31 @@ def decisions(policy, tables, *, record=None):
         from experiments.mahjong_wu_scores import Scores
 
         inputs = policy._inputs(batch)
-        logits, _, pred = policy(inputs, actor_only=True, predictions=True)
+        personal = getattr(policy, "action_outcomes", False)
+        logits, _, pred, *profiles = policy(
+            inputs, actor_only=True, predictions=True, wait_predictions=personal
+        )
         # These outputs are already used by the public Actor. No extra forward,
         # oracle inputs or per-table GPU synchronizations.
         width = logits.size(1)
-        packed = torch.cat(
-            (
-                logits.float(),
-                pred[:, :3, :49].float().sigmoid().flatten(1),
-                inputs[4][:, :, 0],
-            ),
-            1,
-        ).cpu()
+        fields = [
+            logits.float(),
+            pred[:, :3, :49].float().sigmoid().flatten(1),
+            inputs[4][:, :, 0],
+        ]
+        if personal:
+            raw = profiles[0].matchup_logits[:, :, :2, :]
+            fields.append(raw[..., [0, 1, 22]].float().sigmoid().flatten(1))
+        packed = torch.cat(fields, 1).cpu()
         logits = packed[:, :width]
+        end = width + 3 * 49
         for t, row in zip(tables, packed, strict=True):
             if t.choices[0].kind == "discard":
                 record[t] = Scores(
                     row[: len(t.choices)],
-                    row[width:-14].view(3, 49).numpy(),
-                    row[-14:].numpy(),
+                    row[width:end].view(3, 49).numpy(),
+                    row[end : end + 14].numpy(),
+                    row[end + 14 :].view(3, 2, 3).numpy() if personal else None,
                 )
     return [
         choose_greedy(t.choices, row[: len(t.choices)], policy)

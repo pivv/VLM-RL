@@ -78,6 +78,39 @@ def committed(log, step):
     return rows
 
 
+def normal_records(out, steps):
+    """Decode only the selected records. PPO logs can contain large diagnostics."""
+    log = out / "metrics.jsonl"
+    if not log.exists():
+        log = out / "metrics.jsonl.gz"
+    rows = {}
+    if steps and log.exists():
+        last = max(steps)
+        with open_log(log) as stream:
+            for i, line in enumerate(stream, 1):
+                if i in steps and line.endswith(b"\n"):
+                    r = json.loads(line)
+                    if r["iteration"] != i:
+                        raise ValueError(f"일반 갱신 기록 순서 오류 {i}회")
+                    if r["start"] == "normal" and not r.get("metrics_incomplete"):
+                        rows[i] = r
+                if i == last:
+                    break
+    return rows
+
+
+def recent_normal(out, step, limit):
+    """Read only the tail of committed updates in steady-state self-play."""
+    first = max(1, step - limit + 1)
+    rows = list(normal_records(out, range(first, step + 1)).values())
+    if first > 1 and len(rows) < limit:
+        # During the initial curriculum, practices and recovered rows can
+        # separate the last few usable normal updates.
+        earlier = normal_records(out, range(1, first))
+        rows = list(earlier.values())[-(limit - len(rows)) :] + rows
+    return rows
+
+
 def prism_metrics(rows):
     """Sum distinct decisions before dividing. Epochs and alternate actions
     do not multiply the count of labelled roots in the original PPO paths.

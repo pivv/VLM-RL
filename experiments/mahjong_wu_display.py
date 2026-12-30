@@ -43,6 +43,25 @@ def cells(text):
     return sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in text)
 
 
+def print_columns(columns):
+    labels = [
+        k
+        for k in next(iter(columns.values()))
+        if any(c[k] != "-" for c in columns.values())
+    ]
+    if not labels:
+        print("표시할 측정값 없음")
+        return
+    width = max(map(cells, labels))
+    widths = {k: max(map(cells, (k, *v.values()))) for k, v in columns.items()}
+    for label in ("항목", *labels):
+        line = label + " " * (width - cells(label))
+        for name, column in columns.items():
+            value = name if label == "항목" else column[label]
+            line += " " * (widths[name] - cells(value) + 2) + value
+        print(line)
+
+
 def duration(seconds):
     m, s = divmod(max(0, round(seconds)), 60)
     if m >= 60:
@@ -237,6 +256,107 @@ RESPONSE_ARMS = (
     ("push", "밀기"),
     ("fold", "내리기"),
 )
+
+
+def _percent(n, d):
+    return f"{n / d:.1%}" if d else "-"
+
+
+def decision_rates(r, *, detail=False):
+    """Use identical offer denominators for arena and training decisions."""
+
+    def counts(groups):
+        return [
+            sum(r.get(f"riichi.choice.{g}.{arm}.offers", 0) for g in groups)
+            for arm in ("declare", "hold", "other")
+        ]
+
+    n = r.get("offers.riichi")
+    quiet = counts(("closed", "open"))
+    reach = counts(("reach",))
+    declared, held, other = (a + b for a, b in zip(quiet, reach, strict=True))
+    # A window can straddle the introduction of the choice counters.
+    known = declared + held + other == n
+    values = {
+        "리치 기회": f"{n:,}" if n is not None else "-",
+        "선언율": _percent(r.get("actions.riichi", 0), n),
+        "같은 패 보류율": _percent(held, n) if known else "-",
+        "기타율": _percent(other, n) if known else "-",
+    }
+    if detail:
+        values["선언/(선언+보류)"] = (
+            _percent(declared, declared + held) if known else "-"
+        )
+    values["첫 기회 선언율"] = _percent(
+        r.get("riichi.first_declared", 0), r.get("riichi.first")
+    )
+    if detail:
+
+        def first_hold(field):
+            return sum(
+                r.get(f"riichi.choice.{g}.hold.{field}", 0)
+                for g in ("closed", "open", "reach")
+            )
+
+        values["첫 보류 후 선언율"] = (
+            _percent(first_hold("redeclaration"), first_hold("first")) if known else "-"
+        )
+    for label, choices in (("상대 리치 없음", quiet), ("상대 리치 있음", reach)):
+        total = sum(choices) if known else 0
+        values[label + " 선언율"] = _percent(choices[0], total)
+        if detail:
+            values[label + " 보류율"] = _percent(choices[1], total)
+    return values
+
+
+def _selfplay_column(r):
+    seats = r.get("seat_rounds")
+    declared = r.get("riichi.declared", 0)
+    direct = r.get("riichi.direct", 0)
+    moves = [r.get("riichi.facing." + k, 0) for k in DECISIONS[2:]]
+    return {
+        "화료율": _percent(r.get("wins", 0), seats),
+        "방총률": _percent(r.get("dealt_in", 0), seats),
+        "리치율(좌석·국)": _percent(r.get("actions.riichi", 0), seats),
+        "유국 텐파이율": _percent(r.get("tenpai", 0), r.get("draw_seats")),
+        "치 선택률": _percent(r.get("actions.chi", 0), r.get("offers.chi")),
+        "퐁 선택률": _percent(r.get("actions.pon", 0), r.get("offers.pon")),
+        **decision_rates(r, detail=True),
+        "선언패 방총률": _percent(direct, declared),
+        "선언 통과 후 방총률": _percent(r.get("riichi.later", 0), declared - direct),
+        "상대 리치 안전패 선택": _percent(sum(moves[2:]), sum(moves)),
+    }
+
+
+def show_selfplay(rows):
+    """Compact, count-weighted monitor of committed main-game decisions."""
+    if not rows:
+        print("일반 자기대국 측정 대기")
+        return
+    totals = Counter()
+    for r in rows:
+        totals.update(
+            {
+                k: v
+                for k, v in r.items()
+                if k.startswith(("actions.", "offers.", "riichi."))
+            }
+        )
+    totals = review.totals(rows) | dict(totals)
+    print(
+        f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
+        f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
+    )
+    for i in range(0, len(rows), 5):
+        columns = {f"{r['iteration']}회": _selfplay_column(r) for r in rows[i : i + 5]}
+        if len(rows) > 1 and i + 5 >= len(rows):
+            columns["합산"] = _selfplay_column(totals)
+        print_columns(columns)
+    print(
+        "보류는 리치 가능 패로 미선언. 안전패 선택은 공통 안전패·미확인패 동시 보유 시."
+    )
+    if summary := predictor_summary(rows):
+        print("학습 표본  " + "  ".join(summary))
 
 
 def show_riichi_choices(rows, limit):

@@ -652,6 +652,94 @@ def test_practice_riichi_uses_saved_counts_and_separates_old_denominators(
     assert "75.0%" not in capsys.readouterr().out
 
 
+def test_selfplay_watch_counts_offers_and_only_committed_normal_rows(
+    out, monkeypatch, capsys
+):
+    def record(i, declared, held, other):
+        return {
+            "iteration": i,
+            "start": "normal",
+            "matches": 8,
+            "seat_rounds": 100,
+            "wins": 22,
+            "dealt_in": 10,
+            "draw_seats": 20,
+            "tenpai": 10,
+            "actions.chi": 4,
+            "offers.chi": 40,
+            "actions.pon": 5,
+            "offers.pon": 20,
+            "actions.riichi": declared,
+            "offers.riichi": declared + held + other,
+            "riichi.choice.closed.declare.offers": declared - 1,
+            "riichi.choice.reach.declare.offers": 1,
+            "riichi.choice.reach.hold.offers": held,
+            "riichi.choice.reach.other.offers": other,
+            "riichi.choice.reach.hold.first": held,
+            "riichi.choice.reach.hold.redeclaration": 1,
+            "riichi.first": declared + held,
+            "riichi.first_declared": declared - 1,
+            "riichi.declared": declared,
+            "riichi.direct": 1,
+            "riichi.later": 1,
+            "riichi.facing.push": 1,
+            "riichi.facing.unsafe_back": 2,
+            "riichi.facing.safe_best": 4,
+            "riichi.facing.fold": 5,
+            "predictor_metrics": {"tenpai": {"auc": 0.92}},
+        }
+
+    rows = [
+        record(1, 7, 2, 1),
+        record(2, 8, 1, 1),
+        dict(record(3, 7, 1, 2), start="yaku"),
+        dict(record(4, 7, 1, 2), metrics_incomplete=True),
+        record(5, 3, 2, 0),
+        record(6, 4, 1, 1),
+    ]
+    write_json(out / "commit-0005.json", {"step": 5})
+    (out / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    argv = ["wu", "status", "--out", str(out), "--selfplay"]
+    monkeypatch.setattr(sys, "argv", argv + ["2"])
+    wu.main()
+    text = capsys.readouterr().out
+    assert max(map(display.cells, text.splitlines())) <= 80
+    view = " ".join(text.split())
+    assert "일반 2~5회 중 2회 16반장" in view
+    assert "항목 2회 5회 합산" in view
+    assert "리치율(좌석·국) 8.0% 3.0% 5.5%" in view
+    assert "리치 기회 10 5 15 선언율 80.0% 60.0% 73.3%" in view
+    assert "같은 패 보류율 10.0% 40.0% 20.0%" in view
+    assert "선언/(선언+보류) 88.9% 60.0% 78.6%" in view
+    assert "첫 보류 후 선언율 100.0% 50.0% 66.7%" in view
+    assert "상대 리치 있음 보류율 33.3% 66.7% 50.0%" in view
+    assert "선언 통과 후 방총률 14.3% 50.0% 22.2%" in view
+    assert "상대 리치 안전패 선택 75.0% 75.0% 75.0%" in view
+    assert "학습 표본 5회 AUC 텐파이 0.920" in view
+    monkeypatch.setattr(sys, "argv", argv + ["--through", "2"])
+    wu.main()
+    assert "항목 1회 2회 합산" in " ".join(capsys.readouterr().out.split())
+    monkeypatch.setattr(sys, "argv", argv + ["0"])
+    with pytest.raises(SystemExit):
+        wu.main()
+
+
+def test_selfplay_summary_handles_unrecorded_choices(capsys):
+    display.show_selfplay([])
+    assert "측정 대기" in capsys.readouterr().out
+    base = {"start": "normal", "offers.riichi": 4, "actions.riichi": 3}
+    recent = {
+        "riichi.choice.open.declare.offers": 3,
+        "riichi.choice.open.hold.offers": 1,
+    }
+    display.show_selfplay([dict(base, iteration=1), dict(base, **recent, iteration=2)])
+    view = " ".join(capsys.readouterr().out.split())
+    assert "선언율 75.0% 75.0% 75.0%" in view
+    assert "같은 패 보류율 - 25.0% -" in view
+    assert "상대 리치 없음 선언율 - 75.0% -" in view
+    assert "상대 리치 있음 선언율" not in view
+
+
 def test_response_status_pools_only_committed_normal_measurements(
     out, monkeypatch, capsys
 ):

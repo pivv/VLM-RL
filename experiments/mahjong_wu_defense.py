@@ -292,7 +292,8 @@ def probe(model, cases, stats, candidate, saved=None):
     stats["sources"]["recomputed"] += len(missing)
     # All saved decisions use the WU declaration-first rule.
     rule = model if model is not None else SimpleNamespace(decision_tokens=True)
-    for case, (logits, p, shanten) in zip(cases, entries, strict=True):
+    for case, entry in zip(cases, entries, strict=True):
+        logits, p, shanten = entry[:3]
         row, obs, target, threats, style, winners = case
         # Group duplicate copies and red fives for legality, not score.
         slots = {}

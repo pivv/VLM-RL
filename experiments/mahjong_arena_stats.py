@@ -1,7 +1,9 @@
 """Seat statistics from verified games only. No additional policy inference."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 
+from experiments import mahjong_arena_forecast as forecast
+from experiments.mahjong_wu_riichi import record_choice
 from vlm_rl.envs.mahjong.safety import face_safety
 
 CALLS = {"chi", "pon", "daiminkan"}
@@ -26,6 +28,12 @@ class Behavior:
         self.calls = set()
         self.declared = set()
         self.last = {}
+        self.first_offer = set()
+        self.last_move = {}
+        self.cuts = defaultdict(list)
+        self.personal = any(
+            getattr(r, "personal", None) is not None for r in self.readings.values()
+        )
 
     def inspect(self, t, row):
         self.move += 1
@@ -36,16 +44,27 @@ class Behavior:
         kinds = {choice.kind for choice in t.choices}
         for k in kinds:
             stats["offers." + k] += 1
+        if c.kind not in ("pass", "ron"):
+            self.last_move[deal] = self.move
+        if "riichi" in kinds:
+            record_choice(stats, t.observation, c)
+            if (deal, seat) not in self.first_offer:
+                self.first_offer.add((deal, seat))
+                stats["riichi.first"] += 1
+                stats["riichi.first_declared"] += int(c.kind == "riichi")
         if c.kind in CALLS:
             self.calls.add((deal, seat))
         if c.kind not in ("discard", "riichi"):
             return
-        if (
-            self.move in self.readings
-            and not row["forced"]
-            and (deal, seat) not in self.declared
-        ):
-            self.forecast(t, c.tiles[0], self.readings[self.move].prob)
+        reading = self.readings.get(self.move)
+        if row["forced"] or (deal, seat) in self.declared:
+            reading = None
+        safety = None
+        if reading is not None:
+            safety = forecast.discard(t, c.tiles[0], reading.prob, self.focal, stats)
+        if self.personal:
+            scored = reading if getattr(reading, "personal", None) is not None else None
+            self.cuts[deal].append((self.move, t.observation, c, scored))
         threats = [s for s in range(4) if s != seat and (deal, s) in self.declared]
         if c.kind == "riichi":
             stats["chase" if threats else "first_riichi"] += 1
@@ -55,7 +74,9 @@ class Behavior:
             return
         if (deal, seat) in self.declared and c.kind != "riichi":
             return
-        known = face_safety(t.observation)[threats].all(0)
+        if safety is None:
+            safety = face_safety(t.observation)
+        known = safety[threats].all(0)
         safe = bool(known[c.tiles[0] // 4])
         options = {
             bool(known[x.tiles[0] // 4])
@@ -70,41 +91,18 @@ class Behavior:
             stats["vs_riichi.chose_safe"] += safe
         self.last[deal] = (seat, safe)
 
-    def forecast(self, t, tile, prob):
-        """Score only predictions about the other model at WU's chosen discard."""
-        v = t.observation
-        slot = v.hand.index(tile)
-        safe = face_safety(v)
-        stats = self.seats[v.seat]
-        for j in range(3):
-            other = (v.seat + j + 1) % 4
-            if (other == self.focal) == (v.seat == self.focal):
-                continue
-            ready = bool(t.board.check_player_is_tenpai(other))
-            pt = float(prob[j, 0])
-            if not v.seats[other].reached:
-                stats["forecast.tenpai.n"] += 1
-                stats["forecast.tenpai.pred"] += pt
-                stats["forecast.tenpai.true"] += int(ready)
-                stats["forecast.tenpai.brier"] += (pt - ready) ** 2
-            if safe[other, tile // 4]:
-                continue
-            player = t.board.players[other]
-            legal = bool(
-                ready
-                and not (player.is_furiten or player.is_temp_furiten)
-                and t.board.compute_agari_availables(other, v.seat, tile, "ron")
-            )
-            risk = pt * float(prob[j, 35 + slot])
-            stats["forecast.ron.n"] += 1
-            stats["forecast.ron.pred"] += risk
-            stats["forecast.ron.true"] += int(legal)
-            stats["forecast.ron.brier"] += (risk - legal) ** 2
-
     def finish(self, game):
         seen = set()
         scores = [25000] * 4
         for deal, r in enumerate(game["rounds"]):
+            if deal in self.cuts:
+                forecast.outcomes(
+                    self.cuts[deal],
+                    self.last_move[deal],
+                    r["wins"],
+                    self.focal,
+                    self.seats,
+                )
             stage = r.get("round")
             if stage in (6, 7) and stage not in seen:
                 seen.add(stage)

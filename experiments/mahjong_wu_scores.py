@@ -14,6 +14,8 @@ class Scores(NamedTuple):
     logits: torch.Tensor
     prob: np.ndarray
     shanten: np.ndarray
+    # [rival, hold/reach, later deal-in / own ron / push-to-fold]
+    personal: np.ndarray | None = None
 
 
 def save(game, model, entries):
@@ -35,6 +37,11 @@ def save(game, model, entries):
         actor=actor,
         prob=np.stack([x.prob for x in rows]),
         shanten=np.stack([x.shanten for x in rows]),
+        **(
+            {"personal": np.stack([x.personal for x in rows])}
+            if rows[0].personal is not None
+            else {}
+        ),
     )
 
 
@@ -55,6 +62,7 @@ def load(game, data, model):
             moves, actor, prob, shanten = (
                 archive[k] for k in ("moves", "actor", "prob", "shanten")
             )
+            personal = archive.get("personal")
         n = len(moves)
         if (
             moves.shape != (n,)
@@ -63,6 +71,13 @@ def load(game, data, model):
             or len(actor) != n
             or prob.shape != (n, 3, 49)
             or shanten.shape != (n, 14)
+            or (
+                personal is not None
+                and (
+                    personal.shape != (n, 3, 2, 3)
+                    or not np.all((personal >= 0) & (personal <= 1))
+                )
+            )
             or not np.all((prob >= 0) & (prob <= 1))
             or not np.isfinite(shanten).all()
             or not np.all(np.isfinite(actor) | np.isneginf(actor))
@@ -74,7 +89,12 @@ def load(game, data, model):
             row = data["moves"][move]
             if move < 0 or row["forced"] or not np.isfinite(actor[i, row["index"]]):
                 raise ValueError("invalid WU move")
-            result[id(row)] = Scores(torch.from_numpy(actor[i]), prob[i], shanten[i])
+            result[id(row)] = Scores(
+                torch.from_numpy(actor[i]),
+                prob[i],
+                shanten[i],
+                None if personal is None else personal[i],
+            )
         return result
     except (
         OSError,
