@@ -704,7 +704,17 @@ def test_selfplay_watch_counts_offers_and_only_committed_normal_rows(
     wu.main()
     text = capsys.readouterr().out
     assert max(map(display.cells, text.splitlines())) <= 80
-    view = " ".join(text.split())
+    assert (
+        len(
+            {
+                display.cells(line.split(" | ")[0])
+                for line in text.splitlines()
+                if " | " in line
+            }
+        )
+        == 1
+    )
+    view = " ".join(text.replace("|", " ").split())
     assert "일반 2~5회 중 2회 16반장" in view
     assert "항목 2회 5회 합산" in view
     assert "리치율(좌석·국) 8.0% 3.0% 5.5%" in view
@@ -718,7 +728,9 @@ def test_selfplay_watch_counts_offers_and_only_committed_normal_rows(
     assert "학습 표본 5회 AUC 텐파이 0.920" in view
     monkeypatch.setattr(sys, "argv", argv + ["--through", "2"])
     wu.main()
-    assert "항목 1회 2회 합산" in " ".join(capsys.readouterr().out.split())
+    assert "항목 1회 2회 합산" in " ".join(
+        capsys.readouterr().out.replace("|", " ").split()
+    )
     monkeypatch.setattr(sys, "argv", argv + ["0"])
     with pytest.raises(SystemExit):
         wu.main()
@@ -733,7 +745,7 @@ def test_selfplay_summary_handles_unrecorded_choices(capsys):
         "riichi.choice.open.hold.offers": 1,
     }
     display.show_selfplay([dict(base, iteration=1), dict(base, **recent, iteration=2)])
-    view = " ".join(capsys.readouterr().out.split())
+    view = " ".join(capsys.readouterr().out.replace("|", " ").split())
     assert "선언율 75.0% 75.0% 75.0%" in view
     assert "같은 패 보류율 - 25.0% -" in view
     assert "상대 리치 없음 선언율 - 75.0% -" in view

@@ -3,7 +3,12 @@
 from itertools import islice, zip_longest
 
 from experiments import mahjong_wu_review as review
-from experiments.mahjong_wu_display import decision_rates, print_columns
+from experiments.mahjong_wu_display import (
+    cells,
+    decision_rates,
+    print_table,
+    watch_line,
+)
 
 DAN = (90, 45, 0, -135)
 
@@ -143,7 +148,9 @@ def detail_rows(game):
         print("  상대 예측 집계 없음")
 
 
-def _forecast_column(stats, *, training=False):
+def _forecast_rows(stats, *, games=None):
+    training = games is None
+
     def metric(key):
         if training:
             return (stats.get("predictor_metrics") or {}).get(key, {})
@@ -166,7 +173,7 @@ def _forecast_column(stats, *, training=False):
         if not m.get("n"):
             return "-"
         score = m.get("auc", m.get("ron_auc"))
-        return f"{_fmt(score, '.3f')}/{m['n']:,}"
+        return f"{score:.3f}/{m['n']:,}" if score is not None else "-"
 
     def calibration(key):
         m = metric(key)
@@ -174,28 +181,60 @@ def _forecast_column(stats, *, training=False):
             return "-"
         return f"{100 * m['mean_p']:.2f}/{100 * m['positive'] / m['n']:.2f}"
 
-    values = decision_rates(stats) | {
-        "비리치 텐파이 AUC": auc("tenpai_quiet"),
-        "텐파이 예측/실제": calibration("tenpai_quiet"),
-        "텐파이 Brier": _fmt(metric("tenpai_quiet").get("brier"), ".4f"),
-        "텐파이 대기 AUC": auc("wait_ready"),
-        "비리치 미확인 론 AUC": auc("ron_quiet"),
-        "리치 미확인 론 AUC": auc("ron_riichi"),
-        "손패 내 론 AUC": auc("hand_ron"),
-        "안전패 없는 리치 AUC": auc("no_safe_riichi"),
-        # The training ron head is scored on all candidates, not the chosen tile.
-        "선택패 즉시 론": "-" if training else calibration("ron"),
+    rates = decision_rates(stats)
+    tenpai = metric("tenpai_quiet")
+    sections = {
+        "대상": {
+            "반장": _fmt(stats.get("matches") if training else games, ","),
+            "리치기회": rates["리치 기회"],
+            "선언율": rates["선언율"],
+            "비리치텐파이": calibration("tenpai_quiet"),
+            "표본": _fmt(tenpai.get("n"), ","),
+            "Brier": _fmt(tenpai.get("brier"), ".4f"),
+            # Training scores all legal candidates rather than the chosen tile.
+            "선택패 론": "-" if training else calibration("ron"),
+        },
+        "리치 기회": {
+            "같은 패 보류": rates["같은 패 보류율"],
+            "기타": rates["기타율"],
+            "첫 선언율": rates["첫 기회 선언율"],
+            "선제 선언율": rates["상대 리치 없음 선언율"],
+            "추격 선언율": rates["상대 리치 있음 선언율"],
+        },
+        "AUC/표본": {
+            "비리치텐파이": auc("tenpai_quiet"),
+            "텐파이 대기": auc("wait_ready"),
+            "비리치 론": auc("ron_quiet"),
+            "리치 론": auc("ron_riichi"),
+            "손패 내 론": auc("hand_ron"),
+            "안전패 없는 리치": auc("no_safe_riichi"),
+        },
     }
     for arm, title in (("reach", "선언"), ("hold", "보류")):
         key = f"response_{arm}_"
-        values[title + " 후 표본"] = _fmt(metric(key + "later_hit").get("n"), ",")
-        values[title + " 후 방총"] = calibration(key + "later_hit")
-        values[title + " 후 내 론"] = calibration(key + "later_ron")
-        values[title + " 후 수비전환 AUC"] = auc(key + "switch_fold")
-    return values
+        sections[title + " 후"] = {
+            "표본": _fmt(metric(key + "later_hit").get("n") or None, ","),
+            "방총": calibration(key + "later_hit"),
+            "내 론": calibration(key + "later_ron"),
+            "수비전환 AUC/표본": auc(key + "switch_fold"),
+        }
+    return sections
 
 
-def predictor_tables(out, run, step, games, only_step, last):
+def forecast_folder(out, game):
+    return out / "arena-forecast" / f"{game['step']:04}" / review.name(game["opponent"])
+
+
+def cached_forecast(out, game):
+    path = forecast_folder(out, game) / "summary.json"
+    if path.is_file():
+        data = review.read(path)
+        if data.get("version") == 1 and data["source"] == game["forecast_key"]:
+            return data
+    return None
+
+
+def predictor_groups(games, last):
     """Keep the latest successful result independently for each opponent."""
     history = {}
     failed = {}
@@ -210,10 +249,14 @@ def predictor_tables(out, run, step, games, only_step, last):
         print(f"{at}회 {name} 대결 실패")
     # Keep per-checkpoint denominators and AUCs intact, even when opponents
     # were evaluated on different schedules. No empty columns for unseen bots.
-    groups = [
+    return [
         [g for g in group if g is not None]
         for group in zip_longest(*(islice(reversed(h), last) for h in history.values()))
     ]
+
+
+def predictor_tables(out, run, step, games, only_step, last):
+    groups = predictor_groups(games, last)
     if not groups:
         print("집계된 대결 결과 없음")
         groups = [[]]
@@ -232,34 +275,34 @@ def predictor_tables(out, run, step, games, only_step, last):
         for group in groups
     ]
     records = review.normal_records(out, {latest, *anchors} - {None, 0})
-    print(f"저장 {step}회  WU 선택과 상대 예측  AUC/표본수  확률은 예측/실제(%)")
+    watch_line(f"저장 {step}회  WU 선택과 상대 예측  @저장 회차  확률은 예측/실제(%)")
+    restored = False
     for group, anchor in zip(groups, anchors, strict=True):
-        columns = {}
+        sources = {}
         for i in dict.fromkeys((latest, anchor)):
             if i in records:
-                columns[f"자기{i}"] = _forecast_column(records[i], training=True)
+                sources[f"자기{i}"] = _forecast_rows(records[i])
         for g in group:
-            columns[f"{g['opponent']}@{g['step']}"] = _forecast_column(
-                g["breakdown"]["WU"][3]
-            )
-        if not columns:
+            name = f"{g['opponent']}@{g['step']}"
+            stats = g["breakdown"]["WU"][3]
+            if saved := cached_forecast(out, g):
+                stats = stats | saved["stats"]
+                name += "*"
+                restored = True
+            sources[name] = _forecast_rows(stats, games=2 * g["pairs"])
+        if not sources:
             print("일반 자기대국 측정 대기")
             continue
-        if group:
-            print(
-                "아레나  "
-                + "  ".join(
-                    f"{g['opponent']} {g['step']}회 {2 * g['pairs']:,}반장"
-                    for g in group
-                )
+        sections = next(iter(sources.values()))
+        label_width = max(map(cells, (*sources, *sections)))
+        for title in sections:
+            print_table(
+                title,
+                {name: data[title] for name, data in sources.items()},
+                label_width=label_width,
             )
-        print_columns(columns)
-    print(
-        "자기는 해당 일반 갱신의 학습 중 표본. 대결 예측은 WU 타패 × 상대 모델 좌석. @ 뒤는 저장 회차."
-    )
-    print(
-        "보류율은 리치 가능 패로 보류 / 전체 기회. 보류 후 예측은 리치 불가 멘젠 텐파이도 포함."
-    )
-    print(
-        "이후 방총·내 론은 즉시 방총 제외. 수비전환은 직전 밀기 후 판정 가능한 경우. - 는 미측정 또는 표본 부족."
+    watch_line(
+        "자기는 학습 표본, 대결은 상대 모델 좌석 기준. 세부 표는 기록이 있는 대상만 표시."
+        if not restored
+        else "* 복원 결과 포함. 자기는 학습 표본, 대결은 상대 모델 좌석 기준."
     )

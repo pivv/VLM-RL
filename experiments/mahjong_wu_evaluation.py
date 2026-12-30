@@ -1,6 +1,7 @@
 """Committed checkpoint evaluation and a single portable WU diagnostics file."""
 
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -223,7 +224,7 @@ def requested_pairs(report):
     )
 
 
-def arena_status(out, manifest, step, *, details=False, live=None):
+def arena_status(out, manifest, step, *, details=False, live=None, sources=None):
 
     journal = out / "arena.jsonl"
     matches = {}
@@ -261,6 +262,11 @@ def arena_status(out, manifest, step, *, details=False, live=None):
                     matches[key]["timing"] = row.get("timing") or {}
                     matches[key]["requested"] = requested.get(key, 0) * 2
                 if details and result.get("pairs"):
+                    # A retry, larger seed block or different model must never
+                    # inherit statistics from a different journal entry.
+                    matches[key]["forecast_key"] = hashlib.sha256(line).hexdigest()
+                    if sources is not None:
+                        sources[key] = row
                     config = row.get("config", {})
                     behavior = row.get("behavior", {})
                     # WH, WT and previous are loaded through the "past" adapter.
@@ -450,11 +456,13 @@ def show_results(
         key=lambda r: r["step"],
     )
     if predictor:
+        from experiments.mahjong_wu_display import watch_line
+
         if only_step and only_step > step:
             raise SystemExit("--step requires a saved update")
         report_view.predictor_tables(out, run, step, games, only_step, last or 1)
         if not only_step and status["next"]:
-            print(next_match(status))
+            watch_line(next_match(status))
         return
     if last:
         kept = set(sorted({g["step"] for g in games})[-last:])

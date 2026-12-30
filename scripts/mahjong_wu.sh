@@ -135,9 +135,10 @@ if [[ "${1:-}" == compare-speed ]]; then
     shift
     exec "$py" -u -m experiments.mahjong_wu_benchmark "$@"
 fi
-if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audit || "${1:-}" == rank-audit ]]; then
+if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audit || "${1:-}" == rank-audit || "${1:-}" == arena-backfill ]]; then
     mode=explain
     if [[ "$1" == arena-defense ]]; then mode=defense; fi
+    if [[ "$1" == arena-backfill ]]; then mode=backfill; fi
     if [[ "$1" == arena-audit ]]; then mode=audit; fi
     if [[ "$1" == rank-audit ]]; then mode=rank_audit; fi
     shift

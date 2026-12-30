@@ -43,23 +43,69 @@ def cells(text):
     return sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in text)
 
 
-def print_columns(columns):
-    labels = [
-        k
-        for k in next(iter(columns.values()))
-        if any(c[k] != "-" for c in columns.values())
-    ]
-    if not labels:
-        print("표시할 측정값 없음")
-        return
-    width = max(map(cells, labels))
-    widths = {k: max(map(cells, (k, *v.values()))) for k, v in columns.items()}
-    for label in ("항목", *labels):
-        line = label + " " * (width - cells(label))
-        for name, column in columns.items():
-            value = name if label == "항목" else column[label]
-            line += " " * (widths[name] - cells(value) + 2) + value
+def watch_width():
+    # Leave the last cell free. Some watch/terminal combinations wrap there.
+    return shutil.get_terminal_size().columns - 1
+
+
+def watch_line(text):
+    width = watch_width()
+    line = ""
+    for word in text.split():
+        if line and cells(line) + cells(word) + 1 > width:
+            print(line)
+            line = ""
+        line = f"{line} {word}" if line else word
+    if line:
         print(line)
+
+
+def _align_values(values):
+    """Keep both sides of a probability pair or AUC/count aligned."""
+    right = max((cells(v.split("/")[1]) for v in values if "/" in v), default=0)
+    if not right:
+        return values
+    aligned = []
+    for value in values:
+        left, sep, tail = value.partition("/")
+        aligned.append(
+            left + sep + " " * (right - cells(tail)) + tail if sep else value
+        )
+    return aligned
+
+
+def print_table(title, rows, *, label_width=0):
+    """Drop unmeasured rows/columns and break wide tables between fields."""
+    rows = {k: v for k, v in rows.items() if any(x != "-" for x in v.values())}
+    if not rows:
+        return
+    width = watch_width()
+    label_width = max(label_width, cells(title), *map(cells, rows))
+    labels = [title, *rows]
+    fields = []
+    for field in next(iter(rows.values())):
+        values = [r[field] for r in rows.values()]
+        if all(x == "-" for x in values):
+            continue
+        items = [field, *_align_values(values)]
+        size = max(map(cells, items))
+        fields.append((size, [" " * (size - cells(v)) + v for v in items]))
+    while fields:
+        # Reserve a visible separator after the label even in a narrow pane.
+        available = width - label_width - 3
+        count, used = 1, fields[0][0]
+        for size, _ in fields[1:]:
+            if used + count + size > available:
+                break
+            count += 1
+            used += size
+        gap = "  " if used + 2 * (count - 1) <= available else " "
+        group, fields = fields[:count], fields[count:]
+        for i, label in enumerate(labels):
+            if i and all(values[i].strip() == "-" for _, values in group):
+                continue
+            prefix = label + " " * (label_width - cells(label))
+            print(prefix + " | " + gap.join(values[i] for _, values in group))
 
 
 def duration(seconds):
@@ -343,7 +389,7 @@ def show_selfplay(rows):
             }
         )
     totals = review.totals(rows) | dict(totals)
-    print(
+    watch_line(
         f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
         f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
     )
@@ -351,12 +397,18 @@ def show_selfplay(rows):
         columns = {f"{r['iteration']}회": _selfplay_column(r) for r in rows[i : i + 5]}
         if len(rows) > 1 and i + 5 >= len(rows):
             columns["합산"] = _selfplay_column(totals)
-        print_columns(columns)
-    print(
+        print_table(
+            "항목",
+            {
+                label: {name: values[label] for name, values in columns.items()}
+                for label in next(iter(columns.values()))
+            },
+        )
+    watch_line(
         "보류는 리치 가능 패로 미선언. 안전패 선택은 공통 안전패·미확인패 동시 보유 시."
     )
     if summary := predictor_summary(rows):
-        print("학습 표본  " + "  ".join(summary))
+        watch_line("학습 표본  " + "  ".join(summary))
 
 
 def show_riichi_choices(rows, limit):

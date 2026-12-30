@@ -147,6 +147,20 @@ def _switch(cuts, i, seat, rival):
     return None
 
 
+def response_arm(view, move, reading):
+    if move.kind == "riichi":
+        return "reach"
+    # The grouped hold head also covers closed tenpai without a legal reach.
+    if any(m[0] != "ankan" for m in view.seats[view.seat].melds):
+        return None
+    if reading.shanten[view.hand.index(move.tiles[0])] != 0:
+        return None
+    pair = any(c.kind == "riichi" and c.tiles == move.tiles for c in view.choices)
+    if pair or len({c.tiles[0] // 4 for c in view.choices if c.kind == "discard"}) >= 2:
+        return "hold"
+    return None
+
+
 def outcomes(cuts, last_move, wins, focal, seats):
     """Same observed hold/reach arms as training. One outcome per rival seat."""
     rons = {(w["from"], w["seat"]) for w in wins if "from" in w}
@@ -156,24 +170,12 @@ def outcomes(cuts, last_move, wins, focal, seats):
         s = view.seat
         if step == last_move and any(payer == s for payer, _ in rons):
             continue  # The initial discard itself dealt in. Censor every rival.
-        declared = move.kind == "riichi"
-        if not declared:
-            # The grouped hold head also covers closed tenpai without a legal reach.
-            if any(m[0] != "ankan" for m in view.seats[s].melds):
-                continue
-            if reading.shanten[view.hand.index(move.tiles[0])] != 0:
-                continue
-            pair = any(
-                c.kind == "riichi" and c.tiles == move.tiles for c in view.choices
-            )
-            if (
-                not pair
-                and len({c.tiles[0] // 4 for c in view.choices if c.kind == "discard"})
-                < 2
-            ):
-                continue
-        arm = "reach" if declared else "hold"
-        for j, (hit, ron, switch) in enumerate(reading.personal[:, int(declared)]):
+        arm = response_arm(view, move, reading)
+        if arm is None:
+            continue
+        for j, (hit, ron, switch) in enumerate(
+            reading.personal[:, int(arm == "reach")]
+        ):
             rival = (s + j + 1) % 4
             if (rival == focal) == (s == focal):
                 continue

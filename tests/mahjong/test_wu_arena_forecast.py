@@ -191,15 +191,14 @@ def test_report_by_checkpoint_including_legacy_results_and_live_training(
         )
     ev.show_results(tmp_path, predictor=True)
     text = " ".join(capsys.readouterr().out.split())
-    assert "아레나 epsilon 1회 64반장 mahjax 2회 64반장" in text and "wh" not in text
-    assert "항목 자기3 자기1 epsilon@1 mahjax@2" in text
-    assert "비리치 텐파이 AUC 0.750/100 0.250/100 - 1.000/2" in text
-    assert "텐파이 예측/실제 - - - 37.50/50.00" in text
-    assert "손패 내 론 AUC - - - 0.750/4" in text
-    assert "선택패 즉시 론 - - - 18.75/25.00" in text
-    assert "선언 후 방총 - - - 18.75/25.00" in text
-    assert "같은 패 보류율 - - - 30.0%" in text
-    assert "상대 리치 있음 선언율 - - - 25.0%" in text
+    assert "대상 | 반장 리치기회 선언율" in text and "wh" not in text
+    assert "자기3 |" in text and "자기1 |" in text and "epsilon@1 | 64" in text
+    assert "mahjax@2 | 64 10 60.0% 37.50/50.00 2 0.0625 18.75/25.00" in text
+    assert "mahjax@2 | 30.0% 10.0% 83.3% 25.0%" in text
+    assert "자기3 | 0.750/100 - 자기1 | 0.250/100 -" in text
+    assert "mahjax@2 | 1.000/2 0.750/4" in text.replace("/ ", "/")
+    assert "선언 후 | 표본 방총 mahjax@2 | 8 18.75/25.00" in text
+    assert "-/" not in text
     assert "mahjax@1" not in text and "miai-c" not in text
     ev.journal(
         tmp_path,
@@ -217,4 +216,9 @@ def test_report_by_checkpoint_including_legacy_results_and_live_training(
     assert text.count("epsilon@1") == 1 and "mahjax@1" in text and "mahjax@2" in text
     ev.show_results(tmp_path, predictor=True, only_step=2, opponent="mahjax")
     text = " ".join(capsys.readouterr().out.split())
-    assert "항목 자기1 mahjax" in text and "자기3" not in text and "epsilon" not in text
+    assert (
+        "자기1 |" in text
+        and "mahjax@2 |" in text
+        and "자기3" not in text
+        and "epsilon" not in text
+    )

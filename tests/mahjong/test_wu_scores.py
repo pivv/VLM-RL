@@ -159,6 +159,12 @@ def test_native_arena_decision_round_trip_and_digest(tmp_path, personal):
             assert loaded[id(row)].personal is None
         table = Table((), 1222 + idx, 169)
         v = table.observation
+        _, [offline] = scores.score_batch(m, wt_batch.encode_batch(m, [v]), [v])
+        np.testing.assert_allclose(offline.prob, recorded[t].prob, atol=1e-6)
+        if personal:
+            np.testing.assert_allclose(
+                offline.personal, recorded[t].personal, atol=1e-6
+            )
         label = opponents.discard_targets(table.board, v)
         stats = defaultdict(Counter)
         defense.probe(

@@ -18,7 +18,43 @@ class Scores(NamedTuple):
     personal: np.ndarray | None = None
 
 
-def save(game, model, entries):
+@torch.inference_mode()
+def score_batch(policy, batch, views):
+    """The same public readings for live play and recorded decisions."""
+    inputs = policy._inputs(batch)
+    personal = getattr(policy, "action_outcomes", False)
+    logits, _, pred, *profiles = policy(
+        inputs, actor_only=True, predictions=True, wait_predictions=personal
+    )
+    # These outputs are already used by the public Actor. No extra forward,
+    # oracle inputs or per-table GPU synchronizations.
+    width = logits.size(1)
+    fields = [
+        logits.float(),
+        pred[:, :3, :49].float().sigmoid().flatten(1),
+        inputs[4][:, :, 0],
+    ]
+    if personal:
+        raw = profiles[0].matchup_logits[:, :, :2, :]
+        fields.append(raw[..., [0, 1, 22]].float().sigmoid().flatten(1))
+    packed = torch.cat(fields, 1).cpu()
+
+    end = width + 3 * 49
+    scores = [
+        Scores(
+            row[: len(view.choices)],
+            row[width:end].view(3, 49).numpy(),
+            row[end : end + 14].numpy(),
+            row[end + 14 :].view(3, 2, 3).numpy() if personal else None,
+        )
+        if view.choices[0].kind == "discard"
+        else None
+        for view, row in zip(views, packed, strict=True)
+    ]
+    return packed[:, :width], scores
+
+
+def save(game, model, entries, *, directory=None):
     """Keep the original policy's outputs for discards, never hidden hands."""
     if not entries:
         return
@@ -29,7 +65,7 @@ def save(game, model, entries):
     for i, row in enumerate(rows):
         actor[i, : len(row.logits)] = row.logits.numpy()
     audit.pack(
-        game.parent / "decisions" / (game.stem + ".npz"),
+        (directory or game.parent / "decisions") / (game.stem + ".npz"),
         meta=audit.encoded(
             {"version": 1, "model": model, "game_sha256": review.digest(game)}
         ),
@@ -45,9 +81,9 @@ def save(game, model, entries):
     )
 
 
-def load(game, data, model):
+def load(game, data, model, *, directory=None):
     """Use only a complete record matching this checkpoint and exact game."""
-    path = game.parent / "decisions" / (game.stem + ".npz")
+    path = (directory or game.parent / "decisions") / (game.stem + ".npz")
     if not path.is_file():
         return {}
     try:
@@ -109,7 +145,7 @@ def load(game, data, model):
         return {}
 
 
-def archived(path, game, model, *, oracle=False):
+def archived(path, game, model, *, oracle=False, personal=False):
     """Select only the needed columns from an existing arena-audit record."""
     if not path or not path.is_file():
         return {}
@@ -136,8 +172,27 @@ def archived(path, game, model, *, oracle=False):
             }
         prob = torch.from_numpy(a["opponents"][:, :3, :49]).sigmoid().numpy()
         shanten = a["shanten"]
+        outcomes = None
+        if personal and "wait.matchup_logits" in a:
+            raw = a["wait.matchup_logits"]
+            if (
+                raw.ndim == 4
+                and raw.shape[1] == 3
+                and raw.shape[2] >= 2
+                and raw.shape[3] > 22
+            ):
+                outcomes = (
+                    torch.from_numpy(raw[:, :, :2, :])[..., [0, 1, 22]]
+                    .sigmoid()
+                    .numpy()
+                )
         return {
-            p["move"]: Scores(torch.from_numpy(actor[i]), prob[i], shanten[i])
+            p["move"]: Scores(
+                torch.from_numpy(actor[i]),
+                prob[i],
+                shanten[i],
+                None if outcomes is None else outcomes[i],
+            )
             for i, p in enumerate(positions)
             if p["wu"] and p["voluntary"]
         }

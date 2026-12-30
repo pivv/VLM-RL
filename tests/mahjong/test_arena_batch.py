@@ -208,9 +208,21 @@ def test_failed_verification_excludes_whole_seed_and_resumes(tmp_path, monkeypat
         arena.main(cmd + ["--verify-only"])
 
 
-def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch):
-    from experiments.mahjong_wu_scores import Scores
+def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
 
+    import numpy as np
+
+    from experiments import mahjong_mixed as mixed
+    from experiments import mahjong_wu_backfill as backfill
+    from experiments import mahjong_wu_evaluation as ev
+    from experiments import mahjong_wu_scores as scores
+    from experiments.mahjong_wu_scores import Scores
+    from experiments.run_storage import write_json
+
+    out = tmp_path
+    tmp_path = out / "arena-progress" / "0001" / "previous"
+    tmp_path.mkdir(parents=True)
     path = tmp_path / "weights.pt"
     path.write_bytes(b"test")
     model = torch.nn.Identity()
@@ -261,3 +273,74 @@ def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch):
     assert "forecast.response_hold_later_hit.n" not in observed["past"]
     arena.main(cmd + ["--verify-only"])
     assert read() == observed
+
+    # An old result has no choice breakdown and no saved hold/reach heads.
+    expected = observed["ppo"]
+    legacy = {
+        k: v for k, v in expected.items() if not k.startswith(("riichi.", "forecast."))
+    }
+    write_json(tmp_path / "behavior.json", observed | {"ppo": legacy})
+    sides = json.loads((tmp_path / "all_seats.json").read_text())
+    refs = {"path": str(path), "sha256": ev.review.digest(path)}
+    write_json(
+        tmp_path / "comparison.json",
+        {"pairs": 1, "A": sides["ppo"] | refs, "B": sides["past"] | refs},
+    )
+    write_json(out / "run.json", {"schedule": ["normal"]})
+    write_json(out / "commit-0001.json", {"step": 1})
+    ev.record(out, tmp_path, SimpleNamespace(step=1, matches=8192), "previous")
+    journal = (out / "arena.jsonl").read_bytes()
+    for record in (tmp_path / "decisions").glob("*.npz"):
+        with np.load(record, allow_pickle=False) as saved:
+            contents = {k: saved[k] for k in saved.files if k != "personal"}
+        scores.audit.pack(record, **contents)
+
+    args = ["--out", str(out)]
+    summary = out / "arena-forecast/0001/previous/summary.json"
+    backfill.main(args)
+    partial = ev.review.read(summary)
+    assert partial["pending"] > 0 and partial["inferred"] == 0
+    assert partial["stats"]["forecast.tenpai.n"] == expected["forecast.tenpai.n"]
+    assert "forecast.response_hold_later_hit.n" not in partial["stats"]
+    model.action_outcomes = True
+    monkeypatch.setattr(mixed, "load", lambda _: model)
+    monkeypatch.setattr(wt_batch, "encode_batch", lambda m, vs: vs)
+    calls = []
+
+    def infer(m, xs, views):
+        calls.extend(views)
+        return None, [
+            Scores(
+                torch.zeros(len(v.choices)),
+                np.full((3, 49), 0.5),
+                np.zeros(14),
+                np.full((3, 2, 3), 0.25),
+            )
+            for v in views
+        ]
+
+    monkeypatch.setattr(scores, "score_batch", infer)
+    backfill.main(args + ["--device", "cpu"])
+    full = ev.review.read(summary)
+    assert full["pending"] == 0 and full["inferred"] == len(calls) == partial["pending"]
+    for k, v in expected.items():
+        if k.startswith(("forecast.", "riichi.")):
+            assert full["stats"][k] == pytest.approx(v), k
+    calls.clear()
+    backfill.main(args + ["--device", "cpu", "--refresh"])
+    assert not calls
+    assert ev.review.read(summary)["stats"] == full["stats"]
+    # No base scores on one side. Reevaluate legal ron on the original board.
+    (tmp_path / "decisions/1222-ppo.npz").unlink()
+    (summary.parent / "decisions/1222-ppo.npz").unlink()
+    backfill.main(args + ["--device", "cpu", "--refresh"])
+    assert 0 < len(calls) < full["inferred"]
+    assert ev.review.read(summary)["stats"] == full["stats"]
+    monkeypatch.setattr(backfill, "_pairs", lambda *a: pytest.fail("unexpected replay"))
+    backfill.main(args + ["--device", "cpu"])
+    assert (out / "arena.jsonl").read_bytes() == journal
+    ev.show_results(out, predictor=True)
+    assert "previous@1*" in capsys.readouterr().out
+    write_json(summary, full | {"source": "another model or matchup"})
+    ev.show_results(out, predictor=True)
+    assert "previous@1*" not in capsys.readouterr().out
