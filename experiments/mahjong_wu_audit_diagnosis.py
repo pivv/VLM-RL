@@ -10,6 +10,23 @@ def lowest(score, allowed, picked):
     return np.where(score[rows, picked] <= score[rows, best] + 1e-6, picked, best)
 
 
+def web_checkpoint():
+    from play.mahjong.model import CHECKPOINTS, model_dir
+
+    # Keep the original web player files intact. Newer readers require a ZIP archive.
+    legacy = model_dir() / CHECKPOINTS[1]
+    path = legacy.with_suffix(".pt")
+    if not path.is_file() and legacy.is_file():
+        path = legacy
+    if not path.is_file():
+        raise SystemExit(
+            f"웹 AI 가중치 없음  {path}\n"
+            "bash scripts/mahjong_wu.sh prepare-web 으로 받은 뒤 다시 실행하세요.\n"
+            "다른 경로에 있다면 MAHJONG_MODEL_DIR을 설정하세요."
+        )
+    return path
+
+
 def load_web(device):
     """Only Thrown 0 is needed for tenpai and the 34 waits."""
     import pickle
@@ -23,23 +40,13 @@ def load_web(device):
         model_dir,
     )
 
-    # Keep the original web player files intact. Newer readers require a ZIP archive.
-    legacy = model_dir() / CHECKPOINTS[1]
-    path = legacy.with_suffix(".pt")
-    if not path.is_file() and legacy.is_file():
-        path = legacy
-    if not path.is_file():
-        raise SystemExit(
-            f"웹 AI 가중치 없음  {path}\n"
-            "bash scripts/mahjong_wu.sh prepare-web 으로 받은 뒤 다시 실행하세요.\n"
-            "다른 경로에 있다면 MAHJONG_MODEL_DIR을 설정하세요."
-        )
+    path = web_checkpoint()
     if device == "cpu":
         torch.set_num_threads(min(2, torch.get_num_threads()))
     try:
         state = torch.load(path, map_location="cpu", weights_only=True)
     except pickle.UnpicklingError as exc:
-        if path != legacy:
+        if path != model_dir() / CHECKPOINTS[1]:
             raise
         raise SystemExit(
             f"기존 웹 AI 가중치를 읽을 수 없습니다  {path}\n"

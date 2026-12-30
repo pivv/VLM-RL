@@ -72,7 +72,9 @@ def _infer(jobs, model, batch):
             replay.fresh[i] = reading
 
 
-class Replay:
+class Record:
+    """Verified arena readings, shared by backfill and offline comparisons."""
+
     def __init__(self, path, item, solo, digest, archive, cache):
         self.path = path
         self.item = item
@@ -92,6 +94,12 @@ class Replay:
                 self.readings[i] = value
             elif self.readings[i].personal is None and value.personal is not None:
                 self.readings[i] = self.readings[i]._replace(personal=value.personal)
+
+
+class Replay(Record):
+    def __init__(self, path, item, solo, digest, archive, cache):
+        super().__init__(path, item, solo, digest, archive, cache)
+        moves = self.data["moves"]
         self.replay()
         self.pending = []
         self.missing = 0
@@ -155,7 +163,7 @@ class Replay:
                 counts.update(values)
 
 
-def _pairs(folder, source, digest, archive, cache):
+def _pairs(folder, source, digest, archive, cache, *, record_type=Replay):
     cfg = review.read(folder / "config.json")
     if (
         cfg != source["config"]
@@ -176,7 +184,7 @@ def _pairs(folder, source, digest, archive, cache):
         for side in ("ppo", bot):
             path = folder / f"{int(item['seed'])}-{side}.json"
             pair.append(
-                Replay(
+                record_type(
                     path,
                     item,
                     side == "ppo",
