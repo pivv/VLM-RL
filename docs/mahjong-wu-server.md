@@ -450,7 +450,7 @@ bash scripts/mahjong_wu.sh ftt --gpus 8 --prism-response-weight 0.1
 - 차이는 첫 비교 행동과 서로 다른 예측을 쓰며 양쪽에서 관측된 사건에 한한다. Q 대조·예측 오판과 대조군·수비혼합·수비 론 오판·수비 Q 유형은 차이만 쓴다. 분기는 실제 국면의 상대 손패를 유지하고 정책으로 속행하므로 실전 전체를 대표하지 않는다.
 - `status --prism 3 --effect`에서 적용 계수, 수집 분기 수, 두 손실의 갱신 평균을 확인한다. 수집 수는 유효성 판정 전 행동과 패산 조합이다. 효과는 `status --responses 10`과 `rank-audit --riichi`에서 실제 선택과 같은 패산의 차이를 나누어 확인한다.
 
-같은 국면에서 리치 선언과 같은 패 보류의 차이를 두 모델이 얼마나 잘 맞혔는지 비교할 수 있다. 실행 폴더에 저장한 `rank-audit --riichi` 보고서와 원래 아레나 패보, 비교할 시점의 중간 모델이 필요하다. 아래 예시는 116회 모델로 속행한 분기 결과를 고정하고 129회 모델의 예측만 다시 구한다. 기본 장치는 CPU다. 129회 대결이 진행 중이어도 모델이 저장되면 실행할 수 있다.
+같은 국면에서 리치 선언과 같은 패 보류의 차이를 각 모델이 얼마나 잘 맞혔는지 비교할 수 있다. 실행 폴더에 저장한 `rank-audit --riichi` 보고서와 원래 아레나 패보를 사용한다. 아래 예시는 116회 모델로 속행한 분기 결과를 고정하고 129회 중간 모델의 예측을 다시 구한다. 기본 장치는 CPU다. 129회 대결이 진행 중이어도 모델이 저장되면 실행할 수 있다.
 
 ```bash
 out=runs/wu-ftt-192-placement
@@ -458,6 +458,15 @@ check="$out/gap-0116-0129-$(date +%s).json"
 bash scripts/mahjong_wu.sh rank-audit --from-report "$out/riichi-0116-1798624774.json" --compare-step 129 --batch 64 --report "$check"
 bash scripts/mahjong_wu.sh rank-audit --from-report "$check"
 ```
+
+`--compare-step 129`는 129회까지의 학습 기록만 읽는다. 이후 적용 여부는 다음 아레나를 기다리지 않고 `latest`로 확인한다. 시작 시점의 최신 확정 저장본에서 회차와 SHA-256을 검증하고 모델을 메모리에 올린다. 비교 중 새 저장이 끝나도 처음 읽은 회차를 유지한다. 대국과 PRISM 분기를 다시 돌리지 않는다.
+
+```bash
+out=runs/wu-ftt-192-placement
+bash scripts/mahjong_wu.sh rank-audit --from-report "$out/riichi-0116-1798624774.json" --compare-step latest --batch 64 --report "$out/gap-0116-latest-$(date +%s).json"
+```
+
+‘구간 마지막 일반’에서 학습 코드, 보조 계수, 수집 분기 수와 차이 손실을 확인한다. 계수 미기록과 명시적으로 끈 경우(×0)를 구분한다. 예를 들어 130회부터 적용했고 129회 중간 모델과 132회 최신 저장본이 있으면 116 → 129 → 132회로 비교한다. `latest`에서 적용 시작이 비교 구간 밖이거나 기록이 없으면 구간 내 최신 저장 직전의 중간 모델을 함께 표시한다.
 
 서버의 일반 갱신 기록에서 보조 학습을 시작한 회차와 차이 손실을 기록한 갱신 수를 읽는다. 두 시점 사이에 보조 학습이 시작됐고 직전 평가 모델이 남아 있으면 그 모델도 비교한다. 양쪽 모두 첫 타패를 통과한 패산에서 선언−보류를 계산한다. 방총과 내 론은 상대별 오차를 구한다. ‘자리평균’은 기존 보고서처럼 세 자리를 먼저 평균한다. 내 쯔모는 선택당 한 번, 상대 쯔모는 저장된 세 자리 평균으로 평가한다.
 
@@ -848,7 +857,7 @@ WU_FAST=1 WU_CUBIN_REQUIRED=1 bash scripts/mahjong_wu.sh launch 2 --arena \
   --arena-suite core --critic-mode vrpo --ppo-microbatch 4096 --out runs/wu-vrpo-6x128
 ```
 
-재개하거나 `arena-watch`를 따로 실행할 때는 실행 폴더의 `arena-options.json`에서 상대 목록 설정을 읽는다. 새 실행의 기본값은 `standard`다. `ftt`로 재개할 때도 기본 네 상대를 쓴다. Miai를 포함하려면 `--arena-suite all`을 붙인다. 학습이 끝난 모델은 `bash scripts/mahjong_wu.sh compare runs/wu-vrpo-6x128 core --arena-gpus 2`로 따로 평가할 수 있다.
+재개하거나 `arena-watch`를 따로 실행할 때는 실행 폴더의 `arena-options.json`에서 상대 목록 설정을 읽는다. 새 실행의 기본값은 `standard`다. 1,800만 반장 `ftt`의 기본 중간 아레나는 204,800반장을 넘긴 뒤부터 Miai C를 포함한다. WH·WT도 계속 포함하려면 `--arena-suite all`을 붙인다. 학습이 끝난 모델은 `bash scripts/mahjong_wu.sh compare runs/wu-vrpo-6x128 core --arena-gpus 2`로 따로 평가할 수 있다.
 
 ### 중간 아레나와 분석 파일
 

@@ -5,6 +5,7 @@ import sys
 
 import numpy as np
 import pytest
+import torch
 
 from experiments import mahjong_wu_gap_check as check
 from experiments import mahjong_wu_rank_audit as rank
@@ -84,6 +85,29 @@ def test_seeds_cluster_all_walls_and_both_opponents():
         check.score(rows, {116: p, 129: q})
 
 
+def test_history_limits_evidence_to_the_requested_step(tmp_path, monkeypatch):
+    (tmp_path / "run.json").write_text("{}")
+    (tmp_path / "commit-0132.json").write_text('{"step":132}')
+    stage = check.arena.Stage(129, 204800, "arena-0129.pt", ())
+    monkeypatch.setattr(check.arena, "plan_for_run", lambda *_: [stage])
+    (tmp_path / "models").mkdir()
+    path = tmp_path / "models" / stage.model
+    path.touch()
+    with (tmp_path / "metrics.jsonl").open("w") as stream:
+        for step in range(1, 134):
+            row = {"iteration": step, "start": "normal"}
+            if step > 129:
+                row.update(prism_response_weight=0.1, aux_prism_response_gap=0.0)
+            print(json.dumps(row), file=stream)
+    _, old = check._history(tmp_path, 116, 129)
+    assert old["first"] is None and old["last"]["weight"] is None
+    chosen, current = check._history(tmp_path, 116, 132, pinned=True)
+    assert chosen == {129: path}
+    assert current["first"] == 130
+    assert current["active"] == current["measured"] == 3
+    assert current["last"]["step"] == 132
+
+
 def test_compare_cli_reuses_saved_trials_finds_pre_change_and_verifies_order(
     tmp_path, monkeypatch, capsys
 ):
@@ -102,9 +126,8 @@ def test_compare_cli_reuses_saved_trials_finds_pre_change_and_verifies_order(
         trials=[_trial(d, h)],
         opponent="epsilon",
     )
-    model = mixed.policy_from_config(
-        ppo.training_config(build(setup("--ftt-model")))
-    ).eval()
+    config = ppo.training_config(build(setup("--ftt-model")))
+    model = mixed.policy_from_config(config).eval()
     with wt_batch.feature_backend("cpu"):
         rank.visibility([(t, row)], model)
     report = {"step": 116, "model": "a", "riichi": [row]}
@@ -152,12 +175,64 @@ def test_compare_cli_reuses_saved_trials_finds_pre_change_and_verifies_order(
     rank.main()
     data = json.loads(output.read_text())["gap_check"]
     assert data["steps"] == [116, 126, 129]
-    assert data["history"] == {"first": 127, "measured": 3, "active": 3, "trials": 36}
+    assert data["history"] == {
+        "first": 127,
+        "measured": 3,
+        "active": 3,
+        "trials": 36,
+        "last": {
+            "step": 129,
+            "revision": None,
+            "weight": 0.1,
+            "trials": 12,
+            "gap": 0.01,
+        },
+    }
     for r in data["results"]:
         np.testing.assert_allclose(r["predictions"], r["predictions"][0], atol=0.00001)
     monkeypatch.setattr(sys, "argv", ["rank-audit", "--from-report", str(output)])
     rank.main()
     assert capsys.readouterr().out.count("PRISM 보조 시작 127회") == 2
+    # The latest committed policy need not be an arena milestone. A metric
+    # appended by the next update must not affect the comparison.
+    path = tmp_path / "recovery-0130.pt"
+    torch.save({"config": config, "policy": model.state_dict(), "iteration": 130}, path)
+    marker = {"step": 130, "file": path.name, "sha256": check.review.digest(path)}
+    pointer = tmp_path / "commit-0130.json"
+    pointer.write_text(json.dumps(marker))
+    with (tmp_path / "metrics.jsonl").open("a") as f:
+        print(
+            json.dumps(
+                {
+                    "iteration": 130,
+                    "start": "normal",
+                    "learner_session": {
+                        "revision": "123456789",
+                        "prism_response_weight": 0.1,
+                    },
+                    "aux_prism_response_gap": 0.002,
+                    "prism_response_trials": 20,
+                }
+            ),
+            file=f,
+        )
+        print('{"iteration":131,"start":"normal","prism_response_weight":0}', file=f)
+    output = tmp_path / "latest.json"
+    monkeypatch.setattr(sys, "argv", args[:-1] + ["latest", "--report", str(output)])
+    rank.main()
+    result = json.loads(output.read_text())["gap_check"]
+    assert result["steps"] == [116, 126, 130]
+    assert result["hashes"]["130"] == marker["sha256"]
+    assert result["history"]["measured"] == 4
+    assert result["history"]["trials"] == 56
+    assert (
+        "학습 코드 12345678  보조 ×0.1  수집 20분기  차이 손실 0.002000"
+        in capsys.readouterr().out
+    )
+    assert not (tmp_path / "review").exists()
+    pointer.write_text(json.dumps(dict(marker, sha256="wrong")))
+    with pytest.raises(ValueError, match="SHA-256"):
+        check._committed_policy(tmp_path)
     monkeypatch.setattr(sys, "argv", args)
     row["tile"] = -1
     source.write_text(json.dumps(report))

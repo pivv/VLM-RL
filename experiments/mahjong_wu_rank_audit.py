@@ -1319,8 +1319,9 @@ def main():
     p.add_argument("--model", type=Path)
     p.add_argument(
         "--compare-step",
-        type=int,
-        help="rescore a saved --riichi report with another checkpoint on identical decisions and walls",
+        type=lambda s: s if s == "latest" else int(s),
+        metavar="STEP|latest",
+        help="rescore saved riichi trials with an arena checkpoint or the latest committed learner",
     )
     p.add_argument(
         "--riichi",
@@ -1378,13 +1379,13 @@ def main():
     args = p.parse_args()
     if args.compare_step is not None and (
         not args.from_report
-        or args.compare_step < 1
+        or (args.compare_step != "latest" and args.compare_step < 1)
         or args.batch < 1
         or args.discard_check
         or args.paired_riichi
     ):
         p.error(
-            "--compare-step requires --from-report with saved riichi trials and a positive step and batch"
+            "--compare-step requires --from-report with saved riichi trials, latest or a positive step, and a positive batch"
         )
     if args.discard_examples < 0 or (
         args.discard_group != "all" and not args.discard_check

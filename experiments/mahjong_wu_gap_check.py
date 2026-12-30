@@ -173,7 +173,38 @@ def _predict(views, model, batch, step):
     return predictions
 
 
-def _history(out, source, target):
+def _committed_policy(out):
+    """Pin the policy before replay. The trainer prunes older recovery files."""
+    from experiments.mahjong_mixed import policy_from_config
+
+    pointer = review.latest(out)
+    if not pointer:
+        raise ValueError("학습 저장 기록이 없습니다.")
+    marker = review.read(pointer)
+    step = marker["step"]
+    if int(pointer.stem[7:]) != step or marker["file"] not in (
+        f"recovery-{step:04}.pt",
+        f"step-{step:04}.pt",
+    ):
+        raise ValueError("학습 저장 회차와 파일 이름 불일치")
+    path = out / marker["file"]
+    print(f"최신 확정 저장 {step}회  가중치 확인", flush=True)
+    if review.digest(path) != marker["sha256"]:
+        raise ValueError("학습 저장 파일 SHA-256 불일치")
+    saved = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    if saved["iteration"] != step or not saved["config"].get("decision_tokens"):
+        raise ValueError("WU 학습 저장 회차 또는 모델 형식 불일치")
+    policy = policy_from_config(saved["config"])
+    policy.load_state_dict(saved["policy"])
+    return step, marker["sha256"], policy.eval().requires_grad_(False)
+
+
+def _weight(row):
+    session = row.get("learner_session") or {}
+    return row.get("prism_response_weight", session.get("prism_response_weight"))
+
+
+def _history(out, source, target, *, pinned=False):
     low, high = sorted((source, target))
     latest = review.latest(out)
     if not latest or review.read(latest)["step"] < high:
@@ -182,52 +213,69 @@ def _history(out, source, target):
         s.step: out / "models" / s.model
         for s in arena.plan_for_run(review.read(out / "run.json"), out)
     }
-    if target not in stages or not stages[target].is_file():
+    if not pinned and (target not in stages or not stages[target].is_file()):
         raise ValueError(f"{target}회 중간 아레나 모델이 없습니다.")
     metrics = review.committed(out / "metrics.jsonl", high)
     normal = [r for r in metrics if r.get("start") == "normal"]
-    active = [
-        r
-        for r in normal
-        if r.get(
-            "prism_response_weight",
-            (r.get("learner_session") or {}).get("prism_response_weight", 0),
-        )
-        > 0
-    ]
+    active = [r for r in normal if (_weight(r) or 0) > 0]
     first = active[0]["iteration"] if active else None
-    chosen = {target: stages[target]}
-    if first and low < first <= high:
-        # Use the last available pre-change checkpoint as an extra baseline.
-        before = [s for s, p in stages.items() if low < s < first and p.is_file()]
+    chosen = {} if pinned else {target: stages[target]}
+    boundary = first if first and low < first <= high else None
+    if pinned or boundary:
+        # Prefer the last arena before supervision, otherwise the preceding arena.
+        before = [
+            s for s, p in stages.items() if low < s < (boundary or high) and p.is_file()
+        ]
         if before:
             chosen[max(before)] = stages[max(before)]
     span = [r for r in active if low < r["iteration"] <= high]
-    measured = [r for r in span if "aux_prism_response_gap" in r]
-    return chosen, {
+    measured = [r for r in span if r.get("aux_prism_response_gap") is not None]
+    history = {
         "first": first,
         "active": len(span),
         "measured": len(measured),
         "trials": sum(r.get("prism_response_trials", 0) for r in span),
     }
+    if normal:
+        last = normal[-1]
+        history["last"] = {
+            "step": last["iteration"],
+            "revision": (last.get("learner_session") or {}).get("revision"),
+            "weight": _weight(last),
+            "trials": last.get("prism_response_trials"),
+            "gap": last.get("aux_prism_response_gap"),
+        }
+    return chosen, history
 
 
 def compare(args, report, read_game):
-    if not report.get("riichi") or report["step"] == args.compare_step:
+    if not report.get("riichi"):
         raise ValueError("다른 회차와 비교할 --riichi 보고서가 필요합니다.")
     out = args.from_report.parent
     source = report["step"]
-    chosen, history = _history(out, source, args.compare_step)
+    target = args.compare_step
+    pinned = None
+    hashes = {source: report["model"]}
+    if target == "latest":
+        target, checksum, pinned = _committed_policy(out)
+        hashes[target] = checksum
+    if target == source:
+        raise ValueError("비교할 두 저장 회차가 같습니다.")
+    chosen, history = _history(out, source, target, pinned=pinned is not None)
+    steps = sorted(set(chosen) | {target})
     print(
-        f"저장 {source}회 패보와 분기 재사용  비교 {sorted(chosen)}  {args.device}",
+        f"저장 {source}회 패보와 분기 재사용  비교 {steps}  {args.device}",
         flush=True,
     )
     views, rows = _replay(out, report, read_game)
     forecasts = {source: [[_forecast(a) for a in r["actions"]] for r in rows]}
-    hashes = {source: report["model"]}
-    for step, path in sorted(chosen.items()):
-        hashes[step] = review.digest(path)
-        model = audit._load_model(path, args.device, False).eval()
+    for step in steps:
+        if pinned is not None and step == target:
+            model = pinned.to(args.device)
+        else:
+            path = chosen[step]
+            hashes[step] = review.digest(path)
+            model = audit._load_model(path, args.device, False).eval()
         forecasts[step] = _predict(views, model, args.batch, step)
         del model
     data = dict(score(rows, forecasts), history=history, source=source, hashes=hashes)
@@ -240,6 +288,14 @@ def display(data):
         return f" [{bounds[0]:+.2f}, {bounds[1]:+.2f}]" if bounds else ""
 
     h = data["history"]
+    if last := h.get("last"):
+        revision = (last["revision"] or "기록 없음")[:8]
+        weight = f"×{last['weight']:g}" if last["weight"] is not None else "미기록"
+        trials = f"{last['trials']:,}분기" if last["trials"] is not None else "미기록"
+        loss = f"{last['gap']:.6f}" if last["gap"] is not None else "미기록"
+        print(
+            f"구간 마지막 일반 {last['step']}회  학습 코드 {revision}  보조 {weight}  수집 {trials}  차이 손실 {loss}"
+        )
     first = f"{h['first']}회" if h["first"] else f"{data['steps'][-1]}회까지 기록 없음"
     print(
         f"PRISM 보조 시작 {first}  비교 구간 적용 {h['active']}갱신  차이 손실 기록 {h['measured']}갱신  수집 {h['trials']:,}분기"
