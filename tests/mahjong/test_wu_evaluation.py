@@ -132,6 +132,15 @@ def test_interim_timing_uses_matching_cpu_games_and_resumed_progress(
     assert "처리 0/256반장  측정 가능한 상대만 약 32분 0초" in printed
     assert "miai-c" in printed and "시간 미측정" in printed
     assert "181회" not in printed
+    # Per-game lines include the 100 games verified before the resumed batch.
+    with log.open("a") as stream:
+        stream.write("[wh] 1000670059 ppo 2  119/256반장\n")
+    with ev.lock(folder / "compare.lock"):
+        wu.main()
+    printed = capsys.readouterr().out
+    assert "완료 119/256반장" in printed
+    assert "처리 119/1,280반장" in printed
+    assert "119/256반장  남은 시간 약 22분 50초" in printed
     monkeypatch.setattr("sys.argv", args + ["--step", "116", "--opponent", "epsilon"])
     wu.main()
     assert "64/64반장  완료  실측 10분 40초" in capsys.readouterr().out

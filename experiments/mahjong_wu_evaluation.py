@@ -204,12 +204,12 @@ def match_progress(folder, games, *, live=None):
                     live["done"] = games - int(total) + int(done)
             break
         if line.startswith(f"[{folder.name}] ") and (
-            count := re.search(r"(\d+/\d+반장)$", line)
+            count := re.search(r"(\d+)/(\d+)반장$", line)
         ):
-            fields.append(f"완료 {count[1]}")
+            fields.append(f"완료 {count[0]}")
             if active and live is not None:
                 # Individual game lines count all verified games including replays.
-                done, total = map(int, count[1].split("/"))
+                done, total = map(int, count.groups())
                 if 0 <= done <= total == games:
                     live["done"] = done
             break
