@@ -55,6 +55,21 @@ def threat(v):
     return "closed"
 
 
+def record_choice(counts, view, choice):
+    """Main-game choices only. A pass on riichi can still break tenpai."""
+    if choice.kind == "riichi":
+        arm = "declare"
+    elif choice.kind == "discard" and any(
+        c.kind == "riichi" and c.tiles == choice.tiles for c in view.choices
+    ):
+        arm = "hold"
+    else:
+        arm = "other"
+    prefix = f"riichi.choice.{threat(view)}.{arm}."
+    counts[prefix + "offers"] += 1
+    return prefix
+
+
 class RiichiAudit:
     def __init__(self, *, predict=True):
         self.predict = predict

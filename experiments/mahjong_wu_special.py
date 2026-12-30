@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from experiments import mahjong_counterfactual as cf
+from experiments import mahjong_wu_push_fold as response
 from experiments.mahjong_rare import FAMILY, FLAT
 from experiments.mahjong_wu_standings import KINDS, Commitment, Standing, cases
 from experiments.mahjong_yaku_review import GOALS
@@ -127,6 +128,7 @@ class Specialty:
         coverage=False,
         compare_waits=False,
         standings=False,
+        push_fold=False,
     ):
         self.pool = pool = reservoir.pool
         self.n = len(flow.keys)
@@ -144,6 +146,7 @@ class Specialty:
         self.coverage = bool(coverage and self.defense)
         self.compare_waits = bool(compare_waits and self.tactics)
         self.standings = bool(standings and self.defense)
+        self.push_fold = bool(push_fold and split and self.defense)
         self.placements = {}
         self.waits = {}
         self.guards = {}
@@ -159,6 +162,7 @@ class Specialty:
         )
         config[0] |= 64 * int(self.prediction) | 128 * int(self.coverage)
         config[0] |= 256 * int(self.compare_waits) | 512 * int(self.standings)
+        config[0] |= 1024 * int(self.push_fold)
         for j, name in enumerate(GOALS):
             if focus and name in focus:
                 config[1 + j] = 29 if focus[name] == "weak" else 36
@@ -190,6 +194,8 @@ class Specialty:
         best,
         prediction=None,
         ron_families=None,
+        safety=None,
+        candidates=None,
         *,
         risk,
         actions,
@@ -198,6 +204,13 @@ class Specialty:
             raise ValueError("invalid PRISM prediction layout")
         if ron_families is not None and ron_families.shape != (len(specs), 3, 14):
             raise ValueError("invalid PRISM ron family layout")
+        if self.push_fold and (
+            safety is None
+            or safety.shape != (len(specs), 14, 3)
+            or candidates is None
+            or candidates.shape != (*choices.shape[:2], 57)
+        ):
+            raise ValueError("invalid PRISM push/fold layout")
         pool = self.pool
         keep = zeros(pool, len(specs), 1)
         run(
@@ -216,6 +229,8 @@ class Specialty:
             best if best is not None else specs,
             prediction if prediction is not None else specs,
             ron_families if ron_families is not None else specs,
+            safety if self.push_fold else specs,
+            candidates if self.push_fold else specs,
             self.state,
             self.bank,
             self.pools,
@@ -252,7 +267,7 @@ class Specialty:
             if delta is not None
             else slots.new_zeros((n, 4))
         )
-        out = zeros(self.pool, max(1, len(finished)), 144)
+        out = zeros(self.pool, max(1, len(finished)), 154)
         run(
             self.pool,
             "wu_special_close",
@@ -300,6 +315,8 @@ class Specialty:
             return [cf.Root(seed, oid, NAMES[k], (a, b), table, nonce)]
 
         threats, folds, width, declaration, rare = map(roots, report[:30].reshape(5, 6))
+        if self.push_fold:
+            response.bind(folds, report[144:154], counts)
         if expected is not None:
             # The reference samplers cover legacy slots before the native
             # rank/riichi lottery. Verify all of those, including wall nonces.

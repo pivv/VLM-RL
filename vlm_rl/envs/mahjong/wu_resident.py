@@ -453,6 +453,8 @@ class Dispatch:
                 raise ValueError("invalid WU route layout")
             decision_rows = array(choices, torch.int64)
             shape_rows = array(shape, torch.float32)
+            safety_rows = array(safety, torch.uint8)
+            hand_rows = array(candidates, torch.int64)
             outcome_rows = array(outcomes, torch.int64)
             risks = array(risk, torch.float32) if risk is not None else None
             self.review = zeros(pool, n, 32)
@@ -463,11 +465,11 @@ class Dispatch:
                 self.specs,
                 decision_rows,
                 shape_rows,
-                array(safety, torch.uint8),
+                safety_rows,
                 risks if risks is not None else self.specs,
                 truth,
                 array(actions, torch.int64),
-                array(candidates, torch.int64),
+                hand_rows,
                 outcome_rows,
                 self.review,
                 choices.shape[1],
@@ -496,6 +498,8 @@ class Dispatch:
                         if prediction is not None
                         else None,
                         getattr(self.targets, "ron_families", None),
+                        safety_rows,
+                        hand_rows,
                     )
                 self.review = self.reservoir.advance(
                     self.specs,

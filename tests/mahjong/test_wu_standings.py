@@ -35,6 +35,7 @@ def test_native_declaration_review(enabled, capsys):
         state[0, 4:8] = torch.tensor([400, 200, 200, 200])
         # South has declared, West has called and North is silently ready.
         state[0, 57 + 28] |= 4
+        state[3, 57 + 28] |= 4
         state[:2, 59 + 56] = 1
         state[:2, 60 + 56] = 6
         # A concealed kan remains closed. West round is not South 4.
@@ -134,7 +135,7 @@ def test_native_declaration_review(enabled, capsys):
             {"direct", "leader", "reach", "open", "open_ready", "silent", "s4_1"},
             {"later", "open", "wide", "first_value", "gain_small"},
             {"won", "thin", "unlock"},
-            {"held", "held_end"},
+            {"held", "held_end", "held_reach"},
             {"ordinary"},
             {"silent"},
         ]

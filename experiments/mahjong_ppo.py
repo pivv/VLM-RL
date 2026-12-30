@@ -55,6 +55,7 @@ from experiments.mahjong_wu_args import (
     check_event_rates,
     evidence_options,
 )
+from experiments.mahjong_wu_riichi import record_choice as record_riichi_choice
 from experiments.mahjong_wu_schedule import Progress, check_history
 from experiments.mahjong_yaku_review import HandReview, YakuWatch
 from experiments.mahjong_yaku_starts import YakuStart
@@ -130,7 +131,21 @@ def log_metrics(path, row):
 def _riichi_settlement(counts, decisions, log, wins, *, exercise=None):
     """One entry per learner who had a choice. Multiple ron claims share a payer."""
     payer = next((w["from"] for w in wins if "from" in w), None)
-    for seat, (first, declared) in decisions.items():
+    for seat, (first, declared, *context) in decisions.items():
+        if context:
+            prefix, index = context
+            counts[prefix + "first"] += 1
+            if declared and not first:
+                counts[prefix + "redeclaration"] += 1
+            if any(w["seat"] == seat for w in wins):
+                counts[prefix + "won"] += 1
+            if payer == seat:
+                # The first choice can be followed by many holds or a later
+                # declaration. Identify the actual paying discard by log index.
+                last = next(
+                    i for i in reversed(range(len(log))) if log[i]["seat"] == seat
+                )
+                counts[prefix + ("direct" if index == last else "later")] += 1
         counts["riichi.first"] += 1
         counts["riichi.first_declared"] += first
         if exercise:
@@ -853,6 +868,8 @@ def play(
             coverage=ranked and guard_prism,
             compare_waits=keep_rates.get("wait_switch", 0) > 0,
             standings=ranked and central and os.getenv("WU_RANK_PRISM") == "1",
+            # The reference mirror exercises the original sacrifice sampler.
+            push_fold=q2 and ranked and os.getenv("WU_CHECK_SPECIAL") != "1",
         )
     audit_special = special is not None and os.getenv("WU_CHECK_SPECIAL") == "1"
     legacy_reviews = special is None or audit_special
@@ -1739,8 +1756,22 @@ def play(
                             if kind == "riichi" and riichi_choices is not None:
                                 offered = riichi_choices.setdefault(key, {})
                                 now = c.kind == "riichi"
-                                first = offered[seat][0] if seat in offered else now
-                                offered[seat] = (first, now)
+                                previous = offered.get(seat)
+                                if start == "normal":
+                                    choice_prefix = record_riichi_choice(
+                                        counts, t.observation, c
+                                    )
+                                if previous:
+                                    offered[seat] = (previous[0], now, *previous[2:])
+                                elif start == "normal":
+                                    offered[seat] = (
+                                        now,
+                                        now,
+                                        choice_prefix,
+                                        len(t.log),
+                                    )
+                                else:
+                                    offered[seat] = (now, now)
                     if training and learner and len(t.choices) > 1:
                         paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                         if flow is not None and rollout_cache is None:

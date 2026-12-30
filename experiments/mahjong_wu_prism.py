@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from itertools import groupby
 from random import Random
 
+from experiments import mahjong_wu_push_fold as response
+
 HAND_CHANGE = ("change_", "tactics_wide", "tactics_narrow")
 EXTRA_GAP = "vrpo_policy_gap_extra"
 Q2_KEEP = {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1.0}
@@ -113,6 +115,8 @@ def retain(groups, rates, counts):
             return True
         # Preserve the control/error sampling ratio within each category.
         name = root.kind.replace("control_", "prediction_", 1)
+        if name == response.KIND:
+            name = "defense_sacrifice"  # same slot and resume-time retention
         group = "hand_change" if name.startswith(HAND_CHANGE) else name
         p = rates.get(name, rates.get(group, 1))
         if p >= 1 or (
@@ -137,6 +141,7 @@ def profile(row):
         describe(session.get("prism_keep", {})),
         standings,
         layout,
+        bool(row.get("defense.response.matches")),
     )
 
 
@@ -149,11 +154,12 @@ def allocation(layout):
 
 
 def summary(key):
-    actions, rate, overrides, standings, layout = key
+    actions, rate, overrides, standings, layout, push_fold = key
+    extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
-        f"오판 슬롯 {flag}  유지율 {overrides}"
+        f"{extra}오판 슬롯 {flag}  유지율 {overrides}"
     )
 
 
@@ -220,6 +226,7 @@ def slot(kind):
     for prefix, label in (
         ("defense_mix_", "수비혼합"),
         ("defense_sacrifice", "공격포기"),
+        (response.KIND, "공수판단"),
         ("defense_", "위협"),
         (HAND_CHANGE, "손패변화·대기폭"),
         ("tactics_", "리치·다마"),
@@ -288,7 +295,7 @@ def show(rows, last, *, effect=None):
         ):
             break
         selected.append(row)
-    actions, rate, _overrides, standings, _layout = chosen
+    actions, rate, _overrides, standings, _layout, push_fold = chosen
     print(
         f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  {summary(chosen)}"
     )
@@ -332,6 +339,13 @@ def show(rows, last, *, effect=None):
             for r in selected
         )
     }
+    if effect in ("공수", "공수판단"):
+        if any(r.get("metrics_incomplete") for r in selected):
+            print("불완전한 기록이 있어 공수판단 집계 생략")
+            return
+        return response.show(
+            c, declare_first=selected[0].get("prism_effect_declare_first")
+        )
     if effect in (None, "compare"):
         show_exposure(c)
     if effect is not None:
@@ -341,7 +355,8 @@ def show(rows, last, *, effect=None):
     if roots:
         show_slots(c, names, sum(r.get("matches", 0) for r in selected))
         n = sum(c["branch_kind." + k] for k in dedicated)
-        folds = c["branch_kind.defense_sacrifice"]
+        folds = c["branch_kind.defense_sacrifice"] + c["branch_kind." + response.KIND]
+        fold_label = "공수판단" if push_fold else "공격 포기"
         mix = sum(
             c["branch_kind." + k] for k in dedicated if k.startswith("defense_mix_")
         )
@@ -355,7 +370,7 @@ def show(rows, last, *, effect=None):
             else ("꺼짐" if actions in ("pair", "wide") else "기록 없음")
         )
         print(
-            f"수비 전용  실행 {n:,}/{roots:,}지점 ({n / roots:.1%})  위협 {n - folds - mix:,} (위험도 역전 {inversion:,} 포함)  공격 포기 {folds:,}  수비 혼합 {mix_label}  분기 스텝 비중 {share}"
+            f"수비 전용  실행 {n:,}/{roots:,}지점 ({n / roots:.1%})  위협 {n - folds - mix:,} (위험도 역전 {inversion:,} 포함)  {fold_label} {folds:,}  수비 혼합 {mix_label}  분기 스텝 비중 {share}"
         )
         basic = c["branch_kind.defense"]
         print(

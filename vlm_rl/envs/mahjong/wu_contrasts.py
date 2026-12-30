@@ -232,7 +232,7 @@ def ranked_discards(root, hint, bits):
     draw = rng.randrange(10)
     explore = rng.randrange(10) == 0
     mode, suggested = "hand", ()
-    if q1 >= 0:
+    if q1 >= 0 and not getattr(root, "response_tags", ()):
         if draw == 0:
             mode, suggested = "safe2", (q1, q2)
         elif draw < 3:
@@ -255,7 +255,7 @@ def ranked_discards(root, hint, bits):
         face = rng.choices(list(pool), weights=w)[0]
         selected.append(pool.pop(face))
     rules_added = len(selected) - before_rules
-    random_added = bool(explore and pool)
+    random_added = bool(explore and pool and len(selected) <= capacity)
     if random_added:
         selected.append(rng.choice(list(pool.values())))
     root.actions = tuple(selected)
@@ -322,10 +322,28 @@ def account(root, comparisons, counts):
 
 
 def expand(root, hint):
-    if hint is None or len(root.actions) != 2:
+    response = getattr(root, "response_tags", ())
+    if hint is None or (len(root.actions) != 2 and not response):
         return
     choices = root.table.choices
     bits = int(hint[0]) | (int(hint[1]) << 27)
+    if response:
+        push, retreat, *reach = root.actions
+        if (
+            len(hint) not in (SIX_HINTS, SEVEN_HINTS)
+            or not all(i >= 0 and bits >> i & 1 for i in root.actions)
+            or any(choices[i].kind != "discard" for i in (push, retreat))
+            or (
+                reach
+                and (
+                    len(reach) != 1
+                    or choices[reach[0]].kind != "riichi"
+                    or choices[reach[0]].tiles != choices[push].tiles
+                )
+            )
+        ):
+            raise ValueError("invalid WU push/fold comparison")
+        return ranked_discards(root, hint, bits)
     if choices[0].kind == "pass" and any(c.kind == "chi" for c in choices):
         # The original pair remains first for TEMPO and historical reports.
         # Legal representatives preserve red fives but suppress identical copies.

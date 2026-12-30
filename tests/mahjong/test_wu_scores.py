@@ -317,6 +317,9 @@ def test_riichi_sample_includes_only_holds_on_the_actual_declarable_tile(monkeyp
     assert [r["recorded"] for _, r in samples] == [h, d]
     assert all(r["actions"] == [{"index": d}, {"index": h}] for _, r in samples)
     assert len(rank.declarations(jobs, 1, 1, include_holds=True)) == 1
+    all_offers = rank.declarations(jobs, 5, 1, all_offers=True)
+    assert [r["recorded"] for _, r in all_offers] == [h, unavailable, d]
+    assert all("actions" not in r for _, r in all_offers)
 
 
 def test_riichi_gap_uses_only_paired_passes_and_clusters_on_arena_seed():

@@ -412,10 +412,11 @@ def candidates(tables, model, batch, frozen=None):
         }
 
 
-def declarations(jobs, n, seed, *, include_holds=False):
+def declarations(jobs, n, seed, *, include_holds=False, all_offers=False):
     """Sample recorded choices without selecting for the outcome of the hand."""
     from experiments.mahjong_wu_riichi import threat
 
+    include_holds |= all_offers
     rng = Random(seed)
     # The move log alone tells us about declarations. A voluntary hold
     # requires replay to establish that this exact physical tile was legal.
@@ -434,7 +435,7 @@ def declarations(jobs, n, seed, *, include_holds=False):
         for i, k in rng.sample(options, min(n, len(options))):
             chosen[i].append(k)
     samples = []
-    eligible = 0
+    eligible = declarations_seen = 0
     for progress, (i, moves) in enumerate(chosen.items(), 1):
         job = jobs[i]
         data, owners = read_game(job)
@@ -445,12 +446,12 @@ def declarations(jobs, n, seed, *, include_holds=False):
                 for k, row in enumerate(data["moves"])
                 if owners[row["seat"]]
                 and not row["forced"]
-                and row["action"][0] in ("riichi", "discard")
+                and (all_offers or row["action"][0] in ("riichi", "discard"))
             ]
         selected = {id(data["moves"][k]): k for k in moves}
 
         def inspect(t, row, selected=selected, job=job, seed=seed):
-            nonlocal eligible
+            nonlocal eligible, declarations_seen
             if id(row) not in selected:
                 return
             index = row["index"]
@@ -465,12 +466,16 @@ def declarations(jobs, n, seed, *, include_holds=False):
                 ),
                 None,
             )
-            if alternate is None:
+            if all_offers:
+                if not any(c.kind == "riichi" for c in t.choices):
+                    return
+            elif alternate is None:
                 if not declaring and include_holds:
                     return
                 raise ValueError("동일 실물 패 리치·보류 대조 실패")
             # Reservoir sampling bounds retained tables even on a large arena.
             eligible += 1
+            declarations_seen += int(declaring)
             slot = eligible - 1 if eligible <= n else rng.randrange(eligible)
             if slot >= n:
                 return
@@ -484,12 +489,13 @@ def declarations(jobs, n, seed, *, include_holds=False):
                 "seat": t.turn,
                 "move": selected[id(row)],
                 "rank": placement.index(t.scores(), t.turn) + 1,
-                "tile": int(actual.tiles[0]),
                 "recorded": index,
                 "threat": threat(t.observation),
                 "nonce": rng.getrandbits(53),
-                "actions": [{"index": declare}, {"index": hold}],
             }
+            if not all_offers:
+                info["tile"] = int(actual.tiles[0])
+                info["actions"] = [{"index": declare}, {"index": hold}]
             sample = (cf.fork_table(t), info)
             if slot < len(samples):
                 samples[slot] = sample
@@ -511,12 +517,20 @@ def declarations(jobs, n, seed, *, include_holds=False):
             print(
                 f"리치 기회 재생  {progress:,}/{len(chosen):,}반장  대상 {eligible:,}건"
             )
+    if all_offers:
+        if not samples:
+            raise ValueError("리치 가능한 WU 타패가 없습니다.")
+        print(
+            f"WU 전체 리치 기회 {eligible:,}건  선언 {declarations_seen:,}건  교란 대조 {len(samples):,}건"
+        )
+        return samples
     if not samples:
         raise ValueError("같은 패로 선언·보류를 비교할 WU 타패가 없습니다.")
     if include_holds:
         held = sum(r["recorded"] == r["actions"][1]["index"] for _, r in samples)
         print(
-            f"WU 리치 기회 {eligible:,}건 중 실전 선언 {len(samples) - held:,}건 · 보류 {held:,}건"
+            f"WU 같은 패 리치 기회 {eligible:,}건  실전 선언 {declarations_seen:,}건 · 보류 {eligible - declarations_seen:,}건  "
+            f"추출 {len(samples):,}건  선언 {len(samples) - held:,}건 · 보류 {held:,}건"
         )
         return samples
     print(
@@ -1287,7 +1301,18 @@ def main():
         type=Path,
         help="reuse matching arena-audit records, with --oracle required for Q",
     )
+    p.add_argument(
+        "--noise-check",
+        action="store_true",
+        help="compare all riichi opportunities with the run's Actor perturbations (--trials seeds)",
+    )
     args = p.parse_args()
+    if args.noise_check and (
+        not args.samples or args.riichi or args.forecast or args.grp or args.audit
+    ):
+        p.error(
+            "--noise-check requires --samples and runs separately from branch audits"
+        )
     if args.include_holds and not args.riichi:
         p.error("--include-holds requires --riichi")
     if args.from_report:
@@ -1305,6 +1330,11 @@ def main():
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
+            if report.get("noise"):
+                from experiments.mahjong_wu_noise import display
+
+                display(report["noise"])
+                return
             if report.get("forecast"):
                 from experiments.mahjong_wu_placement import display
 
@@ -1359,6 +1389,19 @@ def main():
                 print(f"국 시작 기준  {source}")
                 report["grp"] = source
             report["forecast"] = evaluate_forecasts(args, jobs, read_game, judge)
+        elif args.noise_check:
+            from experiments import mahjong_wu_noise as noise
+            from experiments.mahjong_wu_args import EVENT_RATES
+
+            cfg = json.loads((args.out / "run.json").read_bytes())
+            rates = tuple(float(cfg.get(k, 0)) for k in EVENT_RATES)
+            path = audit._checkpoint(args, jobs[0][3])
+            model = audit._load_model(path, args.device, False).eval()
+            samples = declarations(jobs, args.samples, args.seed, all_offers=True)
+            report["noise"] = noise.evaluate(
+                samples, model, rates, args.trials, args.batch, args.seed
+            )
+            noise.display(report["noise"])
         elif args.riichi:
             path = audit._checkpoint(args, jobs[0][3])
             model = audit._load_model(path, args.device, False).eval()
@@ -1373,13 +1416,14 @@ def main():
             )
         else:
             report["real"] = actual(jobs, boards)
-        if (args.grp and not args.forecast) or (args.samples and not args.riichi):
+        rank_branches = args.samples and not (args.riichi or args.noise_check)
+        if (args.grp and not args.forecast) or rank_branches:
             judge, source = evaluator(args.out, args.step)
             print(f"국 정산 후 순위 보상 추정  {source}")
             report["grp"] = source
         if args.grp and not args.forecast:
             report["calibration"] = calibration(boards, judge)
-        if args.samples and not args.riichi:
+        if rank_branches:
             print(
                 "가상 분기  첫 수 이후 전원 해당 WU로 진행  Q 상위 3패는 리치 선언 제외 패종 기준"
             )

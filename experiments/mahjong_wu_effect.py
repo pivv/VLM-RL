@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from statistics import median
 
+from experiments import mahjong_wu_push_fold as response
 from experiments.mahjong_wu_standings import CASES, cases
 
 # This threshold is for reporting, in the same rank utility units as trial_gaps.
@@ -37,7 +38,7 @@ def tags(root):
         return tuple(result)
     if root.commitment is not None:
         return tuple("reach_" + k for k in cases(root.commitment.tags))
-    return ()
+    return tuple("pf_" + tag for tag in root.response_tags if tag in ("fold", "reach"))
 
 
 def _beats(alt, base):
@@ -57,6 +58,8 @@ def account(stats, pair, sample, before, after):
         if len(c.trial_gaps) != repeats:
             return
         gaps[c.alternative] = (c.gap, c.trial_gaps)
+    if pair.kind == response.KIND:
+        response.corrections(stats, pair, gaps, sample, before, after, _beats)
     events = ["repeated"]
     if sample in gaps:
         events.append("sample")
@@ -95,6 +98,8 @@ def account(stats, pair, sample, before, after):
             if _beats(gaps[before], gaps[after]):
                 events.append("worse")
     for key in (pair.kind, *pair.effect_tags):
+        if key.startswith("pf_"):
+            continue
         prefix = f"effect.{key}."
         for event in events:
             stats[prefix + event] += 1

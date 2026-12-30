@@ -18,7 +18,7 @@ CASES = {
     "direct": "선언패 방총",
     "later": "리치 후 방총",
     "leader": "남4국 선두",
-    "reach": "상대 리치",
+    "reach": "상대 리치 중 선언",
     "open": "상대 부로",
     "open_ready": "부로 텐파이",
     "silent": "다마 텐파이",
@@ -34,6 +34,7 @@ CASES = {
     **{f"s{hand}_{r}": f"남{hand}국 {r}위" for hand in (3, 4) for r in range(1, 5)},
     "held_then": "보류 뒤 리치",
     "held_end": "보류 뒤 미선언",
+    "held_reach": "상대 리치 중 보류",
 }
 
 

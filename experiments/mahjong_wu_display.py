@@ -17,6 +17,7 @@ from experiments.mahjong_wu_profile import (
     tower_text,
 )
 from experiments.mahjong_wu_progress import STAGES, STALE_SECONDS
+from experiments.mahjong_wu_push_fold import DECISIONS
 
 TASKS = {
     "normal": "일반 대국",
@@ -238,11 +239,105 @@ RESPONSE_ARMS = (
 )
 
 
+def show_riichi_choices(rows, limit):
+    """Self-play, unfiltered by PRISM admission or settlement."""
+    recent = [
+        r
+        for r in rows
+        if r.get("start") == "normal" and not r.get("metrics_incomplete")
+    ][-limit:]
+    if not recent:
+        return
+
+    def rate(x, n):
+        return f"{x / n:.1%}" if n else "-"
+
+    print(
+        f"자기대국 리치 기회  일반 {recent[0]['iteration']}~{recent[-1]['iteration']}회 중 {len(recent)}회  PRISM 분기 제외"
+    )
+    print("상대 리치 유무별로 선언/같은 패 보류/기타 건수와 선언율을 표시")
+    print("회차  전체 선언/기회  첫 선언율  상대 리치 없음       상대 리치 있음")
+    totals = Counter()
+    measured = 0
+    for r in recent:
+        stats = Counter(
+            {
+                k.removeprefix("riichi.choice."): v
+                for k, v in r.items()
+                if k.startswith("riichi.choice.")
+            }
+        )
+        totals.update(stats)
+        measured += bool(stats)
+        n, d = r.get("offers.riichi", 0), r.get("actions.riichi", 0)
+        all_offers = f"{d}/{n} ({rate(d, n)})" if n else "-"
+        first = rate(r.get("riichi.first_declared", 0), r.get("riichi.first", 0))
+        items = []
+        for groups in (("closed", "open"), ("reach",)):
+            values = [
+                sum(stats[f"{g}.{arm}.offers"] for g in groups)
+                for arm in ("declare", "hold", "other")
+            ]
+            items.append(
+                "/".join(map(str, values)) + " (" + rate(values[0], sum(values)) + ")"
+                if stats
+                else "-"
+            )
+        line = f"{r['iteration']:4}회  {all_offers}  {first}  " + "  ".join(items)
+        if cells(line) > 80:
+            print(f"{r['iteration']:4}회  {all_offers}  {first}")
+            print("       " + "  ".join(items))
+        else:
+            print(line)
+    if not measured:
+        print("상대별 리치 선택 기록 없음  새 일반 갱신부터 집계")
+        return
+    print(
+        f"국별 좌석 첫 기회  기록 {measured}회  상대 리치가 없을 때는 부로 유무로 구분"
+    )
+    print("상대 상태  선택  건수(비중)  늦은 선언  첫 방총  이후 방총/통과  화료")
+    for key, title in (
+        ("closed", "전원 멘젠"),
+        ("open", "부로 있음"),
+        ("reach", "상대 리치"),
+    ):
+        arms = (("declare", "선언"), ("hold", "보류"), ("other", "기타"))
+        den = sum(totals[f"{key}.{arm}.first"] for arm, _ in arms)
+        for arm, label in arms:
+            n, red, d, later, won = (
+                totals[f"{key}.{arm}.{field}"]
+                for field in ("first", "redeclaration", "direct", "later", "won")
+            )
+            if not n:
+                continue
+            print(
+                f"{title} {label} {n:,}({rate(n, den)}) "
+                f"{rate(red, n) if arm != 'declare' else '-'} {rate(d, n)} "
+                f"{later:,}/{n - d:,}({rate(later, n - d)}) {rate(won, n)}"
+            )
+    print("기타는 다른 타패 등. 실제 선택 집단별 관측치로 행동의 효과는 미측정.")
+    facing = [r for r in recent if r.get("defense.response.matches")]
+    if not facing:
+        return
+    print("상대 리치 중 선택 타패  본 대국 전체  선언 포함  내 리치 후 고정 타패 제외")
+    print("회차  안전 없음  전부 안전  양쪽 보유  미확인 최선/후퇴  안전 최선/후퇴")
+    for r in facing:
+        none, all_safe, *moves = (r.get("riichi.facing." + k, 0) for k in DECISIONS)
+        n = sum(moves)
+        rates = [rate(k, n) for k in moves]
+        print(
+            f"{r['iteration']:4}회  {none:>9,}  {all_safe:>9,}  {n:>9,}  "
+            f"{rates[0]:>6}/{rates[1]:>6}  {rates[2]:>6}/{rates[3]:>6}"
+        )
+    print("비율은 양쪽 보유 중 최선 샨텐 유지/악화. 안전은 리치자 전원 기준.")
+
+
 def show_responses(rows, limit):
     """Pool probabilities and outcomes using the valid seat count for each direction."""
     measured = (
         (step, m) for step, m in predictor_rows(rows) if "response_hold_later_hit" in m
     )
+    show_riichi_choices(rows, limit)
     samples = list(islice(measured, limit))
     if not samples:
         print("저장된 일반 대국의 상대별 론·방총 예측 기록 없음")
@@ -329,6 +424,7 @@ def show_practice_riichi(rows):
         line(f"일반 ~{last}회", [r for r in normal if r["iteration"] <= last])
         line(f"일반 {last + 1}회~", [r for r in normal if r["iteration"] > last])
     line("최근 일반 10회 이내", normal[-10:])
+    show_riichi_choices(normal, 10)
     print("첫 기회와 선언 전후 방총은 새 기록만 사용. - 는 기록 또는 해당 표본 없음.")
     print("선언패 방총은 전체 선언 기준. 이후 방총은 선언패 방총을 뺀 선언 기준.")
     for kind, title in (

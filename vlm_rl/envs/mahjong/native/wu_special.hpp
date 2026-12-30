@@ -12,7 +12,7 @@ enum Type {
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
     Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
 };
-enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256, Standings=512 };
+enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256, Standings=512, PushFold=1024 };
 struct Root {
     int version,kind,a,b;
     unsigned lo,hi;
@@ -40,7 +40,7 @@ enum CommitmentCase {
     FacingDama, WonReach, HeldReach, OrdinaryReach,
     FirstValue, WideReach, ThinReach, SmallGain, LargeGain, UnlockRon,
     ReachSouth3, ReachSouth4=ReachSouth3+4, HeldThenReach=ReachSouth4+4, HeldToEnd,
-    CommitmentCases
+    CommitmentCases, HeldFacingReach=CommitmentCases
 };
 static_assert(CommitmentCases<=31);
 // Public quotes for the same physical discard. Red and plain fives have
@@ -126,7 +126,11 @@ struct CommitmentBank {
     void submit(const Declaration& d,int k,int s,int length,int won,int from,bool later) {
         if(d.root.version<=0) return;
         unsigned tags=0,paid=0;
-        if(!d.root.kind) tags=(1u<<HeldReach)|(1u<<(later?HeldThenReach:HeldToEnd));
+        if(!d.root.kind) {
+            tags=(1u<<HeldReach)|(1u<<(later?HeldThenReach:HeldToEnd));
+            // Diagnostic only. Do not give this case a second lottery entry.
+            if(d.threats[0]) tags|=1u<<HeldFacingReach;
+        }
         else {
             bool hit=(from>>s)&1;
             if(hit) tags|=1u<<(length==d.start?DirectHit:LaterHit);
@@ -409,6 +413,131 @@ inline int rank_at(const Output& o,int seat,int first=0) {
         (o.score[j]==o.score[seat] && (j+4-first)%4<(seat+4-first)%4);
     return rank;
 }
+// Public response to riichi. No sampled move, private label, Q or eventual
+// result enters the lottery. The first six bits match the draw buckets in
+// mahjong_wu_push_fold. Keep runners-up if the base review owns a turn.
+enum ResponseCase {
+    Chase, Protect, Wide, Thin, HighValue, LowValue,
+    ReadyHand, OneAway, Far, NoCommon, WidthOnly, BreakShape,
+    PairedReach, South3Last, South4Last, OpenReady, NoRonHold, DoraRich, NoDora
+};
+struct ResponseBank {
+    struct Candidate {
+        Root root;
+        int reach;
+        unsigned tags,priority;
+    };
+    Candidate top[4];
+    unsigned offered;
+    int seen,focus;
+    // Main-game discards before any PRISM filters. The selected move
+    // affects only these six counters, never candidate priorities.
+    int decisions[6];
+    void observe(const Output& o,int v,const long long* x,const long long* rows,int n,
+                 const float* shape,const float* risk,const unsigned char* safety,
+                 const long long* hands,int action,unsigned seed,int& keep) {
+        if(o.n>28 || (o.p[o.turn].flags&Reached)) return;
+        int threats=0;
+        for(int j=0;j<3;++j) if(o.p[(o.turn+j+1)%4].flags&Reached) threats|=1<<j;
+        if(!threats) return;
+        wu_resident::Pick push,safe,cheapest;
+        unsigned common_tiles=0;
+        int cuts=0;
+        for(int i=0;i<o.n;++i) {
+            if(x[11*i]!=1 || o.choices[i].kind()!=Cut) continue;
+            int p=int(x[11*i+2])-1;
+            if(p<0 || p>=14) return;
+            bool common=true;
+            for(int j=0;j<3;++j) if((threats>>j)&1) common&=safety[3*p+j]!=0;
+            float sh=shape[6*p],outs=shape[6*p+4];
+            ++cuts;
+            if(common) {
+                common_tiles|=1u<<p;
+                safe.consider(i,sh,-outs,risk[p]);
+            }
+            else push.consider(i,sh,-outs,risk[p]);
+            cheapest.consider(i,risk[p],sh,-outs);
+        }
+        if(cuts>=2 && action>=0 && action<o.n &&
+           (o.choices[action].kind()==Cut || o.choices[action].kind()==Reach)) {
+            int p=int(x[11*action+2])-1;
+            if(p>=0 && p<14) {
+                if(safe.index<0) ++decisions[0];
+                else if(push.index<0) ++decisions[1];
+                else {
+                    bool common=common_tiles&(1u<<p);
+                    bool worse=shape[6*p]>(push.a<safe.a?push.a:safe.a);
+                    ++decisions[2+2*int(common)+int(worse)];
+                }
+            }
+        }
+        if(v<=0) return;
+        int h=push.index,b=safe.index>=0?safe.index:cheapest.index;
+        if(h<0 || b<0 || o.choices[h].tile()/4==o.choices[b].tile()/4) return;
+        int p=int(x[11*h+2])-1,q=int(x[11*b+2])-1;
+        float sh=shape[6*p],back=shape[6*q];
+        if(sh>back || (sh==back && shape[6*p+4]<=shape[6*q+4])) return;
+        // Do not label a lower-risk fallback without common safety as folding.
+        if((safe.index<0 || sh==back) && risk[p]<=risk[q]+.002f) return;
+        unsigned tags=1u<<(safe.index<0?NoCommon:sh==back?WidthOnly:BreakShape);
+        int reach=-1;
+        wu_resident::Route quote={};
+        if(sh==0) {
+            tags|=1u<<ReadyHand;
+            if(!o.p[o.turn].closed()) tags|=1u<<OpenReady;
+            for(int i=0;i<o.n;++i) if(x[11*i]==1 && o.choices[i].kind()==Reach &&
+                    o.choices[i].tile()==o.choices[h].tile()) {reach=i;break;}
+            if(reach>=0) tags|=1u<<PairedReach;
+            Bits faces=0;
+            int copies=0;
+            bool hold_ron=false;
+            for(int j=0;j<n;++j) {
+                auto y=rows+232*j;
+                int i=int(y[0])-1;
+                if((i!=h && (reach<0 || i!=reach)) || y[2]<=0 || y[22]<=0 || y[23]<=0) continue;
+                if(i==h && y[3]==1) hold_ron=true;
+                if(y[3]==1 && y[23]>quote.ron) quote.ron=int(y[23]);
+                if(y[3]==2 && y[23]>quote.tsumo) quote.tsumo=int(y[23]);
+                // Count red and plain copies once across the two actions.
+                if(i==(reach>=0?reach:h) && y[3]==1) {
+                    faces|=one<<((y[2]-1)%34);
+                    copies+=int(y[22]);
+                }
+            }
+            if(!hold_ron) tags|=1u<<NoRonHold;
+            if(copies) tags|=1u<<((faces&(faces-1)) && copies>=5?Wide:Thin);
+            int price=quote.ron>quote.tsumo?quote.ron:quote.tsumo;
+            if(price>=80) tags|=1u<<HighValue;
+            if(price>0 && price<=39) tags|=1u<<LowValue;
+        } else if(sh<=.34f) {
+            tags|=1u<<OneAway;
+            // No win quote exists yet. Keep dora strata separate from prices.
+            if(hands[57*h+56]>=2) tags|=1u<<DoraRich;
+            if(!hands[57*h+56]) tags|=1u<<NoDora;
+        } else tags|=1u<<Far;
+        if(o.round==6 || o.round==7) {
+            if(rank_at(o,o.turn,(o.dealer+16-o.round)%4)==3) {
+                tags|=1u<<(o.round==6?South3Last:South4Last);
+                if(wu_resident::overtake(o,quote)) tags|=1u<<Chase;
+            } else tags|=1u<<Protect;
+        }
+        unsigned key=mix_review(seed^0x78c318e7u),draw=key%100;
+        focus=draw<60?int(draw/15):draw<80?4+int((draw-60)/10):6;
+        unsigned eligible=tags&63u;
+        if(tags&(1u<<DoraRich)) eligible|=1u<<HighValue;
+        if(tags&(1u<<NoDora)) eligible|=1u<<LowValue;
+        offered|=tags;
+        ++seen;
+        unsigned id=mix_review(key^unsigned(v));
+        unsigned priority=(id>>1)|(((eligible>>focus)&1u)<<31);
+        int k=0;
+        while(k<4 && top[k].root.version && top[k].priority>=priority) ++k;
+        if(k==4) return;
+        for(int j=3;j>k;--j) top[j]=top[j-1];
+        top[k]={{v,Sacrifice,h,b,mix_review(id+61),mix_review(id+79)},reach,tags,priority};
+        keep=1;
+    }
+};
 // One extra late decision per hanchan. Separating rank and round prevents
 // long repeats from winning the lottery just because they offer more turns.
 enum StandingKind { ChaseFourth, SaveThird, ChaseFirst, ProtectFirst, RaiseValue, ChangeWait };
@@ -600,6 +729,7 @@ struct StandingBank {
     }
 };
 struct State {
+    ResponseBank responses;
     CommitmentBank commitments;
     StandingBank standings;
     WaitBank waits;
@@ -627,10 +757,14 @@ struct Result {
     Commitment commitment;
     unsigned commitment_offered;
     int rank_support;
+    int response_reach;
+    unsigned response_tags,response_offered;
+    int response_draw;
+    int response_decisions[6];
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==144*4);
+static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==154*4);
 struct Page { alignas(8) int row[3072]; };
-struct Report { int row[144]; };
+struct Report { int row[154]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
     for(int i=n;i;i>>=1) --shift;
@@ -696,7 +830,7 @@ struct Sampler {
         keep=1;
         q[0]={v,a,r.safer,r.push,r.attack,rank_at(o,s)};
         if((flags&Watch) && r.bad>=0) offer(Error,{v,0,r.bad,r.good});
-        if((flags&Split) && r.go>=0) offer(Sacrifice,{v,0,r.go,r.fold});
+        if((flags&Split) && !(flags&PushFold) && r.go>=0) offer(Sacrifice,{v,0,r.go,r.fold});
         if(actor>=0 && critic>=0 && o.choices[actor].tile()/4!=o.choices[critic].tile()/4 &&
            risk[x[11*actor+2]-1]!=risk[x[11*critic+2]-1])
             offer(Disagree,{v,0,actor,critic});
@@ -704,13 +838,17 @@ struct Sampler {
     void observe(const Table& t,const Review& r,const wu_select::Pick& pick,
                  int a,int actor,int critic,const long long* x,const long long* outcomes,
                  int count,const float* shape,const float* risk,const wu_resident::Labels* labels,
-                 const int* config,const Prediction* prediction,const wu_resident::RonFamilies* yaku,int& keep) {
+                 const int* config,const Prediction* prediction,const wu_resident::RonFamilies* yaku,
+                 const unsigned char* safety,const long long* hands,int& keep) {
         const Output& o=t.o;
         int s=o.turn,v=pick.tag==8?-o.version:o.version;
         reserve(pick,v);
         bool cut=o.kind==Cut;
         if((flags&Defense) && cut) defense(s,o,v,a,r,actor,critic,x,risk,keep);
         if(o.n<2) return;
+        if((flags&PushFold) && cut && risk)
+            st.responses.observe(o,v,x,outcomes,count,shape,risk,safety,hands,a,
+                                 unsigned(config[8+lanes+lane]),keep);
         if((flags&Standings) && risk)
             st.standings.observe(o,st.hand,v,a,actor,critic,x,outcomes,count,shape,risk,labels,
                                   unsigned(config[8+lanes+lane]),keep);
@@ -945,8 +1083,23 @@ struct Sampler {
         st.failed=3;return {};
     }
     void resolve(Result& out) {
+        if(flags&PushFold) {
+            // Reserve before outcome-based threat reviews. Reuse the old slot.
+            auto& r=st.responses;
+            for(int j=0;j<6;++j) out.response_decisions[j]=r.decisions[j];
+            out.response_offered=r.offered;
+            st.seen[Sacrifice]=r.seen;
+            for(auto& c:r.top) if(!blocked(c.root.version)) {
+                out.sacrifice=c.root;
+                out.response_reach=c.reach;
+                out.response_tags=c.tags;
+                out.response_draw=r.focus==6?6:(c.priority>>31?r.focus:7);
+                Root* u=used(); ++u->version;u[u->version]=c.root;
+                break;
+            }
+        }
         out.threat=category(Drop,Sacrifice);
-        if((flags&Split) && available(Sacrifice)) out.sacrifice=select(Sacrifice);
+        if((flags&Split) && !(flags&PushFold) && available(Sacrifice)) out.sacrifice=select(Sacrifice);
         if((flags&Split) && available(Width)) out.width=select(Width);
         out.declaration=category(Quiet,(flags&Split)?Width:Revive);
         if(flags&Rare) out.rare=unusual();
@@ -1073,7 +1226,8 @@ extern "C" void wu_special_step(
     const wu_resident::Review* reviews,const wu_select::Pick* picks,
     const long long* choices,const long long* outcomes,const float* shape,const float* risk,
     const wu_resident::Labels* labels,const long long* actions,const long long* best,const wu_special::Prediction* prediction,
-    const wu_resident::RonFamilies* yaku,wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
+    const wu_resident::RonFamilies* yaku,const unsigned char* safety,const long long* hands,
+    wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
     wu_wall::Wall* rng,const int* config,int* keep,
     int lanes,int budget,int cap,int width,int rows,int fields,int count) {
 #ifdef __CUDACC_RTC__
@@ -1088,7 +1242,8 @@ extern "C" void wu_special_step(
     b.observe(tables[slot],reviews[i],picks[i],int(actions[i]),
         (fields&1)?int(best[2*i]):-1,(fields&1)?int(best[2*i+1]):-1,
         choices+i*11*width,outcomes+i*232*rows,rows,shape+84*i,
-        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,(fields&8)?yaku+i:nullptr,keep[i]);
+        (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,(fields&8)?yaku+i:nullptr,
+        (config[0]&PushFold)?safety+i*42:nullptr,(config[0]&PushFold)?hands+i*57*width:nullptr,keep[i]);
 #ifndef __CUDACC_RTC__
     }
 #endif

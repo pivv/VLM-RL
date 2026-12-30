@@ -15,6 +15,7 @@ from experiments import mahjong_grp
 from experiments import mahjong_wu_effect as effect
 from experiments import mahjong_wu_graph as accel
 from experiments import mahjong_wu_joint as joint
+from experiments import mahjong_wu_push_fold as response
 from experiments import mahjong_wu_rolling as rolling
 from experiments.mahjong_parallel import infer
 from experiments.mahjong_wu_schedule import TrialSchedule
@@ -141,6 +142,7 @@ class Root:
     sampling: tuple = ()
     standing: Standing | None = None
     commitment: Commitment | None = None
+    response_tags: tuple[str, ...] = ()
 
 
 def risk_contrast(view, encoded, played, risk, proposal=None):
@@ -946,6 +948,8 @@ def trial_batches(
             root.standing.account(root, comparisons, counts)
         if root.commitment is not None:
             root.commitment.account(root, comparisons, counts)
+        if root.response_tags:
+            response.record(counts, first, root.response_tags)
         if root.guard_tags:
             for tag in root.guard_tags:
                 counts["defense.executed." + tag] += 1
