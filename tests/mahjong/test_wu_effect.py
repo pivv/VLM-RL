@@ -10,7 +10,7 @@ import torch
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_wu_effect as effect
 from experiments import mahjong_wu_prism as prism
-from experiments.mahjong_wu_diagnostics import ReviewBatch
+from experiments.mahjong_wu_diagnostics import ReviewBatch, q_outcomes
 from experiments.mahjong_wu_riichi import RiichiAudit
 from experiments.mahjong_wu_standings import Commitment
 from vlm_rl.envs.mahjong import safety, wt_batch
@@ -46,6 +46,95 @@ def test_every_arm_is_compared_to_the_same_baseline_and_wall():
     assert stats["effect.belief.actor"] == 6
     effect.account(stats, cf.Comparison(0, 1, 2000, "belief", (2000,)), 0, 0, 1)
     assert stats["effect.belief.repeated"] == 7
+
+
+def _update(i, *groups):
+    # Each event represents one review of two actions on two walls.
+    actions = {"gain": (0, 0), "adopt": (0, 1), "miss": (0, 2), "worse": (1, 0)}
+    stats = Counter()
+    for kind, steps, decisions in groups:
+        stats["branch_kind." + kind] += len(decisions)
+        stats["branch_steps"] += steps
+        stats[f"prism_kind.{kind}.steps"] += steps
+        pair = cf.Comparison(0, 1, 1500, kind, (1200, 1800))
+        for event in decisions:
+            effect.account(stats, pair, 0, *actions[event])
+    return dict(
+        stats,
+        start="normal",
+        iteration=i,
+        matches=10,
+        env_steps=1_000_000,
+        ppo_steps=90,
+        ppo_prism_pairs=sum(len(g[2]) for g in groups),
+        prism_rollin_rows=10,
+        prism_effect_version=effect.VERSION,
+        prism_effect_declare_first=True,
+    )
+
+
+def test_slot_comparison_uses_complete_updates_and_separate_controls(capsys):
+    row = _update(
+        2,
+        ("belief", 200_000, ["gain", "miss"]),
+        ("discard", 300_000, ["adopt", "worse"]),
+        ("vrpo_policy_gap", 100_000, ["adopt"]),
+        ("vrpo_other_down", 100_000, ["gain"]),
+        ("prediction_ron_low", 200_000, ["adopt", "gain"]),
+        ("control_ron_low", 100_000, ["worse"]),
+    )
+    previous = dict(row, iteration=1, prism_effect_declare_first=False)
+    practice = dict(row, iteration=3, start="riichi_drill")
+    prism.show([previous, row, practice], 10, effect="compare")
+    log = capsys.readouterr().out
+    assert "2~2회" in log and "실행 9지점" in log
+    assert "분기 1,000,000 (50.0%)" in log and "PPO 비교·롤인 19.0%" in log
+    lines = [" ".join(line.split()) for line in log.splitlines()]
+    # The unknown switch is neither an adoption nor a non-adoption.
+    assert "기본 4 50.0 75.0 75.0 1/2 1 6.0 0.0" in lines
+    assert "Q대조 2 20.0 100.0 100.0 1/2 0 10.0 5.0" in lines
+    assert "Q대조 기본 2 4 +4.0 +5.0 1/0/0" in lines
+    assert "vrpo_policy_gap 기본 1 4 +4.0 +10.0 1/0/0" in lines
+    assert "예측오판 2 20.0 100.0 100.0 1/2 0 10.0 5.0" in lines
+    assert "예측적중 1 10.0 100.0 0.0 - 1 0.0 -10.0" in lines
+    assert "ron_low 동일항목적중 2 1 +10.0 +15.0 1/0/0" in lines
+
+
+def test_compare_preserves_pairing_and_does_not_fill_missing_data(capsys):
+    base = ("belief", 100_000, ["gain"])
+    rows = [
+        _update(1, base, ("vrpo_other_up", 200_000, ["adopt"])),
+        _update(2, base, ("vrpo_other_up", 100_000, ["worse"])),
+        _update(3, base, ("vrpo_other_up", 100_000, ["gain"])),
+        _update(4, ("vrpo_other_up", 100_000, ["adopt"])),
+        _update(5, base, ("prediction_ready_low", 500, ["miss"])),
+        _update(6, base, ("control_ready_low", 500, ["gain"])),
+        _update(7, base, ("rare_dora", 500, ["worse"])),
+    ]
+    del rows[-1]["prism_kind.rare_dora.steps"]
+    prism.show(rows, 10, effect="compare")
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "Q대조 기본 4 6 -5.0 +0.0 1/1/1" in lines
+    assert "ready_low 동일항목적중 1 1 - - -" in lines
+    assert "희귀 1 - 100.0 0.0 - 1 - -" in lines
+    assert "예측오판 기본 1 6 +1,990.0 - -" in lines
+    del rows[-1]["prism_effect_version"]
+    prism.show(rows, 10, effect="compare")
+    assert "전체 후보의 갱신 전후 기록 없음" in capsys.readouterr().out
+
+
+def test_oracle_advantage_is_not_counted_as_actor_adoption(capsys):
+    row = _update(1, ("vrpo_policy_gap", 100_000, ["gain"] * 5))
+    stats = Counter()
+    # One agreement, one untested Q choice, a narrow Q win, a loss and a tie.
+    for q, gap in [(0, 900), (2, 900), (1, 600), (1, -300), (1, 0)]:
+        pair = cf.Comparison(0, 1, gap, "vrpo_policy_gap", audit={"q_top": q})
+        q_outcomes(stats, {"before": 0}, pair)
+    row.update(stats)
+    prism.show([row], 1, effect="compare")
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "Q대조 5/5 80.0 3/4 1/1/1 +100" in lines
+    assert "Q대조 5 100.0 100.0 100.0 0/5 0 50.0 0.0" in lines
 
 
 def test_grouped_gate_and_joint_argmax_move_in_opposite_directions(capsys):

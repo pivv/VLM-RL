@@ -1439,7 +1439,7 @@ def _main():
                 nargs="?",
                 const="slots",
                 metavar="SLOT",
-                help="with --prism, summarize executed sites, consistent gains and Actor switches by slot, or inspect one slot (리치, 순위, ... or kinds)",
+                help="with --prism, summarize by slot, use compare for per-step gains vs the base slot and prediction controls, or inspect one slot (리치, 순위, ... or kinds)",
             )
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument(
