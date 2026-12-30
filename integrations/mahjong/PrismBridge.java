@@ -30,6 +30,12 @@ class PrismBridge {
     public static void main(String[] args) throws Exception {
         PrintStream output = System.out;
         System.setOut(System.err);
+        // Replaying a seat's history emits "Round start" on every decision.
+        // Keep warnings and errors visible without filling the console and log file.
+        var roundLog = org.slf4j.LoggerFactory.getLogger("com.epsilon.client.ObservedRoundState");
+        if (roundLog instanceof ch.qos.logback.classic.Logger logger) {
+            logger.setLevel(ch.qos.logback.classic.Level.WARN);
+        }
         var input = new BufferedReader(new InputStreamReader(System.in));
         try (var model = new PrismReviewPolicyProvider().openReview(Path.of(args[0]), Map.of("device","cpu"))) {
             output.println("ready");
