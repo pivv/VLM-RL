@@ -240,7 +240,7 @@ def preflight(args, mark=print):
             f"공통 Q  일반 4명 · 연습 본인 1명  연습 Critic 학습률 ×{PRACTICE_LR_FACTOR:g}"
         )
     print(
-        f"일반 PRISM 기본 {plan.branches_per_match}지점 + 특수 지점  행동당 {plan.branch_repeats}회  같은 국 롤인 {plan.prism_rollin}"
+        f"일반 PRISM 기본 후보 풀 {plan.branches_per_match}지점  행동당 {plan.branch_repeats}회  같은 국 롤인 {plan.prism_rollin}"
     )
     if plan.no_normal_prism:
         print("일반 대국 PRISM 꺼짐")
@@ -956,6 +956,7 @@ def watch(args, info):
             "practice_minibatch",
             "practice_ddp",
             "prism_actions",
+            "prism_layout",
             "rank_prism",
             "rank_prism_version",
             "prism_keep",
@@ -971,6 +972,7 @@ def watch(args, info):
             env={
                 **os.environ,
                 "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_PRISM_LAYOUT": session.get("prism_layout", "classic"),
                 "WU_RANK_PRISM": str(int(session.get("rank_prism", False))),
                 "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
                 "WU_PREDICTION_PRISM": str(
@@ -1111,7 +1113,11 @@ def train(args):
         old = review.read(meta) if meta.exists() else {}
         previous = (old.get("sessions") or [{}])[-1]
         try:
-            sampling = prism.settings(args, previous)
+            sampling = prism.settings(
+                args,
+                previous,
+                vrpo=(args.critic_mode or old.get("critic_mode")) == "vrpo",
+            )
         except ValueError as error:
             raise SystemExit(str(error)) from None
         print(
@@ -1120,6 +1126,10 @@ def train(args):
             " 일반 유지율",
             prism.describe(sampling["prism_keep"]),
         )
+        if "prism_layout" in sampling:
+            print(
+                "일반 PRISM 반장당 상한  " + prism.allocation(sampling["prism_layout"])
+            )
         rank_prism = args.rank_prism
         if rank_prism is None:
             rank_prism = previous.get("rank_prism", args.ftt_model)
@@ -1443,6 +1453,11 @@ def _main():
             )
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument(
+                "--prism-history",
+                action="store_true",
+                help="show PRISM settings and realized shares by committed normal update and cumulative match range",
+            )
+            mode.add_argument(
                 "--prism",
                 type=int,
                 nargs="?",
@@ -1489,13 +1504,18 @@ def _main():
                 help="review South 3/4 placement and stratify the existing riichi slot (FTT default, persists on resume)",
             )
             cmd.add_argument(
+                "--prism-preset",
+                choices=("classic", "q2"),
+                help="reset VRPO sampling defaults (classic: 2 base + 1 Q, q2: 1 base + 2 Q). Omit to resume the saved rates",
+            )
+            cmd.add_argument(
                 "--prism-keep",
-                help="replace normal PRISM keep rates, e.g. discard=0.5,pressure=0 or default",
+                help="replace normal PRISM keep rates, e.g. defense_sacrifice=0.5,hand_change=0.5,wait_switch=1 or default",
             )
             cmd.add_argument(
                 "--prediction-prism-rate",
                 type=float,
-                help="fraction of normal defense matches eligible for one predictor review (0..1, initially 0.5)",
+                help="fraction of normal defense matches eligible for one predictor review (0..1, q2: 0.25, classic: 0.5)",
             )
             cmd.add_argument(
                 "--recover-unlogged",
@@ -1644,10 +1664,15 @@ def _main():
         train(args)
     elif args.action == "status":
         window = (
-            args.prism is not None or args.responses is not None or args.practice_riichi
+            args.prism is not None
+            or args.prism_history
+            or args.responses is not None
+            or args.practice_riichi
         )
         if args.through is not None and not window:
-            p.error("--through requires --prism, --responses or --practice-riichi")
+            p.error(
+                "--through requires --prism, --prism-history, --responses or --practice-riichi"
+            )
         if args.effect is not None and args.prism is None:
             p.error("--effect requires --prism")
         if window:
@@ -1662,6 +1687,8 @@ def _main():
                     p.error("--through requires a saved update")
                 step = args.through
             rows = review.committed(args.out / "metrics.jsonl", step)
+            if args.prism_history:
+                return prism.history(rows)
             if args.practice_riichi:
                 return display.show_practice_riichi(rows)
             if args.responses is not None:

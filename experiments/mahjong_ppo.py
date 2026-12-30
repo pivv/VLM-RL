@@ -22,6 +22,7 @@ from experiments import (
     mahjong_tactics,
     mahjong_wu_adam,
     mahjong_wu_graph,
+    mahjong_wu_prism,
     mahjong_yaku_drills,
 )
 from experiments import mahjong_wu_rolling as rolling
@@ -165,6 +166,53 @@ def credit_round(steps, score_delta, final_points, *, bonus_delta=0.0):
         else final_points / POINT_SCALE - sum(s.reward for s in steps)
     )
     steps[-1] = replace(steps[-1], reward=steps[-1].reward + payment)
+
+
+def _offer_q(picks, seed, obs_id, table, action, review, stop, q2):
+    """Keep the rotating Q maxima and one runner-up for the dedicated gap slot."""
+    for j, kind in enumerate(vrpo.REASONS):
+        score, alternative = review[stop - 6 + 2 * j : stop - 4 + 2 * j]
+        key = kind
+        if q2 and kind == "policy_gap" and score <= picks.get(kind, (0,))[0]:
+            key = "runner_up"
+        if score <= picks.get(key, (0,))[0] or alternative == action:
+            continue
+        if q2 and key == "policy_gap" and key in picks:
+            picks["runner_up"] = picks[key]
+        root = cf.Root(
+            seed,
+            obs_id,
+            "vrpo_" + kind,
+            (action, int(alternative)),
+            cf.fork_table(table),
+            31000 + j,
+        )
+        # A winning gap can move to the second slot. Expand only at nomination
+        # with the final wall nonce, without retaining the whole review batch.
+        hint = review[stop:].copy() if stop < len(review) else None
+        picks[key] = (score, root, hint)
+
+
+def _nominate_q(groups, seed, picks, counts, *, extra=False):
+    taken = {r.obs_id for group in groups for r in group}
+    if extra:
+        order = ("policy_gap", "runner_up")
+    else:
+        i = seed % len(vrpo.REASONS)
+        order = vrpo.REASONS[i:] + vrpo.REASONS[:i]
+    for key in order:
+        if key not in picks:
+            continue
+        _, root, hint = picks[key]
+        if root.obs_id in taken:
+            continue
+        if extra:
+            root.kind = mahjong_wu_prism.EXTRA_GAP
+            root.nonce = 31000 + len(vrpo.REASONS)
+        wu_contrasts.expand(root, hint)
+        groups[0].append(root)
+        counts["vrpo_nominated." + root.kind.removeprefix("vrpo_")] += 1
+        return
 
 
 @torch.no_grad()
@@ -771,9 +819,8 @@ def play(
     }.get(actions_mode, wu_contrasts.HINTS)
     hints = defaultdict(dict)
     keep_rates = {}
+    q2 = central and prism_selection and os.getenv("WU_PRISM_LAYOUT") == "q2"
     if start == "normal" and selectors and os.getenv("WU_PRISM_KEEP"):
-        from experiments import mahjong_wu_prism
-
         keep_rates = mahjong_wu_prism.parse_keep(os.environ["WU_PRISM_KEEP"])
     reservoir = None
     if native_prism is None:
@@ -863,23 +910,7 @@ def play(
                 started = thread_time_ns()
             if central and selectors and reviews is not None:
                 stop = len(reviews[lane]) - (hint_width if wide else 0)
-                picks = oracle_picks[seed]
-                for j, kind in enumerate(vrpo.REASONS):
-                    score, alternative = reviews[
-                        lane, stop - 6 + 2 * j : stop - 4 + 2 * j
-                    ]
-                    if score > picks.get(kind, (0,))[0] and alternative != a:
-                        root = cf.Root(
-                            seed,
-                            id(o),
-                            "vrpo_" + kind,
-                            (a, int(alternative)),
-                            cf.fork_table(t),
-                            31000 + j,
-                        )
-                        if wide:
-                            wu_contrasts.expand(root, reviews[lane, -hint_width:])
-                        picks[kind] = (score, root)
+                _offer_q(oracle_picks[seed], seed, id(o), t, a, reviews[lane], stop, q2)
             if (
                 wide
                 and reviews is not None
@@ -1155,6 +1186,8 @@ def play(
                 )
             else:
                 selected[seed] = expected
+            if q2:
+                mahjong_wu_prism.limit_base(selected[seed][0], seed)
             if wide:
                 options = hints.pop(seed, {})
                 for family in selected[seed]:
@@ -1165,14 +1198,8 @@ def play(
                         else:
                             wu_contrasts.expand(root, hint)
             if central:
-                taken = {r.obs_id for group in selected[seed] for r in group}
                 picks = oracle_picks.pop(seed, {})
-                for offset in range(len(vrpo.REASONS)):
-                    kind = vrpo.REASONS[(seed + offset) % len(vrpo.REASONS)]
-                    if kind in picks and picks[kind][1].obs_id not in taken:
-                        selected[seed][0].append(picks[kind][1])
-                        review_counts["vrpo_nominated." + kind] += 1
-                        break
+                _nominate_q(selected[seed], seed, picks, review_counts)
             if special is not None and (
                 candidate := special.nominations.pop(seed, None)
             ):
@@ -1211,6 +1238,9 @@ def play(
                 else:
                     rank.standing.include(rank, options.get(rank.obs_id))
                     selected[seed][0].append(rank)
+            if q2:
+                # Do not displace a wait, placement, defense or predictor review.
+                _nominate_q(selected[seed], seed, picks, review_counts, extra=True)
             if start == "normal":
                 # Distinct nominated decisions, before retention and rollout budget.
                 for group in selected[seed]:

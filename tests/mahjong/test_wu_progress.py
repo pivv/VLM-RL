@@ -185,6 +185,7 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     args = SimpleNamespace(out=tmp_path, interval=10, verbose=False)
     session = {
         "prism_actions": "wide",
+        "prism_layout": "q2",
         "prism_keep": {"discard": 0.25},
         "prediction_prism_rate": 0.5,
     }
@@ -200,6 +201,7 @@ def test_monitor_failure_does_not_stop_learner(tmp_path, monkeypatch, capsys):
     assert wu.watch(args, info) == 2
     env = wu.subprocess.Popen.call_args.kwargs["env"]
     assert json.loads(env["WU_LEARNER_SESSION"]) == {"revision": "abc", **session}
+    assert env["WU_PRISM_LAYOUT"] == "q2"
     assert env["WU_PRISM_KEEP"] == "discard=0.25"
     assert env["WU_PREDICTION_PRISM_RATE"] == "0.5"
     assert env["WU_PREDICTION_PRISM"] == "1"

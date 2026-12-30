@@ -9,11 +9,11 @@ from . import yaku_distance as yd
 # Two 27-bit words cover even physical chi lists with duplicate copies.
 # The next four columns are discard indices in descending contrast order.
 HINTS = 6
-# Actor favorite, three proposals, rank source, two non-ron Q picks,
+# Actor favorite and exposure, three proposals, rank source, two non-ron Q picks,
 # Q favorite's ron exposure and whether its top three contain an exit.
-SIX_HINTS = HINTS + 9
+SIX_HINTS = HINTS + 10
 # Two more public hand candidates for when the original pair and Q consume
-# the shortlist. The last nine columns have the same layout in both modes.
+# the shortlist. The last ten columns have the same layout in both modes.
 SEVEN_HINTS = SIX_HINTS + 2
 
 
@@ -146,9 +146,9 @@ def hints(
         rank = first.topk(3, largest=False).values
         top = order.gather(1, rank.clamp_max(width - 1))
         valid = rank < width
-        cols.extend((actor, top.masked_fill(~valid, -1), use_q.long()))
         if q is None or labels is None:
-            cols.append(low.new_full((n, 4), -1))
+            actor_hit = low.new_full((n, 1), -1)
+            diagnostics = low.new_full((n, 4), -1)
         else:
             # Unknown targets cannot prove a cut safe. Non-tenpai seats
             # have no ron targets and can never win immediately.
@@ -185,17 +185,21 @@ def hints(
             # -1 leaves incomplete labels out of the top-three diagnostic.
             has_exit = (valid & free.gather(1, top)).any(1, keepdim=True).long()
             complete = (~valid | (known | hit).gather(1, top)).all(1, keepdim=True)
-            best = top[:, :1]
+            # Same legal cuts and physical-copy labels, independent of which
+            # actions end up in the rollout. Neither label affects ranking.
+            best = torch.cat((actor, top[:, :1]), 1)
             exposed = (
                 hit.gather(1, best)
                 .long()
                 .masked_fill(~(known | hit).gather(1, best), -1)
             )
-            cols.append(
-                torch.cat(
-                    (clean, exposed, has_exit.masked_fill(~complete, -1)), 1
-                ).masked_fill(~both, -1)
-            )
+            actor_hit = exposed[:, :1].masked_fill(~both, -1)
+            diagnostics = torch.cat(
+                (clean, exposed[:, 1:], has_exit.masked_fill(~complete, -1)), 1
+            ).masked_fill(~both, -1)
+        cols.extend(
+            (actor, actor_hit, top.masked_fill(~valid, -1), use_q.long(), diagnostics)
+        )
     return torch.cat(cols, 1).int()
 
 
@@ -206,8 +210,8 @@ def ranked_discards(root, hint, bits):
     seen = {choices[i].tiles[0] // 4 for i in selected}
     seven = len(hint) == SEVEN_HINTS
     capacity = 6 if seven else 5
-    hand = hint[2:-9]
-    actor, *proposals, use_q, q1, q2, hit, has_exit = map(int, hint[-9:])
+    hand = hint[2:-10]
+    actor, actor_hit, *proposals, use_q, q1, q2, hit, has_exit = map(int, hint[-10:])
     best = proposals[0] if use_q else -1
     pool = {}
     for index in (*proposals, q1, q2, *hand, *range(len(choices))):
@@ -255,16 +259,35 @@ def ranked_discards(root, hint, bits):
     if random_added:
         selected.append(rng.choice(list(pool.values())))
     root.actions = tuple(selected)
-    root.sampling = (mode, added, actor, best, hit, has_exit, random_added, q1 >= 0)
+    root.sampling = (
+        mode,
+        added,
+        actor,
+        best,
+        hit,
+        has_exit,
+        random_added,
+        q1 >= 0,
+        actor_hit,
+    )
     if seven:
         root.sampling += (rules_added,)
 
 
 def account(root, comparisons, counts):
     """Compare realized PRISM returns when both favorites were evaluated."""
-    mode, added, actor, best, hit, has_exit, random_added, eligible, *extra = (
-        root.sampling
-    )
+    (
+        mode,
+        added,
+        actor,
+        best,
+        hit,
+        has_exit,
+        random_added,
+        eligible,
+        actor_hit,
+        *extra,
+    ) = root.sampling
     counts["defense.cuts"] += 1
     counts["defense.sixth"] += int(len(root.actions) == 6)
     if extra:
@@ -279,6 +302,10 @@ def account(root, comparisons, counts):
     counts["defense.q_eligible"] += 1
     counts["defense.q_known"] += int(hit >= 0)
     counts["defense.q_hit"] += int(hit == 1)
+    result = "unknown"
+    if hit >= 0 and actor_hit >= 0:
+        result = ("neither", "actor_only", "q_only", "both")[2 * hit + actor_hit]
+    counts[f"defense.exposure.{root.kind}.{result}"] += 1
     counts["defense.q3_known"] += int(has_exit >= 0)
     counts["defense.q3_exit"] += int(has_exit == 1)
     counts["defense.mode." + mode] += 1

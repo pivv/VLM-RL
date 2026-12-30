@@ -262,7 +262,7 @@ def test_six_uses_own_q_without_leaking_ron_targets_into_its_top_three():
         )[0].tolist()
 
     hint = hints()
-    assert hint[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 5, 6, 1, 1]
+    assert hint[wu_contrasts.HINTS :] == [0, 0, 3, 4, 5, 1, 5, 6, 1, 1]
     root = cf.Root(1, 1, "discard", (1, 0), table, 16)
     wu_contrasts.expand(root, hint)
     assert root.actions[:5] == (1, 0, 3, 4, 5)
@@ -271,13 +271,22 @@ def test_six_uses_own_q_without_leaking_ron_targets_into_its_top_three():
     wu_contrasts.account(root, comparisons, counts)
     assert counts["defense.q_win"] == counts["defense.q_hit"] == 1
     assert counts["defense.q3_exit"] == counts["defense.q3_known"] == 1
+    assert counts["defense.exposure.discard.q_only"] == 1
+    # Actor label is diagnostic only. Missing is different from no ron.
+    row[2, 35] = -1
+    unknown = cf.Root(1, 1, "discard", (1, 0), table, 16)
+    wu_contrasts.expand(unknown, hints())
+    assert unknown.actions == root.actions
+    wu_contrasts.account(unknown, comparisons, counts)
+    assert counts["defense.exposure.discard.unknown"] == 1
+    row[2, 35] = 0
 
     # Even if Q's whole shortlist is dangerous, keep all three. If they
     # overlap the anchor pair, use spare slots to explore actual escapes.
     row[0, 35 + 5] = 1
     row[2, 35 + 7] = 0
     hint = hints()
-    assert hint[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 6, 7, 1, 0]
+    assert hint[wu_contrasts.HINTS :] == [0, 0, 3, 4, 5, 1, 6, 7, 1, 0]
     hint[2:6] = [1, 2, 0, -1]
     modes = set()
     sizes = Counter()
@@ -300,13 +309,13 @@ def test_six_uses_own_q_without_leaking_ron_targets_into_its_top_three():
     assert modes == {"hand", "safe1", "safe2"}
     # A missing target is never a certified safe pick. It does not affect Q.
     row[2, 35 + 5] = row[0, 35 + 5] = -1
-    assert hints()[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, 6, 7, 1, -1]
+    assert hints()[wu_contrasts.HINTS :] == [0, 0, 3, 4, 5, 1, 6, 7, 1, -1]
     row[:3, 35:43] = 0
-    assert hints()[wu_contrasts.HINTS :] == [0, 3, 4, 5, 1, -1, -1, -1, -1]
+    assert hints()[wu_contrasts.HINTS :] == [0, -1, 3, 4, 5, 1, -1, -1, -1, -1]
     q[0, 4] = float("nan")
-    assert hints()[wu_contrasts.HINTS :] == [0, 0, 1, 2, 0, -1, -1, -1, -1]
+    assert hints()[wu_contrasts.HINTS :] == [0, -1, 0, 1, 2, 0, -1, -1, -1, -1]
     q = None
-    assert hints()[wu_contrasts.HINTS :] == [0, 0, 1, 2, 0, -1, -1, -1, -1]
+    assert hints()[wu_contrasts.HINTS :] == [0, -1, 0, 1, 2, 0, -1, -1, -1, -1]
 
 
 def test_seven_reserves_second_rule_even_when_q_and_original_pair_are_disjoint():
@@ -369,7 +378,7 @@ def test_six_original_pair_outside_top_three_and_short_hand():
     for bits, n in ((255, 5), (63, 5), (55, 5), (51, 4)):
         candidate = replace(root)
         wu_contrasts.expand(
-            candidate, [bits, 0, 6, 7, 2, 1, 7, 0, 1, 2, 1, -1, -1, -1, -1]
+            candidate, [bits, 0, 6, 7, 2, 1, 7, -1, 0, 1, 2, 1, -1, -1, -1, -1]
         )
         assert candidate.actions[:2] == (4, 5)
         assert set(candidate.actions[:n]) == {
@@ -398,5 +407,5 @@ def test_q_prefers_drawn_copy_and_looks_up_ron_on_first_legal_copy():
         labels,
         tiles,
     )[0].tolist()
-    assert hint[wu_contrasts.HINTS :] == [4, 1, 3, 4, 1, 3, 4, 1, 1]
+    assert hint[wu_contrasts.HINTS :] == [4, 0, 1, 3, 4, 1, 3, 4, 1, 1]
     assert not hint[0] & (1 << 5)

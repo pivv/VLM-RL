@@ -2,7 +2,13 @@
 
 import os
 from collections import Counter
+from datetime import UTC, datetime
+from itertools import groupby
 from random import Random
+
+HAND_CHANGE = ("change_", "tactics_wide", "tactics_narrow")
+EXTRA_GAP = "vrpo_policy_gap_extra"
+Q2_KEEP = {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1.0}
 
 
 def parse_keep(value):
@@ -13,6 +19,8 @@ def parse_keep(value):
     from vlm_rl.envs.mahjong.vrpo import REASONS
 
     valid = {
+        "hand_change",
+        EXTRA_GAP,
         "riichi",
         "defense",
         "tenpai",
@@ -46,29 +54,55 @@ def describe(rates):
     return ",".join(f"{k}={v}" for k, v in sorted(rates.items())) or "default"
 
 
-def settings(args, previous):
+def settings(args, previous, *, vrpo=False):
+    preset = getattr(args, "prism_preset", None)
+    if preset and not vrpo:
+        raise ValueError("--prism-preset requires a VRPO critic")
+    ftt = getattr(args, "ftt_model", False)
+    # Upgrade the original FTT defaults once. Keep custom experiments and
+    # subsequent changes across restarts, even if the resulting rates happen
+    # to match the old defaults again.
+    if (
+        not preset
+        and vrpo
+        and ftt
+        and "prism_layout" not in previous
+        and (not previous or previous.get("prism_keep") == {"wait_switch": 0.5})
+        and previous.get("prediction_prism_rate", 0.5) == 0.5
+    ):
+        preset = "q2"
+    layout = preset or previous.get("prism_layout", "classic")
+    defaults = {"wait_switch": 0.5} if ftt else {}
+    default_rate = 0.5
+    if preset == "q2":
+        defaults, default_rate = Q2_KEEP, 0.25
+    elif not preset and previous:
+        defaults = previous.get("prism_keep", {})
+        default_rate = previous.get("prediction_prism_rate", 0.5)
     value = getattr(args, "prism_keep", None)
     if value is None:
-        defaults = (
-            {"wait_switch": 0.5}
-            if not previous and getattr(args, "ftt_model", False)
-            else {}
-        )
-        value = os.getenv(
-            "WU_PRISM_KEEP", describe(previous.get("prism_keep", defaults))
-        )
+        value = os.getenv("WU_PRISM_KEEP", describe(defaults))
     rate = getattr(args, "prediction_prism_rate", None)
     if rate is None:
-        rate = float(
-            os.getenv(
-                "WU_PREDICTION_PRISM_RATE", previous.get("prediction_prism_rate", 0.5)
-            )
-        )
+        rate = float(os.getenv("WU_PREDICTION_PRISM_RATE", default_rate))
         if os.getenv("WU_PREDICTION_PRISM") == "0":
             rate = 0.0
     if not 0 <= rate <= 1:
         raise ValueError("PRISM prediction sampling rate must be in [0, 1]")
-    return {"prism_keep": parse_keep(value), "prediction_prism_rate": rate}
+    result = {"prism_keep": parse_keep(value), "prediction_prism_rate": rate}
+    if vrpo:
+        result["prism_layout"] = layout
+    return result
+
+
+def limit_base(base, seed):
+    """Keep both reservoir strata eligible, including the reserved belief root."""
+    ordinary = [i for i, r in enumerate(base) if not r.kind.startswith("final_")]
+    if len(ordinary) > 1:
+        chosen = Random(f"wu-base:{seed}").choice(ordinary)
+        base[:] = [
+            r for i, r in enumerate(base) if i == chosen or r.kind.startswith("final_")
+        ]
 
 
 def retain(groups, rates, counts):
@@ -79,7 +113,8 @@ def retain(groups, rates, counts):
             return True
         # Preserve the control/error sampling ratio within each category.
         name = root.kind.replace("control_", "prediction_", 1)
-        p = rates.get(name, 1)
+        group = "hand_change" if name.startswith(HAND_CHANGE) else name
+        p = rates.get(name, rates.get(group, 1))
         if p >= 1 or (
             p and Random(f"wu-keep:{root.seed}:{name}:{root.nonce}").random() < p
         ):
@@ -92,12 +127,89 @@ def retain(groups, rates, counts):
 
 def profile(row):
     session = row.get("learner_session") or {}
+    standings = session.get("rank_prism_version", int(bool(session.get("rank_prism"))))
+    # Older rank PRISM sessions required VRPO. Do not infer the layout
+    # from the presence of executed Q roots, which can vary by update.
+    layout = session.get("prism_layout", "classic" if standings else None)
     return (
         session.get("prism_actions", "?"),
         session.get("prediction_prism_rate"),
         describe(session.get("prism_keep", {})),
-        session.get("rank_prism_version", int(bool(session.get("rank_prism")))),
+        standings,
+        layout,
     )
+
+
+def allocation(layout):
+    if layout == "q2":
+        return "기본 1 · Q 2(순환 1 + 격차 1)"
+    if layout == "classic":
+        return "기본 2 · Q 1(순환)"
+    return "슬롯 배분 기록 없음"
+
+
+def summary(key):
+    actions, rate, overrides, standings, layout = key
+    flag = "기록 없음" if rate is None else f"{rate:.1%}"
+    return (
+        f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
+        f"오판 슬롯 {flag}  유지율 {overrides}"
+    )
+
+
+def history(rows):
+    """Contiguous settings in the committed normal-game stream, across restarts."""
+    from experiments.mahjong_wu_review import prism_metrics
+
+    normal = [r for r in rows if r["start"] == "normal"]
+    if not normal:
+        print("저장된 일반 대국 없음")
+        return
+    print("일반 PRISM 변경 이력  확정 갱신 기준 · 연습 제외 · 슬롯은 반장당 상한")
+    cumulative = 0
+    for key, group in groupby(normal, profile):
+        period = list(group)
+        first, last = period[0], period[-1]
+        when = first.get("start_unix")
+        stamp = (
+            datetime.fromtimestamp(when, UTC).strftime("%Y-%m-%d %H:%M:%S UTC  ")
+            if when is not None
+            else ""
+        )
+        if any(r.get("matches") is None for r in period):
+            cumulative = None
+        span = "누적 반장 기록 불완전"
+        if cumulative is not None:
+            begin = cumulative + 1
+            cumulative += sum(r["matches"] for r in period)
+            span = f"일반 {begin:,}~{cumulative:,}반장"
+        print(
+            f"{stamp}저장 {first['iteration']}~{last['iteration']}회  {span}  일반 갱신 {len(period):,}회"
+        )
+        print(
+            "  " + (summary(key) if first.get("learner_session") else "설정 기록 없음")
+        )
+        p = prism_metrics(period)
+        if p["matches"] and not any(r.get("metrics_incomplete") for r in period):
+            totals = Counter()
+            for r in period:
+                for name, n in r.items():
+                    if name.startswith("branch_kind."):
+                        totals[slot(name.split(".", 1)[1])] += n
+            actual = []
+            if totals:
+                actual.append(
+                    f"실행/반장  기본 {totals['기본'] / p['matches']:.2f}  Q {totals['Q대조'] / p['matches']:.2f}"
+                )
+            if all("branch_steps" in r and "env_steps" in r for r in period):
+                actual.append(f"분기 스텝 {p['prism_step_share']:.1%}")
+            if all(
+                "ppo_steps" in r and "ppo_prism_pairs" in r and "prism_rollin_rows" in r
+                for r in period
+            ):
+                actual.append(f"PPO 비교·롤인 {p['prism_training_share']:.1%}")
+            if actual:
+                print("  " + "  ".join(actual))
 
 
 def slot(kind):
@@ -109,7 +221,7 @@ def slot(kind):
         ("defense_mix_", "수비혼합"),
         ("defense_sacrifice", "공격포기"),
         ("defense_", "위협"),
-        (("tactics_wide", "tactics_narrow", "change_"), "손패변화·대기폭"),
+        (HAND_CHANGE, "손패변화·대기폭"),
         ("tactics_", "리치·다마"),
         ("rare_", "희귀"),
         ("vrpo_", "Q대조"),
@@ -132,6 +244,32 @@ def show_slots(c, names, matches):
             print("슬롯별 실행 지점/반장  " + "  ".join(items[i : i + 6]))
 
 
+def show_exposure(counts):
+    """Immediate legal ron, separate from the GRP return of simulated actions."""
+    groups = {name: Counter() for name in ("전체", "기본", "Q대조")}
+    for key, n in counts.items():
+        if key.startswith("defense.exposure."):
+            _, _, kind, result = key.split(".")
+            groups["전체"][result] += n
+            label = slot(kind)
+            if label in groups:
+                groups[label][result] += n
+    if not groups["전체"]:
+        return
+    print(
+        "즉시 론 가능  론패와 회피패가 모두 있는 일반 타패 비교 · 리치 선언 제외 · 양쪽 판정 가능 지점"
+    )
+    for label, d in groups.items():
+        n = sum(d.values()) - d["unknown"]
+        if n:
+            q = d["q_only"] + d["both"]
+            actor = d["actor_only"] + d["both"]
+            print(
+                f"  {label} {n:,}지점  Q 1위 {q:,} ({q / n:.2%})  Actor 1위 {actor:,} ({actor / n:.2%})  "
+                f"Q만 {d['q_only']:,}  Actor만 {d['actor_only']:,}  양쪽 {d['both']:,}  미판정 제외 {d['unknown']:,}"
+            )
+
+
 def show(rows, last, *, effect=None):
     """Never combine different retention settings in a single comparison."""
     normal = [r for r in rows if r["start"] == "normal"]
@@ -150,10 +288,9 @@ def show(rows, last, *, effect=None):
         ):
             break
         selected.append(row)
-    actions, rate, overrides, standings = chosen
-    flag = "기록 없음" if rate is None else f"{rate:.1%}"
+    actions, rate, _overrides, standings, _layout = chosen
     print(
-        f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  후보 {actions}  오판 슬롯 {flag}  유지율 {overrides}"
+        f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  {summary(chosen)}"
     )
     c = Counter()
     for r in selected:
@@ -195,6 +332,8 @@ def show(rows, last, *, effect=None):
             for r in selected
         )
     }
+    if effect in (None, "compare"):
+        show_exposure(c)
     if effect is not None:
         from experiments.mahjong_wu_effect import report
 

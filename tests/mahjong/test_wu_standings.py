@@ -140,7 +140,7 @@ def test_native_declaration_review(enabled, capsys):
         ]
         for r in decisions:
             tag = r.commitment
-            hint = [65535, 0, 0, 0, 0, 0, 0, 3, 4, 5, 1, -1, -1, 0, 0]
+            hint = [65535, 0, 0, 0, 0, 0, 0, -1, 3, 4, 5, 1, -1, -1, 0, 0]
             tag.include(r, hint)
             assert len(r.actions) == 6 and r.actions[2:] == (2, 3, 4, 5)
             tag.account(
@@ -312,7 +312,7 @@ def test_native_standings(enabled, late_lead):
         assert pair.kind == "escape_third" and pair.standing.retreat == b
         assert pair.standing.support == b
         assert pair.standing.flags & (8 | 16 | 64 | 256) == 8 | 16 | 64 | 256
-        pair.standing.include(pair, [(1 << 27) - 1, *([0] * 14)])
+        pair.standing.include(pair, [(1 << 27) - 1, *([0] * 15)])
         assert pair.actions == (a, twin, b)
         pair.standing.account(
             pair,
@@ -333,7 +333,7 @@ def test_seven_standing_keeps_both_rules_top_three_and_exploration(capsys):
     choices[8] = SimpleNamespace(kind="discard", tiles=[4 * 5 + 1])
     table = SimpleNamespace(choices=choices)
     tag = Standing(5, 9, 3, 30, 8, 2, 2)
-    hint = [511, 0, *([-1] * 6), 0, 3, 4, 5, 1, -1, -1, 0, 0]
+    hint = [511, 0, *([-1] * 6), 0, -1, 3, 4, 5, 1, -1, -1, 0, 0]
     counts = Counter()
     for _ in range(2):
         root = Root(5, 10, "escape_third", (0, 1), table, 45, standing=tag)
@@ -368,7 +368,7 @@ def test_seven_standing_keeps_both_rules_top_three_and_exploration(capsys):
 def test_standing_keeps_rule_when_favorites_agree_and_separates_settings(capsys):
     tag = Standing(5, 2, 3, 52, 4)
     root = Root(5, 102, "escape_third", (0, 1), None, 0, standing=tag)
-    hint = [127, 0, 0, 0, 0, 0, 2, 3, 4, 5, 1, -1, -1, 0, 0]
+    hint = [127, 0, 0, 0, 0, 0, 2, -1, 3, 4, 5, 1, -1, -1, 0, 0]
     tag.include(root, hint)
     assert root.actions == (0, 1, 2, 3, 4, 5)
     with pytest.raises(ValueError, match="invalid"):
@@ -632,7 +632,14 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
             "revision": "sample",
         },
     )
-    for name in ("WU_PRISM_ACTIONS", "WU_NATIVE_PRISM", "WU_SPECIAL_PRISM"):
+    for name in (
+        "WU_PRISM_ACTIONS",
+        "WU_NATIVE_PRISM",
+        "WU_SPECIAL_PRISM",
+        "WU_PRISM_KEEP",
+        "WU_PREDICTION_PRISM_RATE",
+        "WU_PREDICTION_PRISM",
+    ):
         monkeypatch.delenv(name, raising=False)
 
     def run(*flags):
@@ -656,6 +663,7 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
 
     old = run("--no-rank-prism")
     assert not old["sessions"][-1]["rank_prism"]
+    assert old["sessions"][-1]["prism_layout"] == "q2"
     del old["sessions"][-1]["rank_prism"]
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
@@ -670,6 +678,13 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     assert run()["sessions"][-1]["rank_prism_version"] == 5
     assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
     assert not run()["sessions"][-1]["rank_prism"]
+    assert run("--prism-preset", "classic")["sessions"][-1]["prism_layout"] == "classic"
+    assert run()["sessions"][-1]["prediction_prism_rate"] == 0.5
+    session = run("--prism-preset", "q2", "--prediction-prism-rate", "0.3")["sessions"][
+        -1
+    ]
+    assert session["prism_layout"] == "q2" and session["prism_keep"]["wait_switch"] == 1
+    assert run()["sessions"][-1]["prediction_prism_rate"] == 0.3
 
 
 def test_grp_boundaries_and_preferences(tmp_path):
