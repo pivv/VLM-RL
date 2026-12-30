@@ -137,7 +137,7 @@ def intervene(model, x, key, factor):
 def remove_forecasts(model, key):
     """Cut forecast inputs at the policy boundary, including indirect placement paths.
 
-    This is for closed riichi offers only, with the two clean previews fixed.
+    Use on discard decisions, including the previews at a riichi offer.
     Do not zero logits (which can mean a 50% chance), safety or rule quotes.
     """
     reader = model.opponents
@@ -265,8 +265,7 @@ def forward(model, x, key=None, factor=None, *, capture=None, cached=None):
     return logits, torch.cat(fields, 1)
 
 
-@torch.inference_mode()
-def evaluate(samples, model, rates, trials, batch, seed, *, brief=False):
+def check_model(model):
     if (
         not all(
             getattr(model, field, False)
@@ -288,6 +287,11 @@ def evaluate(samples, model, rates, trials, batch, seed, *, brief=False):
         )
     if model.training or model.event_training is not None:
         raise ValueError("Actor 교란을 끈 평가 모드가 필요합니다.")
+
+
+@torch.inference_mode()
+def evaluate(samples, model, rates, trials, batch, seed, *, brief=False):
+    check_model(model)
     probes = [] if brief else [(key, factor) for key in LABELS for factor in (0.5, 2.0)]
     probes = [(key, None) for key in REMOVALS] + [("swap", None)] + probes
     if not any(rates):

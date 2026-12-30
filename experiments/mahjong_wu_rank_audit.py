@@ -1309,7 +1309,7 @@ def main():
         "--samples",
         type=int,
         default=0,
-        help="number of WU decisions to fork, zero reads arena results only",
+        help="number of WU decisions to fork or sample (zero includes all eligible moves for --discard-check)",
     )
     p.add_argument("--trials", type=int, default=2)
     p.add_argument("--batch", type=int, default=256)
@@ -1343,6 +1343,23 @@ def main():
         action="store_true",
         help="compare clean, noisy and removed forecasts on identical riichi offers",
     )
+    checks.add_argument(
+        "--discard-check",
+        action="store_true",
+        help="compare WU discards and legal ron exposure, or replay saved --actor-check choices without inference",
+    )
+    p.add_argument(
+        "--discard-group",
+        choices=("all", "mixed", "no_safe"),
+        default="all",
+        help="sample all voluntary WU discards, both ron and escape available, or no common safe tile against riichi",
+    )
+    p.add_argument(
+        "--discard-examples",
+        type=int,
+        default=1,
+        help="examples per direction of changed ron exposure",
+    )
     p.add_argument(
         "--actor-brief",
         action="store_true",
@@ -1354,6 +1371,10 @@ def main():
         help="score the declaration gate against an existing matching --riichi report",
     )
     args = p.parse_args()
+    if args.discard_examples < 0 or (
+        args.discard_group != "all" and not args.discard_check
+    ):
+        p.error("invalid --discard-examples or --discard-group without --discard-check")
     if args.actor_brief and not args.actor_check:
         p.error("--actor-brief requires --actor-check")
     if args.paired_riichi and not (args.actor_check or args.from_report):
@@ -1378,6 +1399,7 @@ def main():
         )
     if args.include_holds and not args.riichi:
         p.error("--include-holds requires --riichi")
+    archived = None
     if args.from_report:
         if (
             args.step is not None
@@ -1388,12 +1410,35 @@ def main():
             or args.model
             or args.audit
             or args.riichi
-            or args.report
+            or (args.report and not args.discard_check)
         ):
             p.error("--from-report only summarizes existing trials")
         try:
             report = json.loads(args.from_report.read_bytes())
-            if report.get("actor_check"):
+            if report.get("discard_check"):
+                from experiments.mahjong_wu_discard_check import display
+
+                if args.report or args.paired_riichi or args.discard_group != "all":
+                    p.error("a saved discard report only supports --discard-examples")
+                print(f"저장 {report['step']}회  {report['model'][:10]}")
+                display(report["discard_check"], limit=args.discard_examples)
+                return
+            if args.discard_check:
+                if not report.get("actor_check") or args.paired_riichi:
+                    p.error(
+                        "--discard-check needs an --actor-check report beside arena-progress"
+                    )
+                from experiments.mahjong_wu_review import name
+
+                archived = report
+                args.step = report["step"]
+                args.out = args.from_report.parent
+                args.opponents = list(
+                    dict.fromkeys(
+                        name(r["opponent"]) for r in report["actor_check"]["rows"]
+                    )
+                )
+            elif report.get("actor_check"):
                 display_actor(report)
                 return
             if args.paired_riichi:
@@ -1413,17 +1458,20 @@ def main():
                 riichi_outcomes(report["riichi"])
                 riichi_gaps(report["riichi"])
                 return
-            if not report.get("branches"):
-                p.error("종국 분기가 저장된 --samples 결과 파일이 필요합니다.")
-            print(
-                f"저장 {report['step']}회  국 정산 후 순위 보상 추정  {report.get('grp')}"
-            )
-            outcomes(report["branches"], report.get("grp"))
+            if archived is None:
+                if not report.get("branches"):
+                    p.error("종국 분기가 저장된 --samples 결과 파일이 필요합니다.")
+                print(
+                    f"저장 {report['step']}회  국 정산 후 순위 보상 추정  {report.get('grp')}"
+                )
+                outcomes(report["branches"], report.get("grp"))
+                return
         except (OSError, ValueError, KeyError) as error:
             p.error(str(error))
-        return
     if args.step is None:
         p.error("--out requires --step")
+    if args.discard_check and (args.riichi or args.grp or args.forecast or args.audit):
+        p.error("--discard-check runs separately from branch audits")
     if args.forecast and (args.samples or args.riichi):
         p.error(
             "--forecast measures recorded moves and cannot use --samples or --riichi"
@@ -1445,7 +1493,27 @@ def main():
             "step": args.step,
             "model": jobs[0][2]["model"],
         }
-        if args.forecast:
+        if args.discard_check:
+            from experiments import mahjong_wu_discard_check as discards
+            from experiments.mahjong_wu_args import rates_at
+
+            if archived is not None:
+                if archived["model"] != report["model"]:
+                    raise ValueError("기존 Actor 점검과 다른 아레나 가중치입니다.")
+                data = discards.evaluate(
+                    args, jobs, read_game, saved=archived["actor_check"]
+                )
+            else:
+                cfg = json.loads((args.out / "run.json").read_bytes())
+                path = audit._checkpoint(args, jobs[0][3])
+                model = audit._load_model(path, args.device, False).eval()
+                data = discards.evaluate(
+                    args, jobs, read_game, model=model, rates=rates_at(cfg, args.step)
+                )
+            report["discard_check"] = data
+            print(f"저장 {args.step}회  {report['model'][:10]}")
+            discards.display(data, limit=args.discard_examples)
+        elif args.forecast:
             from experiments.mahjong_wu_placement import evaluate as evaluate_forecasts
 
             print(
@@ -1499,7 +1567,9 @@ def main():
             )
         else:
             report["real"] = actual(jobs, boards)
-        rank_branches = args.samples and not (args.riichi or checking)
+        rank_branches = args.samples and not (
+            args.riichi or checking or args.discard_check
+        )
         if (args.grp and not args.forecast) or rank_branches:
             judge, source = evaluator(args.out, args.step)
             print(f"국 정산 후 순위 보상 추정  {source}")
