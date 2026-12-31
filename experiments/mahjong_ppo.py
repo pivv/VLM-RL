@@ -47,6 +47,7 @@ from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer, policy_forward
 from experiments.mahjong_rare import FLAT, RareReview
+from experiments.mahjong_recipe import S_UTILITY
 from experiments.mahjong_wu_args import (
     EVENT_RATES,
     LEGACY_EVIDENCE,
@@ -4302,8 +4303,16 @@ def upgrade_opponent_style(policy, saved):
 
 
 def compatible_resume(previous, config, *, completed=None):
-    """Allow a longer run only when every previously scheduled update is unchanged."""
+    """Allow known upgrades and extensions that preserve the completed schedule."""
     old = {"call_aux": 0.0, "opponent_aux": 0.0, "shuffle_opening": False, **previous}
+    if (
+        old.get("decision_tokens")
+        and old.get("rank_only")
+        and old.get("self_grp")
+        and old.get("rank_utility") == S_UTILITY
+        and config.get("rank_utility") == wu.WU_UTILITY
+    ):
+        old["rank_utility"] = config["rank_utility"]
     if old.get("decision_tokens") and old.get("wu_tables"):
         if config.get("wu_riichi_drill") == "mixed":
             old.setdefault("wu_riichi_drill", "mixed")
@@ -4636,6 +4645,17 @@ def main(argv=None, *, runtime=None):
         if not compatible_resume(saved["config"], config, completed=saved["iteration"]):
             ap.error("resume requires the same configuration")
         upgrade_opponent_style(policy, saved)
+        if saved["config"].get("rank_utility") != config.get("rank_utility"):
+            # RankForecast persists its payoff table alongside learned tensors.
+            # Keep the new table for Actor moments on this training resume only.
+            for name, module in policy.named_modules():
+                if isinstance(module, placement.RankForecast):
+                    saved["policy"][f"{name}.utility"].copy_(module.utility)
+            print(
+                f"순위 보상 변경  {saved['config']['rank_utility']} → {config['rank_utility']}"
+                f"  {saved['iteration'] + 1}회부터 적용",
+                flush=True,
+            )
         policy.load_state_dict(saved["policy"])
         opt.load_state_dict(saved["optimizer"])
         torch.set_rng_state(saved["shuffle_rng"])
@@ -4687,6 +4707,7 @@ def main(argv=None, *, runtime=None):
         and (stamp := os.getenv("WU_LEARNER_SESSION"))
     ):
         learner_session = json.loads(stamp)
+        learner_session["rank_utility"] = list(policy.rank_utility)
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):

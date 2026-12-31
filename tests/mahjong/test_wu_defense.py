@@ -173,6 +173,11 @@ def test_status_groups_by_prism_settings(capsys):
     text = capsys.readouterr().out
     assert "2~4회 중 2회" in text and "104" in text
     assert "test" not in text
+    first, second = metric(4, {}), metric(5, {})
+    second["learner_session"]["rank_utility"] = [30000, 15000, 0, -45000]
+    prism.show([first, second], 10)
+    text = capsys.readouterr().out
+    assert "5~5회 중 1회" in text and "+30/+15/0/-45천점" in text
 
 
 def test_old_defense_counts_do_not_imply_no_prediction_errors(capsys):

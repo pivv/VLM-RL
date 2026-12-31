@@ -7,6 +7,7 @@ from itertools import groupby
 from random import Random
 
 from experiments import mahjong_wu_push_fold as response
+from experiments import mahjong_wu_scale as scale
 
 HAND_CHANGE = ("change_", "tactics_wide", "tactics_narrow")
 EXTRA_GAP = "vrpo_policy_gap_extra"
@@ -153,6 +154,7 @@ def profile(row):
         layout,
         bool(row.get("defense.response.matches")),
         row.get("prism_response_weight", session.get("prism_response_weight", 0)),
+        tuple(session.get("rank_utility") or ()),
     )
 
 
@@ -165,12 +167,13 @@ def allocation(layout):
 
 
 def summary(key):
-    actions, rate, overrides, standings, layout, push_fold, weight = key
+    actions, rate, overrides, standings, layout, push_fold, weight, utility = key
     extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
         f"{extra}오판 슬롯 {flag}  유지율 {overrides}  나 vs 상대 보조 ×{weight:g}"
+        + (f"  1~4위 보상 {scale.rank_points(utility)}천점" if utility else "")
     )
 
 
@@ -289,7 +292,7 @@ def show_exposure(counts):
 
 
 def show(rows, last, *, effect=None):
-    """Never combine different retention settings in a single comparison."""
+    """Compare only consecutive updates with the same sampling and rewards."""
     normal = [r for r in rows if r["start"] == "normal"]
     if not normal:
         print("저장된 일반 대국 없음")
@@ -306,7 +309,7 @@ def show(rows, last, *, effect=None):
         ):
             break
         selected.append(row)
-    actions, rate, _overrides, standings, _layout, push_fold, _weight = chosen
+    actions, rate, _overrides, standings, _layout, push_fold, _weight, _utility = chosen
     print(
         f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  {summary(chosen)}"
     )
@@ -370,7 +373,11 @@ def show(rows, last, *, effect=None):
         return response.show(
             c, declare_first=selected[0].get("prism_effect_declare_first")
         )
-    if standings >= 6 and c["standing.matches"] and effect in (None, "compare", "brief"):
+    if (
+        standings >= 6
+        and c["standing.matches"]
+        and effect in (None, "compare", "brief")
+    ):
         from experiments.mahjong_wu_standings import show_rounds
 
         show_rounds(c)

@@ -13,6 +13,8 @@ MAHJAX_MATCHES = 18_000_000
 FTT_FIRST_GOAL = 2_000_000
 FTT_LR = 2e-4
 FTT_CLIP = 0.2
+# Match the 7-dan placement ratios while retaining WU's 75,000-point spread.
+WU_UTILITY = [30000, 15000, 0, -45000]
 WINDOW = 256
 PPO_BATCH = 2048
 PRACTICE_BATCHES = (PPO_BATCH, 4096, 8192)
@@ -40,6 +42,11 @@ SCHEDULE_KEYS = (
     "wu_ron_pair_weight",
     "wu_defense_weight",
 )
+
+
+def rank_points(utility):
+    """Display first through fourth in thousands of reward points."""
+    return "/".join(f"{v / 1000:+g}" if v else "0" for v in utility) if utility else "-"
 
 
 def schedule_options(parser):

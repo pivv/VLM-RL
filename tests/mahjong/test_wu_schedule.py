@@ -9,6 +9,7 @@ import torch
 
 from experiments import mahjong_grp as grp
 from experiments.mahjong_curriculum import transform_wall
+from experiments.mahjong_wu_scale import WU_UTILITY
 from experiments.mahjong_wu_schedule import Progress, TrialSchedule, check_history
 from vlm_rl import ppo
 from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_wall
@@ -61,7 +62,8 @@ def setup_rows(n):
     return engine, tables
 
 
-def test_routing_redeal_no_decision_and_terminal_residual():
+@pytest.mark.parametrize("utility", [grp.BONUS, WU_UTILITY])
+def test_routing_redeal_no_decision_and_terminal_residual(utility):
     e, tables = setup_rows(2)
     flow = Progress(
         e,
@@ -69,7 +71,7 @@ def test_routing_redeal_no_decision_and_terminal_residual():
         [[1, 0, 0, 0], [0, 1, 0, 0]],
         [[False, True, True, True], [True, False, True, True]],
         grp=grp.PROGRESS,
-        utility=grp.BONUS,
+        utility=utility,
         rank_only=True,
         scale=50,
         single_round=False,
@@ -101,7 +103,7 @@ def test_routing_redeal_no_decision_and_terminal_residual():
     cache = wr.Capture()
     cache.lookup[1] = None
     flow.finish({}, cache)
-    assert cache.rewards.tolist() == pytest.approx([grp.BONUS[-1] / 50000])
+    assert cache.rewards.tolist() == pytest.approx([utility[-1] / 50000])
     records = flow.history(cache)
     assert [row["seed"] for row in records] == [1]
     torch.testing.assert_close(grp.device_examples(cache.grp), grp.examples(records))
@@ -206,7 +208,8 @@ def test_gae_uses_device_payments_even_after_path_slicing():
     assert td.tolist() == [2.5, 3.5, 2.0]
 
 
-def test_branch_arms_final_and_continuation():
+@pytest.mark.parametrize("utility", [grp.BONUS, WU_UTILITY])
+def test_branch_arms_final_and_continuation(utility):
     engine, tables = setup_rows(2)
     root = SimpleNamespace(seed=9, table=tables[0, None])
     active = [(0, 0, i, t, None) for i, t in enumerate(tables.values())]
@@ -219,14 +222,14 @@ def test_branch_arms_final_and_continuation():
     flow.advance()
     assert flow.batches() == ({}, [], 0)
     counts = {"branch_grp_terminal": 0, "branch_grp_predicted": 0}
-    sums, gaps = flow.outcomes(grp.PROGRESS, True, grp.BONUS, 1, counts)
+    sums, gaps = flow.outcomes(grp.PROGRESS, True, utility, 1, counts)
     assert sums == [[0, -3000]]
-    assert gaps == [[grp.BONUS[-1] / 2 - grp.BONUS[0]]]
+    assert gaps == [[utility[-1] / 2 - utility[0]]]
     assert list(counts.values()) == [1, 1]
     _, report = flow.outcomes(
         grp.PROGRESS,
         True,
-        grp.BONUS,
+        utility,
         1,
         counts,
         deferred=True,

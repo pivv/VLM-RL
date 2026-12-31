@@ -15,6 +15,7 @@ from experiments import mahjong_curriculum as drills
 from experiments import mahjong_fleet as fleet
 from experiments import mahjong_mixed as mixed
 from experiments import mahjong_ppo as ppo
+from experiments import mahjong_recipe as recipe
 from experiments import mahjong_wu as wu
 from experiments import mahjong_wu_args as options
 from experiments import mahjong_wu_display as display
@@ -43,6 +44,7 @@ def test_ftt_server_preset_and_staged_resume():
     cfg = ast.literal_eval(plan.splitlines()[0])
     assert cfg["input_width"] == 192
     assert "입력 192  Transformer 192  FFN 384" in plan
+    assert "+30/+15/0/-45천점" in plan
     model = mixed.policy_from_config(ppo.training_config(build(cfg)))
     assert len(model.encoder.layers) + len(model.actor_decoder.decoder.layers) == 6
     assert len(model.critic_encoder.layers) + len(model.critic_decoder.layers) == 4
@@ -108,6 +110,75 @@ def test_ftt_server_preset_and_staged_resume():
         for s in arena.plan_for_run(cfg)
         if s.step <= 129 and "mahjax" in dict(s.pairs)
     ] == [(110, 54400), (116, 102400), (129, 204800)]
+
+
+def test_ftt_rank_reward_resume_preserves_weights_and_archived_utility(tmp_path):
+    flags = options.flags(setup("--ftt-model"))
+    cmd = (
+        recipe.command(
+            "public_players_forecast_critic",
+            "train",
+            experiment="WU",
+            device="cpu",
+            workers=1,
+            batch_features="cpu",
+        )[4:]
+        + flags
+        + ["--out", str(tmp_path)]
+    )
+    config = ppo.training_config(ppo.parse_args(cmd)[1])
+    assert config["rank_only"] and config["grp_branches"]
+    assert config["rank_utility"] == [30000, 15000, 0, -45000]
+    old = dict(config, rank_utility=recipe.S_UTILITY)
+    assert ppo.compatible_resume(old, config, completed=256)
+    assert not ppo.compatible_resume(config, old, completed=256)
+    assert not ppo.compatible_resume(old, dict(config, rank_utility=[3, 2, 1, 0]))
+    assert not ppo.compatible_resume(
+        dict(old, decision_tokens=False), dict(config, decision_tokens=False)
+    )
+    write_json(tmp_path / "config.json", old)
+    model = mixed.policy_from_config(old)
+    optimizer = torch.optim.Adam(model.parameters())
+    param = model.placement_head.readout.weight
+    param.grad = torch.ones_like(param)
+    optimizer.step()
+    path = tmp_path / "recovery-0256.pt"
+    torch.save(
+        {
+            "iteration": 256,
+            "config": old,
+            "policy": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "shuffle_rng": torch.get_rng_state(),
+            "self_grp": {},
+            "yaku_history": [],
+        },
+        path,
+    )
+    resumed = []
+
+    def configure(policy, cfg, begin):
+        resumed.append(begin)
+        assert cfg == config and tuple(cfg["rank_utility"]) == policy.rank_utility
+        torch.testing.assert_close(
+            policy.placement_head.utility, torch.tensor([0.6, 0.3, 0.0, -0.9])
+        )
+        torch.testing.assert_close(policy.placement_head.readout.weight, param)
+        return False
+
+    runtime = SimpleNamespace(
+        recover=lambda _: torch.load(path, weights_only=True), configure=configure
+    )
+    ppo.main(cmd + ["--resume"], runtime=runtime)
+    assert resumed == [257]
+    assert (
+        review.read(tmp_path / "config.json")["rank_utility"] == config["rank_utility"]
+    )
+    archived = mixed.load(path)
+    assert archived.rank_utility == tuple(recipe.S_UTILITY)
+    torch.testing.assert_close(
+        archived.placement_head.utility, torch.tensor([0.7, 0.1, -0.3, -0.8])
+    )
 
 
 def test_ftt_input_width_is_fixed_by_the_first_save():

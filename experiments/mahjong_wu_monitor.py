@@ -18,6 +18,7 @@ from experiments import mahjong_wu_evaluation as evaluation
 from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_profile as profile
 from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_scale as scale
 from experiments import mahjong_wu_standings as standings
 
 SECTIONS = {
@@ -182,7 +183,7 @@ def settings(out, info, row, detail):
     saved = dict(row.get("learner_session") or {})
     if "prism_response_weight" in row:
         saved["prism_response_weight"] = row["prism_response_weight"]
-    print(f"{out}  최근 실행 {launch.get('start', '-')}")
+    print(f"{out if detail else out.name}  최근 실행 {launch.get('start', '-')}")
     if not row:
         print("일반 갱신 저장 대기")
     elif launch.get("start_unix") is None or saved.get("start_unix") is None:
@@ -203,6 +204,7 @@ def settings(out, info, row, detail):
     add("코드", lambda s: (s.get("revision") or "-")[:8])
     add("GPU 수", lambda s: str(len(s["gpus"])) if "gpus" in s else "-")
     add("PPO 순전파 상한", lambda s: _number(s.get("ppo_microbatch"), ","))
+    add("1~4위 보상(천점)", lambda s: scale.rank_points(s.get("rank_utility")))
     add("순위 PRISM", _rank_setting)
     add("후보", lambda s: s.get("prism_actions", "-"))
     add("슬롯 배분", lambda s: s.get("prism_layout", "-"))

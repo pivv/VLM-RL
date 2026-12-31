@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 from experiments.mahjong_curriculum import WC_SCHEDULE
+from experiments.mahjong_wu_scale import WU_UTILITY
 from vlm_rl.envs.mahjong.policy import (
     ARCHITECTURES,
     ATTENTION_ARCHITECTURES,
@@ -256,7 +257,7 @@ def command(
             "--decision-drills",
             "--rank-targets",
             "--rank-utility",
-            *map(str, S_UTILITY),
+            *map(str, WU_UTILITY if experiment == "WU" else S_UTILITY),
             "--yaku-widths",
             "--discard-context",
             "--call-routes",

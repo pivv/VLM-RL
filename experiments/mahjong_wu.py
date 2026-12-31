@@ -159,6 +159,9 @@ def preflight(args, mark=print):
     plan = ppo.parse_args(command[4:] + options.flags(config))[1]
     print("모델 폭  " + model_widths(config))
     print(
+        f"순위 보상  1~4위 {scale.rank_points(plan.rank_utility)}천점  순점수 가중치 0"
+    )
+    print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
     if plan.opponent_style:
@@ -396,6 +399,7 @@ def preflight(args, mark=print):
         numpy=np.__version__,
         workers=count,
         **config,
+        rank_utility=plan.rank_utility,
         schedule=schedule,
         goals=goals,
         pause_matches=pause,
@@ -1261,6 +1265,7 @@ def train(args):
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
                 "prism_actions": prism_actions,
+                "rank_utility": info.get("rank_utility"),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
                 **sampling,
@@ -1679,6 +1684,9 @@ def _main():
         config = options.settings(args, args.gpus or 2)
         print(config)
         print("모델 폭  " + model_widths(config))
+        print(
+            f"순위 보상  1~4위 {scale.rank_points(scale.WU_UTILITY)}천점  순점수 가중치 0"
+        )
         if config["profile"] == "large":
             if config["wu_lr"] == "ftt":
                 scale.describe_ftt(

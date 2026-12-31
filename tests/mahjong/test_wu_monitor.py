@@ -154,6 +154,7 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
         "prism_actions": "seven",
         "rank_prism": True,
         "rank_prism_version": 6,
+        "rank_utility": [30000, 15000, 0, -45000],
         "prism_layout": "q2",
         "prism_keep": {
             "defense_sacrifice": 0.5,
@@ -164,6 +165,7 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
         "prism_response_weight": 0.1,
     }
     old = dict(launch, start_unix=100, revision="old", rank_prism_version=5)
+    old.pop("rank_utility")
     info = {"sessions": [old], "event_mask": 0, "event_noise": 0, "event_shuffle": 0}
     write_json(tmp_path / "run.json", info)
     first = monitor.snapshot(args, "settings", cache)
@@ -191,10 +193,12 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     restart = monitor.snapshot(args, "settings", cache)
     assert all(s in restart for s in ("다른 실행", "켬 v5", "켬 v6", "일반 1회"))
     assert "서1국 14" not in restart
+    assert restart.count("+30/+15/0/-45") == 1
 
     write_json(tmp_path / "commit-0003.json", {"step": 3})
     text = monitor.snapshot(args, "settings", cache)
     assert len(monitor.pages(text, 80, 24)) == 1
+    assert text.count("+30/+15/0/-45") == 2
     for term in (
         "일반 3회",
         "저장 확인",

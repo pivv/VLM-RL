@@ -237,9 +237,9 @@ def test_recipes_and_frozen_history():
             "score_routes face_memory hand_table compact_waits hand_melds table_details table_self table_reads draw_recovery",
             "width calculated_hand token_roles direct_yaku final_read hand_observer_width hand_table table_fusion table_reads table_self",
             "review_predictor_errors",
-            "decision_tokens ron_distribution reader_layers reader_ffn wu_arch",
+            "decision_tokens ron_distribution reader_layers reader_ffn wu_arch rank_utility",
             (
-                "decision_tokens ron_distribution reader_layers reader_ffn wu_arch "
+                "decision_tokens ron_distribution reader_layers reader_ffn wu_arch rank_utility "
                 "width calculated_hand token_roles review_predictor_errors score_routes face_memory compact_waits hand_melds table_details table_fusion draw_recovery opponent_history final_read local_supervision river_context "
                 "whole_waits action_payments call_head action_critic q_weight situational_drills "
                 "mirror_towers rank_changes tile_heads pooled_value no_prediction_bias independent_hand "
@@ -257,6 +257,11 @@ def test_recipes_and_frozen_history():
         }
     # The original WU recipe remains distinct from the FTT launcher preset.
     wu = configs[recipe.EXPERIMENTS.index("WU")]
+    assert wu["rank_utility"] == [30000, 15000, 0, -45000]
+    for name in ("S", "WH", "WT", "X"):
+        assert (
+            configs[recipe.EXPERIMENTS.index(name)]["rank_utility"] == recipe.S_UTILITY
+        )
     assert wu["reader_layers"] == 2 and wu["reader_ffn"] and wu["ron_distribution"]
     assert wu["wu_arch"]["predictor_width"] == wu["wu_arch"]["critic_width"] == 128
     assert train.history_checkpoint(args, 8) is None
