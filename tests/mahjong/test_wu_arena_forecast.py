@@ -134,8 +134,9 @@ def test_push_to_fold_requires_a_prior_push_and_uninterrupted_reply():
 
 
 def test_report_by_checkpoint_including_legacy_results_and_live_training(
-    tmp_path, capsys
+    tmp_path, capsys, monkeypatch
 ):
+    monkeypatch.setenv("COLUMNS", "128")
     write_json(tmp_path / "run.json", {"schedule": ["normal", "yaku", "normal"]})
     write_json(tmp_path / "commit-0003.json", {"step": 3})
     with gzip.open(tmp_path / "metrics.jsonl.gz", "wt") as log:
@@ -186,14 +187,22 @@ def test_report_by_checkpoint_including_legacy_results_and_live_training(
                 "step": step,
                 "opponent": name,
                 "result": {"pairs": 32},
-                "behavior": {"ppo": stats if name == "mahjax" else {"hands": 200}},
+                "behavior": {
+                    "ppo": stats if name == "mahjax" else {"hands": 200},
+                    name: {"offers.riichi": 20, "actions.riichi": 7}
+                    if name == "mahjax"
+                    else {},
+                },
             },
         )
     ev.show_results(tmp_path, predictor=True)
     text = " ".join(capsys.readouterr().out.split())
-    assert "대상 | 반장 리치기회 선언율" in text and "wh" not in text
+    assert (
+        "대상 | 반장 WU기회 WU선언율 상대기회 상대선언율" in text and "wh" not in text
+    )
     assert "자기3 |" in text and "자기1 |" in text and "epsilon@1 | 64" in text
-    assert "mahjax@2 | 64 10 60.0% 37.50/50.00 2 0.0625 18.75/25.00" in text
+    assert "mahjax@2 | 64 10 60.0% 20 35.0% 37.50/50.00 2 0.0625 18.75/25.00" in text
+    assert "자기3 | - 10 70.0% - -" in text
     assert "mahjax@2 | 30.0% 10.0% 83.3% 25.0%" in text
     assert "자기3 | 0.750/100 - 자기1 | 0.250/100 -" in text
     assert "mahjax@2 | 1.000/2 0.750/4" in text.replace("/ ", "/")

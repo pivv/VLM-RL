@@ -71,10 +71,13 @@ def test_ftt_server_preset_and_staged_resume():
     assert "129회  일반 204,800반장  wh 256반장" in plan
     for step, matches, games in (
         (155, 409_600, 64),
-        (233, 1_024_000, 1024),
-        (357, 2_000_000, 2048),
-        (724, 5_001_216, 4096),
-        (1335, 10_006_528, 4096),
+        (233, 1_024_000, 256),
+        (357, 2_000_000, 256),
+        (480, 3_002_368, 256),
+        (514, 3_280_896, 64),
+        (724, 5_001_216, 256),
+        (1335, 10_006_528, 256),
+        (2189, 17_002_496, 256),
     ):
         opponents = ", ".join(
             f"{name} {games}반장"
@@ -656,11 +659,9 @@ def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
             2000000
         ]
         for m in stages:
-            assert dict(m.pairs)["mahjax"] == {
-                204800: 128,
-                1024000: 512,
-                2000000: 1024,
-            }.get(m.matches, 32)
+            assert dict(m.pairs)["mahjax"] == (
+                128 if m.matches in (204800, 1024000, 2000000) else 32
+            )
             assert (
                 arena.checkpoint_name(
                     scale.schedule_tables(run), 1, m.step, **scale.plan_options(run)

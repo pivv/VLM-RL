@@ -53,7 +53,7 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
     standard, full, core = map(plan, ("standard", "all", "core"))
     assert standard[-1].pairs == ()
     after = [s for s in standard if s.matches > 204_800 and s.pairs]
-    assert len(after) == 27
+    assert len(after) == 40
     assert (after[0].step, after[0].matches) == (155, 409_600)
     for s, f, c in zip(standard, full, core, strict=True):
         assert (s.step, s.matches, s.model) == (f.step, f.matches, f.model)
@@ -70,6 +70,28 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
     assert compare._preflight_players("standard").count("miai-c") == 1
     assert compare._preflight_players("all") == compare.SUITES["all"]
     assert compare._preflight_players("core") == compare.CORE
+
+
+@pytest.mark.parametrize("packing", ["0x4x8", "0x4x8,150x4x2"])
+def test_million_arenas_use_first_saved_update_and_equal_opponent_budgets(packing):
+    options = (packing, 18_000_000, "spiral", 2_000_000, "2x")
+    jobs = ev.scale.plan(8192, 1, *options)
+    stages = ev.stages(8192, 1, "standard", *options)
+    assert len({s.step for s in stages}) == len(stages)
+    targets = (1_024_000, *range(2_000_000, 18_000_000, 1_000_000))
+    expected = [ev.scale.stop_at(jobs, n) for n in targets]
+    opponents = ("previous", "mahjax", "epsilon", "miai-c")
+    big = []
+    for stage in stages:
+        if stage.matches <= 204_800 or stage.step == len(jobs):
+            continue
+        if (stage.step, stage.matches) in expected:
+            big.append((stage.step, stage.matches))
+            assert dict(stage.pairs) == dict.fromkeys(opponents, 128)
+        else:
+            assert dict(stage.pairs) == dict.fromkeys(opponents, 32)
+    assert big == expected
+    assert stages[-1].step == len(jobs) and not stages[-1].pairs
 
 
 def test_core_only_at_milestones(tmp_path):
@@ -438,6 +460,9 @@ def test_arena_results_use_verified_seats_and_behavior_from_journal(tmp_path, ca
     ev.show_results(tmp_path, brief=True)
     brief = capsys.readouterr().out
     assert "화료" not in brief and "차이 +0.500" in brief
+    ev.show_results(tmp_path, summary=True)
+    line = next(s for s in capsys.readouterr().out.splitlines() if " wh " in s)
+    assert line.split()[-2:] == ["-", "-"]  # per-hand rates are not offer rates
 
 
 def test_arena_rates_missing_behavior_never_assumes_zero():
@@ -498,16 +523,20 @@ def test_arena_report_selects_checkpoints_and_splits_focal_and_other_seats(
                         "forecast.tenpai.brier": 0.7,
                     },
                     "past": {"hands": 10, "offers.riichi": 1},
+                    "epsilon": {"hands": 10, "offers.riichi": 5, "actions.riichi": 2},
                 },
             },
         )
     ev.show_results(tmp_path, summary=True, opponent="wh", last=1)
     text = " ".join(capsys.readouterr().out.split())
     assert (
-        "2,000 wh 4 1.750 -1.500 [-1.500, -1.500] 1.000 2.000 0.00% +56.25 +3,000"
+        "2,000 wh 4 1.750 -1.500 [-1.500, -1.500] 1.000 2.000 0.00% +56.25 +3,000 75.0% 0.0%"
         in text
     )
     assert "1,000" not in text and "epsilon" not in text
+    ev.show_results(tmp_path, summary=True, opponent="epsilon", last=1)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "WU선언율 상대선언율" in text and "75.0% 40.0%" in text
     ev.show_results(tmp_path, detail=True, only_step=2, opponent="wh")
     text = " ".join(capsys.readouterr().out.split())
     assert "WU 세 자리 6 2.000 33.33% 33.33% 33.33% 0.00% +45.00 +1,000" in text
@@ -567,6 +596,45 @@ def test_extended_watcher_tops_up_short_match_but_not_excluded_pairs(
     status = ev.arena_status(tmp_path, run, stage.step)
     assert len(status["results"]) == 1 and status["results"][0]["pairs"] == 31
     assert status["next"][0] > stage.step
+
+
+def test_smaller_interim_budget_keeps_completed_large_result(
+    tmp_path, monkeypatch, capsys
+):
+    stage = ev.Stage(233, 1_024_000, "arena-0233.pt", (("mahjax", 128),))
+    monkeypatch.setattr(ev, "plan_for_run", lambda *_: [stage])
+    monkeypatch.setattr(ev, "evaluate", lambda *_: pytest.fail("replayed large match"))
+    monkeypatch.setattr(ev, "refresh", lambda *_: None)
+    run = {
+        "wu_matches": 18_000_000,
+        "wu_eval_through": 2_000_000,
+        "schedule": ["normal"] * 2311,
+    }
+    write_json(tmp_path / "run.json", run)
+    write_json(tmp_path / "commit-0233.json", {"step": stage.step})
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / stage.model).touch()
+    folder = tmp_path / "arena-progress/0233/mahjax"
+    folder.mkdir(parents=True)
+    write_json(folder / "config.json", {"start": ev.INTERIM_SEED})
+    write_json(
+        folder / "comparison.json",
+        {
+            "A": {"sha256": "a", "avg_rank": 2.5},
+            "B": {"sha256": "b", "avg_rank": 2.5},
+            "pairs": 511,
+            "excluded_pairs": 1,
+            "rank_gap": 0,
+        },
+    )
+    assert ev.watch(tmp_path) == 0
+    ev.retry(tmp_path, stage.step, "mahjax")
+    status = ev.arena_status(tmp_path, run, stage.step)
+    assert status["next"] is None
+    assert len(status["results"]) == 1 and status["results"][0]["pairs"] == 511
+    ev.show_results(tmp_path, timing=True)
+    text = capsys.readouterr().out
+    assert "유효 511/512쌍" in text and "1,024/1,024반장" in text
 
 
 @pytest.mark.parametrize(

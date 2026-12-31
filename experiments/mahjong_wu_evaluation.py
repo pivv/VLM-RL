@@ -25,15 +25,15 @@ from experiments.run_storage import atomic, write_json
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 INTERIM_SEED = 1000670000
 FINAL_SEED = 1000870000
-# Counts include both directions. Reuse existing early snapshots, and take
-# the first committed update crossing each later threshold without splitting PPO.
-EVAL_GAMES = {
-    204_800: 256,
-    1_024_000: 1024,
-    2_000_000: 2048,
-    5_000_000: 4096,
-    10_000_000: 4096,
-}
+# Keep the first million at the existing 1,024,000 snapshot. From two million
+# onward use the first committed update crossing each million, without splitting
+# PPO. The last checkpoint has its own tournament and seed block.
+INTERIM_GOALS = (
+    scale.MATCHES,
+    1_024_000,
+    *range(scale.FTT_FIRST_GOAL, scale.MAHJAX_MATCHES, 1_000_000),
+)
+INTERIM_GAMES = 256  # per opponent, including both seating directions
 FINAL_GAMES = 20_000
 
 
@@ -73,18 +73,12 @@ def stages(
     matches = 0
     threshold = 81920
     for step, job in enumerate(plan, 1):
-        games = None
+        milestone = False
         if job.task == "normal":
             matches += job.size
-            if extended:
-                games = next(
-                    (
-                        n
-                        for goal, n in EVAL_GAMES.items()
-                        if matches - job.size < goal <= matches
-                    ),
-                    None,
-                )
+            milestone = extended and any(
+                matches - job.size < goal <= matches for goal in INTERIM_GOALS
+            )
         end = step == len(plan) or plan[step].phase != job.phase
         interim = (
             eval_through is not None
@@ -92,14 +86,14 @@ def stages(
             and matches <= eval_through
             and (matches == eval_through or matches % scale.MATCHES == 0)
         )
-        if not end and not interim and not games and matches < threshold:
+        if not end and not interim and not milestone and matches < threshold:
             continue
         if matches >= threshold:
             # Retain the short-run checkpoints, then sample long runs sparsely.
             threshold += 20480 if threshold < scale.MATCHES else 1_024_000
         pairs = {}
         if suite == "core":
-            if (step in files or games) and step != len(plan):
+            if (step in files or milestone) and step != len(plan):
                 pairs = dict.fromkeys(CORE, 16)
         elif (
             extended
@@ -120,7 +114,7 @@ def stages(
                 if suite == "all":
                     pairs["miai-c"] = 32
         if extended:
-            pairs = dict.fromkeys(pairs, (games or 64) // 2)
+            pairs = dict.fromkeys(pairs, INTERIM_GAMES // 2 if milestone else 32)
         rows.append(
             Stage(
                 step,
@@ -373,10 +367,11 @@ def _show_timing(stages, status, live, step, only_step, opponent, last):
         for name, pairs in stage.pairs:
             if opponent and opponent != name:
                 continue
-            games = 2 * pairs
             key = stage.step, name
             row = rows.get(key, {})
-            completed = min(games, row.get("requested", 0))
+            # A completed match may predate a reduction in the planned budget.
+            completed = row.get("requested", 0)
+            games = max(2 * pairs, completed)
             if pending and key == (pending[0], pending[2]):
                 completed = max(completed, live.get("done", 0))
             total += games
@@ -473,6 +468,9 @@ def show_results(
             "단독은 한 자리, 세 자리는 나머지 세 좌석의 평균  7단 배점은 1~4위 +90/+45/0/−135 pt  순증감은 25,000점 기준"
         )
     if summary:
+        print(
+            "유효는 집계 반장 수  리치 선언율은 각 모델의 선언 횟수 / 리치 가능 기회 (같은 국 반복 포함)"
+        )
         report_view.summary_header()
     played = False
     for game in games:
@@ -736,7 +734,7 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
     folder.mkdir(parents=True, exist_ok=True)
     result = folder / "comparison.json"
     with lock(folder / "retry.lock", wait=False):
-        if result.exists() and review.read(result)["pairs"] >= pairs:
+        if result.exists() and requested_pairs(review.read(result)) >= pairs:
             record(out, folder, stage, opponent)
         else:
             # compare also locks this folder. Do not race a running match
@@ -763,7 +761,7 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
         refresh(out)
         report = review.read(result)
         print(
-            f"{step}회 {opponent} 유효 {report['pairs']}/{pairs}쌍  평균순위 WU {report['A']['avg_rank']:.3f}  상대 {report['B']['avg_rank']:.3f}  차이 {report['rank_gap']:+.3f}"
+            f"{step}회 {opponent} 유효 {report['pairs']}/{requested_pairs(report)}쌍  평균순위 WU {report['A']['avg_rank']:.3f}  상대 {report['B']['avg_rank']:.3f}  차이 {report['rank_gap']:+.3f}"
         )
         print(result)
 

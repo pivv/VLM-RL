@@ -71,22 +71,24 @@ def _fmt(value, fmt):
 
 def summary_header():
     print(
-        "  회차   일반 반장  상대        유효반장  WU평균  차이 [시드 쌍 95% CI]    단독   세 자리    4위율   7단 pt/좌석  순증감/좌석"
+        "회차  일반 반장 상대     유효 WU평균   차이 [시드 쌍 95% CI]  단독 3자리   4위율  7단 pt   순증감 WU선언율 상대선언율"
     )
 
 
 def summary_row(game):
-    total, one, three, _ = game["breakdown"]["WU"]
+    total, one, three, ours = game["breakdown"]["WU"]
+    theirs = game["breakdown"]["상대"][3]
     ci = game["ci"]
     interval = f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-"
     excluded = f"  제외 {game['excluded']}쌍" if game["excluded"] else ""
     print(
-        f"{game['step']:>5}  {_fmt(game['matches'], ','):>10}  {game['opponent']:<10}"
-        f"{game['pairs'] * 2:>8,}  {_fmt(total.get('avg_rank'), '.3f'):>6}"
-        f"  {game['gap']:+.3f} {interval:>16}"
-        f"  {_fmt(one.get('avg_rank'), '.3f'):>6}  {_fmt(three.get('avg_rank'), '.3f'):>7}"
-        f"  {_fmt(total.get('rates', [None])[-1], '.2%'):>7}  {_fmt(total.get('dan'), '+.2f'):>11}"
-        f"  {_fmt(total.get('net_score'), '+,.0f'):>10}{excluded}"
+        f"{game['step']:>4} {_fmt(game['matches'], ','):>10} {game['opponent']:<8}"
+        f" {game['pairs'] * 2:>4} {_fmt(total.get('avg_rank'), '.3f'):>6}"
+        f" {game['gap']:+.3f} {interval:>16}"
+        f" {_fmt(one.get('avg_rank'), '.3f'):>5} {_fmt(three.get('avg_rank'), '.3f'):>5}"
+        f" {_fmt(total.get('rates', [None])[-1], '.2%'):>7} {_fmt(total.get('dan'), '+.2f'):>7}"
+        f" {_fmt(total.get('net_score'), '+,.0f'):>8}"
+        f" {decision_rates(ours)['선언율']:>8} {decision_rates(theirs)['선언율']:>10}{excluded}"
     )
 
 
@@ -148,7 +150,7 @@ def detail_rows(game):
         print("  상대 예측 집계 없음")
 
 
-def _forecast_rows(stats, *, games=None):
+def _forecast_rows(stats, *, games=None, opponent=None):
     training = games is None
 
     def metric(key):
@@ -182,12 +184,15 @@ def _forecast_rows(stats, *, games=None):
         return f"{100 * m['mean_p']:.2f}/{100 * m['positive'] / m['n']:.2f}"
 
     rates = decision_rates(stats)
+    rival = decision_rates(opponent or {})
     tenpai = metric("tenpai_quiet")
     sections = {
         "대상": {
             "반장": _fmt(stats.get("matches") if training else games, ","),
-            "리치기회": rates["리치 기회"],
-            "선언율": rates["선언율"],
+            "WU기회": rates["리치 기회"],
+            "WU선언율": rates["선언율"],
+            "상대기회": rival["리치 기회"],
+            "상대선언율": rival["선언율"],
             "비리치텐파이": calibration("tenpai_quiet"),
             "표본": _fmt(tenpai.get("n"), ","),
             "Brier": _fmt(tenpai.get("brier"), ".4f"),
@@ -275,7 +280,9 @@ def predictor_tables(out, run, step, games, only_step, last):
         for group in groups
     ]
     records = review.normal_records(out, {latest, *anchors} - {None, 0})
-    watch_line(f"저장 {step}회  WU 선택과 상대 예측  @저장 회차  확률은 예측/실제(%)")
+    watch_line(
+        f"저장 {step}회  리치 기회와 선언율  WU의 상대 예측  @저장 회차  확률은 예측/실제(%)"
+    )
     restored = False
     for group, anchor in zip(groups, anchors, strict=True):
         sources = {}
@@ -289,7 +296,9 @@ def predictor_tables(out, run, step, games, only_step, last):
                 stats = stats | saved["stats"]
                 name += "*"
                 restored = True
-            sources[name] = _forecast_rows(stats, games=2 * g["pairs"])
+            sources[name] = _forecast_rows(
+                stats, games=2 * g["pairs"], opponent=g["breakdown"]["상대"][3]
+            )
         if not sources:
             print("일반 자기대국 측정 대기")
             continue
