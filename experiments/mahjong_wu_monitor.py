@@ -46,6 +46,30 @@ SECTIONS = {
 # Keep the two short tables available as filters, but rotate them with yaku.
 TRAIN_SUBSECTIONS = {"river": "yaku", "meld": "yaku"}
 
+# Unfiltered watch rotates the keys. 'd' expands the related reports in place.
+# Explicit sections and one-shot monitor keep their independent report names.
+WATCH_GROUPS = {
+    "speed": {name: () for name in SECTIONS["speed"]},
+    "train": {
+        "learning": ("settings", "practice"),
+        "actor": ("riichi",),
+        "predictor": (),
+        "yaku": (),  # already includes river and meld
+        "defense": (),
+        "response": (),
+        "q": (),
+        "rank": ("grp",),
+        "prism": (),
+    },
+    "arena": {
+        "match": ("timing",),
+        "riichi": ("situations",),
+        "predictor": ("river", "meld", "yaku"),
+        "defense": ("diagnosis", "safety", "q"),
+        "rank": ("overview", "grp", "endgame"),
+    },
+}
+
 # All measured predictor heads are included in detail, including keys added later.
 CORE = {
     "tenpai",
@@ -275,7 +299,7 @@ def settings(out, info, row, detail):
                 print("기록 없음")
 
 
-def training(rows, info, section, detail, last):
+def training(rows, info, section, detail, last, *, compact=False):
     from experiments import mahjong_wu as wu
 
     if not rows:
@@ -288,11 +312,11 @@ def training(rows, info, section, detail, last):
     ]
     window = last or 5
     if section == "actor":
-        return display.show_selfplay(normal[-window:])
+        return display.show_selfplay(normal[-window:], compact=compact)
     if section == "riichi":
         return display.show_riichi_choices(rows, window)
     if section == "response":
-        display.show_responses(rows, window, choices=False)
+        display.show_responses(rows, window, choices=False, compact=compact)
         if detail:
             predictions(rows, section, True)
         return
@@ -307,7 +331,9 @@ def training(rows, info, section, detail, last):
             )
         return
     if section == "prism":
-        prism.show(normal, last or 10, effect="compare" if detail else "brief")
+        prism.show(
+            normal, last or 10, effect="compare" if detail else "brief", compact=compact
+        )
         if detail and normal:
             prism.show(normal, last or 10)
             prism.show(normal, last or 10, effect="공수")
@@ -355,6 +381,10 @@ def training(rows, info, section, detail, last):
         if not checks:
             print("저장된 GRP 검증 없음")
             return
+        if compact:
+            checks = checks[-1:]
+        elif not detail or last:
+            checks = checks[-window:]
         display.print_table(
             "저장",
             {
@@ -369,7 +399,7 @@ def training(rows, info, section, detail, last):
                     "후보": f"{c['candidate_rmse']:,.1f}",
                     "채택": "예" if c["accepted"] else "유지",
                 }
-                for step, c in (checks if detail and not last else checks[-window:])
+                for step, c in checks
             },
         )
         return
@@ -418,7 +448,7 @@ def training(rows, info, section, detail, last):
         if section == "learning" and detail:
             wu.show_stats(rows, info)
         if section == "q":
-            prism.show(normal, last or 10, effect="q")
+            prism.show(normal, last or 10, effect="q", compact=compact)
         return
     predictions(rows, section, detail)
 
@@ -452,6 +482,17 @@ def arena(args, section, cache):
         "opponent": args.opponent,
         "last": None if args.history else (args.last or 1),
     }
+    compact = getattr(args, "grouped", False) and not args.detail and not args.history
+    if compact and section in ("match", "riichi", "predictor"):
+        if section == "match":
+            options["last"] = args.last
+        return evaluation.show_results(
+            args.out,
+            summary=section == "match",
+            predictor=section != "match",
+            watch_section=section,
+            **options,
+        )
     if section in ("match", "timing", "riichi"):
         if section == "timing":
             return evaluation.show_results(args.out, timing=True, **options)
@@ -493,7 +534,7 @@ def arena(args, section, cache):
         analysis.show_missing(grp_blocked, grp_only=True)
         if not rows:
             return
-    analysis.render(rows, section, args.detail)
+    analysis.render(rows, section, args.detail, grouped=compact)
 
 
 def read_section(args, section, cache):
@@ -531,7 +572,14 @@ def read_section(args, section, cache):
         cache["rows"] = profile.read(args.out, samples=False)
         cache["info"] = review.read(args.out / "run.json")
         cache["step"] = step
-    training(cache["rows"], cache["info"], section, args.detail, args.last)
+    training(
+        cache["rows"],
+        cache["info"],
+        section,
+        args.detail,
+        args.last,
+        compact=getattr(args, "grouped", False) and not args.detail,
+    )
 
 
 def wrap(line, width):
@@ -567,6 +615,8 @@ def pages(text, columns, lines):
             "대상",
             "회차",
             "회차 상대",
+            "슬롯",
+            "선택",
             "저장",
             "점수",
             "리치 기회",
@@ -606,6 +656,13 @@ def terminal():
 def snapshot(args, section, cache):
     with redirect_stdout(StringIO()) as stream:
         read_section(args, section, cache)
+        if getattr(args, "grouped", False):
+            extra = WATCH_GROUPS[args.view][section]
+            if not args.detail:
+                extra = ("grp",) if (args.view, section) == ("train", "rank") else ()
+            for child in extra:
+                print(f"\n[{args.view} / {child}]")
+                read_section(args, child, cache)
     return stream.getvalue()
 
 
@@ -673,11 +730,19 @@ def rotate(args, sections, cache):
 def main(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__,
-        epilog="  ".join(f"{v}  {' '.join(names)}" for v, names in SECTIONS.items()),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="기본 watch 순환 (d로 관련 상세 보기)\n"
+        + "\n".join(f"{v}  {' '.join(names)}" for v, names in WATCH_GROUPS.items())
+        + "\n\n--section 개별 선택\n"
+        + "\n".join(f"{v}  {' '.join(names)}" for v, names in SECTIONS.items()),
     )
     p.add_argument("view", choices=(*SECTIONS, "all"))
     p.add_argument("--out", required=True)
-    p.add_argument("--section", nargs="+", default=["all"])
+    p.add_argument(
+        "--section",
+        nargs="+",
+        help="섹션 이름을 지정하거나 all로 전체 개별 섹션을 순환합니다.",
+    )
     p.add_argument("--detail", action="store_true")
     p.add_argument(
         "--watch",
@@ -702,22 +767,25 @@ def main(argv=None):
     if any(n is not None and n < 1 for n in (args.last, args.watch)):
         p.error("--watch and --last must be positive")
     views = SECTIONS if args.view == "all" else (args.view,)
+    args.grouped = bool(args.watch and not args.section and not args.history)
+    args.section = args.section or ["all"]
     names = [key for view in views for key in SECTIONS[view]]
     if set(args.section) - set(names) - {"all"}:
         p.error(f"{args.view} --section  " + " ".join(names))
-    sections = [
-        (view, key)
-        for view in views
-        for key in (
-            SECTIONS[view] if "all" in args.section else dict.fromkeys(args.section)
-        )
-        if key in SECTIONS[view]
-        and not (
-            view == "train"
-            and key in TRAIN_SUBSECTIONS
-            and ("all" in args.section or TRAIN_SUBSECTIONS[key] in args.section)
-        )
-    ]
+    sections = []
+    for view in views:
+        if args.grouped:
+            keys = WATCH_GROUPS[view]
+        elif "all" in args.section:
+            keys = SECTIONS[view]
+        else:
+            keys = dict.fromkeys(args.section)
+        for key in keys:
+            if key not in SECTIONS[view]:
+                continue
+            if view == "train" and TRAIN_SUBSECTIONS.get(key) in keys:
+                continue
+            sections.append((view, key))
     cache = {}
     if args.watch and sys.stdout.isatty() and sys.stdin.isatty():
         try:
@@ -726,9 +794,11 @@ def main(argv=None):
             return
     failures = 0
     for args.view, section in sections:
-        print(f"\n[{args.view} / {section}]")
         try:
+            print(f"\n[{args.view} / {section}]")
             print(snapshot(args, section, cache).rstrip() or "측정 대기")
+        except BrokenPipeError:
+            return
         except (OSError, ValueError, KeyError, SystemExit) as exc:
             print(f"조회 실패  {exc}")
             failures += 1

@@ -8,6 +8,7 @@ from experiments.mahjong_wu_display import (
     decision_rates,
     print_table,
     watch_line,
+    watch_width,
 )
 
 DAN = (90, 45, 0, -135)
@@ -69,15 +70,26 @@ def _fmt(value, fmt):
     return "-" if value is None else format(value, fmt)
 
 
+def _pair(values):
+    return "/".join("-" if p is None else f"{100 * p:.2f}" for p in values)
+
+
 def summary_row(game):
     total, one, three, ours = game["breakdown"]["WU"]
     rival, _, _, theirs = game["breakdown"]["상대"]
     ci = game["ci"]
     row = {"일반 반장": _fmt(game["matches"], ","), "유효": str(game["pairs"] * 2)}
     for rank, (wu, other) in enumerate(zip_longest(total["rates"], rival["rates"]), 1):
-        row[f"{rank}위 WU/상대"] = "/".join(
-            "-" if p is None else f"{100 * p:.2f}" for p in (wu, other)
-        )
+        row[f"{rank}위 WU/상대"] = _pair((wu, other))
+    # arena_rates stores seat-round rates after the count and four rank rates.
+    rates = game["rates"]
+    hands = {}
+    for label, pair in zip(
+        ("화료율", "방총률", "리치율", "부로율"),
+        zip(rates["WU"][5:], rates["상대"][5:], strict=True),
+        strict=True,
+    ):
+        hands[label] = "-" if pair == (None, None) else _pair(pair)
     return row | {
         "WU평균": _fmt(total.get("avg_rank"), ".3f"),
         "차이": f"{game['gap']:+.3f}",
@@ -88,8 +100,39 @@ def summary_row(game):
         "순증감": _fmt(total.get("net_score"), "+,.0f"),
         "WU선언율": decision_rates(ours)["선언율"],
         "상대선언율": decision_rates(theirs)["선언율"],
+        **hands,
         "제외 쌍": str(game["excluded"] or "-"),
     }
+
+
+def match_tables(rows):
+    """Keep seat-round rates visible next to the latest rank results."""
+    width = watch_width()
+    scores, play = {}, {}
+    for name, r in rows.items():
+        scores[name] = {
+            "반장": r["유효"],
+            "WU평균": r["WU평균"],
+            "차이": r["차이"],
+            "95% CI": r["시드 쌍 95% CI"],
+            **{
+                f"{i}위": r[f"{i}위 WU/상대"]
+                for i in range(1 if width >= 119 else 4, 5)
+            },
+            "7단 pt": r["7단 pt"],
+            "순증감": r["순증감"] if width >= 85 else "-",
+            "제외": r["제외 쌍"],
+        }
+        play[name] = {k: r[k] for k in ("화료율", "방총률", "리치율", "부로율")}
+        declared = f"{r['WU선언율']}/{r['상대선언율']}".replace("%", "")
+        play[name]["선언율"] = "-" if declared == "-/-" else declared
+    print_table("회차 상대", scores)
+    if not any(v != "-" for row in play.values() for v in row.values()):
+        return
+    watch_line(
+        "WU/상대(%)  화료·방총·리치·부로는 좌석·국 기준  선언율은 리치 기회 기준"
+    )
+    print_table("회차 상대", play)
 
 
 def _rate(value, n):
@@ -260,7 +303,47 @@ def predictor_groups(games, last):
     ]
 
 
-def predictor_tables(out, run, step, games, only_step, last):
+def _watch_forecasts(sources, section):
+    """Two short tables per screen using the same cached forecast denominators."""
+    first, second = {}, {}
+    for name, data in sources.items():
+        base = data["대상"]
+        if section == "riichi":
+            choices = data["리치 기회"]
+            first[name] = {
+                "기회": base["WU기회"],
+                "WU선언": base["WU선언율"],
+                "상대선언": base["상대선언율"],
+                "보류": choices["같은 패 보류"],
+                "기타": choices["기타"],
+                "선제": choices["선제 선언율"],
+                "추격": choices["추격 선언율"],
+            }
+            second[name] = {
+                f"{arm} {key}": data[arm + " 후"][key]
+                for arm in ("선언", "보류")
+                for key in ("방총", "내 론")
+            }
+        else:
+            first[name] = {
+                k: base[k] for k in ("비리치텐파이", "표본", "Brier", "선택패 론")
+            }
+            short = {"텐파이 대기": "대기", "안전패 없는 리치": "안전패 없음"}
+            second[name] = {
+                short.get(k, k): v.partition("/")[0]
+                for k, v in data["AUC/표본"].items()
+            }
+    print_table("대상", first)
+    if not any(v != "-" for row in second.values() for v in row.values()):
+        return
+    if section == "riichi":
+        print("첫 타패 통과 후  상대 한 자리당 예측/실제(%)")
+    else:
+        print("AUC  대기는 텐파이 상대 기준  안전패 없음은 리치 상대 기준")
+    print_table("대상", second)
+
+
+def predictor_tables(out, run, step, games, only_step, last, *, watch_section=None):
     groups = predictor_groups(games, last)
     if not groups:
         print("집계된 대결 결과 없음")
@@ -279,17 +362,26 @@ def predictor_tables(out, run, step, games, only_step, last):
         normal(max((g["step"] for g in group), default=only_step or step))
         for group in groups
     ]
-    records = review.normal_records(out, {latest, *anchors} - {None, 0})
-    watch_line(
-        f"저장 {step}회  리치 기회와 선언율  WU의 상대 예측  @저장 회차  확률은 예측/실제(%)"
-    )
+    steps = {latest} if watch_section else {latest, *anchors}
+    records = review.normal_records(out, steps - {None, 0})
+    if watch_section:
+        label = (
+            "리치 기회와 선택률  상대선언 외 WU 기준"
+            if watch_section == "riichi"
+            else "WU의 상대 예측  확률은 예측/실제(%)"
+        )
+        watch_line(f"저장 {step}회  {label}  @저장 회차")
+    else:
+        watch_line(
+            f"저장 {step}회  리치 기회와 선언율  WU의 상대 예측  @저장 회차  확률은 예측/실제(%)"
+        )
     restored = False
     for group, anchor in zip(groups, anchors, strict=True):
         sources = {}
-        for i in dict.fromkeys((latest, anchor)):
+        for i in dict.fromkeys((latest,) if watch_section else (latest, anchor)):
             if i in records:
                 sources[f"자기{i}"] = _forecast_rows(records[i])
-        for g in group:
+        for g in sorted(group, key=lambda g: -g["step"]) if watch_section else group:
             name = f"{g['opponent']}@{g['step']}"
             stats = g["breakdown"]["WU"][3]
             if saved := cached_forecast(out, g):
@@ -302,6 +394,9 @@ def predictor_tables(out, run, step, games, only_step, last):
         if not sources:
             print("일반 자기대국 측정 대기")
             continue
+        if watch_section:
+            _watch_forecasts(sources, watch_section)
+            continue
         sections = next(iter(sources.values()))
         label_width = max(map(cells, (*sources, *sections)))
         for title in sections:
@@ -310,6 +405,12 @@ def predictor_tables(out, run, step, games, only_step, last):
                 {name: data[title] for name, data in sources.items()},
                 label_width=label_width,
             )
+    if watch_section:
+        watch_line(
+            ("* 복원 포함  " if restored else "")
+            + "자기는 학습 표본, 대결 예측은 상대 모델 좌석 기준"
+        )
+        return
     watch_line(
         "자기는 학습 표본, 대결은 상대 모델 좌석 기준. 세부 표는 기록이 있는 대상만 표시."
         if not restored

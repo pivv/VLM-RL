@@ -265,7 +265,7 @@ def show_slots(c, names, matches):
             print("슬롯별 실행 지점/반장  " + "  ".join(items[i : i + 6]))
 
 
-def show_exposure(counts):
+def show_exposure(counts, *, compact=False):
     """Immediate legal ron, separate from the GRP return of simulated actions."""
     groups = {name: Counter() for name in ("전체", "기본", "Q대조")}
     for key, n in counts.items():
@@ -278,20 +278,25 @@ def show_exposure(counts):
     if not groups["전체"]:
         return
     print(
-        "즉시 론 가능  론패와 회피패가 모두 있는 일반 타패 비교 · 리치 선언 제외 · 양쪽 판정 가능 지점"
+        "즉시 론 노출  론패·회피패 공존, 리치 선언 제외"
+        if compact
+        else "즉시 론 가능  론패와 회피패가 모두 있는 일반 타패 비교 · 리치 선언 제외 · 양쪽 판정 가능 지점"
     )
     for label, d in groups.items():
         n = sum(d.values()) - d["unknown"]
         if n:
             q = d["q_only"] + d["both"]
             actor = d["actor_only"] + d["both"]
+            if compact:
+                print(f"  {label} {n:,}지점  Q {q / n:.2%}  Actor {actor / n:.2%}")
+                continue
             print(
                 f"  {label} {n:,}지점  Q 1위 {q:,} ({q / n:.2%})  Actor 1위 {actor:,} ({actor / n:.2%})  "
                 f"Q만 {d['q_only']:,}  Actor만 {d['actor_only']:,}  양쪽 {d['both']:,}  미판정 제외 {d['unknown']:,}"
             )
 
 
-def show(rows, last, *, effect=None):
+def show(rows, last, *, effect=None, compact=False):
     """Compare only consecutive updates with the same sampling and rewards."""
     normal = [r for r in rows if r["start"] == "normal"]
     if not normal:
@@ -310,10 +315,9 @@ def show(rows, last, *, effect=None):
             break
         selected.append(row)
     actions, rate, _overrides, standings, _layout, push_fold, _weight, _utility = chosen
-    print(
-        f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회  {summary(chosen)}"
-    )
-    if _weight:
+    period = f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회"
+    print(period if compact else f"{period}  {summary(chosen)}")
+    if _weight and not (compact and effect == "q"):
         measured = [r for r in selected if "aux_prism_response" in r]
         n = len(measured)
         trials = sum(r.get("prism_response_trials", 0) for r in selected)
@@ -325,7 +329,10 @@ def show(rows, last, *, effect=None):
             if n
             else "손실 미측정"
         )
-        print(f"나 vs 상대  수집 {trials:,}분기  보조 손실 갱신 평균  {result}")
+        if compact:
+            print(f"나 vs 상대 ×{_weight:g}  {trials:,}분기  {result}")
+        else:
+            print(f"나 vs 상대  수집 {trials:,}분기  보조 손실 갱신 평균  {result}")
     c = Counter()
     for r in selected:
         c.update(
@@ -382,11 +389,11 @@ def show(rows, last, *, effect=None):
 
         show_rounds(c)
     if effect in (None, "compare", "q"):
-        show_exposure(c)
+        show_exposure(c, compact=compact)
     if effect is not None:
         from experiments.mahjong_wu_effect import report
 
-        return report(selected, c, names, recorded, total, effect)
+        return report(selected, c, names, recorded, total, effect, compact=compact)
     if roots:
         show_slots(c, names, sum(r.get("matches", 0) for r in selected))
         n = sum(c["branch_kind." + k] for k in dedicated)

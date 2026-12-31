@@ -204,7 +204,7 @@ def _paired(left, right):
     )
 
 
-def _oracle_check(rows, groups):
+def _oracle_check(rows, groups, *, compact=False):
     """Compare the pre-update public action with Q, separately from PPO switches."""
     table = []
     for label in ("기본", "Q대조", "예측오판", "예측적중"):
@@ -241,6 +241,26 @@ def _oracle_check(rows, groups):
                 f"{d['margin_sum'] / n:+,.0f}" if n else "-",
             )
         )
+    if compact:
+        from experiments.mahjong_wu_display import print_table
+
+        if not table:
+            print("오라클 Q와 Actor 비교 기록 없음")
+            return
+        print("서로 다른 1위를 모두 실행한 지점  평균차는 Q−Actor 순위 보상")
+        print_table(
+            "슬롯",
+            {
+                label: {
+                    "불일치%": disagree,
+                    "검증/불일치": verified,
+                    "Q우세/Actor우세/동률": wins,
+                    "평균차(점)": margin,
+                }
+                for label, _, disagree, verified, wins, margin in table
+            },
+        )
+        return
     if table:
         print(
             "갱신 전 오라클 Q와 Actor 개별 행동 1위 비교  두 수가 다르고 모두 실행된 경우"
@@ -264,14 +284,16 @@ def _oracle_check(rows, groups):
     )
 
 
-def _compare(rows, names, total, *, focus="compare"):
+def _compare(rows, names, total, *, focus="compare", compact=False):
     from experiments.mahjong_wu_prism import slot
     from experiments.mahjong_wu_review import prism_metrics
 
-    if all("env_steps" in r and "branch_steps" in r for r in rows):
+    if not (compact and focus == "q") and all(
+        "env_steps" in r and "branch_steps" in r for r in rows
+    ):
         p = prism_metrics(rows)
         text = f"수집 스텝  본 대국 {p['env_steps']:,}  분기 {total:,} ({p['prism_step_share']:.1%})"
-        if p["env_steps"]:
+        if p["env_steps"] and not compact:
             text += f"  본 대국 100스텝당 분기 {100 * total / p['env_steps']:.1f}스텝"
         if p["ppo_steps"] and all(
             "ppo_steps" in r and "ppo_prism_pairs" in r and "prism_rollin_rows" in r
@@ -294,7 +316,7 @@ def _compare(rows, names, total, *, focus="compare"):
             label = slot(kind)
         groups[label].add(kind)
     if focus == "q":
-        return _oracle_check(rows, groups)
+        return _oracle_check(rows, groups, compact=compact)
     data = {k: [_measured(r, kinds) for r in rows] for k, kinds in groups.items()}
     totals = {}
     for label, sample in data.items():
@@ -326,6 +348,25 @@ def _compare(rows, names, total, *, focus="compare"):
                 rate(d, "net"),
             )
         )
+    if compact:
+        from experiments.mahjong_wu_display import print_table
+
+        print_table(
+            "슬롯",
+            {
+                label: {
+                    "실행": n,
+                    "비용%": cost,
+                    "대안%": gain,
+                    "채택/판정": adopted,
+                    "악화": worse,
+                    "순개선/백만": net,
+                }
+                for label, n, cost, _, gain, adopted, worse, _, net in usage
+            },
+        )
+        print("순개선은 분기 100만 스텝당 채택−악화. 슬롯별 인과 효과는 미측정.")
+        return
     mode = (
         "리치·보류 우선"
         if rows[0].get("prism_effect_declare_first")
@@ -398,7 +439,7 @@ def _compare(rows, names, total, *, focus="compare"):
     )
 
 
-def report(rows, counts, names, recorded, total, focus):
+def report(rows, counts, names, recorded, total, focus, *, compact=False):
     """Use actual executed roots for cost shares. Never infer Actor changes from samples."""
     from experiments.mahjong_wu_prism import slot
 
@@ -413,12 +454,18 @@ def report(rows, counts, names, recorded, total, focus):
         return
     version = rows[0].get("prism_effect_version")
     session = rows[0].get("learner_session") or {}
-    print(
-        f"일반 {matches:,}반장  실행 {executed:,}지점  반장당 {executed / matches:.2f}지점  "
-        f"분기 {total:,}스텝  순위 v{session.get('rank_prism_version', '-')}"
-    )
+    if compact:
+        if focus != "q":
+            print(
+                f"일반 {matches:,}반장  실행 {executed:,}지점  반장당 {executed / matches:.2f}지점"
+            )
+    else:
+        print(
+            f"일반 {matches:,}반장  실행 {executed:,}지점  반장당 {executed / matches:.2f}지점  "
+            f"분기 {total:,}스텝  순위 v{session.get('rank_prism_version', '-')}"
+        )
     if focus in ("brief", "compare", "q"):
-        return _compare(rows, names, total, focus=focus)
+        return _compare(rows, names, total, focus=focus, compact=compact)
     groups = defaultdict(set)
     for k in names:
         if focus in ("slots", "kinds", slot(k), k):

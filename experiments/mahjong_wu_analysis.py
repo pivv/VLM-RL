@@ -152,7 +152,7 @@ def _pct(k, n):
     return f"{k / n:.2%}" if n else "-"
 
 
-def _compact(row, section, detail=False):
+def _compact(row, section, detail=False, *, grouped=False):
     """Keep each opponent and checkpoint separate, including the two lineups."""
     name = row["opponent"]
     audit = row.get("audit", {})
@@ -167,6 +167,12 @@ def _compact(row, section, detail=False):
                 "Brier4": f"{r['brier4']:.4f}",
             }
             grp = r["baseline"].get("GRP")
+            if grouped:
+                for label in ("GRP", "현재 순위"):
+                    base = r["baseline"].get(label)
+                    fields[label] = f"{base['brier4']:.4f}" if base else "-"
+                yield "", fields
+                return
             fields["WU−GRP 95% CI"] = _interval(
                 grp.get("delta4_ci") if grp else None, 4
             )
@@ -254,16 +260,19 @@ def _compact(row, section, detail=False):
                             },
                         )
                     continue
+                fields = {
+                    "타패": f"{n:,}",
+                    "실방총": _pct(c["hits"], n),
+                    "실제 론 노출": _pct(c["legal"], n),
+                    "예측 최저": _pct(c["min_legal"], n),
+                    "동일 샨텐 최저": _pct(c["same_legal"], n),
+                }
+                if grouped and section == "defense":
+                    fields["Q 노출"] = _pct(c.get("q_legal", 0), c.get("q_rows"))
                 yield (
                     (" WU" if side == "WU" else " 상대")
                     + (" " + labels[key] if key in labels else ""),
-                    {
-                        "타패": f"{n:,}",
-                        "실방총": _pct(c["hits"], n),
-                        "실제 론 노출": _pct(c["legal"], n),
-                        "예측 최저": _pct(c["min_legal"], n),
-                        "동일 샨텐 최저": _pct(c["same_legal"], n),
-                    },
+                    fields,
                 )
     else:
         for label, c in audit.get("profiles", {}).get(section, {}).items():
@@ -315,7 +324,7 @@ NOTES = {
 }
 
 
-def render(rows, section, detail=False):
+def render(rows, section, detail=False, *, grouped=False):
     if not rows:
         print("완료된 통합 분석 없음. arena-backfill 실행 후 자동 반영.")
         return
@@ -323,7 +332,11 @@ def render(rows, section, detail=False):
         overview(rows)
         show_missing(rows)
         return
-    if section in NOTES:
+    if grouped and section == "rank":
+        print("최종 4위 확률 오차  Brier4(WU)·GRP·현재 순위는 낮을수록 좋음")
+    elif grouped and section == "defense":
+        print("타패당 실방총과 즉시 론 노출 비교  Q는 상대 손패를 아는 오라클")
+    elif section in NOTES:
         print(NOTES[section])
     if section == "endgame":
         print_table(
@@ -350,7 +363,7 @@ def render(rows, section, detail=False):
     table = {
         f"{r['opponent']}@{r['step']}{suffix}": data
         for r in rows
-        for suffix, data in _compact(r, section, detail)
+        for suffix, data in _compact(r, section, detail, grouped=grouped)
     }
     if table:
         print_table("대상", table)

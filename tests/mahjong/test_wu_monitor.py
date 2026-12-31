@@ -245,6 +245,223 @@ def test_monitor_empty_out_reports_once(capsys):
     assert not output.out
 
 
+def test_watch_groups_expand_to_all_sections_and_keep_filters(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(
+        monitor, "read_section", lambda a, s, c: seen.append((a.view, s))
+    )
+    args = ["arena", "--out", str(tmp_path)]
+    monitor.main([*args, "--watch"])
+    assert [s for v, s in seen] == ["match", "riichi", "predictor", "defense", "rank"]
+    seen.clear()
+    monitor.main(["all", "--out", str(tmp_path), "--watch", "--detail"])
+    assert [len(groups) for groups in monitor.WATCH_GROUPS.values()] == [3, 9, 5]
+    for view, keys in monitor.SECTIONS.items():
+        expected = set(keys)
+        if view == "train":
+            expected -= monitor.TRAIN_SUBSECTIONS.keys()
+        assert Counter(s for v, s in seen if v == view) == Counter(expected)
+    for flags in ([], ["--watch", "--section", "all"]):
+        seen.clear()
+        monitor.main([*args, *flags])
+        assert [s for v, s in seen] == list(analysis.SECTIONS)
+    seen.clear()
+    monitor.main([*args, "--watch", "--section", "grp", "safety"])
+    assert seen == [("arena", "grp"), ("arena", "safety")]
+
+
+def test_arena_watch_one_page_per_section_with_historical_opponents(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("COLUMNS", "80")
+    write_json(tmp_path / "run.json", {"schedule": ["normal"] * 259})
+    write_json(tmp_path / "commit-0259.json", {"step": 259})
+    stats = {
+        "hands": 100,
+        "riichi_hands": 25,
+        "open_hands": 30,
+        "offers.riichi": 40,
+        "actions.riichi": 25,
+        "riichi.choice.closed.declare.offers": 20,
+        "riichi.choice.closed.hold.offers": 5,
+        "riichi.choice.reach.declare.offers": 5,
+        "riichi.choice.reach.other.offers": 10,
+    }
+    for key in (
+        "tenpai",
+        "ron",
+        "wait_ready",
+        "ron_quiet",
+        "ron_riichi",
+        "hand_ron",
+        "no_safe_riichi",
+        "response_reach_later_hit",
+        "response_reach_later_ron",
+        "response_hold_later_hit",
+        "response_hold_later_ron",
+    ):
+        for k, v in {
+            "n": 100,
+            "true": 16,
+            "pred": 15,
+            "brier": 10,
+            "auc": 0.78,
+            "sum": 70,
+        }.items():
+            stats[f"forecast.{key}.{k}"] = v
+    (tmp_path / "metrics.jsonl").write_text(
+        "{}\n" * 258 + json.dumps(dict(stats, iteration=259, start="normal")) + "\n"
+    )
+    side = {
+        "ranks": [100, 120, 140, 152],
+        "hands": 100,
+        "agari": 21,
+        "deal_in": 10,
+        "net_score": -1300,
+    }
+    rivals = ("wh", "wt", "previous", "mahjax", "epsilon", "miai-c", "mortal")
+    for step, name in [*((233, rival) for rival in rivals), (259, "previous")]:
+        monitor.evaluation.journal(
+            tmp_path,
+            {
+                "type": "arena",
+                "id": [step, name],
+                "step": step,
+                "opponent": name,
+                "result": {
+                    "pairs": 128,
+                    "rank_gap": 0.2,
+                    "rank_gap_95": [-0.01, 0.41],
+                    "excluded_pairs": int(name == "miai-c"),
+                    "A": side,
+                    "B": dict(side, deal_in=13),
+                },
+                "behavior": {"ppo": stats, name: stats},
+            },
+        )
+    counts = {
+        "n": 65000,
+        "hits": 318,
+        "legal": 331,
+        "min_legal": 140,
+        "same_legal": 270,
+    }
+    placement = {
+        "n": 84000,
+        "top1": 0.48,
+        "nll": 1.1,
+        "predicted": [0.25] * 4,
+        "actual": [0.25] * 4,
+        "brier4": 0.15,
+        "baseline": {"GRP": {"brier4": 0.16}, "현재 순위": {"brier4": 0.24}},
+    }
+    for g in analysis.completed(tmp_path)[0]:
+        folder = analysis.report.forecast_folder(tmp_path, g)
+        folder.mkdir(parents=True)
+        write_json(
+            folder / "summary.json",
+            {"version": 1, "source": g["forecast_key"], "stats": stats},
+        )
+        write_json(
+            folder / "analysis.json",
+            {
+                "version": analysis.VERSION,
+                "source": g["forecast_key"],
+                "step": g["step"],
+                "opponent": g["opponent"],
+                "placement": {"groups": {"전체": placement}},
+                "audit": {
+                    "defense": {
+                        "WU": {"all": dict(counts, q_rows=50000, q_legal=40)},
+                        g["opponent"]: {"all": counts},
+                    }
+                },
+            },
+        )
+    args = SimpleNamespace(
+        view="arena",
+        out=tmp_path,
+        history=False,
+        last=None,
+        opponent=None,
+        detail=False,
+        grouped=True,
+    )
+    for section, value in (
+        ("match", "10.00/13.00"),
+        ("riichi", "33.3%"),
+        ("predictor", "0.780"),
+        ("defense", "0.08%"),
+        ("rank", "0.1600"),
+    ):
+        output = monitor.snapshot(args, section, {})
+        assert value in output and "miai-c" in output and "259" in output, output
+        assert "233 previous" not in output and "previous@233" not in output
+        assert len(monitor.pages(output, 80, 24)) == 1, output
+        if section == "match":
+            assert "25.00/25.00" in output and "62.5/62.5" in output
+
+
+def test_compact_training_keeps_pooled_rates_and_prism_denominators(
+    monkeypatch, capsys
+):
+    from experiments import mahjong_wu_effect as effect
+
+    monkeypatch.setenv("COLUMNS", "80")
+    row = {
+        "iteration": 260,
+        "start": "normal",
+        "env_steps": 1000,
+        "branch_steps": 3000,
+        "matches": 8192,
+        "ppo_steps": 100,
+        "ppo_prism_pairs": 1,
+        "prism_rollin_rows": 50,
+        "prism_effect_version": effect.VERSION,
+        "prism_response_weight": 0.1,
+        "learner_session": {"rank_prism_version": 6},
+        "standing.matches": 8192,
+        "branch_kind.vrpo_policy_gap": 20,
+        "prism_kind.vrpo_policy_gap.steps": 2000,
+        "effect.vrpo_policy_gap.repeated": 20,
+        "effect.vrpo_policy_gap.both": 20,
+        "effect.vrpo_policy_gap.gain": 10,
+        "effect.vrpo_policy_gap.adopt": 4,
+        "effect.vrpo_policy_gap.actor": 20,
+        "effect.vrpo_policy_gap.worse": 1,
+        "decision_q.vrpo_policy_gap.roots": 20,
+        "decision_q.vrpo_policy_gap.disagree": 12,
+        "decision_q.vrpo_policy_gap.measured": 10,
+        "decision_q.vrpo_policy_gap.margin_sum": 45800,
+        "defense.exposure.vrpo_policy_gap.q_only": 1,
+        "defense.exposure.vrpo_policy_gap.actor_only": 9,
+        "predictor_metrics": {
+            "response_hold_later_hit": {"n": 10, "mean_p": 0.1, "positive": 1}
+        },
+        "offers.riichi": 100,
+        "actions.riichi": 80,
+        "seat_rounds": 500,
+    }
+    later = dict(
+        row,
+        iteration=261,
+        predictor_metrics={
+            "response_hold_later_hit": {"n": 30, "mean_p": 0.2, "positive": 6},
+            "response_hold_self_draw": {"n": 10, "mean_p": 0.25, "positive": 2},
+        },
+    )
+    for section, fields in {
+        "prism": ("75.0%", "34.0%", "8/20", "1,500.0"),
+        "q": ("Q 10.00%", "Actor 90.00%", "+4,580"),
+        "response": ("17.50/17.50", "25.00/20.00"),
+        "actor": ("80.0%", "16.0%"),
+    }.items():
+        monitor.training([row, later], {}, section, False, None, compact=True)
+        output = capsys.readouterr().out
+        assert all(s in output for s in fields), output
+        assert len(monitor.pages(output, 80, 24)) == 1
+
+
 def test_rotating_watch_timer_and_controls(monkeypatch, capsys):
     from contextlib import nullcontext
 

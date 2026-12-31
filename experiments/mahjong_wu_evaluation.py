@@ -447,6 +447,7 @@ def show_results(
     only_step=None,
     opponent=None,
     last=None,
+    watch_section=None,
 ):
     """Read the committed interim and final journal without starting a game."""
     if any(n is not None and n < 1 for n in (only_step, last)):
@@ -475,22 +476,29 @@ def show_results(
     if predictor:
         if only_step and only_step > step:
             raise SystemExit("--step requires a saved update")
-        report_view.predictor_tables(out, run, step, games, only_step, last or 1)
-        if not only_step and status["next"]:
+        report_view.predictor_tables(
+            out, run, step, games, only_step, last or 1, watch_section=watch_section
+        )
+        if not watch_section and not only_step and status["next"]:
             watch_line(next_match(status))
         return
-    if last:
+    compact = watch_section == "match"
+    if compact and last is None:
+        groups = report_view.predictor_groups(games, 1)
+        games = sorted(groups[0] if groups else (), key=lambda g: -g["step"])
+    elif last:
         kept = set(sorted({g["step"] for g in games})[-last:])
         games = [g for g in games if g["step"] in kept]
-    print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
-    if summary or detail:
+    pair_note = "  순위율 WU/상대(%)" if compact else ""
+    print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세{pair_note}")
+    if (summary or detail) and not compact:
         watch_line(
             "단독은 한 자리, 세 자리는 나머지 세 좌석의 평균  7단 배점은 1~4위 +90/+45/0/−135 pt  순증감은 25,000점 기준"
         )
     rows = {}
-    if summary:
+    if summary and not compact:
         watch_line(
-            "유효는 집계 반장 수  1~4위율은 전체 좌석 기준 WU/상대(%)  선언율은 리치 기회당 선언 비율 (같은 국 반복 포함)"
+            "유효는 집계 반장 수  1~4위율은 전체 좌석 기준  화료·방총·리치·부로율은 좌석·국 기준  쌍으로 표시한 값은 WU/상대(%)  선언율은 리치 기회 기준 (같은 국 반복 포함)"
         )
     played = False
     for game in games:
@@ -525,8 +533,11 @@ def show_results(
         if detail:
             report_view.detail_rows(game)
     if rows:
-        print_table("회차 상대", rows)
-    if summary or detail:
+        if compact:
+            report_view.match_tables(rows)
+        else:
+            print_table("회차 상대", rows)
+    if (summary or detail) and not compact:
         for game in games:
             if game["excluded"]:
                 show_exclusions(out, game, detail=detail)

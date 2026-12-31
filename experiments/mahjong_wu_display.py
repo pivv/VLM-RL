@@ -355,7 +355,7 @@ def decision_rates(r, *, detail=False):
     return values
 
 
-def _selfplay_column(r):
+def _selfplay_column(r, *, compact=False):
     seats = r.get("seat_rounds")
     declared = r.get("riichi.declared", 0)
     direct = r.get("riichi.direct", 0)
@@ -367,14 +367,14 @@ def _selfplay_column(r):
         "유국 텐파이율": _percent(r.get("tenpai", 0), r.get("draw_seats")),
         "치 선택률": _percent(r.get("actions.chi", 0), r.get("offers.chi")),
         "퐁 선택률": _percent(r.get("actions.pon", 0), r.get("offers.pon")),
-        **decision_rates(r, detail=True),
+        **decision_rates(r, detail=not compact),
         "선언패 방총률": _percent(direct, declared),
         "선언 통과 후 방총률": _percent(r.get("riichi.later", 0), declared - direct),
         "상대 리치 안전패 선택": _percent(sum(moves[2:]), sum(moves)),
     }
 
 
-def show_selfplay(rows):
+def show_selfplay(rows, *, compact=False):
     """Compact, count-weighted monitor of committed main-game decisions."""
     if not rows:
         print("일반 자기대국 측정 대기")
@@ -394,9 +394,12 @@ def show_selfplay(rows):
         f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
     )
     for i in range(0, len(rows), 5):
-        columns = {f"{r['iteration']}회": _selfplay_column(r) for r in rows[i : i + 5]}
+        columns = {
+            f"{r['iteration']}회": _selfplay_column(r, compact=compact)
+            for r in rows[i : i + 5]
+        }
         if len(rows) > 1 and i + 5 >= len(rows):
-            columns["합산"] = _selfplay_column(totals)
+            columns["합산"] = _selfplay_column(totals, compact=compact)
         print_table(
             "항목",
             {
@@ -407,7 +410,7 @@ def show_selfplay(rows):
     watch_line(
         "보류는 리치 가능 패로 미선언. 안전패 선택은 공통 안전패·미확인패 동시 보유 시."
     )
-    if summary := predictor_summary(rows):
+    if not compact and (summary := predictor_summary(rows)):
         watch_line("학습 표본  " + "  ".join(summary))
 
 
@@ -504,7 +507,7 @@ def show_riichi_choices(rows, limit):
     print("비율은 양쪽 보유 중 최선 샨텐 유지/악화. 안전은 리치자 전원 기준.")
 
 
-def show_responses(rows, limit, *, choices=True):
+def show_responses(rows, limit, *, choices=True, compact=False):
     """Pool probabilities and outcomes using the valid seat count for each direction."""
     measured = (
         (step, m) for step, m in predictor_rows(rows) if "response_hold_later_hit" in m
@@ -515,6 +518,15 @@ def show_responses(rows, limit, *, choices=True):
     if not samples:
         print("저장된 일반 대국의 상대별 론·방총 예측 기록 없음")
         return
+
+    def pooled(window, key):
+        values = [m[key] for _, m in window if m.get(key, {}).get("n")]
+        n = sum(v["n"] for v in values)
+        if not n:
+            return None
+        count = sum(v["positive"] for v in values)
+        pred = sum(v["mean_p"] * v["n"] for v in values) / n
+        return pred, count, n
 
     def table(window, prefix, title, draw=False):
         print(f"{title}  일반 {window[-1][0]}~{window[0][0]}회 중 {len(window)}회")
@@ -529,20 +541,38 @@ def show_responses(rows, limit, *, choices=True):
                 ("self_draw", "rival_draw") if draw else ("later_ron", "later_hit")
             ):
                 key = f"response_{arm}_{prefix}{direction}"
-                values = [m[key] for _, m in window if m.get(key, {}).get("n")]
-                n = sum(v["n"] for v in values)
-                if not n:
+                values = pooled(window, key)
+                if values is None:
                     cells_out.append(f"{'-':>30}")
                     continue
-                count = sum(v["positive"] for v in values)
-                pred = sum(v["mean_p"] * v["n"] for v in values) / n
+                pred, count, n = values
                 totals = f"{count:,}/{n:,}"
                 cells_out.append(f"{pred:6.2%} / {count / n:6.2%} {totals:>14}")
             print(label + " " * (10 - cells(label)) + "   ".join(cells_out))
 
     print("학습 중 실제 선택 × 상대 한 자리  즉시 방총 제외  국 종료까지")
-    table(samples, "", "전체")
     draws = [(step, m) for step, m in samples if "response_hold_self_draw" in m]
+    if compact:
+        print(
+            f"일반 {samples[-1][0]}~{samples[0][0]}회  예측/실측(%)  내 쯔모는 선택당 1건"
+        )
+        rows = {}
+        for arm, label in RESPONSE_ARMS:
+            row = {}
+            for key, title, window in (
+                ("later_ron", "내 론", samples),
+                ("later_hit", "내 방총", samples),
+                ("self_draw", "내 쯔모", draws),
+                ("rival_draw", "상대 쯔모", draws),
+            ):
+                row[title] = "-"
+                if values := pooled(window, f"response_{arm}_{key}"):
+                    p, count, n = values
+                    row[title] = f"{100 * p:.2f}/{100 * count / n:.2f}"
+            rows[label] = row
+        print_table("선택", rows)
+        return
+    table(samples, "", "전체")
     if draws:
         table(draws, "", "쯔모  내 표본은 선택당 1건, 상대는 좌석당 1건", draw=True)
     noten = [(step, m) for step, m in samples if "response_hold_noten_later_hit" in m]

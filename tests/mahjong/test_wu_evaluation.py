@@ -425,7 +425,10 @@ def test_follow_existing_learner_after_duplicate_launch(tmp_path, monkeypatch):
     event.wait.assert_not_called()
 
 
-def test_arena_results_use_verified_seats_and_behavior_from_journal(tmp_path, capsys):
+def test_arena_results_use_verified_seats_and_behavior_from_journal(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setenv("COLUMNS", "260")
     write_json(
         tmp_path / "run.json",
         {"tables_per_gpu": 1024, "shards": 2, "wu_packing": "68x4"},
@@ -469,6 +472,8 @@ def test_arena_results_use_verified_seats_and_behavior_from_journal(tmp_path, ca
     text = " ".join(capsys.readouterr().out.split())
     assert "1위 WU/상대 2위 WU/상대 3위 WU/상대 4위 WU/상대" in text
     assert "12.50/37.50 25.00/25.00 37.50/12.50 25.00/25.00" in text
+    assert "화료율 방총률 리치율 부로율" in text
+    assert "26.00/20.00 9.00/12.50 15.00/25.00 31.00/0.00" in text
     assert "WU선언율" not in text  # per-hand rates are not offer rates
 
 
