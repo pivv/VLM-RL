@@ -399,6 +399,9 @@ def test_arena_results_read_only_and_success_survives_retry(
     assert "busy" not in text and "missing han" not in text
     assert "30반장" in text and "제외 1쌍" in text
     assert "WU 2.400  상대 2.600  차이 -0.200" in text and "+0.100" in text
+    ev.show_results(tmp_path, summary=True)
+    summary = capsys.readouterr().out
+    assert summary.count("-/-") == 4 and "제외 쌍" in summary
     assert saved == {p: p.read_bytes() for p in tmp_path.iterdir()}
 
 
@@ -461,8 +464,10 @@ def test_arena_results_use_verified_seats_and_behavior_from_journal(tmp_path, ca
     brief = capsys.readouterr().out
     assert "화료" not in brief and "차이 +0.500" in brief
     ev.show_results(tmp_path, summary=True)
-    line = next(s for s in capsys.readouterr().out.splitlines() if " wh " in s)
-    assert line.split()[-2:] == ["-", "-"]  # per-hand rates are not offer rates
+    text = " ".join(capsys.readouterr().out.split())
+    assert "1위 WU/상대 2위 WU/상대 3위 WU/상대 4위 WU/상대" in text
+    assert "12.50/37.50 25.00/25.00 37.50/12.50 25.00/25.00" in text
+    assert "WU선언율" not in text  # per-hand rates are not offer rates
 
 
 def test_arena_rates_missing_behavior_never_assumes_zero():
@@ -474,8 +479,11 @@ def test_arena_rates_missing_behavior_never_assumes_zero():
 
 
 def test_arena_report_selects_checkpoints_and_splits_focal_and_other_seats(
-    tmp_path, capsys
+    tmp_path, capsys, monkeypatch
 ):
+    from experiments.mahjong_wu_display import cells
+
+    monkeypatch.setenv("COLUMNS", "200")
     run = {"schedule": ["normal"] * 3}
     write_json(tmp_path / "run.json", run)
     write_json(tmp_path / "commit-0003.json", {"step": 3})
@@ -529,13 +537,14 @@ def test_arena_report_selects_checkpoints_and_splits_focal_and_other_seats(
         )
     ev.show_results(tmp_path, summary=True, opponent="wh", last=1)
     text = " ".join(capsys.readouterr().out.split())
-    assert (
-        "2,000 wh 4 1.750 -1.500 [-1.500, -1.500] 1.000 2.000 0.00% +56.25 +3,000 75.0% 0.0%"
-        in text
-    )
+    assert "2 wh | 2,000 4 50.00/0.00 25.00/25.00 25.00/25.00 0.00/50.00" in text
+    assert "1.750 -1.500 [-1.500, -1.500] 1.000 2.000 +56.25 +3,000 75.0% 0.0%" in text
     assert "1,000" not in text and "epsilon" not in text
+    monkeypatch.setenv("COLUMNS", "80")
     ev.show_results(tmp_path, summary=True, opponent="epsilon", last=1)
-    text = " ".join(capsys.readouterr().out.split())
+    output = capsys.readouterr().out
+    assert all(cells(line) < 80 for line in output.splitlines())
+    text = " ".join(output.split())
     assert "WU선언율 상대선언율" in text and "75.0% 40.0%" in text
     ev.show_results(tmp_path, detail=True, only_step=2, opponent="wh")
     text = " ".join(capsys.readouterr().out.split())

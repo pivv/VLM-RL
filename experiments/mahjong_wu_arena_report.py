@@ -52,7 +52,7 @@ def breakdown(row, a, b):
             total = {
                 "avg_rank": all_seats.get("avg_rank"),
                 "dan": all_seats.get("dan"),
-                "rates": all_seats.get("rank_rates") or [None],
+                "rates": all_seats.get("rank_rates") or [None] * 4,
             }
         one = _lineup(single, solo.get("net_score"))
         three = {}
@@ -69,27 +69,27 @@ def _fmt(value, fmt):
     return "-" if value is None else format(value, fmt)
 
 
-def summary_header():
-    print(
-        "회차  일반 반장 상대     유효 WU평균   차이 [시드 쌍 95% CI]  단독 3자리   4위율  7단 pt   순증감 WU선언율 상대선언율"
-    )
-
-
 def summary_row(game):
     total, one, three, ours = game["breakdown"]["WU"]
-    theirs = game["breakdown"]["상대"][3]
+    rival, _, _, theirs = game["breakdown"]["상대"]
     ci = game["ci"]
-    interval = f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-"
-    excluded = f"  제외 {game['excluded']}쌍" if game["excluded"] else ""
-    print(
-        f"{game['step']:>4} {_fmt(game['matches'], ','):>10} {game['opponent']:<8}"
-        f" {game['pairs'] * 2:>4} {_fmt(total.get('avg_rank'), '.3f'):>6}"
-        f" {game['gap']:+.3f} {interval:>16}"
-        f" {_fmt(one.get('avg_rank'), '.3f'):>5} {_fmt(three.get('avg_rank'), '.3f'):>5}"
-        f" {_fmt(total.get('rates', [None])[-1], '.2%'):>7} {_fmt(total.get('dan'), '+.2f'):>7}"
-        f" {_fmt(total.get('net_score'), '+,.0f'):>8}"
-        f" {decision_rates(ours)['선언율']:>8} {decision_rates(theirs)['선언율']:>10}{excluded}"
-    )
+    row = {"일반 반장": _fmt(game["matches"], ","), "유효": str(game["pairs"] * 2)}
+    for rank, (wu, other) in enumerate(zip_longest(total["rates"], rival["rates"]), 1):
+        row[f"{rank}위 WU/상대"] = "/".join(
+            "-" if p is None else f"{100 * p:.2f}" for p in (wu, other)
+        )
+    return row | {
+        "WU평균": _fmt(total.get("avg_rank"), ".3f"),
+        "차이": f"{game['gap']:+.3f}",
+        "시드 쌍 95% CI": f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-",
+        "단독": _fmt(one.get("avg_rank"), ".3f"),
+        "3자리": _fmt(three.get("avg_rank"), ".3f"),
+        "7단 pt": _fmt(total.get("dan"), "+.2f"),
+        "순증감": _fmt(total.get("net_score"), "+,.0f"),
+        "WU선언율": decision_rates(ours)["선언율"],
+        "상대선언율": decision_rates(theirs)["선언율"],
+        "제외 쌍": str(game["excluded"] or "-"),
+    }
 
 
 def _rate(value, n):

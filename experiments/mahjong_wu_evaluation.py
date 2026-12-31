@@ -19,6 +19,7 @@ from experiments import mahjong_wu_arena_report as report_view
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_compare import CORE, arena_rates, print_rates
+from experiments.mahjong_wu_display import print_table, watch_line
 from experiments.rollout_pool import lock, lock_state
 from experiments.run_storage import atomic, write_json
 
@@ -451,8 +452,6 @@ def show_results(
         key=lambda r: r["step"],
     )
     if predictor:
-        from experiments.mahjong_wu_display import watch_line
-
         if only_step and only_step > step:
             raise SystemExit("--step requires a saved update")
         report_view.predictor_tables(out, run, step, games, only_step, last or 1)
@@ -464,14 +463,14 @@ def show_results(
         games = [g for g in games if g["step"] in kept]
     print(f"저장 {step}회  평균순위 차이 WU−상대  음수면 WU 우세")
     if summary or detail:
-        print(
+        watch_line(
             "단독은 한 자리, 세 자리는 나머지 세 좌석의 평균  7단 배점은 1~4위 +90/+45/0/−135 pt  순증감은 25,000점 기준"
         )
+    rows = {}
     if summary:
-        print(
-            "유효는 집계 반장 수  리치 선언율은 각 모델의 선언 횟수 / 리치 가능 기회 (같은 국 반복 포함)"
+        watch_line(
+            "유효는 집계 반장 수  1~4위율은 전체 좌석 기준 WU/상대(%)  선언율은 리치 기회당 선언 비율 (같은 국 반복 포함)"
         )
-        report_view.summary_header()
     played = False
     for game in games:
         prefix = f"{game['step']:>4}회  {game['opponent']:<9}"
@@ -482,7 +481,9 @@ def show_results(
             continue
         played = True
         if summary:
-            report_view.summary_row(game)
+            rows[f"{game['step']:>4} {game['opponent']}"] = report_view.summary_row(
+                game
+            )
             continue
         if detail:
             print()
@@ -502,10 +503,12 @@ def show_results(
             print_rates(game["rates"])
         if detail:
             report_view.detail_rows(game)
+    if rows:
+        print_table("회차 상대", rows)
     if not played:
         print("집계된 대결 결과 없음")
     if status["next"]:
-        print(next_match(status))
+        watch_line(next_match(status))
 
 
 def journal(out, row):
