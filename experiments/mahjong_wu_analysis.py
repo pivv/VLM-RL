@@ -67,7 +67,7 @@ def completed(out):
     return games, sources
 
 
-def records(out, *, last=1, opponent=None, section=None, games=None):
+def records(out, *, last=1, opponent=None, section=None, games=None, grp_blocked=None):
     """Select the last N ready analyses independently per opponent."""
     if games is None:
         games, _ = completed(out)
@@ -80,6 +80,17 @@ def records(out, *, last=1, opponent=None, section=None, games=None):
         if last and counts[name] >= last:
             continue
         row = cached(out, game)
+        if (
+            section == "grp"
+            and grp_blocked is not None
+            and row
+            and not row.get("grp")
+            and row.get("grp_source") in (row.get("missing") or [])
+        ):
+            # A completed backfill can lack the original GRP. Keep looking
+            # for earlier usable matches without counting this as pending.
+            grp_blocked.append(row)
+            continue
         if row is None or (
             row.get("missing")
             and (
@@ -93,6 +104,17 @@ def records(out, *, last=1, opponent=None, section=None, games=None):
         selected.append(row)
         counts[name] += 1
     return selected, waiting
+
+
+def show_missing(rows, *, grp_only=False):
+    """A single historical GRP can be missing for every opponent at one step."""
+    groups = {}
+    for row in rows:
+        for reason in row.get("missing") or []:
+            if not grp_only or reason == row.get("grp_source"):
+                groups.setdefault((row["step"], reason), []).append(row["opponent"])
+    for (step, reason), names in groups.items():
+        print(f"{step}회 {', '.join(names)}  {reason}")
 
 
 def overview(rows):
@@ -299,9 +321,7 @@ def render(rows, section, detail=False):
         return
     if section == "overview":
         overview(rows)
-        for row in rows:
-            if row.get("missing"):
-                print(f"{row['opponent']}@{row['step']}  " + " · ".join(row["missing"]))
+        show_missing(rows)
         return
     if section in NOTES:
         print(NOTES[section])

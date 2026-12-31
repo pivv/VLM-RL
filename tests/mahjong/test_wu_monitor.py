@@ -138,6 +138,109 @@ def test_monitor_no_model_committed_only(tmp_path):
     assert "텐파이" in text and "new_metric" not in text and "\033" not in text
 
 
+def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
+    args = SimpleNamespace(view="train", out=tmp_path, detail=False)
+    cache = {}
+    launch = {
+        "start": "2026-12-31 12:00:00 UTC",
+        "start_unix": 200,
+        "revision": "abcdef012345",
+        "gpus": ["H100"] * 8,
+        "ppo_microbatch": 8192,
+        "normal_ppo": "mahjax",
+        "ddp": True,
+        "prism_batch": 2048,
+        "prism_actions": "seven",
+        "rank_prism": True,
+        "rank_prism_version": 6,
+        "prism_layout": "q2",
+        "prism_keep": {
+            "defense_sacrifice": 0.5,
+            "hand_change": 0.5,
+            "wait_switch": 1.0,
+        },
+        "prediction_prism_rate": 0.25,
+        "prism_response_weight": 0.1,
+    }
+    old = dict(launch, start_unix=100, revision="old", rank_prism_version=5)
+    info = {"sessions": [old], "event_mask": 0, "event_noise": 0, "event_shuffle": 0}
+    write_json(tmp_path / "run.json", info)
+    first = monitor.snapshot(args, "settings", cache)
+    assert "저장 대기" in first and "켬 v5" in first
+
+    log = tmp_path / "metrics.jsonl"
+    data = [
+        {"iteration": 1, "start": "normal", "learner_session": old},
+        {"iteration": 2, "start": "practice", "learner_session": launch},
+        {
+            "iteration": 3,
+            "start": "normal",
+            "learner_session": launch,
+            "standing.matches": 8192,
+            "standing.nominated": 7000,
+            "standing.s3.4.n": 3000,
+            "standing.w1.3.n": 14,
+        },
+    ]
+    log.write_text("".join(json.dumps(r) + "\n" for r in data))
+    write_json(tmp_path / "commit-0002.json", {"step": 2})
+    matching = monitor.snapshot(args, "settings", cache)
+    assert "저장 확인" in matching and "일반 1회" in matching
+    write_json(tmp_path / "run.json", dict(info, sessions=[old, launch]))
+    restart = monitor.snapshot(args, "settings", cache)
+    assert all(s in restart for s in ("다른 실행", "켬 v5", "켬 v6", "일반 1회"))
+    assert "서1국 14" not in restart
+
+    write_json(tmp_path / "commit-0003.json", {"step": 3})
+    text = monitor.snapshot(args, "settings", cache)
+    assert len(monitor.pages(text, 80, 24)) == 1
+    for term in (
+        "일반 3회",
+        "저장 확인",
+        "abcdef01",
+        "8,192",
+        "켬 v6",
+        "seven",
+        "기본 1 · Q 2",
+        "25.0%",
+        "×0.1",
+        "50.0%",
+        "100.0%",
+        "남3국 3,000",
+        "서1국 14",
+    ):
+        assert term in text
+    assert "켬 v5" not in text
+    write_json(tmp_path / "config.json", {"critic_mode": "vrpo"})
+    detail = subprocess.check_output(
+        [
+            sys.executable,
+            "-S",
+            "-m",
+            "experiments.mahjong_wu_monitor",
+            "train",
+            "--out",
+            str(tmp_path),
+            "--section",
+            "settings",
+            "--detail",
+        ],
+        text=True,
+    )
+    assert '"rank_prism_version": 6' in detail and '"critic_mode": "vrpo"' in detail
+    assert '"rank_prism_version": 5' not in detail
+
+
+def test_monitor_empty_out_reports_once(capsys):
+    with pytest.raises(SystemExit) as error:
+        monitor.main(["arena", "--out", "", "--section", "overview", "grp", "rank"])
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert output.err.count("$out") == 1 and "--out runs/" in output.err
+    assert not output.out
+
+
 def test_rotating_watch_timer_and_controls(monkeypatch, capsys):
     from contextlib import nullcontext
 
@@ -205,6 +308,57 @@ def test_cache_matches_journal_and_falls_back_per_opponent(tmp_path):
     assert waiting == ["epsilon@5", "epsilon@4"]
     selected, _ = analysis.records(tmp_path, games=games, last=None, opponent="mahjax")
     assert [r["step"] for r in selected] == [3, 1]
+
+
+def test_grp_monitor_groups_missing_original_and_uses_older_results(
+    tmp_path, monkeypatch
+):
+    games = [
+        _game(233, "mahjax"),
+        _game(233, "epsilon"),
+        _game(207, "epsilon"),
+        _game(207, "mahjax"),
+    ]
+    monkeypatch.setattr(analysis, "completed", lambda out: (games, {}))
+    reason = "당시 GRP SHA-256 불일치"
+    for game in (games[0], games[1], games[3]):
+        missing = game["step"] == 233
+        path = analysis.report.forecast_folder(tmp_path, game)
+        path.mkdir(parents=True)
+        write_json(
+            path / "analysis.json",
+            dict(
+                game,
+                version=analysis.VERSION,
+                source=game["forecast_key"],
+                grp_source=reason if missing else "grp-0379.pt",
+                missing=[reason] if missing else [],
+                grp=[]
+                if missing
+                else [
+                    {
+                        "wu": True,
+                        "rank": 3,
+                        "round": 7,
+                        "n": 2,
+                        "last": 1,
+                        "p4": 0.25,
+                        "brier": 0.16,
+                        "progress_brier": 0.20,
+                    }
+                ],
+            ),
+        )
+    args = SimpleNamespace(
+        view="arena", out=tmp_path, history=False, last=1, opponent=None, detail=False
+    )
+    text = monitor.snapshot(args, "grp", {})
+    assert "백필 대기 1건  epsilon@207" in text
+    assert "당시 GRP 확인 필요 2건" in text and text.count(reason) == 1
+    assert "mahjax@207 WU 남4국" in text
+    overview = monitor.snapshot(args, "overview", {})
+    assert "mahjax@233" in overview and "epsilon@233" in overview
+    assert overview.count(reason) == 1
 
 
 def test_backfill_defaults_to_all_and_supports_per_opponent_limit(

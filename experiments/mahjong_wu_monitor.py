@@ -1,11 +1,13 @@
 """Read-only WU views shared by one-shot reports and paged terminal monitors."""
 
 import argparse
+import json
 import os
 import select
 import shutil
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -16,11 +18,13 @@ from experiments import mahjong_wu_evaluation as evaluation
 from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_profile as profile
 from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_standings as standings
 
 SECTIONS = {
     "speed": ("gpu", "speed", "profile"),
     "train": (
         "learning",
+        "settings",
         "actor",
         "riichi",
         "predictor",
@@ -161,6 +165,112 @@ def predictions(rows, section, detail):
         print("역은 화료한 자리 기준. 부로로 확정된 역패는 예측에서 제외.")
     if not table and not amounts:
         print("해당 예측 표본 없음")
+
+
+def _rank_setting(session):
+    version = session.get("rank_prism_version")
+    if session.get("rank_prism") is False or version == 0:
+        return "끔"
+    if version:
+        return f"켬 v{version}"
+    return "켬" if session.get("rank_prism") else "-"
+
+
+def settings(out, info, row, detail):
+    """Compare the last launcher with the learner that committed normal play."""
+    launch = (info.get("sessions") or [{}])[-1]
+    saved = dict(row.get("learner_session") or {})
+    if "prism_response_weight" in row:
+        saved["prism_response_weight"] = row["prism_response_weight"]
+    print(f"{out}  최근 실행 {launch.get('start', '-')}")
+    if not row:
+        print("일반 갱신 저장 대기")
+    elif launch.get("start_unix") is None or saved.get("start_unix") is None:
+        print("실행 일치 여부 미확인  - 는 기록 없음")
+    elif launch["start_unix"] == saved["start_unix"]:
+        print("최근 실행에서 일반 갱신 저장 확인")
+    else:
+        print("마지막 일반 저장은 다른 실행 기록입니다. 최근 실행의 일반 저장 미확인.")
+
+    sources = {"최근 실행": launch}
+    if row:
+        sources[f"일반 {row['iteration']}회"] = saved
+    table = {}
+
+    def add(label, value):
+        table[label] = {k: value(s) for k, s in sources.items()}
+
+    add("코드", lambda s: (s.get("revision") or "-")[:8])
+    add("GPU 수", lambda s: str(len(s["gpus"])) if "gpus" in s else "-")
+    add("PPO 순전파 상한", lambda s: _number(s.get("ppo_microbatch"), ","))
+    add("순위 PRISM", _rank_setting)
+    add("후보", lambda s: s.get("prism_actions", "-"))
+    add("슬롯 배분", lambda s: s.get("prism_layout", "-"))
+    add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
+    add(
+        "나 vs 상대 보조",
+        lambda s: (
+            f"×{s['prism_response_weight']:g}"
+            if s.get("prism_response_weight") is not None
+            else "-"
+        ),
+    )
+    for key, name in (
+        ("defense_sacrifice", "공수판단"),
+        ("hand_change", "손패변화"),
+        ("wait_switch", "대기교체"),
+    ):
+        add(
+            f"{name} 유지",
+            lambda s, k=key: _number(s.get("prism_keep", {}).get(k), ".1%"),
+        )
+    display.print_table("설정", table)
+    if launch.get("normal_ppo"):
+        print(
+            f"최근 실행  일반 PPO {launch['normal_ppo']}  DDP {'켬' if launch.get('ddp') else '끔'}"
+            f"  PRISM 분기 상한 {_number(launch.get('prism_batch'), ',')}"
+        )
+    if all(k in info for k in ("event_mask", "event_noise", "event_shuffle")):
+        print(
+            f"Actor 교란  가림 {info['event_mask']:.1%}  확신도 {info['event_noise']:.1%}  대기 교환 {info['event_shuffle']:.1%}"
+        )
+    if info.get("no_normal_prism"):
+        print("최근 실행  일반 PRISM 전체 끔")
+    else:
+        if layout := launch.get("prism_layout"):
+            print("최근 실행  반장당 상한  " + prism.allocation(layout))
+        if launch.get("rank_prism_version") == 6 and launch.get("rank_prism", True):
+            print(
+                "순위 v6  남3·4국과 서1~4국 합쳐 최대 1지점  4·3·2·1위 40·40·10·10% 우선"
+            )
+    if row.get("standing.matches"):
+        print(
+            f"일반 {row['iteration']}회  순위 대상 {row['standing.matches']:,}반장  후보 {row.get('standing.nominated', 0):,}건"
+        )
+        if saved.get("rank_prism_version", 0) >= 6:
+            standings.show_rounds(Counter(row))
+    elif saved.get("rank_prism"):
+        print(f"일반 {row['iteration']}회  순위 PRISM 실행 기록 없음")
+    if detail:
+        for title, values in (
+            ("run.json  최근 실행", launch),
+            ("metrics.jsonl  마지막 일반 저장", row.get("learner_session")),
+            (
+                "run.json  실행 설정",
+                {k: v for k, v in info.items() if k not in ("sessions", "schedule")},
+            ),
+            (
+                "config.json  학습 설정",
+                review.read(out / "config.json")
+                if (out / "config.json").is_file()
+                else None,
+            ),
+        ):
+            print(title)
+            if values:
+                print(json.dumps(values, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print("기록 없음")
 
 
 def training(rows, info, section, detail, last):
@@ -362,8 +472,13 @@ def arena(args, section, cache):
     if cache.get("journal") != stamp:
         cache["games"] = analysis.completed(args.out)[0]
         cache["journal"] = stamp
+    grp_blocked = []
     rows, waiting = analysis.records(
-        args.out, section=section, games=cache["games"], **options
+        args.out,
+        section=section,
+        games=cache["games"],
+        grp_blocked=grp_blocked,
+        **options,
     )
     if waiting:
         print(
@@ -371,6 +486,11 @@ def arena(args, section, cache):
             + "  ".join(waiting[:5])
             + (" …" if len(waiting) > 5 else "")
         )
+    if grp_blocked:
+        print(f"당시 GRP 확인 필요 {len(grp_blocked)}건")
+        analysis.show_missing(grp_blocked, grp_only=True)
+        if not rows:
+            return
     analysis.render(rows, section, args.detail)
 
 
@@ -382,6 +502,29 @@ def read_section(args, section, cache):
         return arena(args, section, cache)
     pointer = review.latest(args.out)
     step = review.read(pointer)["step"] if pointer else 0
+    if section == "settings":
+        # A restart updates run.json before the next checkpoint. Reuse only
+        # committed metrics, even if the learner is appending another update.
+        if cache.get("step") == step:
+            rows = cache["rows"]
+        else:
+            if cache.get("settings_step") != step:
+                cache["settings_rows"] = (
+                    review.recent_normal(args.out, step, 1)
+                    if pointer
+                    else profile.read(args.out, samples=False)
+                )
+                cache["settings_step"] = step
+            rows = cache["settings_rows"]
+        row = next(
+            (
+                r
+                for r in reversed(rows)
+                if r.get("start") == "normal" and not r.get("metrics_incomplete")
+            ),
+            {},
+        )
+        return settings(args.out, review.read(args.out / "run.json"), row, args.detail)
     if cache.get("step") != step:
         cache["rows"] = profile.read(args.out, samples=False)
         cache["info"] = review.read(args.out / "run.json")
@@ -418,6 +561,7 @@ def pages(text, columns, lines):
             header = None
         elif line.split(" | ", 1)[0].strip() in (
             "항목",
+            "설정",
             "대상",
             "회차",
             "회차 상대",
@@ -530,7 +674,7 @@ def main(argv=None):
         epilog="  ".join(f"{v}  {' '.join(names)}" for v, names in SECTIONS.items()),
     )
     p.add_argument("view", choices=(*SECTIONS, "all"))
-    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--out", required=True)
     p.add_argument("--section", nargs="+", default=["all"])
     p.add_argument("--detail", action="store_true")
     p.add_argument(
@@ -546,6 +690,11 @@ def main(argv=None):
     span.add_argument("--last", type=int)
     span.add_argument("--history", action="store_true")
     args = p.parse_args(argv)
+    if not args.out.strip():
+        p.error(
+            "--out 값이 비어 있습니다. $out 변수를 확인하거나 --out runs/wu-ftt-192-placement 처럼 경로를 직접 지정하세요."
+        )
+    args.out = Path(args.out)
     if args.view not in ("all", "arena") and (args.opponent or args.history):
         p.error("--opponent and --history apply to arena")
     if any(n is not None and n < 1 for n in (args.last, args.watch)):

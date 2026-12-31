@@ -1000,12 +1000,12 @@ out=runs/wu-ftt-192-placement
 bash scripts/mahjong_wu.sh watch all --out "$out"
 ```
 
-세 화면을 별도로 쓸 때는 아래에서 한 줄씩 각 창에 실행한다. 속도는 학습 GPU가 있는 노드에서 본다. 학습과 아레나는 실행 폴더가 보이는 CPU 노드에서도 조회할 수 있다. 시스템 `watch`로 감쌀 필요가 없다.
+세 화면을 별도로 쓸 때는 아래에서 한 줄씩 각 창에 실행한다. 새 셸에서는 `out`을 다시 지정하거나 아래처럼 경로를 직접 쓴다. 속도는 학습 GPU가 있는 노드에서 본다. 학습과 아레나는 실행 폴더가 보이는 CPU 노드에서도 조회할 수 있다. 시스템 `watch`로 감쌀 필요가 없다.
 
 ```bash
-bash scripts/mahjong_wu.sh watch speed --out "$out" --interval 5
-bash scripts/mahjong_wu.sh watch train --out "$out" --interval 10
-bash scripts/mahjong_wu.sh watch arena --out "$out" --interval 15
+bash scripts/mahjong_wu.sh watch speed --out runs/wu-ftt-192-placement --interval 5
+bash scripts/mahjong_wu.sh watch train --out runs/wu-ftt-192-placement --interval 10
+bash scripts/mahjong_wu.sh watch arena --out runs/wu-ftt-192-placement --interval 15
 ```
 
 tmux 세션 안에서 세 창을 한꺼번에 만들 때는 다음을 한 번 실행한다.
@@ -1031,6 +1031,7 @@ done
 | speed | `speed` | 현재 실행의 일반 갱신 속도와 잔여 시간, 이전 실행 대비 변화, 상세에서 추론·롤인·학습 구간 |
 | speed | `profile` | 최근 수집·분기·PPO 처리 시간과 병목, 상세에서 구간 분포·표본 메모리 |
 | train | `learning` | Actor·Critic 손실, KL, 엔트로피, 기울기, 학습률, 상세에서 기존 학습 통계 |
+| train | `settings` | 최근 실행과 마지막 일반 저장의 코드·GPU·PPO·PRISM 설정, 순위 PRISM 실행 건수, 상세에서 원본 설정 |
 | train | `actor` · `riichi` | 자기대국 화료·방총·울기·리치 선택률, 선제·추격, 보류 후 재선언, 첫 기회 이후 결과 |
 | train | `predictor` · `defense` | 텐파이·샨텐·유효패·대기 폭·론·울기·타점, 공수·리치·다마, 손패 내 론 구분과 안전패 선택 |
 | train | `response` | 나 vs 상대의 행동별 론·방총·쯔모, 상세에서 반응·역전·실점·수입과 저장된 세부 지표 |
@@ -1047,6 +1048,15 @@ done
 
 `--section` 생략 시 해당 화면의 모든 섹션을 표시한다. 여러 이름을 공백으로 나열할 수 있다. `all`에서 양쪽에 같은 이름이 있으면 학습과 아레나 모두 표시한다. `monitor`는 한 번 출력한다. `watch`도 파이프 또는 파일로 보낼 때는 한 번만 출력한다. 긴 상세 통계는 파일로 남겨 검색할 수 있다.
 
+재개 직후 설정은 아래 명령으로 확인한다. `jq`는 필요 없다.
+
+```bash
+bash scripts/mahjong_wu.sh monitor train --out runs/wu-ftt-192-placement --section settings
+bash scripts/mahjong_wu.sh watch train --out runs/wu-ftt-192-placement --section settings prism
+```
+
+`최근 실행`은 `run.json`에 마지막으로 기록된 실행이다. `일반 N회`는 저장이 확정된 일반 갱신 중 상세 기록이 있는 마지막 회차의 학습기 설정이다. 실행 시각이 다르면 두 열을 구분해 읽는다. `순위 PRISM`이 양쪽 모두 `켬 v6`이면 서입을 포함하는 설정이며, 실제 실행 횟수는 해당 회차의 국별 실행에서 확인한다. `--detail` 또는 `d`로 최근 실행과 학습기의 기록, 일정과 이전 실행을 생략한 `run.json` 설정, `config.json`을 조회할 수 있다.
+
 학습 화면에서는 버림패 주변 대기와 부로별 역을 `yaku`에 함께 표시한다. 두 항목만 따로 보려면 `--section river meld`를 쓴다. 삼색동각은 숫자 1~9의 예측을 합쳐 상대 화료 표본에서 평가한다. 해당 역이 한 번도 없으면 AUC를 `-`로 표시하고 양성 건수와 Brier는 그대로 제공한다.
 
 ```bash
@@ -1060,6 +1070,8 @@ bash scripts/mahjong_wu.sh monitor all --out "$out" --detail > "$out/monitor.txt
 학습은 확정된 갱신만 사용한다. 자기대국은 기본 최근 5회, PRISM은 10회, 속도는 3회다. 예측기 상세는 마지막으로 측정한 일반 갱신과 그 직전 측정치를 쓴다. 아레나 성적은 기본 최근 3회차이고 백필 통계는 상대별 최근 완료 1건이다. `--last N`으로 범위를 조절한다. 아레나의 `--history`는 과거 대결까지 회차별로 표시한다. 훈련 표본과 실전 표본은 구분해서 읽는다. 특히 샨텐은 학습에서 직전 타패 계획이 남은 국면, 아레나에서 당시 손패로 복원 가능한 국면을 쓴다.
 
 #### 아레나 전체 백필
+
+아레나 `grp` 화면에서는 백필이 완료됐지만 당시 GRP를 확인할 수 없는 대결을 `당시 GRP 확인 필요`로 따로 집계한다. 같은 회차의 여러 상대에게 동일한 문제가 있으면 사유를 한 번만 표시한다. 이 경우에도 상대별로 이전에 분석된 GRP 결과를 계속 보여 준다.
 
 같은 실행 폴더를 읽고 쓸 수 있는 별도 GPU 노드에서 실행한다. 완료된 상대별 대결을 과거분까지 찾아 유효 시드 쌍의 두 배치를 처리한다. 학습 및 아레나를 재시작할 필요가 없다.
 
