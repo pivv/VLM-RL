@@ -343,8 +343,8 @@ class MissingCheckpoint(Exception):
     pass
 
 
-def prepare(args, game, source, checkpoint):
-    """Reuse the same archive as legacy arena-audit and verify both lineups."""
+def paired_jobs(args, game, source):
+    """Check the journal, model and both lineups before any replay."""
     step, name = game["step"], game["opponent"]
     options = SimpleNamespace(
         arena=args.out / "arena-progress" / f"{step:04}",
@@ -366,6 +366,37 @@ def prepare(args, game, source, checkpoint):
     digest = source["result"]["A"]["sha256"]
     if len(jobs) != game["pairs"] * 2 or jobs[0][2]["model"] != digest:
         raise ValueError("대결 모델 또는 시드 수 불일치")
+    return options, jobs, folder, digest
+
+
+def draw_gate(args, game, source, checkpoint):
+    from experiments.mahjong_wu_draw_gate import evaluate
+
+    label = f"{game['opponent']}@{game['step']}"
+    if not args.refresh and analysis.cached(args.out, game, draw=True):
+        print(f"{label}  쯔모 게이트 대조 재사용", flush=True)
+        return True
+    _, jobs, folder, digest = paired_jobs(args, game, source)
+    model = checkpoint.get(folder, digest)
+    if model is None:
+        return False
+    print(f"{label}  Actor 34패 쯔모 전망 사용·제거 비교", flush=True)
+    row = {
+        "version": analysis.DRAW_VERSION,
+        "source": game["forecast_key"],
+        "step": game["step"],
+        "opponent": game["opponent"],
+        "model": digest,
+        "pairs": game["pairs"],
+        "draw": evaluate(jobs, model, args.batch),
+    }
+    write_json(report.forecast_folder(args.out, game) / "draw-gate.json", row)
+    return True
+
+
+def prepare(args, game, source, checkpoint):
+    """Reuse the same archive as legacy arena-audit and verify both lineups."""
+    options, jobs, folder, digest = paired_jobs(args, game, source)
     # Archived oracle decisions are usable even if the checkpoint was removed.
     for _, dest, _, _ in jobs:
         if dest.exists():
@@ -536,7 +567,13 @@ def main(argv=None):
     parser.add_argument(
         "--gpus", type=int, default=1, help="Parallel GPU workers per match"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--draw-gate",
+        action="store_true",
+        help="only compare WU choices with the Actor 34-draw gate on and off",
+    )
+    mode.add_argument(
         "--light",
         action="store_true",
         help="Only restore WU discard stats, offline unless --device is set",
@@ -549,7 +586,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.light:
         args.device = args.device or "cuda"
-    if args.gpus > 1 and (args.light or args.device != "cuda"):
+    if args.gpus > 1 and (args.light or args.draw_gate or args.device != "cuda"):
         parser.error("--gpus requires full CUDA backfill")
     if (
         min(args.batch, args.gpus) < 1
@@ -584,13 +621,21 @@ def main(argv=None):
     checkpoint = Checkpoint(args)
     failures = 0
     pending = []
+    task = (
+        "쯔모 게이트 대조"
+        if args.draw_gate
+        else "WU 타패만"
+        if args.light
+        else "전체 분석"
+    )
     print(
-        f"대결 {len(games)}건  {'WU 타패만' if args.light else '전체 분석'}  "
+        f"대결 {len(games)}건  {task}  "
         f"최신 회차부터  {games[0]['step']}회 → {games[-1]['step']}회",
         flush=True,
     )
-    if not args.light:
+    if not args.light and not args.draw_gate:
         checkpoint.retain_grps(games)
+    run = draw_gate if args.draw_gate else rebuild
     with wt_batch.feature_backend("cpu"):
         for game in games:
             key = game["step"], game["opponent"]
@@ -600,7 +645,7 @@ def main(argv=None):
                 with lock(dest / "backfill.lock", wait=False):
                     if args.light:
                         restore_forecast(args, game, sources[key], checkpoint)
-                    elif not rebuild(args, game, sources[key], checkpoint):
+                    elif not run(args, game, sources[key], checkpoint):
                         pending.append(f"{key[1]}@{key[0]}")
             except (OSError, KeyError, ValueError, RuntimeError) as exc:
                 print(f"{key[0]}회 {key[1]} 복원 실패  {exc}", flush=True)

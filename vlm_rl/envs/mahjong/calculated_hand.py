@@ -452,12 +452,21 @@ def placement_options(
 class CalculatedInput(nn.Module):
     """Each tower projects the same frozen inputs using its own weights."""
 
-    def __init__(self, width, *, oracle=False, rival_settlement=False, hand_end=False):
+    def __init__(
+        self,
+        width,
+        *,
+        oracle=False,
+        rival_settlement=False,
+        hand_end=False,
+        quotes_only=False,
+    ):
         super().__init__()
         self.oracle = oracle
-        inputs = ORACLE_FIELDS if oracle else INPUTS + placement.FEATURES + 3
-        if hand_end:
-            inputs += 4
+        rank_width = (
+            placement.WIDTH if quotes_only else placement.FEATURES + 4 * hand_end
+        )
+        inputs = ORACLE_FIELDS if oracle else INPUTS + rank_width + 3
         extra = 3 * (SETTLEMENT_FIELDS - 1) if rival_settlement else 0
         self.project = nn.Linear(inputs + extra, width, bias=False)
         self.reach = None if oracle else nn.Linear(width, width, bias=False)

@@ -3146,11 +3146,16 @@ def _optimize(
                 metrics["gate_balance"] += len(ix) / n * penalty.detach()
             if auxiliary:
                 values = _loss_vector(vectors, auxiliary, len(ix) / n, "aux_")
-                if call_weight:
+                actor_rank = getattr(policy, "actor_placement", False)
+                if call_weight or actor_rank:
                     weights = wu_fast.constant(
                         values,
                         tuple(
-                            call_weight if key.startswith("open_") else aux_weight
+                            call_weight
+                            if key.startswith("open_")
+                            else aux_weight * placement.ACTOR_LOSS_FACTOR
+                            if actor_rank and key == "rank_nll"
+                            else aux_weight
                             for key in auxiliary
                         ),
                     )
@@ -4585,6 +4590,7 @@ def main(argv=None, *, runtime=None):
         reader_counts_only=args.reader_counts_only,
         canonical_suits=args.canonical_suits,
         public_interaction=args.public_interaction,
+        actor_placement=args.actor_placement,
         opponent_style=args.opponent_style,
         action_outcomes=args.action_outcomes,
         oracle_draws=args.oracle_draws,

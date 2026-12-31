@@ -14,7 +14,16 @@ from experiments.mahjong_wu_diagnostics import Predictions
 from experiments.mahjong_wu_fork import fork
 from experiments.run_storage import digest, write_json
 from vlm_rl.envs.mahjong import calculated_hand as calc
-from vlm_rl.envs.mahjong import opponents, wu_fast, wu_interaction, wu_link, wu_resident
+from vlm_rl.envs.mahjong import (
+    decision_tokens,
+    opponents,
+    placement,
+    vrpo,
+    wu_fast,
+    wu_interaction,
+    wu_link,
+    wu_resident,
+)
 
 from .test_wu_ftt import build, cli, mixed, options, ppo, setup
 from .test_wu_responses import READY, build_policy, deal, read
@@ -139,17 +148,24 @@ def test_native_held_release_physical_copy_and_direction():
     assert row[2, 6] == -1
 
 
-def test_fork_recovery_and_optimizer(tmp_path):
-    run = setup("--ftt-model")
+@pytest.mark.parametrize(
+    "public,actor_rank", [(False, False), (False, True), (True, True)]
+)
+def test_fork_recovery_and_optimizer(tmp_path, public, actor_rank):
+    args = ("--public-interaction", "--no-actor-placement") if public else ()
+    run = setup("--ftt-model", *args)
     cfg = ppo.training_config(build(run))
     old = mixed.policy_from_config(cfg)
     with torch.no_grad():
-        old.actor_style.weight[:, -1].fill_(1.25)
+        if not public:
+            old.actor_style.weight[:, -1].fill_(1.25)
     adam = SettlementAdam(old.parameters())
     for name, p in old.named_parameters():
         if name in (
             "actor_passage.weight",
             "placement_option.weight",
+            "placement_head.readout.weight",
+            "actor_decoder.forecast.project.weight",
         ) or name.startswith("critic_encoder.layers.0."):
             p.grad = torch.ones_like(p)
     adam.step()
@@ -168,7 +184,7 @@ def test_fork_recovery_and_optimizer(tmp_path):
     }
     recovery.commit(src, saved, False)
     (src / "grp.pt").write_bytes(b"later")
-    fork(src, dst)
+    fork(src, dst, actor_placement=actor_rank)
     assert (src / "grp.pt").read_bytes() == b"later"
     assert (dst / "grp.pt").read_bytes() == b"committed"
     with pytest.raises(ValueError):
@@ -186,12 +202,37 @@ def test_fork_recovery_and_optimizer(tmp_path):
     assert ppo.compatible_resume(state["config"], new_cfg, completed=1)
     assert len((dst / "metrics.jsonl").read_text().splitlines()) == 1
     assert evaluation.plan_for_run(meta, dst)[0].model == "fork-original.pt"
-    assert not mixed.load(dst / "models" / "fork-original.pt").public_interaction
+    assert mixed.load(dst / "models" / "fork-original.pt").public_interaction == public
     new = mixed.policy_from_config(new_cfg)
     ppo.upgrade_opponent_style(new, state)
     new.load_state_dict(state["policy"])
     opt = SettlementAdam(new.parameters())
     opt.load_state_dict(state["optimizer"])
+    assert new.actor_placement == actor_rank
+    if actor_rank:
+        assert not hasattr(new, "placement_option")
+        assert new.placement_head.readout.weight not in opt.state
+        name = "actor_decoder.forecast.project.weight"
+        original = dict(old.named_parameters())[name]
+        p = dict(new.named_parameters())[name]
+        left = calc.INPUTS + placement.WIDTH
+        for a, b in (
+            (p, original),
+            (opt.state[p]["exp_avg"], adam.state[original]["exp_avg"]),
+        ):
+            torch.testing.assert_close(
+                a, torch.cat((b[:, :left], b[:, left + 10 :]), 1)
+            )
+        if public:
+            torch.testing.assert_close(
+                new.actor_passage.weight, old.actor_passage.weight
+            )
+            torch.testing.assert_close(
+                new.actor_interaction.weight, old.actor_interaction.weight
+            )
+        p.grad = torch.ones_like(p)
+        opt.step()
+        return
     assert not new.actor_interaction.weight[:, 1:].detach().any()
     torch.testing.assert_close(
         new.actor_interaction.weight[:, 0], old.actor_style.weight[:, -1]
@@ -250,3 +291,84 @@ def test_native_declaration_deals_in_before_a_reply():
     truth[0, wu_link.INTERACTION] = 1
     wu_resident.run(pool, "wu_resolve", 1, cursor, events, truth)
     assert truth[0, wu_link.INTERACTION] == -1
+
+
+def test_actor_rank_output_uses_action_rows_and_trains_only_actor():
+    model, x = sample()
+    assert model.actor_placement
+    assert model.placement_head.readout.weight.shape == (8, 192)
+    assert not hasattr(model, "placement_state")
+    assert not hasattr(model, "placement_option")
+    logs = []
+    with model.placement_head.register_forward_hook(lambda *args: logs.append(1)):
+        usual = model(x, actor_only=True)[0]
+        assert not logs
+        logits, _, forecast = model(x, actor_only=True, forecast_predictions=True)
+        assert len(logs) == 1
+    torch.testing.assert_close(logits, usual)
+    torch.testing.assert_close(
+        model(x, observer_only=True)[-1].rank_logits, forecast.rank_logits
+    )
+    assert not forecast.placement_features.requires_grad
+    valid = x[2][..., 0] > 0
+    assert not forecast.placement_features[~valid].any()
+    for start, scores in ((9, forecast.rank_logits), (15, forecast.hand_rank_logits)):
+        torch.testing.assert_close(
+            forecast.placement_features[..., start : start + 4][valid],
+            scores[valid].softmax(-1),
+        )
+    loss = sum(
+        placement.rank_loss(z, torch.tensor([0, 0]), torch.tensor([2, 1]))
+        for z in (forecast.rank_logits, forecast.hand_rank_logits)
+    )
+    loss.backward()
+    assert model.placement_head.readout.weight.grad.abs().sum() > 0
+    assert model.encoder.layers[0].linear1.weight.grad.abs().sum() > 0
+    for name, param in model.named_parameters():
+        if name.startswith("critic") or vrpo._opponent_predictor(name):
+            assert param.grad is None, name
+    with torch.no_grad():
+        model.placement_head.readout.bias[0] += 20
+        changed, _, other = model(x, actor_only=True, forecast_predictions=True)
+        torch.testing.assert_close(changed, usual)
+        assert not torch.equal(other.placement_features, forecast.placement_features)
+
+
+def test_matching_discard_and_declaration_use_distinct_final_tokens():
+    choices = torch.tensor([[[1, -1, 3], [1, 1, 3], [3, 0, 1], [2, 0, 0]]])
+    encoded = torch.arange(19).reshape(1, 19, 1)
+    assert decision_tokens.action_rows(encoded, choices).flatten().tolist() == [
+        3,
+        16,
+        17,
+        18,
+    ]
+
+
+@torch.inference_mode()
+def test_draw_audit_recalculates_previews_and_restores_actor(monkeypatch):
+    from experiments import mahjong_wu_draw_gate as audit
+
+    model = build_policy("--public-interaction")
+    views = [deal(READY, [31]).observation]
+    view = views[0]
+    gate = model.actions.draw_encoder
+    gate.query.bias[-1] = 4.0
+    normal = model.action_logits(views)
+    selected = audit.choose_greedy(view.choices, normal[0], model)
+    choice = view.choices[selected]
+    move = {
+        "seat": view.seat,
+        "forced": False,
+        "index": selected,
+        "action": [choice.kind, *choice.tiles],
+    }
+    monkeypatch.setattr(audit, "read_game", lambda job: ({"moves": [move]}, [True] * 4))
+    monkeypatch.setattr(audit, "replay_views", lambda data, moves: views)
+    updates = []
+    with gate.register_forward_hook(lambda *args: updates.append(1)):
+        result = audit.evaluate([None], model, 1)
+    assert len(updates) >= 4  # preview and actual decision in both conditions
+    assert result["전체"]["reproduced"] == 1
+    assert result["리치 기회"]["tv"] > 0
+    torch.testing.assert_close(model.action_logits(views), normal)

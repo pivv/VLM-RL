@@ -63,7 +63,7 @@ WATCH_GROUPS = {
     },
     "arena": {
         "match": ("timing",),
-        "riichi": ("situations",),
+        "riichi": ("situations", "draw"),
         "predictor": ("river", "meld", "yaku"),
         "defense": ("diagnosis", "safety", "q"),
         "rank": ("overview", "grp", "endgame"),
@@ -213,6 +213,8 @@ def settings(out, info, row, detail):
         print(
             "네 좌석 공개 상호작용 1층  Actor 네 좌석 확률 입력  개인 예측 PRISM 보조 끔"
         )
+        if info.get("actor_placement"):
+            print("Actor 끝단 순위 보조  국 정산·반장 최종 1~4위  순위 확률 입력 끔")
         if origin := info.get("fork"):
             print(f"원본 {origin['source']}  저장 {origin['step']}회에서 분기")
     if not row:
@@ -446,6 +448,10 @@ def training(rows, info, section, detail, last, *, compact=False):
         }[section]
         recent = (rows if section == "learning" else normal)[-window:]
         if section == "rank":
+            if info.get("actor_placement"):
+                start = info.get("fork", {}).get("step", 0)
+                recent = [r for r in recent if r["iteration"] > start]
+                print("Actor 끝단 순위 보조  순위 확률 입력 끔  분기 이후 일반 갱신")
             print(
                 "실제 행동과 PRISM 순위 표본의 학습 손실. 실전 확률 검증은 arena rank."
             )

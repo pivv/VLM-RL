@@ -205,13 +205,14 @@ bash scripts/mahjong_wu.sh train-arena --gpus 2 --skip-checks \
 
 화면에서 `분기 배정`과 `직전 분기`로 대기 중 가동률과 대국 종료 후 소요 시간을 확인한다. `추론/배치`는 수집 단계의 예측기와 Actor, Critic 시간을 보여준다. DDP의 `학습 표본`은 첫 optimizer 갱신부터 16회 간격으로 기본 순전파 내부와 예측 손실 계산을 잰다. 이 시간은 기존 순전파와 손실에 이미 포함된다. 예측 손실에는 진단 계산이 포함되며 역전파와 DDP 통신은 함께 표시한다. 완료된 이벤트만 읽으므로 표본을 기다리기 위한 동기화는 없다. `bash scripts/mahjong_wu.sh profile --out runs/wu-vrpo-6x128 --last 20`으로 저장된 구간을 비교한다.
 
-### 기존 FTT에서 네 좌석 공개 예측으로 분기하기
+### 기존 FTT에서 네 좌석 공개 예측과 Actor 순위 보조 학습으로 분기하기
 
-마지막으로 저장된 FTT placement 체크포인트를 새 폴더로 한 번 변환한다. 원본 학습과 동시에 분기할 때는 파일을 읽는 사이에 체크포인트가 순환 삭제되면 다시 실행한다. `--out`은 아직 없는 폴더여야 한다.
+마지막으로 저장된 FTT placement 체크포인트를 새 폴더로 한 번 변환한다. 이미 공개 예측으로 분기했다면 `src`에 그 폴더를 지정한다. 이때 예측기까지 그대로 이어받고 순위 예측 경로만 교체한다. 원본 학습과 동시에 분기할 때는 파일을 읽는 사이에 체크포인트가 순환 삭제되면 다시 실행한다. `--out`은 아직 없는 폴더여야 한다.
 
 ```bash
-out=runs/wu-ftt-192-interaction
-bash scripts/mahjong_wu.sh fork-interaction --from runs/wu-ftt-192-placement --out "$out"
+src=runs/wu-ftt-192-placement
+out=runs/wu-ftt-192-actor-rank
+bash scripts/mahjong_wu.sh fork-interaction --from "$src" --out "$out"
 bash scripts/mahjong_wu.sh ftt --out "$out"
 ```
 
@@ -221,13 +222,28 @@ bash scripts/mahjong_wu.sh ftt --out "$out"
 - 첫 `previous` 상대는 원본의 분기 시점 모델이다. 이후에는 새 폴더의 직전 평가 모델을 사용한다. 과거 대결은 원본 폴더에서 조회한다.
 - 공개 이력과 자리별 34패를 읽은 뒤 네 좌석이 한 층에서 전체 공개판을 참조한다. 공개 예측에 내 손패를 넣지 않는다. 네 좌석에 공통으로 적용하는 출력은 다음 타패의 리치·다마, 쯔모와 수입, 34패별 방출 확률이다. 방출은 현재 들고 있는 실물 패가 이번 결정을 마친 뒤 다음 세 번의 타패 안에 나오는 경우다. 안전패를 포함하며 나중에 뽑은 같은 패는 제외한다.
 - 좌석 간 12방향으로 밀기·내리기, 수비 전환, 방총과 실점 및 역전, 상대의 다음 타패에 대한 부로를 학습한다. 선언·치·퐁·대명깡·평상시 다섯 조건 중 관측한 것만 학습한다. 평상시에는 일반 타패, 다마와 패스가 함께 들어간다. 이 값은 행동별 인과 효과를 뜻하지 않는다.
-- Actor에 본인 포함 네 자리의 확률과 조건부 점수를 전달한다. 타패별 직접 위험과 쯔모 전망은 별도로 계산한다. 행동별 순위 예측은 계산 전망과 해당 공개 조건의 네 자리 값을 함께 읽고 국 정산 및 반장 최종 1~4위를 출력한다. Critic은 기존 오라클 전망을 유지한다.
+- Actor에 본인 포함 네 자리의 확률과 조건부 점수를 전달한다. 타패별 직접 위험과 쯔모 전망은 별도로 계산한다. Critic은 기존 오라클 전망을 유지한다.
+- 새 순위 헤드는 Actor 마지막 층에서 일반 타패는 손패 토큰, 리치와 울기 등은 행동 토큰을 읽고 행동별로 국 정산 및 반장 최종 1~4위를 예측한다. 정산 계산값은 유지하고 기존 순위 예측 입력 10열과 해당 Adam 상태를 제거한다. 새 헤드는 처음부터 학습하며 기본 순위 손실 계수는 0.01이다. 순위 손실은 Actor까지 역전파되고 예측 결과는 정책 입력에 넣지 않는다. 개인 손패 모델에서 공개 예측만 변경하는 대조군을 만들려면 분기 명령에 `--no-actor-placement`를 붙인다.
 
 ```bash
-bash scripts/mahjong_wu.sh watch train --out runs/wu-ftt-192-interaction --section settings response rank
+bash scripts/mahjong_wu.sh watch train --out "$out" --section settings response rank
 ```
 
 분기 후 첫 일반 갱신부터 `response`에서 여유패와 좌석 간 반응의 AUC, Brier, 예측률과 실측률을 확인한다. 아레나의 선언 후와 보류 후 비교에서는 각각 선언과 평상시 예측을 해당 실제 선택에 대조한다.
+
+### 행동별 34종 쯔모 전망과 리치 선택 규칙 대조
+
+완료한 아레나가 있는 폴더를 지정한다. 기본은 GPU 한 장이며 아래 예시는 epsilon과의 최신 대결만 재생한다. `--opponent epsilon`을 빼면 상대별로 최근 대결을 사용한다.
+
+```bash
+src=runs/wu-ftt-192-placement
+bash scripts/mahjong_wu.sh arena-backfill --out "$src" --draw-gate --opponent epsilon --last 1
+bash scripts/mahjong_wu.sh monitor arena --out "$src" --section draw --detail --last 1
+```
+
+당시 WU의 강제 수를 제외하고 같은 국면에서 Actor의 쯔모 전망 게이트 출력만 제거한다. 각 조건에서 리치와 울기 후속 타패 제안도 다시 계산한다. `draw-gate.json`은 일반 백필과 별도로 저장하고 다음 조회에서 재사용한다. `--refresh`는 대조를 다시 계산한다.
+
+패보 선택 재현율을 먼저 확인한다. 평균 TV는 전체 행동 확률 차이 절댓값 합의 절반이다. 정상과 제거의 차이는 게이트 민감도, 정상과 개별 1위의 차이는 동일한 정상 출력에서 선언·보류를 먼저 고르는 규칙의 영향이다. 이후 대국 성적은 측정하지 않는다.
 
 ### H100 8장으로 FTT를 시작하고 2장에서 이어서 학습하기
 

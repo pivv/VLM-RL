@@ -1,4 +1,4 @@
-"""Score the four final-rank probabilities supplied to the actor on real WU moves."""
+"""Score final-rank probabilities on real WU moves."""
 
 from collections import defaultdict
 from functools import lru_cache
@@ -59,9 +59,8 @@ def representative(view, index):
     return next(i for i, c in enumerate(view.choices) if key(c) == actual)
 
 
-@torch.inference_mode()
-def replay(data, moves, model, batch):
-    """Replay recorded choices without simulating alternatives or using the critic."""
+def replay_views(data, moves):
+    """Recover selected observations in recorded action order."""
     views = []
     wanted = {id(row) for row in moves.values()}
 
@@ -78,6 +77,13 @@ def replay(data, moves, model, batch):
         moves
     ):
         raise ValueError(f"패보 재생 결과 불일치  {seed}")
+    return views
+
+
+@torch.inference_mode()
+def replay(data, moves, model, batch):
+    """Replay recorded choices without simulating alternatives or using the critic."""
+    views = replay_views(data, moves)
     selected = [
         representative(view, move["index"])
         for view, move in zip(views, moves.values(), strict=True)

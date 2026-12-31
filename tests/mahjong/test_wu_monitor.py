@@ -783,3 +783,53 @@ def test_archive_upgrade_only_accepts_matching_source(tmp_path):
     source.write_text('{"changed":true}')
     with pytest.raises(ValueError, match="분석과 입력 불일치"):
         audit.record(args, jobs=jobs, resolve=resolve, upgrade=True)
+
+
+def test_draw_gate_choice_rule_and_independent_cache(tmp_path, capsys):
+    from collections import defaultdict
+
+    from experiments.mahjong_wu_draw_gate import record
+
+    # Both declarations together win the gate, but the single most likely
+    # action is an ordinary cut. Disabling draws flips only the declaration.
+    choices = [
+        SimpleNamespace(kind=k, tiles=(t,))
+        for k, t in (("discard", 0), ("discard", 4), ("riichi", 0), ("riichi", 4))
+    ]
+    view = SimpleNamespace(
+        choices=choices,
+        drawn=False,
+        seat=0,
+        seats=[SimpleNamespace(reached=i == 2, melds=[]) for i in range(4)],
+    )
+    stats = defaultdict(Counter)
+    record(
+        stats,
+        view,
+        2,
+        torch.tensor([0.4, 0.05, 0.30, 0.25]).log(),
+        torch.tensor([0.5, 0.05, 0.25, 0.2]).log(),
+        SimpleNamespace(decision_tokens=True),
+    )
+    c = stats["추격"]
+    assert c["tv"] == pytest.approx(0.1)
+    assert c["reach"] == c["down"] == c["joint_down"] == c["changed"] == 1
+    assert c["cut"] == c["joint"] == c["off"] == 0
+    assert c["reproduced"] == 1
+    game = _game(7, "epsilon")
+    dest = analysis.report.forecast_folder(tmp_path, game)
+    dest.mkdir(parents=True)
+    row = dict(
+        game, version=analysis.DRAW_VERSION, draw=stats, source=game["forecast_key"]
+    )
+    write_json(dest / "draw-gate.json", row)
+    assert analysis.cached(tmp_path, game) is None
+    assert analysis.cached(tmp_path, dict(game, forecast_key="new"), draw=True) is None
+    rows, missing = analysis.records(tmp_path, games=[game], section="draw")
+    assert len(rows) == 1 and not missing
+    assert backfill.draw_gate(
+        SimpleNamespace(out=tmp_path, refresh=False), game, None, None
+    )
+    analysis.render(rows, "draw", detail=True)
+    text = capsys.readouterr().out
+    assert "추격" in text and "개별 1위" in text and "재사용" in text

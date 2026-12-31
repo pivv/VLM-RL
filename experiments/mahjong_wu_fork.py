@@ -15,6 +15,7 @@ from experiments.mahjong_wu_adam import _moments
 from experiments.mahjong_wu_args import PRIVATE_OPTIONS
 from experiments.run_storage import digest, write_json
 from vlm_rl.envs.mahjong import calculated_hand as calc
+from vlm_rl.envs.mahjong import placement
 
 REMOVED = (
     "actor_style.",
@@ -28,18 +29,32 @@ REMOVED = (
 ADDED = ("actor_interaction.", "opponents.tiles.interaction.")
 
 
-def convert(saved, out):
+def without_rank_predictions(tensor):
+    # Keep the deterministic nine win-quote fields and every column after
+    # the learned final-rank probabilities, moments and settled ranks.
+    start = calc.INPUTS + placement.WIDTH
+    stop = calc.INPUTS + placement.FEATURES + 4
+    return torch.cat((tensor[:, :start], tensor[:, stop:]), dim=1)
+
+
+def convert(saved, out, *, actor_placement=True):
     before = saved["config"]
+    public = before.get("public_interaction", False)
     if (
         before.get("wu_lr") != "ftt"
         or before.get("league_size")
         or not before.get("placement_outcomes")
-        or not before.get("pair_hands")
-        or before.get("public_interaction")
+        or not (public or before.get("pair_hands"))
+        or before.get("actor_placement")
+        or (public and not actor_placement)
     ):
-        raise ValueError("expected a private WU FTT placement recovery checkpoint")
+        raise ValueError(
+            "expected an FTT placement checkpoint with the old rank inputs"
+        )
     cfg = {k: v for k, v in before.items() if k not in PRIVATE_OPTIONS}
     cfg.update(public_interaction=True, out=str(out))
+    if actor_placement:
+        cfg["actor_placement"] = True
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(before.get("seed", 1222))
         old = policy_from_config(before)
@@ -58,21 +73,40 @@ def convert(saved, out):
     }
     weights = old.state_dict()
     new = model.state_dict()
-    if any(not k.startswith(REMOVED) for k in weights.keys() - new.keys()):
+    removed = REMOVED
+    if actor_placement:
+        removed += ("placement_state.", "placement_option.")
+        key = "actor_decoder.forecast.project.weight"
+        weights[key] = without_rank_predictions(weights[key])
+        if key in moments:
+            moments[key] = {
+                k: without_rank_predictions(v)
+                if k in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+                else v
+                for k, v in moments[key].items()
+            }
+    if any(not k.startswith(removed) for k in weights.keys() - new.keys()):
         raise ValueError("unexpected parameter removal")
-    # The last legacy seat field is a deterministic one-draw estimate.
-    # Preserve it as the first column of the shared four-seat projection.
-    weights["actor_interaction.weight"] = weights["actor_style.weight"][:, -1:]
-    if state := moments.get("actor_style.weight"):
-        moments["actor_interaction.weight"] = {
-            k: v if k == "step" else v[:, -1:] for k, v in state.items()
+    prefix = {}
+    if not public:
+        # The last legacy seat field is a deterministic one-draw estimate.
+        # Preserve it as the first column of the shared four-seat projection.
+        weights["actor_interaction.weight"] = weights["actor_style.weight"][:, -1:]
+        if state := moments.get("actor_style.weight"):
+            moments["actor_interaction.weight"] = {
+                k: v if k == "step" else v[:, -1:] for k, v in state.items()
+            }
+        prefix = {
+            "actor_interaction.weight": 1,
+            "actor_passage.weight": weights["actor_passage.weight"].size(1),
+            "placement_option.weight": calc.placement_width(0),
         }
-    prefix = {
-        "actor_interaction.weight": 1,
-        "actor_passage.weight": weights["actor_passage.weight"].size(1),
-        "placement_option.weight": calc.placement_width(0),
-    }
     for key, target in new.items():
+        if actor_placement and key.startswith("placement_head."):
+            # The old head read a different space, including the win quotes.
+            # Do not inherit even the shape-compatible parameters or clocks.
+            moments.pop(key, None)
+            continue
         if key not in weights:
             if not key.startswith(ADDED):
                 raise ValueError(f"unexpected new parameter {key}")
@@ -106,7 +140,7 @@ def convert(saved, out):
     )
 
 
-def fork(source: Path, out: Path):
+def fork(source: Path, out: Path, *, actor_placement=True):
     review.name(out.name)
     if (
         out.exists()
@@ -128,15 +162,17 @@ def fork(source: Path, out: Path):
     if saved["iteration"] != step:
         raise ValueError("invalid recovery step")
     run = review.read(source / "run.json")
-    if run.get("public_interaction"):
-        raise ValueError("already a public run")
+    if bool(run.get("public_interaction")) != bool(
+        saved["config"].get("public_interaction")
+    ):
+        raise ValueError("public predictor settings disagree with checkpoint")
     out.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / out.name
         models = stage / "models"
         models.mkdir(parents=True)
         original = {k: saved[k] for k in ("config", "policy")}
-        convert(saved, out)
+        convert(saved, out, actor_placement=actor_placement)
         torch.save(original, models / "fork-original.pt")
         for i, name in review.snapshots(original["config"]).items():
             if (
@@ -170,6 +206,7 @@ def fork(source: Path, out: Path):
         run.update(dict.fromkeys(PRIVATE_OPTIONS, False))
         run.update(
             public_interaction=True,
+            actor_placement=actor_placement,
             fork={"step": step, "source": str(source), "sha256": pointer["sha256"]},
         )
         if "out" in run:

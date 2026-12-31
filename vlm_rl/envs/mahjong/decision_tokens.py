@@ -392,6 +392,18 @@ class Alternatives(nn.Module):
         return decoder.norm(torch.cat((summary, x[:, :PAD_HAND], full), 1)), seats
 
 
+def action_rows(encoded, choices):
+    """Align final decision tokens to engine actions in both WU towers.
+
+    A normal discard (including declining riichi) is a physical hand row.
+    Declarations and all non-discard actions have their own option row.
+    """
+    kind = choices[..., 0]
+    throw = (kind == 1) & (choices[..., 1] != 1)
+    held = encoded.gather(1, choices[..., 2, None].expand(-1, -1, encoded.size(-1)))
+    return torch.where(throw[..., None], held, encoded[:, -kind.size(1) :])
+
+
 def declare_first(scores, response, choices, branches):
     """log p(declare | s) + log p(cut | s, declare) in engine action order.
 

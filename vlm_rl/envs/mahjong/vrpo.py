@@ -7,7 +7,7 @@ the policy, observer or branch executor. Rows carry face codes, not wall IDs.
 import torch
 from torch import nn
 
-from . import oracle_forecast
+from . import decision_tokens, oracle_forecast
 from . import table_context as tc
 from .constants import PAD_HAND
 
@@ -112,9 +112,7 @@ class Central(nn.Module):
         # All recipients use the same function. Rotating the seat queries
         # just rotates the returns, without changing wind or turn semantics.
         kind = choices[..., 0]
-        throw = (kind == 1) & (choices[..., 1] != 1)
-        held = b.gather(1, choices[..., 2, None].expand(-1, -1, b.size(-1)))
-        selected = torch.where(throw[..., None], held, b[:, -kind.size(1) :])
+        selected = decision_tokens.action_rows(b, choices)
         scores = self.action(selected) @ self.recipient(seats).transpose(1, 2)
         q = self.base(seats).transpose(1, 2) + scores * self.scale
         return q.masked_fill((kind == 0)[..., None], 0)

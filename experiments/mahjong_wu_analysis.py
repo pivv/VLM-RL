@@ -8,6 +8,7 @@ from experiments.mahjong_wu_display import print_table
 from experiments.mahjong_wu_standings import round_label
 
 VERSION = 1
+DRAW_VERSION = 1
 AUDIT = (
     "defense",
     "diagnosis",
@@ -23,6 +24,7 @@ SECTIONS = (
     "timing",
     "overview",
     "riichi",
+    "draw",
     "rank",
     "grp",
     "endgame",
@@ -31,12 +33,14 @@ SECTIONS = (
 )
 
 
-def cached(out, game):
-    path = report.forecast_folder(out, game) / "analysis.json"
+def cached(out, game, *, draw=False):
+    path = report.forecast_folder(out, game) / (
+        "draw-gate.json" if draw else "analysis.json"
+    )
     if path.is_file():
         row = review.read(path)
         if (
-            row.get("version") == VERSION
+            row.get("version") == (DRAW_VERSION if draw else VERSION)
             and row.get("source") == game["forecast_key"]
             and row.get("step") == game["step"]
             and row.get("opponent") == game["opponent"]
@@ -79,7 +83,7 @@ def records(out, *, last=1, opponent=None, section=None, games=None, grp_blocked
             continue
         if last and counts[name] >= last:
             continue
-        row = cached(out, game)
+        row = cached(out, game, draw=True) if section == "draw" else cached(out, game)
         if (
             section == "grp"
             and grp_blocked is not None
@@ -324,7 +328,53 @@ NOTES = {
 }
 
 
+def draw_results(rows, detail):
+    if not rows:
+        print(
+            "게이트 대조 기록 없음. arena-backfill --draw-gate --last 1 실행 후 자동 반영."
+        )
+        return
+    print("WU 34종 쯔모 전망  정상 → Actor 게이트 제거  후속 타패 재계산  강제 수 제외")
+    table, reach = {}, {}
+    for row in rows:
+        for tag, c in row["draw"].items():
+            name = f"{row['opponent']}@{row['step']}"
+            label = name if tag == "전체" else f"{name} {tag}"
+            n = c["n"]
+            if detail or tag == "전체":
+                table[label] = {
+                    "결정": f"{n:,}",
+                    "재현": _pct(c["reproduced"], n),
+                    "행동 변경": f"{c['changed']:,}",
+                    "변경률": _pct(c["changed"], n),
+                    "평균 TV": f"{c['tv'] / n:.4%}",
+                    "패 변경": f"{c['cut']:,}" if "cut" in c else "-",
+                }
+            if tag == "리치 기회" or (detail and tag in ("선제", "추격")):
+                reach[name if tag == "리치 기회" else label] = {
+                    "기회": f"{n:,}",
+                    "평균P 정상/제거": f"{c['p'] / n:.1%}/{c['off_p'] / n:.1%}",
+                    "정상": _pct(c["reach"], n),
+                    "제거": _pct(c["off"], n),
+                    "제거 ↓/↑": f"{c['down']}/{c['up']}",
+                    "개별 1위": _pct(c["joint"], n),
+                    "개별 ↓/↑": f"{c['joint_down']}/{c['joint_up']}",
+                }
+    if table:
+        print_table("대상", table)
+    if reach:
+        print_table("선언율", reach)
+    print(
+        "TV는 전체 행동 확률 차이 절댓값 합의 절반. 재현은 정상 선택과 패보의 일치율."
+    )
+    print(
+        "개별 1위는 정상 확률에서 행동 하나만 최대인 수. ↓/↑는 정상 대비 선언 취소/추가. 대국 결과는 미측정."
+    )
+
+
 def render(rows, section, detail=False, *, grouped=False):
+    if section == "draw":
+        return draw_results(rows, detail)
     if not rows:
         print("완료된 통합 분석 없음. arena-backfill 실행 후 자동 반영.")
         return

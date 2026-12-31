@@ -195,7 +195,14 @@ def preflight(args, mark=print):
         print(
             "예측기 손패 전망  타패별 역 거리 · 리치/보류 타점 · 다음 쯔모 · 대기 변경 · 후리텐 회피"
         )
-    if plan.public_interaction:
+    if plan.actor_placement:
+        from vlm_rl.envs.mahjong import placement
+
+        print(
+            f"Actor 끝단 순위 보조  손실 ×{plan.opponent_aux * placement.ACTOR_LOSS_FACTOR:g}  "
+            "순위 확률 입력 끔  Actor·Critic 정산 전망 유지"
+        )
+    elif plan.public_interaction:
         print(
             "Actor·Critic 정산 전망 유지  순위 예측은 계산 전망과 행동별 공개 반응 사용"
         )
@@ -1356,6 +1363,12 @@ def _main():
     branch = commands.add_parser(
         "fork-interaction", help="fork a saved FTT placement run with four public seats"
     )
+    branch.add_argument(
+        "--actor-placement",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="use Actor output tokens for auxiliary ranks (default on new forks)",
+    )
     branch.add_argument("--from", dest="source", type=Path, required=True)
     branch.add_argument("--out", type=Path, required=True)
     locks = commands.add_parser(
@@ -1646,7 +1659,7 @@ def _main():
     if args.action == "fork-interaction":
         from experiments.mahjong_wu_fork import fork
 
-        return fork(args.source, args.out)
+        return fork(args.source, args.out, actor_placement=args.actor_placement)
     if args.action == "locks":
         show_locks(args.out)
     elif args.action == "profile":

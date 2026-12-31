@@ -80,6 +80,7 @@ def policy_from_config(cfg):
                 "reader_counts_only",
                 "canonical_suits",
                 "public_interaction",
+                "actor_placement",
                 "opponent_style",
                 "action_outcomes",
                 "oracle_draws",

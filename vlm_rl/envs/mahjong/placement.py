@@ -13,6 +13,9 @@ SCALE = 50000
 CURRENT, AFTER, CHANGE, RECEIVED, ENDS, URA, MULTI, EXACT, QUOTED = range(9)
 WIDTH = QUOTED + 1
 FEATURES = WIDTH + 6  # quote, four probabilities, mean and variance
+# A shared Actor now receives this loss too. Scale the existing auxiliary
+# coefficient, leaving the unscaled NLL available for comparisons.
+ACTOR_LOSS_FACTOR = 0.1
 
 
 def index(scores, seat, initial_dealer=0):
@@ -63,19 +66,23 @@ def quotes(obs, utility=BONUS):
 class RankForecast(nn.Module):
     """One shared per-option projection for final and optionally hand-end ranks."""
 
-    def __init__(self, width, utility=BONUS, *, hand_end=False):
+    def __init__(self, width, utility=BONUS, *, hand_end=False, actor=False):
         super().__init__()
+        self.actor = actor
         self.predict = nn.Sequential(
             nn.LayerNorm(width), nn.Linear(width, width), nn.GELU()
         )
-        self.readout = nn.Linear(width + WIDTH, 8 if hand_end else 4)
+        self.readout = nn.Linear(
+            width if actor else width + WIDTH, 8 if hand_end else 4
+        )
         self.register_buffer(
             "utility", torch.tensor(utility, dtype=torch.float32) / SCALE
         )
 
     def forward(self, tokens, quote, valid):
         q = quote.to(tokens.dtype)
-        logits = self.readout(torch.cat((self.predict(tokens), q), dim=-1))
+        hidden = self.predict(tokens)
+        logits = self.readout(hidden if self.actor else torch.cat((hidden, q), dim=-1))
         # Separate gradients from the PPO and critic readouts. Exact terminal
         # decisions have a point mass. Zero variance is never a missing value.
         known = q[..., EXACT].bool()

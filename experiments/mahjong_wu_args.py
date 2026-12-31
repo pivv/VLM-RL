@@ -46,6 +46,7 @@ UPGRADES = (
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
+    "actor_placement": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -75,6 +76,7 @@ LEGACY_EVIDENCE = {
 
 VRPO_EVIDENCE = {
     "public_interaction": False,
+    "actor_placement": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -237,7 +239,11 @@ def evidence_options(parser):
         ("pair_melds", "include our fixed meld tiles in each private matchup hand"),
         (
             "placement_outcomes",
-            "forecast hand-end and final rank from current matchup evidence",
+            "forecast hand-end and final rank for each action",
+        ),
+        (
+            "actor_placement",
+            "read rank predictions from final Actor tokens in public WU",
         ),
         ("pair_hands", "one separately masked view of our hand per rival"),
         ("pair_input_mlp", "adapt private hand and matchup tokens before attention"),
@@ -472,6 +478,8 @@ def settings(args, count, saved=None, *, completed=0):
     if not saved and getattr(args, "ftt_model", False):
         defaults = {k: v for k, v in FTT_MODEL.items() if getattr(args, k) is None}
         if args.public_interaction:
+            if args.actor_placement is None:
+                defaults["actor_placement"] = True
             for key in PRIVATE_OPTIONS:
                 defaults.pop(key, None)
         if args.predictor_width is not None and args.reader_width is None:
@@ -604,6 +612,8 @@ def settings(args, count, saved=None, *, completed=0):
     if evidence["pair_melds"] and not evidence["pair_hands"]:
         raise ValueError("--pair-melds requires --pair-hands")
     public = evidence["public_interaction"]
+    if evidence["actor_placement"] and not public:
+        raise ValueError("--actor-placement requires --public-interaction")
     if public and (
         any(evidence[k] for k in PRIVATE_OPTIONS)
         or not (
