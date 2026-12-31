@@ -15,7 +15,7 @@ from experiments.mahjong_wu_adam import _moments
 from experiments.mahjong_wu_args import PRIVATE_OPTIONS
 from experiments.run_storage import digest, write_json
 from vlm_rl.envs.mahjong import calculated_hand as calc
-from vlm_rl.envs.mahjong import placement
+from vlm_rl.envs.mahjong import placement, wu_latent
 
 REMOVED = (
     "actor_style.",
@@ -37,7 +37,7 @@ def without_rank_predictions(tensor):
     return torch.cat((tensor[:, :start], tensor[:, stop:]), dim=1)
 
 
-def convert(saved, out, *, actor_placement=True):
+def convert(saved, out, *, actor_placement=True, public_latent=False):
     before = saved["config"]
     public = before.get("public_interaction", False)
     if (
@@ -45,14 +45,21 @@ def convert(saved, out, *, actor_placement=True):
         or before.get("league_size")
         or not before.get("placement_outcomes")
         or not (public or before.get("pair_hands"))
-        or before.get("actor_placement")
+        or before.get("public_latent")
+        or (public_latent and not public)
+        or (before.get("actor_placement") and not public_latent)
         or (public and not actor_placement)
     ):
         raise ValueError(
-            "expected an FTT placement checkpoint with the old rank inputs"
+            "expected an FTT interaction checkpoint for --public-latent"
+            if public_latent
+            else "expected an FTT placement checkpoint with the old rank inputs"
         )
     cfg = {k: v for k, v in before.items() if k not in PRIVATE_OPTIONS}
     cfg.update(public_interaction=True, out=str(out))
+    new_head = actor_placement and not before.get("actor_placement")
+    if public_latent:
+        cfg["public_latent"] = True
     if actor_placement:
         cfg["actor_placement"] = True
     with torch.random.fork_rng(devices=[]):
@@ -74,7 +81,7 @@ def convert(saved, out, *, actor_placement=True):
     weights = old.state_dict()
     new = model.state_dict()
     removed = REMOVED
-    if actor_placement:
+    if new_head:
         removed += ("placement_state.", "placement_option.")
         key = "actor_decoder.forecast.project.weight"
         weights[key] = without_rank_predictions(weights[key])
@@ -85,6 +92,22 @@ def convert(saved, out, *, actor_placement=True):
                 else v
                 for k, v in moments[key].items()
             }
+    added = ADDED
+    if public_latent:
+        removed += wu_latent.DROPPED
+        added += ("actor_latent.",)
+        for name in wu_latent.INPUTS:
+            key = name + ".weight"
+            weights[key] = wu_latent.trim(model, key, weights[key])
+            if key in moments:
+                moments[key] = {
+                    k: wu_latent.trim(model, key, v)
+                    if k in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+                    else v
+                    for k, v in moments[key].items()
+                    # The release columns appended by the first fork are gone.
+                    if not (key == "actor_passage.weight" and k == "settlement_clock")
+                }
     if any(not k.startswith(removed) for k in weights.keys() - new.keys()):
         raise ValueError("unexpected parameter removal")
     prefix = {}
@@ -102,13 +125,13 @@ def convert(saved, out, *, actor_placement=True):
             "placement_option.weight": calc.placement_width(0),
         }
     for key, target in new.items():
-        if actor_placement and key.startswith("placement_head."):
+        if new_head and key.startswith("placement_head."):
             # The old head read a different space, including the win quotes.
             # Do not inherit even the shape-compatible parameters or clocks.
             moments.pop(key, None)
             continue
         if key not in weights:
-            if not key.startswith(ADDED):
+            if not key.startswith(added):
                 raise ValueError(f"unexpected new parameter {key}")
             continue
         value = weights[key]
@@ -140,14 +163,7 @@ def convert(saved, out, *, actor_placement=True):
     )
 
 
-def fork(source: Path, out: Path, *, actor_placement=True):
-    review.name(out.name)
-    if (
-        out.exists()
-        or out.is_symlink()
-        or out.resolve().is_relative_to(source.resolve())
-    ):
-        raise ValueError("use a new output directory outside the source run")
+def _committed(source):
     manifest = review.latest(source)
     if not manifest or not (source / "fleet").exists():
         raise ValueError("no committed WU fleet checkpoint")
@@ -161,6 +177,63 @@ def fork(source: Path, out: Path, *, actor_placement=True):
     saved = torch.load(path, map_location="cpu", weights_only=True)
     if saved["iteration"] != step:
         raise ValueError("invalid recovery step")
+    return pointer, saved
+
+
+def _freeze_placement(source, target):
+    pointer, saved = _committed(source)
+    cfg = saved["config"]
+    if not cfg.get("placement_outcomes") or cfg.get("public_interaction"):
+        raise ValueError("--placement requires a pre-interaction placement run")
+    torch.save({k: saved[k] for k in ("config", "policy")}, target)
+    return {"source": str(source), "step": pointer["step"], "sha256": digest(target)}
+
+
+def _write_branch(stage, out, run, pointer, saved):
+    if "out" in run:
+        run["out"] = str(out)
+    write_json(stage / "run.json", run)
+    write_json(stage / "config.json", saved["config"])
+    (stage / "fleet").touch()
+    checkpoint = stage / pointer["file"]
+    torch.save(saved, checkpoint)
+    write_json(
+        stage / f"commit-{pointer['step']:04}.json",
+        dict(pointer, sha256=digest(checkpoint)),
+    )
+
+
+def fork(
+    source: Path,
+    out: Path,
+    *,
+    actor_placement=True,
+    public_latent=False,
+    placement_source=None,
+    control_out=None,
+):
+    if public_latent and not actor_placement:
+        raise ValueError("--public-latent requires --actor-placement")
+    if control_out is not None and (
+        not public_latent
+        or control_out.parent.resolve() != out.parent.resolve()
+        or control_out.resolve() == out.resolve()
+    ):
+        raise ValueError(
+            "--control-out requires --public-latent and a distinct sibling directory"
+        )
+    for dst in (out, control_out):
+        if dst is None:
+            continue
+        review.name(dst.name)
+        if (
+            dst.exists()
+            or dst.is_symlink()
+            or dst.resolve().is_relative_to(source.resolve())
+        ):
+            raise ValueError("use a new output directory outside the source run")
+    pointer, saved = _committed(source)
+    step = pointer["step"]
     run = review.read(source / "run.json")
     if bool(run.get("public_interaction")) != bool(
         saved["config"].get("public_interaction")
@@ -171,8 +244,13 @@ def fork(source: Path, out: Path, *, actor_placement=True):
         stage = Path(temp) / out.name
         models = stage / "models"
         models.mkdir(parents=True)
+        # convert replaces config, policy and optimizer without mutating their
+        # source tensors. Both branches use this same committed snapshot.
+        control = saved.copy() if control_out is not None else None
         original = {k: saved[k] for k in ("config", "policy")}
-        convert(saved, out, actor_placement=actor_placement)
+        convert(
+            saved, out, actor_placement=actor_placement, public_latent=public_latent
+        )
         torch.save(original, models / "fork-original.pt")
         for i, name in review.snapshots(original["config"]).items():
             if (
@@ -203,21 +281,44 @@ def fork(source: Path, out: Path, *, actor_placement=True):
                 if not line.endswith(b"\n") or json.loads(line)["iteration"] != i:
                     raise ValueError(f"missing committed metric {i}")
                 history.write(line)
+        parent = run.get("fork")
         run.update(dict.fromkeys(PRIVATE_OPTIONS, False))
         run.update(
             public_interaction=True,
             actor_placement=actor_placement,
+            public_latent=public_latent,
             fork={"step": step, "source": str(source), "sha256": pointer["sha256"]},
         )
-        if "out" in run:
-            run["out"] = str(out)
+        if parent:
+            run["fork"]["parent"] = parent
+        if placement_source is not None:
+            run["fork"]["placement"] = _freeze_placement(
+                placement_source, models / "placement.pt"
+            )
         if (source / "arena-options.json").exists():
             shutil.copyfile(source / "arena-options.json", stage / "arena-options.json")
-        write_json(stage / "run.json", run)
-        write_json(stage / "config.json", saved["config"])
-        (stage / "fleet").touch()
-        checkpoint = stage / path.name
-        torch.save(saved, checkpoint)
-        write_json(stage / manifest.name, dict(pointer, sha256=digest(checkpoint)))
+        if control is not None:
+            # If the source still uses rank probabilities, migrate both heads
+            # with the same seed. Only the public input path should differ.
+            if control["config"].get("actor_placement"):
+                control["config"] = dict(control["config"], out=str(control_out))
+            else:
+                convert(control, control_out)
+            other = Path(temp) / control_out.name
+            shutil.copytree(stage, other)
+            _write_branch(
+                other, control_out, dict(run, public_latent=False), pointer, control
+            )
+        _write_branch(stage, out, run, pointer, saved)
+        if control is not None:
+            other.rename(control_out)
         stage.rename(out)
+    if control_out is not None:
+        print(
+            f"확률 입력 대조군  {control_out}  공통 원본 {pointer['sha256'][:12]}  순위 보조 양쪽 동일"
+        )
+    if baseline := run["fork"].get("placement"):
+        print(
+            f"아레나 고정 상대 placement  {baseline['source']}  저장 {baseline['step']}회  {baseline['sha256'][:12]}"
+        )
     print(f"공개 예측으로 분기  {source}  저장 {step}회 → {out}  다음 {step + 1}회")

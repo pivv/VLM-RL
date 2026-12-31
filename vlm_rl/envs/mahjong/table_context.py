@@ -109,7 +109,18 @@ def full_hand(tokens, reader):
 
 
 @torch.no_grad()
-def face_fields(state, events, reader, durable, counts, public, rivals, discards):
+def face_fields(
+    state,
+    events,
+    reader,
+    durable,
+    counts,
+    public,
+    rivals,
+    discards,
+    *,
+    facts_only=False,
+):
     """One shared board view. Never flatten hypothetical actions into these keys."""
     f = torch.arange(34, device=state.device)
     ids = (events[..., 1] - 1) % 34
@@ -117,14 +128,19 @@ def face_fields(state, events, reader, durable, counts, public, rivals, discards
         1, reader.dora[ids], (events[..., 0] == 2).to(state.dtype)
     )
     identity = torch.cat((reader.suits, ((f % 9 + 1) / 9)[:, None]), -1)
+    facts = (
+        identity.expand(len(state), -1, -1),
+        dora[..., None],
+        state[:, 20:88].reshape(-1, 2, 34).transpose(1, 2),
+        durable,
+    )
+    if facts_only:
+        return torch.cat(facts, -1).to(state.dtype)
     ready_wait = torch.cat((public[:, :1, :35], rivals[:, :, :35]), 1).sigmoid()
     waiting = ready_wait[..., :1] * ready_wait[..., 1:]
     return torch.cat(
         (
-            identity.expand(len(state), -1, -1),
-            dora[..., None],
-            state[:, 20:88].reshape(-1, 2, 34).transpose(1, 2),
-            durable,
+            *facts,
             counts.softmax(-1).transpose(1, 2).flatten(2),
             waiting.transpose(1, 2),
             discards[..., :34].transpose(1, 2),

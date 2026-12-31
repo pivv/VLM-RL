@@ -47,6 +47,7 @@ UPGRADES = (
 LEGACY_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
+    "public_latent": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -77,6 +78,7 @@ LEGACY_EVIDENCE = {
 VRPO_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
+    "public_latent": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -169,6 +171,8 @@ def check_event_rates(config):
     mask, noise, shuffle = (config[k] for k in EVENT_RATES)
     if not (min(mask, noise, shuffle) >= 0 and mask + noise + shuffle <= 1):
         raise ValueError("event rates must be probabilities with sum <= 1")
+    if config.get("public_latent") and (mask or noise or shuffle):
+        raise ValueError("explicit forecast perturbations require probability inputs")
     if shuffle and not config["river_risk"]:
         raise ValueError("event shuffle requires river risk")
     if (mask or noise) and not (config["river_risk"] or config["meld_yaku"]):
@@ -244,6 +248,10 @@ def evidence_options(parser):
         (
             "actor_placement",
             "read rank predictions from final Actor tokens in public WU",
+        ),
+        (
+            "public_latent",
+            "use public hidden states instead of explicit Actor predictions",
         ),
         ("pair_hands", "one separately masked view of our hand per rival"),
         ("pair_input_mlp", "adapt private hand and matchup tokens before attention"),
@@ -612,6 +620,10 @@ def settings(args, count, saved=None, *, completed=0):
     if evidence["pair_melds"] and not evidence["pair_hands"]:
         raise ValueError("--pair-melds requires --pair-hands")
     public = evidence["public_interaction"]
+    if evidence["public_latent"] and not evidence["actor_placement"]:
+        raise ValueError(
+            "--public-latent requires --actor-placement and --public-interaction"
+        )
     if evidence["actor_placement"] and not public:
         raise ValueError("--actor-placement requires --public-interaction")
     if public and (

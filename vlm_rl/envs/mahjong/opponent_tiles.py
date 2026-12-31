@@ -129,6 +129,7 @@ class TileReader(nn.Module):
         self.interaction = None
         self.pair_hands = False
         self.pair_opening_layers = 0
+        self.export_latents = False
         self.opening = None
         self.memory = nn.Linear(width, dim)
         self.read = nn.MultiheadAttention(dim, 4, batch_first=True)
@@ -460,6 +461,9 @@ class TileReader(nn.Module):
                 intermediate.unflatten(1, (3, group)),
                 encoded[:, group:n].unflatten(1, (3, group)),
             )
+            if self.export_latents:
+                # Final layer updates only the face and seat queries.
+                return (*result, previous[:, n : n + public.size(1)].detach())
             if personal is not None:
                 return (*result, encoded[:, n : n + 3])
             if self.hand_ron is not None:
@@ -821,6 +825,7 @@ class TileReader(nn.Module):
             # representation can receive gradients from this intermediate loss.
             initial = self.count(local[:, :, :FACES]) + prior[:, 1:]
             if interaction is not None:
-                return (*result, x, summaries, local, initial, interaction)
+                result = (*result, x, summaries, local, initial, interaction)
+                return (*result, context[0]) if self.export_latents else result
             return (*result, x, summaries, local, initial)
         return (*result, x, summaries) if return_queries else result

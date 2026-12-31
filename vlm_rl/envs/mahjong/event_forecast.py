@@ -268,11 +268,23 @@ def shuffle_waits(risk, safe, seen, swap):
 
 @torch.no_grad()
 def river_fields(
-    events, reader, public, rivals, safe, factor=None, swap=None, seen=None, ready=None
+    events,
+    reader,
+    public,
+    rivals,
+    safe,
+    factor=None,
+    swap=None,
+    seen=None,
+    ready=None,
+    *,
+    facts_only=False,
 ):
     keys = neighbors(events, reader)
     valid = keys < SEATS * FACES
     known = _read(safe, keys)
+    if facts_only:
+        return torch.cat((valid, known), -1).to(public.dtype)
     # Our own river gets the shared public estimate, never the private hand.
     p = torch.cat((public[:, :1], rivals[..., : FACES + 1]), 1).sigmoid()
     # Evaluate readiness with the same layout as actor_ready, including in

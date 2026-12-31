@@ -335,7 +335,7 @@ def draw_results(rows, detail):
         )
         return
     print("WU 34종 쯔모 전망  정상 → Actor 게이트 제거  후속 타패 재계산  강제 수 제외")
-    table, reach = {}, {}
+    table, reach, masked = {}, {}, {}
     for row in rows:
         for tag, c in row["draw"].items():
             name = f"{row['opponent']}@{row['step']}"
@@ -349,6 +349,20 @@ def draw_results(rows, detail):
                     "변경률": _pct(c["changed"], n),
                     "평균 TV": f"{c['tv'] / n:.4%}",
                     "패 변경": f"{c['cut']:,}" if "cut" in c else "-",
+                }
+            if "masked_tv" in c and (detail or tag in ("전체", "리치 기회")):
+                masked[label] = {
+                    "결정": f"{n:,}",
+                    "행동 변경": f"{c['masked_changed']:,}",
+                    "변경률": _pct(c["masked_changed"], n),
+                    "평균 TV": f"{c['masked_tv'] / n:.4%}",
+                    "패 변경": f"{c['masked_cut']:,}" if "masked_cut" in c else "-",
+                    "평균P 정상/가림": f"{c['p'] / n:.1%}/{c['masked_p'] / n:.1%}"
+                    if "masked_p" in c
+                    else "-",
+                    "선언율 정상/가림": f"{c['reach'] / n:.1%}/{c['masked_reach'] / n:.1%}"
+                    if "masked_reach" in c
+                    else "-",
                 }
             if tag == "리치 기회" or (detail and tag in ("선제", "추격")):
                 reach[name if tag == "리치 기회" else label] = {
@@ -364,6 +378,13 @@ def draw_results(rows, detail):
         print_table("대상", table)
     if reach:
         print_table("선언율", reach)
+    if masked:
+        print("정상 → 34종 쯔모별 계산값만 가림  게이트·패종·잔여 장수 유지")
+        print_table("대상", masked)
+    if any("masked_tv" not in r["draw"].get("전체", {}) for r in rows):
+        print(
+            "계산값 가림 기록이 없는 대결은 arena-backfill --draw-gate --refresh 로 추가 가능"
+        )
     print(
         "TV는 전체 행동 확률 차이 절댓값 합의 절반. 재현은 정상 선택과 패보의 일치율."
     )

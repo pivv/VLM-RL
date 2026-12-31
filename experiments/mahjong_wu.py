@@ -164,9 +164,18 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    if baseline := saved.get("fork", {}).get("placement"):
+        print(
+            f"아레나 고정 상대 placement  저장 {baseline['step']}회  {baseline['sha256'][:12]}"
+        )
     if plan.public_interaction:
         print(
-            "공개 상호작용 1층  네 좌석 · 12방향 공수와 방총 · 3타 내 보유패 방출  Actor 네 좌석 확률 입력"
+            "공개 상호작용 1층  네 좌석 · 12방향 공수와 방총 · 3타 내 보유패 방출  "
+            + (
+                "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
+                if plan.public_latent
+                else "Actor 네 좌석 확률 입력"
+            )
         )
     if plan.opponent_style:
         print(
@@ -216,7 +225,7 @@ def preflight(args, mark=print):
         )
     if plan.action_outcomes:
         print("선택 유형별 론·방총·쯔모 확률과 타점·역전, 상대 리치·다마·부로 반응")
-    if plan.meld_visibility:
+    if plan.meld_visibility and not plan.public_latent:
         print("치·퐁 후 공개 텐파이와 대기 예측 사용")
     if plan.canonical_suits:
         print(
@@ -241,11 +250,16 @@ def preflight(args, mark=print):
             f"상대 예측기 LR ×{plan.wu_predictor_lr_factor or 1:g}  비리치 대기·미확인 론 ×{plan.wu_defense_weight or 1:g}  "
             f"손패 내 미확인패 론 순위 손실 ×{plan.wu_ron_pair_weight:g}  손패 토큰 보정 {plan.hand_ron}"
         )
-    print(
-        f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
-        f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  일색·삼원·사희 계층 예측 {plan.flush_profiles}  "
-        f"손패별 이후 울기 {plan.actor_later_calls}"
-    )
+    if plan.public_latent:
+        print(
+            "Actor 판·좌석·도라표시패·버림패·부로·34패  사실 2단 + 잠재표현 1단  손패·행동은 사실과 계산 전망"
+        )
+    else:
+        print(
+            f"Actor 자리 잠재표현 {plan.actor_seat_latent}  "
+            f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  일색·삼원·사희 계층 예측 {plan.flush_profiles}  "
+            f"손패별 이후 울기 {plan.actor_later_calls}"
+        )
     if plan.event_mask or plan.event_noise or plan.event_shuffle:
         print(
             f"일반·PRISM  상대 한 자리 예측 일부 가림 {plan.event_mask:.1%}  확신도 변경 {plan.event_noise:.1%}  대기 교환 시도 {plan.event_shuffle:.1%}"
@@ -287,6 +301,7 @@ def preflight(args, mark=print):
                 plan.wu_tables,
                 plan.wu_drills,
                 suite_for(args.out),
+                origin=saved.get("fork"),
                 **scale.plan_options(config),
             )
             print(
@@ -1369,6 +1384,21 @@ def _main():
         default=True,
         help="use Actor output tokens for auxiliary ranks (default on new forks)",
     )
+    branch.add_argument(
+        "--public-latent",
+        action="store_true",
+        help="replace probability inputs on an existing interaction run",
+    )
+    branch.add_argument(
+        "--control-out",
+        type=Path,
+        help="also fork a probability-input control from the same checkpoint (sibling of --out)",
+    )
+    branch.add_argument(
+        "--placement",
+        type=Path,
+        help="freeze the last committed placement policy for every interim arena",
+    )
     branch.add_argument("--from", dest="source", type=Path, required=True)
     branch.add_argument("--out", type=Path, required=True)
     locks = commands.add_parser(
@@ -1659,7 +1689,14 @@ def _main():
     if args.action == "fork-interaction":
         from experiments.mahjong_wu_fork import fork
 
-        return fork(args.source, args.out, actor_placement=args.actor_placement)
+        return fork(
+            args.source,
+            args.out,
+            actor_placement=args.actor_placement,
+            public_latent=args.public_latent,
+            placement_source=args.placement,
+            control_out=args.control_out,
+        )
     if args.action == "locks":
         show_locks(args.out)
     elif args.action == "profile":

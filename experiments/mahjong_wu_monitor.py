@@ -43,8 +43,8 @@ SECTIONS = {
     "arena": analysis.SECTIONS,
 }
 
-# Keep the two short tables available as filters, but rotate them with yaku.
-TRAIN_SUBSECTIONS = {"river": "yaku", "meld": "yaku"}
+# Keep narrow filters without duplicating them in the normal rotation.
+TRAIN_SUBSECTIONS = {"river": "yaku", "meld": "yaku", "defense": "response"}
 
 # Unfiltered watch rotates the keys. 'd' expands the related reports in place.
 # Explicit sections and one-shot monitor keep their independent report names.
@@ -55,8 +55,7 @@ WATCH_GROUPS = {
         "actor": ("riichi",),
         "predictor": (),
         "yaku": (),  # already includes river and meld
-        "defense": (),
-        "response": (),
+        "response": (),  # includes defense and hand-level diagnostics
         "q": (),
         "rank": ("grp",),
         "prism": (),
@@ -169,18 +168,21 @@ def predictions(rows, section, detail):
         display.print_table("항목", table)
     if amounts:
         display.print_table("점수", amounts)
-    if section == "defense":
+    diagnostics = False
+    if section in ("defense", "response"):
         for key, title in (
             ("hand_ron", "손패 내"),
             ("no_safe_riichi", "공통 안전패 없는 리치"),
         ):
             c = metrics.get(key, {})
             if c.get("decisions"):
+                diagnostics = True
                 print(
                     f"{title}  론 구분 AUC {_number(c.get('ron_auc'))} ({c['n']:,}건)  "
                     f"론 최저 선택 시 노출 {_number(c.get('ron_min'), '.2%')} ({c['decisions']:,}건)"
                 )
         if c := metrics.get("vs_riichi"):
+            diagnostics = True
             print(
                 f"상대 리치  {c['discards']:,}타  공통 안전패 없음 {c['no_safe']:,}  "
                 f"선택 가능 {c['choice']:,}  안전패 {c['safe']:,}  미확인 {c['unconfirmed']:,}"
@@ -189,7 +191,7 @@ def predictions(rows, section, detail):
         print("실제 텐파이에서 버림패 주변의 미확인 패종 기준")
     if section in ("meld", "yaku"):
         print("역은 화료한 자리 기준. 부로로 확정된 역패는 예측에서 제외.")
-    if not table and not amounts:
+    if not table and not amounts and not diagnostics:
         print("해당 예측 표본 없음")
 
 
@@ -211,12 +213,25 @@ def settings(out, info, row, detail):
     print(f"{out if detail else out.name}  최근 실행 {launch.get('start', '-')}")
     if info.get("public_interaction"):
         print(
-            "네 좌석 공개 상호작용 1층  Actor 네 좌석 확률 입력  개인 예측 PRISM 보조 끔"
+            "네 좌석 공개 상호작용 1층  "
+            + (
+                "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
+                if info.get("public_latent")
+                else "Actor 네 좌석 확률 입력"
+            )
+            + "  개인 예측 PRISM 보조 끔"
         )
         if info.get("actor_placement"):
             print("Actor 끝단 순위 보조  국 정산·반장 최종 1~4위  순위 확률 입력 끔")
         if origin := info.get("fork"):
-            print(f"원본 {origin['source']}  저장 {origin['step']}회에서 분기")
+            checksum = origin.get("sha256", "")[:12]
+            print(
+                f"원본 {origin['source']}  저장 {origin['step']}회에서 분기  {checksum}".rstrip()
+            )
+            if frozen := origin.get("placement"):
+                print(
+                    f"아레나 고정 상대 placement  {frozen['source']}  저장 {frozen['step']}회  {frozen['sha256'][:12]}"
+                )
     if not row:
         print("일반 갱신 저장 대기")
     elif launch.get("start_unix") is None or saved.get("start_unix") is None:
@@ -324,19 +339,19 @@ def training(rows, info, section, detail, last, *, compact=False):
         return display.show_selfplay(normal[-window:], compact=compact)
     if section == "riichi":
         return display.show_riichi_choices(rows, window)
-    if section == "response":
+    if section in ("response", "defense"):
         if info.get("public_interaction"):
             start = info.get("fork", {}).get("step", 0)
-            print(
-                "네 좌석·12방향 공개 예측  실제 선택 기준  방출은 현재 보유한 실물 패 기준"
-            )
+            if section == "response":
+                print(
+                    "네 좌석·12방향 공개 예측  실제 선택 기준  방출은 현재 보유한 실물 패 기준"
+                )
             return predictions(
                 [r for r in normal if r["iteration"] > start], section, detail
             )
-        display.show_responses(rows, window, choices=False, compact=compact)
-        if detail:
-            predictions(rows, section, True)
-        return
+        if section == "response":
+            display.show_responses(rows, window, choices=False, compact=compact)
+        return predictions(rows, section if detail else "defense", detail)
     if section == "practice":
         if detail or not normal:
             display.show_practice_riichi(rows)

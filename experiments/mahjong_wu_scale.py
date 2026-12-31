@@ -625,8 +625,14 @@ def describe(
     until_matches=None,
     eval_through=None,
     riichi_drill="wide",
+    origin=None,
 ):
-    from experiments.mahjong_wu_evaluation import FINAL_GAMES, long_arena, stages
+    from experiments.mahjong_wu_evaluation import (
+        FINAL_GAMES,
+        fork_plan,
+        long_arena,
+        stages,
+    )
 
     jobs = plan(
         tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
@@ -646,7 +652,7 @@ def describe(
     print(f"총 {len(jobs)}회 갱신  {totals(jobs)}")
     if riichi_drill in RIICHI_EXTRA:
         describe_riichi(jobs)
-    for stage in stages(
+    schedule = stages(
         tables,
         multiplier,
         suite,
@@ -655,7 +661,8 @@ def describe(
         curriculum,
         eval_through,
         riichi_drill,
-    ):
+    )
+    for stage in fork_plan(schedule, origin):
         if stage.pairs and stage.step <= until:
             print(
                 f"중간 아레나 {stage.step}회  일반 {stage.matches:,}반장 ",

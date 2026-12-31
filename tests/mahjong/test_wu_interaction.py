@@ -349,11 +349,10 @@ def test_matching_discard_and_declaration_use_distinct_final_tokens():
 def test_draw_audit_recalculates_previews_and_restores_actor(monkeypatch):
     from experiments import mahjong_wu_draw_gate as audit
 
-    model = build_policy("--public-interaction")
+    model = build_policy("--public-interaction", "--public-latent")
     views = [deal(READY, [31]).observation]
     view = views[0]
     gate = model.actions.draw_encoder
-    gate.query.bias[-1] = 4.0
     normal = model.action_logits(views)
     selected = audit.choose_greedy(view.choices, normal[0], model)
     choice = view.choices[selected]
@@ -368,7 +367,189 @@ def test_draw_audit_recalculates_previews_and_restores_actor(monkeypatch):
     updates = []
     with gate.register_forward_hook(lambda *args: updates.append(1)):
         result = audit.evaluate([None], model, 1)
-    assert len(updates) >= 4  # preview and actual decision in both conditions
+    assert len(updates) >= 6  # preview and actual decision in all three conditions
     assert result["전체"]["reproduced"] == 1
     assert result["리치 기회"]["tv"] > 0
+    assert result["리치 기회"]["masked_tv"] > 0
     torch.testing.assert_close(model.action_logits(views), normal)
+
+
+def test_latent_channels_and_detached_actor(monkeypatch):
+    m = build_policy("--public-interaction", "--public-latent")
+    x = tuple(m._inputs([deal(READY, [31]).observation, deal(READY, [33]).observation]))
+    assert m.actor_table.prediction is m.actor_wait is m.opponents.advice is None
+    assert m.actor_decision.in_features == m.critic_decision.in_features
+    assert m.actor_table.faces.in_features == m.critic_table.faces.in_features
+    seen = []
+    with m.actor_latent.register_forward_hook(
+        lambda _, args, out: seen.append((args, out))
+    ):
+        scores, _, *pred = read(m, x)
+    (latent, suits), delta = seen[0]
+    history, seats, faces, back = latent
+    assert seats.shape == (2, 4, 192)
+    assert history.size(1) == x[1].size(1) - 14 + 5
+    assert delta.size(1) == history.size(1) + 34
+    assert all(not a.requires_grad for a in latent)
+    # The same physical tile can have different indices in the two networks.
+    for i in range(2):
+        for f in (0, 10, 26, 31):
+            tile = back[i, suits.faces[i, f]]
+            hidden = torch.nn.functional.layer_norm(faces[i, :, tile], (192,))
+            torch.testing.assert_close(
+                delta[i, -34 + f], m.actor_latent.faces(hidden.flatten())
+            )
+    scores[x[2][..., 0] > 0].square().sum().backward()
+    for param in m.actor_latent.parameters():
+        assert param.grad.abs().sum() > 0
+    gate = m.actions.draw_encoder
+    assert gate.project.weight.grad[:, :3].norm() > 0
+    assert gate.query.weight.grad[:-1].norm() > 0
+    for name, param in m.named_parameters():
+        if vrpo._opponent_predictor(name):
+            assert param.grad is None, name
+    with torch.no_grad():
+        scores, _, *pred = read(m, x)
+        # Only final classifiers change. Their explicit values must not reach the Actor.
+        for layer in (
+            m.opponents.tiles.interaction.seat,
+            m.opponents.tiles.interaction.release[-1],
+            m.opponents.tiles.count,
+            m.opponents.ready_wait,
+            m.calibration,
+            m.player_forecast.future,
+        ):
+            layer.weight.zero_()
+            if layer.bias is not None:
+                layer.bias.add_(2)
+        again, _, *changed = read(m, x)
+        assert not torch.equal(pred[-1].interaction, changed[-1].interaction)
+        torch.testing.assert_close(scores, again, rtol=0, atol=0)
+        monkeypatch.setattr(wu_fast, "fused", lambda _: True)
+        torch.testing.assert_close(read(m, x)[0], again, atol=1e-5, rtol=1e-5)
+        monkeypatch.undo()
+        for param in m.actor_latent.parameters():
+            param.zero_()
+        assert not torch.equal(read(m, x)[0], again)
+
+
+@pytest.mark.parametrize("actor_rank", [False, True])
+def test_fork_interaction_to_latent_freezes_placement(tmp_path, actor_rank):
+    from vlm_rl.envs.mahjong import wu_latent
+
+    src, public, dst = (tmp_path / d for d in ("placement", "interaction", "latent"))
+    run = setup("--ftt-model")
+    cfg = ppo.training_config(build(run))
+    old = mixed.policy_from_config(cfg)
+    adam = SettlementAdam(old.parameters())
+    for name, p in old.named_parameters():
+        if name in (
+            "actor_passage.weight",
+            "actor_decoder.forecast.project.weight",
+            "actor_table.river.weight",
+        ):
+            p.grad = torch.randn_like(p)
+    adam.step()
+    src.mkdir()
+    (src / "fleet").touch()
+    (src / "metrics.jsonl").write_text('{"iteration":1}\n')
+    write_json(src / "run.json", run)
+    recovery.commit(
+        src,
+        {
+            "config": cfg,
+            "iteration": 1,
+            "policy": old.state_dict(),
+            "optimizer": adam.state_dict(),
+        },
+        False,
+    )
+    fork(src, public, actor_placement=actor_rank)
+    control = tmp_path / "control"
+    fork(public, dst, public_latent=True, placement_source=src, control_out=control)
+    meta = review.read(dst / "run.json")
+    reference = review.read(control / "run.json")
+    assert reference["fork"] == meta["fork"]
+    assert meta["fork"]["parent"] == review.read(public / "run.json")["fork"]
+    assert reference["actor_placement"] and not reference["public_latent"]
+    assert (
+        digest(control / "models/placement.pt") == meta["fork"]["placement"]["sha256"]
+    )
+    assert evaluation.plan_for_run(reference, control) == evaluation.plan_for_run(
+        meta, dst
+    )
+    base = recovery.recover(control)
+    assert base["config"]["out"] == str(control)
+    assert not base["config"].get("public_latent")
+    base_model = mixed.policy_from_config(base["config"])
+    base_model.load_state_dict(base["policy"], strict=True)
+    assert base_model.actor_placement and not base_model.public_latent
+    if actor_rank:
+        initial = recovery.recover(public)
+        torch.testing.assert_close(base["policy"], initial["policy"])
+        torch.testing.assert_close(base["optimizer"], initial["optimizer"])
+    frozen = dst / "models" / "placement.pt"
+    assert meta["fork"]["placement"]["sha256"] == digest(frozen)
+    assert meta["fork"]["placement"]["step"] == 1
+    assert not mixed.load(frozen).public_interaction
+    assert mixed.load(dst / "models" / "fork-original.pt").public_interaction
+    plan = evaluation.plan_for_run(meta, dst)
+    assert plan[0].pairs == () and len(plan) > 1
+    assert any("placement" in dict(stage.pairs) for stage in plan)
+    for stage in plan:
+        pairs = dict(stage.pairs)
+        if "previous" in pairs:
+            assert pairs["placement"] == pairs["previous"]
+    settings = options.settings(
+        cli("--critic-mode", "vrpo", "--practice-pack", "4", "--ftt-model"),
+        2,
+        meta,
+        completed=1,
+    )
+    new_cfg = ppo.training_config(build(settings))
+    new_cfg["out"] = str(dst)
+    saved = recovery.recover(dst)
+    assert ppo.compatible_resume(saved["config"], new_cfg, completed=1)
+    m = mixed.policy_from_config(new_cfg)
+    assert m.actor_placement and m.public_latent
+    torch.testing.assert_close(
+        saved["policy"]["placement_head.readout.weight"],
+        base["policy"]["placement_head.readout.weight"],
+    )
+    ppo.upgrade_opponent_style(m, saved)
+    m.load_state_dict(saved["policy"], strict=True)
+    opt = SettlementAdam(m.parameters())
+    opt.load_state_dict(saved["optimizer"])
+    for name, p in m.named_parameters():
+        if name in ("actor_passage.weight", "actor_table.river.weight"):
+            prior = dict(old.named_parameters())[name]
+            for a, b in (
+                (p, prior),
+                (opt.state[p]["exp_avg"], adam.state[prior]["exp_avg"]),
+            ):
+                torch.testing.assert_close(
+                    a, b if name == "actor_passage.weight" else b[:, :29]
+                )
+            assert "settlement_clock" not in opt.state[p]
+        assert not name.startswith(wu_latent.DROPPED)
+        if p in opt.state:
+            assert opt.state[p]["exp_avg"].shape == p.shape
+            p.grad = torch.ones_like(p)
+    opt.step()
+
+
+@torch.no_grad()
+def test_latent_preview_reuses_history_and_matches_recomputation():
+    from experiments.mahjong_parallel import View
+    from vlm_rl.envs.mahjong import preview_reuse
+    from vlm_rl.envs.mahjong.wt_batch import encode_batch
+
+    from .test_preview_reuse import views
+
+    m = build_policy("--public-interaction", "--public-latent")
+    x = m._inputs(encode_batch(View(m), views(0) + views(1)))
+    assert isinstance(x, preview_reuse.Inputs)
+    cached = m(x, predictions=True, action_values=True)
+    torch.testing.assert_close(
+        cached, m(tuple(x), predictions=True, action_values=True)
+    )

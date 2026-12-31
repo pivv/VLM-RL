@@ -55,6 +55,20 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
     after = [s for s in standard if s.matches > 204_800 and s.pairs]
     assert len(after) == 40
     assert (after[0].step, after[0].matches) == (155, 409_600)
+    frozen = ev.fork_plan(standard, {"step": 260, "placement": {"step": 251}})
+    assert frozen[0] == ev.Stage(260, 0, "fork-original.pt", ())
+    assert frozen[-1].pairs == ()
+    assert {dict(s.pairs)["placement"] for s in frozen if s.pairs} == {32, 128}
+    for stage in frozen[1:-1]:
+        assert stage.step > 260
+        assert tuple(dict(stage.pairs)) == (
+            "previous",
+            "placement",
+            "mahjax",
+            "epsilon",
+            "miai-c",
+        )
+        assert dict(stage.pairs)["placement"] == dict(stage.pairs)["previous"]
     for s, f, c in zip(standard, full, core, strict=True):
         assert (s.step, s.matches, s.model) == (f.step, f.matches, f.model)
         assert s.model == c.model

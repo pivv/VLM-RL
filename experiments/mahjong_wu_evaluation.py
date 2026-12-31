@@ -10,7 +10,7 @@ import signal
 import subprocess
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from statistics import median
 from threading import Event, Thread
@@ -21,7 +21,7 @@ from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_compare import CORE, arena_rates, print_rates
 from experiments.mahjong_wu_display import print_table, watch_line
 from experiments.rollout_pool import lock, lock_state
-from experiments.run_storage import atomic, write_json
+from experiments.run_storage import atomic, digest, write_json
 
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 INTERIM_SEED = 1000670000
@@ -167,15 +167,34 @@ def plan_for_run(run, out=None):
         suite_for(out) if out is not None else "standard",
         **scale.plan_options(run),
     )
-    if "fork" in run:
-        step = run["fork"]["step"]
-        # Do not replay the parent's arena queue. Use the original policy as
-        # the previous opponent until this branch has a milestone of its own.
-        return (
-            Stage(step, 0, "fork-original.pt", ()),
-            *(s for s in plan if s.step > step),
-        )
-    return plan
+    return fork_plan(plan, run.get("fork"))
+
+
+def fork_plan(plan, origin):
+    """Keep previous rolling, with an optional second, immutable benchmark."""
+    if not origin:
+        return plan
+    # Do not replay the parent's queue. The first previous is the policy
+    # immediately before conversion, then it tracks this branch's milestones.
+    step = origin["step"]
+    rows = [Stage(step, 0, "fork-original.pt", ())]
+    for stage in plan:
+        if stage.step <= step:
+            continue
+        if origin.get("placement") and stage.pairs:
+            pairs = dict(stage.pairs)
+            budget = pairs.get("previous", stage.pairs[0][1])
+            split = 1 if stage.pairs[0][0] == "previous" else 0
+            stage = replace(
+                stage,
+                pairs=(
+                    *stage.pairs[:split],
+                    ("placement", budget),
+                    *stage.pairs[split:],
+                ),
+            )
+        rows.append(stage)
+    return tuple(rows)
 
 
 def match_progress(folder, games, *, live=None):
@@ -580,6 +599,10 @@ def journal(out, row):
 
 def record(out, folder, stage, name):
     report = review.read(folder / "comparison.json")
+    if name == "placement":
+        baseline = review.read(out / "run.json")["fork"]["placement"]
+        if report["B"]["sha256"] != baseline["sha256"]:
+            raise ValueError("대결 상대가 고정 placement 모델과 다릅니다")
     for side in ("A", "B"):
         report[side].pop("path", None)
     data = {
@@ -707,6 +730,11 @@ def refresh(out, *, wait=True):
 
 
 def evaluate(out, stage, name, opponent, pairs, workers, tables, devices, stop):
+    if name == "placement":
+        opponent = out / "models" / "placement.pt"
+        baseline = review.read(out / "run.json")["fork"]["placement"]
+        if digest(opponent) != baseline["sha256"]:
+            raise ValueError("고정 placement 모델의 SHA-256 불일치")
     folder = out / "arena-progress" / f"{stage.step:04}" / name
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / "match.log"

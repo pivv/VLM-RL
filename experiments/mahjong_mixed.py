@@ -81,6 +81,7 @@ def policy_from_config(cfg):
                 "canonical_suits",
                 "public_interaction",
                 "actor_placement",
+                "public_latent",
                 "opponent_style",
                 "action_outcomes",
                 "oracle_draws",

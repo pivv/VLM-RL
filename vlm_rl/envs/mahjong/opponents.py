@@ -1263,7 +1263,7 @@ class OpponentHeads(nn.Module):
             player = self.player(
                 torch.cat((h[:, :1].expand(-1, 3, -1), history, counts), -1)
             )
-        count_logits = ron_delta = None
+        count_logits = ron_delta = latent = None
         if self.tiles is not None:
             # Keep trainable action projections below outside this scope.
             with torch.no_grad() if frozen_reader else nullcontext():
@@ -1277,6 +1277,8 @@ class OpponentHeads(nn.Module):
                     return_queries=self.wait_head is not None
                     or self.tiles.face_key is not None,
                 )
+            if self.tiles.export_latents:
+                latent = (queries.pop(), queries[1].detach(), queries[0].detach())
             matchups = queries.pop(0) if personal is not None else None
             if self.tiles.hand_ron is not None:
                 ron_delta = queries.pop(0)
@@ -1368,7 +1370,11 @@ class OpponentHeads(nn.Module):
                 # Keep absolute probabilities, conditional severities and their
                 # products separate for each opponent and candidate hand tile.
                 costs = torch.cat((amount, risk * amount), 1).transpose(1, 2)
-                advice = self.advice(torch.cat((features, costs), -1).detach())
+                advice = (
+                    self.advice(torch.cat((features, costs), -1).detach())
+                    if self.advice is not None
+                    else None
+                )
                 predictions = torch.cat((result[0], raw), -1)
                 if self.calls is not None:
                     # U marks one row per set, including an added fourth tile.
@@ -1397,7 +1403,8 @@ class OpponentHeads(nn.Module):
                         )
                         predictions = torch.cat((predictions, change.flatten(2)), -1)
                     predictions = torch.cat((predictions, calls), -1)
-                    advice = advice + influence
+                    if advice is not None:
+                        advice = advice + influence
                 result = (predictions, *result[1:], memory, advice)
                 if return_tile_estimates:
                     # The critic has its own projection. Do not route its
@@ -1447,5 +1454,7 @@ class OpponentHeads(nn.Module):
                             ron_prices=price_logits, ron_codes=codes
                         )
                     result = (*result, profile._replace(matchups=matchups))
+                if latent is not None:
+                    return (*result, public_logits, latent)
                 return (*result, public_logits)
         return result

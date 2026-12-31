@@ -120,12 +120,13 @@ def _compare_front_outputs(model, resident, reference):
                     first.opponents, second.opponents, rtol=1e-5, atol=1e-5
                 )
                 # The resident bank can have extra zero-padded quotes.
-                torch.testing.assert_close(
-                    first.visibility[:, : second.visibility.size(1)],
-                    second.visibility,
-                    rtol=1e-5,
-                    atol=1e-5,
-                )
+                if not model.public_latent:
+                    torch.testing.assert_close(
+                        first.visibility[:, : second.visibility.size(1)],
+                        second.visibility,
+                        rtol=1e-5,
+                        atol=1e-5,
+                    )
             except AssertionError as exc:
                 errors.append(f"WU {mode} predictions {exc}")
         for head, x, y in zip(("actor", "value", "Q"), lhs, rhs, strict=True):

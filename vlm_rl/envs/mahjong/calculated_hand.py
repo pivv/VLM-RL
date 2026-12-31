@@ -463,6 +463,7 @@ class CalculatedInput(nn.Module):
     ):
         super().__init__()
         self.oracle = oracle
+        self.facts_only = False
         rank_width = (
             placement.WIDTH if quotes_only else placement.FEATURES + 4 * hand_end
         )
@@ -485,7 +486,11 @@ class CalculatedInput(nn.Module):
         else:
             call = (choices[..., 0] >= 3) & (choices[..., 0] <= 5)
             ranks = torch.cat((ranks[..., :3] / 4, ranks[..., 3:]), -1)
-            inputs = torch.cat((values, ranks, opened * call[..., None], *extra), -1)
+            inputs = (
+                oracle_fields(values, (ranks, *extra))
+                if self.facts_only
+                else torch.cat((values, ranks, opened * call[..., None], *extra), -1)
+            )
         delta = self.project(inputs.detach())
         if self.reach is None:
             if draw is not None:

@@ -265,6 +265,7 @@ class Selection(NamedTuple):
     central: bool = False
     stock: torch.Tensor | None = None
     passage: torch.Tensor | None = None
+    latent: torch.Tensor | None = None
 
 
 def member_links(indices, pointers, slots):
@@ -304,6 +305,7 @@ class Alternatives(nn.Module):
             central,
             stock,
             passage,
+            latent,
         ) = selection
         # Run the adapter *after* local safety, neighbor counts, opponent
         # forecasts and per-discard evidence have joined the physical rows.
@@ -333,7 +335,10 @@ class Alternatives(nn.Module):
             priors = nn.functional.pad(priors, (0, 1))
         boundary = x.size(1)
         priors = torch.cat((priors, table.bias), 1)
-        x = self.project_in(torch.cat((x, self.board(table.memory)), 1))
+        board = self.board(table.memory)
+        if latent is not None:
+            board = board + latent.to(board.dtype)
+        x = self.project_in(torch.cat((x, board), 1))
         relation = None
         flash = wu_fast.fused(x)
         if k:

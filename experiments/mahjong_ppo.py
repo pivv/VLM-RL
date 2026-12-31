@@ -4591,6 +4591,7 @@ def main(argv=None, *, runtime=None):
         canonical_suits=args.canonical_suits,
         public_interaction=args.public_interaction,
         actor_placement=args.actor_placement,
+        public_latent=args.public_latent,
         opponent_style=args.opponent_style,
         action_outcomes=args.action_outcomes,
         oracle_draws=args.oracle_draws,

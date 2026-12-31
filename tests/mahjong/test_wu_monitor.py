@@ -245,6 +245,28 @@ def test_monitor_empty_out_reports_once(capsys):
     assert not output.out
 
 
+def test_train_response_includes_defense_once_and_keeps_filter(capsys):
+    metric = {"n": 11, "positive": 5, "mean_p": 0.6, "auc": 0.72, "brier": 0.15}
+    row = {
+        "iteration": 2,
+        "start": "normal",
+        "predictor_metrics": {
+            "interaction_fold": metric,
+            "tsumo_rank_drop": metric,
+            "hand_ron": {"decisions": 8, "n": 10, "ron_auc": 0.61, "ron_min": 0.1},
+        },
+    }
+    info = {"public_interaction": True, "fork": {"step": 1}}
+    for detail in (False, True):
+        monitor.training([row], info, "response", detail, 1)
+        text = capsys.readouterr().out
+        for label in ("좌석 간 내리기", "쯔모 순위하락", "론 최저 선택"):
+            assert text.count(label) == 1
+    monitor.training([row], info, "defense", False, 1)
+    text = capsys.readouterr().out
+    assert "쯔모 순위하락" in text and "좌석 간 내리기" not in text
+
+
 def test_watch_groups_expand_to_all_sections_and_keep_filters(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(
@@ -255,7 +277,7 @@ def test_watch_groups_expand_to_all_sections_and_keep_filters(monkeypatch, tmp_p
     assert [s for v, s in seen] == ["match", "riichi", "predictor", "defense", "rank"]
     seen.clear()
     monitor.main(["all", "--out", str(tmp_path), "--watch", "--detail"])
-    assert [len(groups) for groups in monitor.WATCH_GROUPS.values()] == [3, 9, 5]
+    assert [len(groups) for groups in monitor.WATCH_GROUPS.values()] == [3, 8, 5]
     for view, keys in monitor.SECTIONS.items():
         expected = set(keys)
         if view == "train":
@@ -810,9 +832,12 @@ def test_draw_gate_choice_rule_and_independent_cache(tmp_path, capsys):
         torch.tensor([0.4, 0.05, 0.30, 0.25]).log(),
         torch.tensor([0.5, 0.05, 0.25, 0.2]).log(),
         SimpleNamespace(decision_tokens=True),
+        masked=torch.tensor([0.4, 0.05, 0.25, 0.30]).log(),
     )
     c = stats["추격"]
     assert c["tv"] == pytest.approx(0.1)
+    assert c["masked_tv"] == pytest.approx(0.05)
+    assert c["masked_changed"] == c["masked_cut"] == c["masked_reach"] == 1
     assert c["reach"] == c["down"] == c["joint_down"] == c["changed"] == 1
     assert c["cut"] == c["joint"] == c["off"] == 0
     assert c["reproduced"] == 1
@@ -833,3 +858,8 @@ def test_draw_gate_choice_rule_and_independent_cache(tmp_path, capsys):
     analysis.render(rows, "draw", detail=True)
     text = capsys.readouterr().out
     assert "추격" in text and "개별 1위" in text and "재사용" in text
+    assert "계산값만 가림" in text and "5.0000%" in text
+    for fields in stats.values():
+        fields.pop("masked_tv")
+    analysis.render([row], "draw", detail=True)
+    assert "--refresh" in capsys.readouterr().out

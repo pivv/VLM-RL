@@ -231,6 +231,45 @@ bash scripts/mahjong_wu.sh watch train --out "$out" --section settings response 
 
 분기 후 첫 일반 갱신부터 `response`에서 여유패와 좌석 간 반응의 AUC, Brier, 예측률과 실측률을 확인한다. 아레나의 선언 후와 보류 후 비교에서는 각각 선언과 평상시 예측을 해당 실제 선택에 대조한다.
 
+### 두 노드에서 같은 interaction 저장본으로 확률 입력과 잠재표현 비교
+
+같은 저장소와 runs 폴더를 공유하는 경우 아래 분기 명령은 한 노드에서 한 번만 실행한다. 원본은 마지막 확정 저장을 기준으로 읽는다. 두 출력은 같은 부모 폴더 아래의 서로 다른 새 경로여야 한다.
+
+```bash
+src=runs/wu-ftt-192-interaction
+bash scripts/mahjong_wu.sh fork-interaction --from "$src" \
+  --out runs/wu-ftt-192-latent --public-latent \
+  --control-out runs/wu-ftt-192-prob \
+  --placement runs/wu-ftt-192-placement
+```
+
+- 두 폴더에 같은 시점의 모델, 누적 반장 수, 학습 일정, 난수 상태, 공통 파라미터의 Adam 상태를 이어받는다. 기존 순위 예측이 입력에 있던 모델은 두 쪽 모두 Actor 끝단의 동일한 순위 보조 헤드로 바뀐다. 이미 끝단에 있다면 가중치와 옵티마이저 상태를 유지한다.
+- `prob`는 공개 예측 확률과 점수 입력을 유지한다. `latent`는 이 입력 열과 전용 모듈을 제거하고 공개 이력, 네 좌석, 34패의 예측기 잠재표현을 사용한다. 각 표현을 detach하고 LayerNorm과 선형층 하나를 통과시켜 해당 판 토큰의 2단 MLP 결과에 더한다. 34패는 Actor의 색 정렬에 맞춰 패종별 네 자리 표현을 합친다. 새 투영은 Xavier gain 0.1로 초기화하므로 첫 행동부터 달라질 수 있다. 손패와 행동에는 계산 전망과 사실을 유지한다. 예측기는 기존 정답으로 학습하고 Critic에는 잠재표현을 전달하지 않는다.
+- `--control-out`을 생략하면 잠재표현 모델만 만든다. `--placement`는 해당 폴더의 마지막 확정 모델을 고정한다. 두 폴더 모두 `run.json`의 `fork`에 공통 원본 회차와 SHA-256, 고정 상대 정보를 저장한다. 이전 분기 기록은 `parent`에 남긴다.
+- 중간 아레나에서는 `previous` 직후 같은 반장 수로 고정 `placement`와 대결한다. 첫 `previous`는 분기 직전 모델이고 이후부터는 각 실험의 직전 평가 모델이다.
+
+노드 A에서 확률 입력 모델을 시작하거나 재개한다.
+
+```bash
+bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-prob
+```
+
+노드 B에서 잠재표현 모델을 시작하거나 재개한다.
+
+```bash
+bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-latent
+```
+
+각 실행은 한 노드 안에서 GPU 8장을 쓰는 기본 설정이다. 두 노드가 같은 출력 폴더에 저장하지 않도록 한다. 각 폴더에서 같은 누적 반장 수로 비교한다.
+
+```bash
+out=runs/wu-ftt-192-latent
+bash scripts/mahjong_wu.sh monitor train --out "$out" --section settings response rank
+bash scripts/mahjong_wu.sh watch arena --out "$out" --section match --opponent placement --last 3
+```
+
+결과를 보고할 때는 공통 사전학습 단계와 분기 뒤 학습 예산, 새로 초기화한 가중치, 상대와 평가 시드를 구분한다. 이 비교에서 측정하는 것은 기존 공개 예측 모델에서 입력 방식을 전환했을 때의 효과다. 독립 학습 시드가 하나라면 대결 시드별 신뢰구간만으로 학습 간 변동을 추정할 수 없다.
+
 ### 행동별 34종 쯔모 전망과 리치 선택 규칙 대조
 
 완료한 아레나가 있는 폴더를 지정한다. 기본은 GPU 한 장이며 아래 예시는 epsilon과의 최신 대결만 재생한다. `--opponent epsilon`을 빼면 상대별로 최근 대결을 사용한다.
@@ -241,7 +280,7 @@ bash scripts/mahjong_wu.sh arena-backfill --out "$src" --draw-gate --opponent ep
 bash scripts/mahjong_wu.sh monitor arena --out "$src" --section draw --detail --last 1
 ```
 
-당시 WU의 강제 수를 제외하고 같은 국면에서 Actor의 쯔모 전망 게이트 출력만 제거한다. 각 조건에서 리치와 울기 후속 타패 제안도 다시 계산한다. `draw-gate.json`은 일반 백필과 별도로 저장하고 다음 조회에서 재사용한다. `--refresh`는 대조를 다시 계산한다.
+당시 WU의 강제 수를 제외하고 같은 국면에서 세 가지 조건으로 평가한다. 정상, Actor의 쯔모 전망 게이트 전체 제거, 게이트를 유지한 채 쯔모별 계산값만 가림을 비교한다. 계산값 가림은 유효 슬롯, 패종, 잔여 장수, 영상패 구분과 통과 이력을 유지한다. 각 조건에서 리치와 울기 후속 타패 제안도 다시 계산한다. `draw-gate.json`은 일반 백필과 별도로 저장하고 다음 조회에서 재사용한다. `--refresh`는 대조를 다시 계산한다.
 
 패보 선택 재현율을 먼저 확인한다. 평균 TV는 전체 행동 확률 차이 절댓값 합의 절반이다. 정상과 제거의 차이는 게이트 민감도, 정상과 개별 1위의 차이는 동일한 정상 출력에서 선언·보류를 먼저 고르는 규칙의 영향이다. 이후 대국 성적은 측정하지 않는다.
 
@@ -1072,7 +1111,7 @@ done
 | 화면 | 기본 순환 순서 | 상세에서 함께 보는 항목 |
 |---|---|---|
 | speed (3) | `gpu → speed → profile` | 장치별 할당 최대치, 이전 실행과 속도 비교, 수집·학습 구간별 분포 |
-| train (9) | `learning → actor → predictor → yaku → defense → response → q → rank → prism` | learning에 설정·연습, actor에 첫 리치 기회별 결과, yaku에 버림패·부로, rank에 GRP 검증을 묶는다. 최신 GRP 검증은 요약에도 표시한다. |
+| train (8) | `learning → actor → predictor → yaku → response → q → rank → prism` | learning에 설정·연습, actor에 첫 리치 기회별 결과, yaku에 버림패·부로, rank에 GRP 검증을 묶는다. 최신 GRP 검증은 요약에도 표시한다. |
 | arena (5) | `match → riichi → predictor → defense → rank` | match에 일정·시간, riichi에 상황별 선택, predictor에 버림패·부로·역, defense에 수비 비교·안전패·Q, rank에 종합 비교·GRP·종반을 묶는다. |
 
 기본 `watch arena`의 `match`는 상대마다 최근 완료한 대결 한 건을 표시한다. 진행 중인 대결은 아래에 따로 표시한다. 화료율·방총률·리치율·부로율은 전체 좌석·국 기준이며, 선언율은 같은 국의 반복 기회까지 포함한 리치 가능 횟수 기준이다. 두 값은 WU/상대 순서의 백분율이다. 기존 대결 기록으로 계산하며 측정값이 없으면 `-`로 표시하거나 빈 열을 생략한다. 좁은 창에서는 4위율을 우선 표시하고 120열부터 1~4위율을 모두 보여 준다.
@@ -1087,8 +1126,8 @@ done
 | train | `learning` | Actor·Critic 손실, KL, 엔트로피, 기울기, 학습률, 상세에서 기존 학습 통계 |
 | train | `settings` | 최근 실행과 마지막 일반 저장의 코드·GPU·PPO·PRISM 설정, 순위 PRISM 실행 건수, 상세에서 원본 설정 |
 | train | `actor` · `riichi` | 자기대국 화료·방총·울기·리치 선택률, 선제·추격, 보류 후 재선언, 첫 기회 이후 결과 |
-| train | `predictor` · `defense` | 텐파이·샨텐·유효패·대기 폭·론·울기·타점, 공수·리치·다마, 손패 내 론 구분과 안전패 선택 |
-| train | `response` | 나 vs 상대의 행동별 론·방총·쯔모, 상세에서 반응·역전·실점·수입과 저장된 세부 지표 |
+| train | `predictor` | 텐파이·샨텐·유효패·대기 폭·론·울기·타점 |
+| train | `response` | 네 좌석의 여유패·리치·다마, 12방향 공수·방총·역전·부로, 손패 내 론 구분과 안전패 선택. `defense`로 수비 지표만 볼 수 있다. 구형 모델은 행동별 결과를 함께 표시한다. |
 | train | `yaku` | 상대 화료와 역별 예측, 삼색동순·삼색동각·일기통관, 버림패 ±1·2 대기, 부로별 역 관련성 |
 | train | `q` | 내 Q·타가 Q 오차, PRISM에서 오라클 Q와 Actor의 즉시 론 노출·선택 불일치·보상 우열 |
 | train | `grp` · `rank` | 서입·유국만관 기록, GRP 검증 RMSE와 후보 채택, 행동별 국 정산·반장 최종 순위 NLL |

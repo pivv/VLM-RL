@@ -421,8 +421,12 @@ class PlayerForecast(nn.Module):
             if actor_ready is None
             else time_distribution(actor_ready, future.detach())
         )
-        evidence = seat_projection(
-            self.project, p, actor_times, self.face_memory, public_ready
+        evidence = (
+            seat_projection(
+                self.project, p, actor_times, self.face_memory, public_ready
+            )
+            if self.project is not None
+            else None
         )
         # Read before private hand correction. Only the training targets know
         # how this hand will actually end, including multiple ron winners.
@@ -442,6 +446,8 @@ class PlayerForecast(nn.Module):
             left = remaining[:, None, None].expand(-1, 3, 1) / 70
             tsumo = self.tsumo(torch.cat((others, rank_context, left), -1))
         players = Players(raw, future, p, times, yaku, tsumo, yaku_mask, meld=meld)
+        if evidence is None:
+            return None, players
         if yaku is not None:
             signals = players.evidence()
             if yaku_scale is not None:

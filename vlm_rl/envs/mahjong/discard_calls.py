@@ -82,4 +82,6 @@ class DiscardCalls(nn.Module):
         kan = active & (seen[:, None] <= 1) & (kans[:, None, None] < 4)
         valid = torch.stack((chi, pon, kan), -1)
         logits = self.predict(pair).masked_fill(~valid, -torch.inf).flatten(2)
-        return logits, self.project(probabilities(logits).detach())
+        return logits, self.project(
+            probabilities(logits).detach()
+        ) if self.project is not None else None
