@@ -39,7 +39,7 @@ class _CheckpointWriter:
         self.stream.flush()
 
 
-def commit(out, state, league, *, before_publish=None):
+def commit(out, state, league, *, before_publish=None, retain_grp=False):
     """Keep the last two recovery points, plus every regular league snapshot."""
     step = state["iteration"]
     state = dict(state)
@@ -49,6 +49,10 @@ def commit(out, state, league, *, before_publish=None):
         if hashlib.sha256(data).hexdigest() != active["sha256"]:
             raise ValueError("active GRP does not match its checkpoint")
         state["grp_file"] = data
+        if retain_grp:
+            from experiments import mahjong_grp
+
+            mahjong_grp.archive(out, data)
     if state["config"]["device"] == "cuda":
         state["cuda_rng"] = torch.cuda.get_rng_state_all()
     name = f"step-{step:04}.pt" if league else f"recovery-{step:04}.pt"

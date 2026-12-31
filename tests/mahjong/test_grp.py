@@ -168,6 +168,28 @@ def test_self_grp_uses_past_natural_matches_and_can_resume(tmp_path):
         grp.SelfGRP(tmp_path, cfg, restored.state)
 
 
+def test_split_collection_keeps_both_accepted_grp_files(tmp_path):
+    from experiments import mahjong_grp as grp
+
+    cfg = dict(grp.SELF_GRP, window=8, interval=8, held=2)
+    online = grp.SelfGRP(tmp_path, cfg)
+    online.observe({"start": "normal", "grp": [match(i) for i in range(8)]})
+    assert online.refresh(304)["accepted"]
+    first = online.source()
+    # Second half of the same schedule step, after an arena boundary.
+    games = [
+        dict(match(i), ranks=[2, 3, 4, 1], points=[6.0, -16.0, -28.0, 38.0])
+        for i in range(8, 16)
+    ]
+    online.observe({"start": "normal", "grp": games})
+    assert online.refresh(304)["accepted"]
+    second = online.source()
+    assert first[0] != second[0]
+    grp.frozen.cache_clear()
+    for source in (first, second):
+        assert isinstance(grp.frozen(*source), grp.GlobalReward)
+
+
 def test_progress_rank_potential_is_centered_and_tie_averaged():
     from experiments import mahjong_grp as grp
 

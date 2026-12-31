@@ -235,14 +235,19 @@ def training(rows, info, section, detail, last):
             current["file"] if isinstance(current, dict) else current or "-",
             "  RMSE(점)는 낮을수록 좋음",
         )
-        checks = [r["grp_validation"] for r in rows if r.get("grp_validation")]
+        checks = [
+            (r["iteration"], r["grp_validation"])
+            for r in rows
+            if r.get("grp_validation")
+        ]
         if not checks:
             print("저장된 GRP 검증 없음")
             return
         display.print_table(
-            "회차",
+            "저장",
             {
-                str(c["iteration"]): {
+                str(step): {
+                    "일정": str(c["iteration"]),
                     "일반 반장": f"{c['normal_matches']:,}",
                     "학습": f"{c['train_matches']:,}",
                     "검증": f"{c['held_matches']:,}",
@@ -252,7 +257,7 @@ def training(rows, info, section, detail, last):
                     "후보": f"{c['candidate_rmse']:,.1f}",
                     "채택": "예" if c["accepted"] else "유지",
                 }
-                for c in (checks if detail and not last else checks[-window:])
+                for step, c in (checks if detail and not last else checks[-window:])
             },
         )
         return

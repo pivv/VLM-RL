@@ -276,6 +276,7 @@ class Runtime:
         started = time.perf_counter()
         state["rollout_shards"] = self.opts.shards
         cfg = state["config"]
+        name = None
         if cfg.get("wu_tables"):
             from experiments.mahjong_wu_evaluation import checkpoint_name
 
@@ -304,7 +305,7 @@ class Runtime:
                     )
                 )
 
-        recovery.commit(out, state, league, before_publish=saved)
+        recovery.commit(out, state, league, before_publish=saved, retain_grp=bool(name))
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
     def prefetch(self, args, index, games):

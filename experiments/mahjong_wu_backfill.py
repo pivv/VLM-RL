@@ -31,7 +31,39 @@ class Checkpoint:
         self.args = args
         self.model = self.digest = None
         self.hashes = {}
-        self.grp_sources = None
+        self.grps = {}
+        self.grp_sources = {}
+
+    def retain_grps(self, games):
+        """Pin historical GRPs before lengthy replay, even for cached matches."""
+        from experiments import mahjong_wu_rank_audit as rank
+
+        out = self.args.out
+        pointer = review.latest(out)
+        if not pointer:
+            return
+        self.grp_sources = rank.placement_sources(out, review.read(pointer)["step"])
+        found = total = 0
+        for step in dict.fromkeys(g["step"] for g in games):
+            active = self.grp_sources.get(step)
+            if not isinstance(active, dict):
+                continue
+            total += 1
+            try:
+                judge, source = rank.evaluator(
+                    out, step, sources=self.grp_sources, retain=True
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                judge, source = None, f"당시 GRP 확인 실패  {exc}"
+            self.grps[step] = judge, source
+            if judge is None:
+                print(f"{step}회  {source}", flush=True)
+            else:
+                found += 1
+                if source != active["file"] and not source.startswith("arena-grp/"):
+                    print(f"{step}회  당시 GRP 사본 확보  {source}", flush=True)
+        if total:
+            print(f"당시 GRP 원본 확인  {found}/{total}회  SHA-256 일치", flush=True)
 
     def get(self, folder, digest):
         if not self.args.device:
@@ -375,20 +407,21 @@ def rebuild(args, game, source, checkpoint):
     if not args.refresh and old and not old["missing"]:
         print(f"{step}회 {name}  통합 분석 재사용", flush=True)
         return True
-    if checkpoint.grp_sources is None:
-        checkpoint.grp_sources = rank.placement_sources(
-            args.out, review.read(review.latest(args.out))["step"]
-        )
-    judge, grp_source = rank.evaluator(args.out, step, sources=checkpoint.grp_sources)
     original = checkpoint.grp_sources.get(step)
-    if isinstance(original, dict):
-        if judge is None:
-            print(f"{step}회 {name}  {grp_source}  GRP 비교만 보류", flush=True)
-            if not args.refresh and old and old["missing"] == [grp_source]:
-                print(f"{step}회 {name}  나머지 분석 재사용", flush=True)
-                return False
-        elif grp_source != original["file"]:
-            print(f"{step}회 {name}  당시 GRP 사본 확인  {grp_source}", flush=True)
+    if step in checkpoint.grps:
+        judge, grp_source = checkpoint.grps[step]
+    else:
+        judge, grp_source = rank.evaluator(
+            args.out, step, sources=checkpoint.grp_sources
+        )
+    if judge is None and isinstance(original, dict):
+        print(f"{step}회 {name}  GRP 비교만 보류", flush=True)
+        if not args.refresh and old and old["missing"] == [old.get("grp_source")]:
+            if grp_source != old["grp_source"]:
+                old.update(grp_source=grp_source, missing=[grp_source])
+                write_json(dest / "analysis.json", old)
+            print(f"{step}회 {name}  나머지 분석 재사용", flush=True)
+            return False
     print(f"{step}회 {name}  {game['pairs'] * 2}반장  전체 분석 준비", flush=True)
     jobs, pairs = prepare(args, game, source, checkpoint)
     restore_forecast(args, game, source, checkpoint)
@@ -554,6 +587,8 @@ def main(argv=None):
         f"최신 회차부터  {games[0]['step']}회 → {games[-1]['step']}회",
         flush=True,
     )
+    if not args.light:
+        checkpoint.retain_grps(games)
     with wt_batch.feature_backend("cpu"):
         for game in games:
             key = game["step"], game["opponent"]

@@ -13,11 +13,24 @@ from torch import nn
 from torch.nn import functional as F
 
 from experiments.mahjong_rank_probe import ORDERS
+from experiments.run_storage import atomic
+from experiments.run_storage import digest as file_digest
 from vlm_rl.envs.mahjong.placement import BONUS
 
 PROGRESS = "progress"
 # Experimental S recipe. These values are also part of the resume contract.
 SELF_GRP = {"interval": 64, "window": 2048, "held": 32, "epochs": 20, "seed": 1223}
+
+
+def archive(out, data):
+    """Retain the exact GRP bytes independently of rolling recovery files."""
+    sha = hashlib.sha256(data).hexdigest()
+    path = out / "arena-grp" / f"{sha}.pt"
+    if not path.is_file() or file_digest(path) != sha:
+        path.parent.mkdir(exist_ok=True)
+        with atomic(path) as stream:
+            stream.write(data)
+    return path
 
 
 def proxy(boards, utility=BONUS):
@@ -336,7 +349,9 @@ class SelfGRP:
             "accepted": candidate < min(baseline, previous),
         }
         if report["accepted"]:
-            path = self.out / f"grp-{iteration:04}.pt"
+            # WU can split one schedule step across an arena boundary or GPUs.
+            # Each fit consumes more matches even when the step is unchanged.
+            path = self.out / f"grp-{iteration:04}-{state['seen']}.pt"
             tmp = path.with_suffix(".tmp")
             torch.save(
                 {

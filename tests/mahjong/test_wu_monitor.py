@@ -251,6 +251,31 @@ def test_backfill_defaults_to_all_and_supports_per_opponent_limit(
     assert seen == [(233, "epsilon", "cpu")]
 
 
+def test_grp_monitor_keeps_split_updates_with_same_schedule_step(capsys):
+    rows = [
+        {
+            "iteration": step,
+            "start": "normal",
+            "grp_validation": {
+                "iteration": 304,
+                "normal_matches": count,
+                "train_matches": 2016,
+                "held_matches": 32,
+                "held_boards": 320,
+                "progress_rmse": 5000,
+                "previous_rmse": 4000,
+                "candidate_rmse": 3900,
+                "accepted": True,
+            },
+        }
+        for step, count in [(129, 200704), (130, 204800)]
+    ]
+    monitor.training(rows, {}, "grp", False, 2)
+    text = capsys.readouterr().out
+    assert text.count("304") == 2
+    assert all(s in text for s in ("129", "130", "200,704", "204,800"))
+
+
 def test_historical_grp_requires_identical_copy_and_never_replaces_active(tmp_path):
     path = tmp_path / "grp-0314.pt"
     torch.save({"model": mahjong_grp.GlobalReward().state_dict()}, path)
@@ -263,6 +288,10 @@ def test_historical_grp_requires_identical_copy_and_never_replaces_active(tmp_pa
     judge, reason = rank.evaluator(tmp_path, 129, sources=sources)
     assert judge is None and "SHA-256" in reason
     assert path.name in reason and source["sha256"][:12] in reason
+    assert "기록과 일치" not in reason
+    swapped = {129: source, 130: dict(source, sha256=monitor.review.digest(path))}
+    judge, reason = rank.evaluator(tmp_path, 129, sources=swapped)
+    assert judge is None and "현재 파일은 130회 기록과 일치" in reason
     write_json(tmp_path / "commit-0130.json", {"step": 130, "file": "step-0130.pt"})
     torch.save({"grp_file": original}, tmp_path / "step-0130.pt")
     judge, origin = rank.evaluator(tmp_path, 129, sources=sources)
@@ -273,6 +302,34 @@ def test_historical_grp_requires_identical_copy_and_never_replaces_active(tmp_pa
     judge, origin = rank.evaluator(tmp_path, 129, sources=sources)
     assert isinstance(judge, mahjong_grp.GlobalReward) and "review" in origin
     assert path.read_bytes() == b"changed"
+
+
+def test_backfill_pins_legacy_grp_before_replay_even_when_analysis_cached(tmp_path):
+    path = tmp_path / "grp-0304.pt"
+    torch.save({"model": mahjong_grp.GlobalReward().state_dict()}, path)
+    data = path.read_bytes()
+    source = {"file": path.name, "sha256": monitor.review.digest(path)}
+    torch.save({"grp_file": data}, tmp_path / "step-0129.pt")
+    path.write_bytes(b"replaced")
+    (tmp_path / "metrics.jsonl").write_text(
+        json.dumps({"iteration": 129, "placement_source": source})
+        + "\n"
+        + json.dumps({"iteration": 130, "placement_source": "progress"})
+        + "\n"
+    )
+    write_json(tmp_path / "commit-0130.json", {"step": 130})
+    checkpoint = backfill.Checkpoint(SimpleNamespace(out=tmp_path))
+    games = [_game(129, "wh"), _game(129, "wt")]
+    checkpoint.retain_grps(games)
+    assert list(checkpoint.grps) == [129]
+    assert "step-0129.pt" in checkpoint.grps[129][1]
+    (tmp_path / "step-0129.pt").unlink()
+    archive = tmp_path / "arena-grp" / f"{source['sha256']}.pt"
+    assert archive.read_bytes() == data and path.read_bytes() == b"replaced"
+    judge, origin = rank.evaluator(tmp_path, 129)
+    assert isinstance(judge, mahjong_grp.GlobalReward) and "arena-grp/" in origin
+    archive.write_bytes(b"wrong copy")
+    assert rank.evaluator(tmp_path, 129)[0] is None
 
 
 def test_shape_labels_do_not_change_oracle_or_use_future_cache():

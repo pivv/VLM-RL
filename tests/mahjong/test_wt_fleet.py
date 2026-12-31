@@ -52,6 +52,34 @@ def test_bad_rules_abort_and_single_learner(tmp_path):
         pool.wait(meta, 1)
 
 
+def test_wu_arena_keeps_exact_grp_after_rolling_checkpoints_expire(tmp_path):
+    cfg = {
+        "device": "cpu",
+        "wu_tables": 8192,
+        "wu_packing": "0x4x8",
+        "wu_matches": 18_000_000,
+        "wu_eval_through": 2_000_000,
+        "wu_curriculum": "spiral",
+        "wu_riichi_drill": "2x",
+    }
+    runtime = SimpleNamespace(opts=SimpleNamespace(shards=8, until=None))
+    path = tmp_path / "grp-0304.pt"
+    for step in (129, 130, 131):
+        path.write_bytes(f"weights-{step}".encode())
+        active = {"file": path.name, "sha256": digest(path)}
+        state = {
+            "iteration": step,
+            "config": cfg,
+            "self_grp": {"active": active},
+            "policy": {},
+        }
+        fleet.Runtime.commit(runtime, tmp_path, state, False)
+    assert not (tmp_path / "recovery-0129.pt").exists()
+    assert [p.read_bytes() for p in (tmp_path / "arena-grp").glob("*.pt")] == [
+        b"weights-129"
+    ]
+
+
 def test_recovery_retains_actual_replay_grp_and_curriculum(tmp_path):
     example = policy("WT").encode(deal(READY, [33]).observation)
     ring = AuxiliaryReplay(2, 42, compact=True)
