@@ -665,6 +665,48 @@ def show_practice_riichi(rows):
             )
 
 
+def show_tenhou(checks):
+    """Read the frozen, pre-PPO comparison without loading either model."""
+
+    def number(value):
+        return "-" if value is None else f"{value:.4f}"
+
+    for key, title in (("tenhou", "천봉"), ("selfplay", "원본 WU 자기대국")):
+        if key not in checks:
+            continue
+        entry = checks[key]
+        before, after = entry["before"], entry["after"]
+        print(f"{title}  고정 검증 {entry['rows']:,}타  천봉 추가 학습 전 → 후")
+        rows = {}
+        for metric, label in (*predictor_labels(), ("hand_ron", "손패 내 론")):
+            a, b = before.get(metric, {}), after.get(metric, {})
+            if not a.get("n") or not ("brier" in a or metric == "hand_ron"):
+                continue
+            field = "ron_auc" if metric == "hand_ron" else "auc"
+            rows[label] = {
+                "표본": f"{a['n']:,}",
+                "AUC ↑": f"{number(a.get(field))} → {number(b.get(field))}",
+                "Brier ↓": f"{number(a['brier'])} → {number(b['brier'])}"
+                if "brier" in a
+                else "-",
+            }
+        print_table("항목", rows)
+        for pool, label in (("all", "34종"), ("held", "실제 보유 2종 이상")):
+            metric = f"interaction_top_{pool}"
+            if a := before.get(metric):
+                print(
+                    f"상대 3타 내 방출  {label}  {a['n']:,}건  1위 {a['top']:.2%} → {after[metric]['top']:.2%}  균등 추첨 {a['uniform']:.2%}"
+                )
+        if c := entry.get("actor"):
+            switched = f"{c['switched']}/{c['riichi']}" if c["riichi"] else "기회 없음"
+            print(
+                f"동일 WU 국면  34패 투영 코사인 유사도 {c['face_cosine']:.6f}  최빈 행동 변경 {c['changed']}/{c['n']}  리치 여부 변경 {switched}"
+            )
+    print(
+        "고정 국면의 예측 비교입니다. 반장 성적은 자기대국 재개 후 아레나에서 확인하세요."
+    )
+
+
 def predictor_labels():
     return (
         ("tenpai", "텐파이"),

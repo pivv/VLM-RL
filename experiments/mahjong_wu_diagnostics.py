@@ -37,6 +37,26 @@ def hand_ranking(wait, ron, labels, no_safe):
     return torch.stack((values.sum((0, 1)), (values * no_safe[..., None]).sum((0, 1))))
 
 
+def release_top(scores, released, linked):
+    """Rival-by-rival top face, crediting ties uniformly even when no copy leaves."""
+    held = (
+        linked[:, :820].reshape(-1, 4, 205)[:, :3, op.COUNT_START : op.ROUTE_START] > 0
+    )
+    scores, released = scores[:, 1:], released[:, 1:]
+    valid = released >= 0
+    yes = released > 0
+    totals = []
+    for pool in (valid, valid & held):
+        n = pool.sum(-1)
+        usable = n >= 2
+        best = scores.masked_fill(~pool, -torch.inf).amax(-1, keepdim=True)
+        tied = pool & (scores == best)
+        top = (tied & yes).sum(-1) / tied.sum(-1).clamp_min(1)
+        random = (pool & yes).sum(-1) / n.clamp_min(1)
+        totals.extend((usable.sum(), (top * usable).sum(), (random * usable).sum()))
+    return torch.stack(totals)
+
+
 class Predictions:
     BINS = 1024
 
@@ -46,6 +66,7 @@ class Predictions:
         self.defense = None
         self.ranking = None
         self.noten = None
+        self.release = None
 
     def _record_noten(self, rows, selected, labels, valid, prob):
         """One observation per rival, conditional on the chosen action leaving us noten."""
@@ -170,6 +191,8 @@ class Predictions:
             )
             binary("interaction_dama", closed[..., 2], event(y[..., 0], y[..., 0] == 2))
             binary("interaction_draw", z[..., 3].sigmoid(), y[..., 1])
+            top = release_top(z[..., wu_interaction.FIELDS :], released, linked[:256])
+            self.release = top if self.release is None else self.release + top
             binary(
                 "interaction_release",
                 z[..., wu_interaction.FIELDS :].sigmoid(),
@@ -520,11 +543,24 @@ class Predictions:
             fields.append(self.ranking.flatten())
         if self.noten is not None:
             fields.append(self.noten.flatten())
+        if self.release is not None:
+            fields.append(self.release)
         joined = torch.cat(fields)
         if world > 1:
             torch.distributed.all_reduce(joined)
         x = joined.cpu().double()
         result = {}
+        if self.release is not None:
+            for pool, (n, top, random) in zip(
+                ("all", "held"), x[-6:].reshape(2, 3).tolist(), strict=True
+            ):
+                if n:
+                    result[f"interaction_top_{pool}"] = {
+                        "n": int(n),
+                        "top": top / n,
+                        "uniform": random / n,
+                    }
+            x = x[:-6]
         if self.noten is not None:
             size = self.noten.numel()
             totals = x[-size:].view_as(self.noten).tolist()

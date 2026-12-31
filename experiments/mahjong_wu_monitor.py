@@ -169,6 +169,13 @@ def predictions(rows, section, detail):
     if amounts:
         display.print_table("점수", amounts)
     diagnostics = False
+    if section == "response":
+        for pool, title in (("all", "34종"), ("held", "실제 보유 2종 이상")):
+            if c := metrics.get(f"interaction_top_{pool}"):
+                diagnostics = True
+                print(
+                    f"상대 3타 내 방출  {title}  1위 {c['top']:.2%}  균등 추첨 {c['uniform']:.2%}  {c['n']:,}건"
+                )
     if section in ("defense", "response"):
         for key, title in (
             ("hand_ron", "손패 내"),
@@ -211,6 +218,13 @@ def settings(out, info, row, detail):
     if "prism_response_weight" in row:
         saved["prism_response_weight"] = row["prism_response_weight"]
     print(f"{out if detail else out.name}  최근 실행 {launch.get('start', '-')}")
+    if info.get("wu_predictor_lr_factor") == 0:
+        entry = info.get("fork", {}).get("tenhou", {})
+        print(
+            "공개 예측기 고정  "
+            + ("천봉 추가 학습" if entry.get("trained") else "자기대국 원본")
+            + f"  원본 {info.get('fork', {}).get('step', '-')}회"
+        )
     if info.get("public_interaction"):
         print(
             "네 좌석 공개 상호작용 1층  "
@@ -616,6 +630,8 @@ def read_section(args, section, cache):
         args.last,
         compact=getattr(args, "grouped", False) and not args.detail,
     )
+    if section == "response" and args.detail and (args.out / "tenhou.json").is_file():
+        display.show_tenhou(review.read(args.out / "tenhou.json")["checks"])
 
 
 def wrap(line, width):

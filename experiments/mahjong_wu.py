@@ -168,6 +168,8 @@ def preflight(args, mark=print):
         print(
             f"아레나 고정 상대 placement  저장 {baseline['step']}회  {baseline['sha256'][:12]}"
         )
+    if plan.wu_predictor_lr_factor == 0:
+        print("공개 예측기 고정  Actor 잠재표현 투영과 순위 보조 학습 유지")
     if plan.public_interaction:
         print(
             "공개 상호작용 1층  네 좌석 · 12방향 공수와 방총 · 3타 내 보유패 방출  "
@@ -247,7 +249,7 @@ def preflight(args, mark=print):
     )
     if plan.wu_tables:
         print(
-            f"상대 예측기 LR ×{plan.wu_predictor_lr_factor or 1:g}  비리치 대기·미확인 론 ×{plan.wu_defense_weight or 1:g}  "
+            f"상대 예측기 LR ×{plan.wu_predictor_lr_factor:g}  비리치 대기·미확인 론 ×{plan.wu_defense_weight or 1:g}  "
             f"손패 내 미확인패 론 순위 손실 ×{plan.wu_ron_pair_weight:g}  손패 토큰 보정 {plan.hand_ron}"
         )
     if plan.public_latent:

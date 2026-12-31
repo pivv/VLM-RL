@@ -2461,6 +2461,7 @@ def minibatch_update(
     entropy_coef=0.01,
     critic_lr=None,
     predictor_lr=None,
+    freeze_predictor=False,
     ron_pair_weight=0.0,
     defense_weight=1.0,
     clip=ppo.PPO.clip,
@@ -2610,6 +2611,7 @@ def minibatch_update(
         "cfg": cfg,
         "critic_lr": critic_lr,
         "predictor_lr": predictor_lr,
+        "freeze_predictor": freeze_predictor,
         "ron_pair_weight": ron_pair_weight,
         "defense_weight": defense_weight,
         "n": n,
@@ -2728,6 +2730,7 @@ def _optimize(
     response_trials=None,
     critic_lr=None,
     predictor_lr=None,
+    freeze_predictor=False,
     ron_pair_weight=0.0,
     defense_weight=1.0,
     vector_targets=None,
@@ -2751,11 +2754,19 @@ def _optimize(
             ),
             "batch_range": batch_rows,
             "optimizer_minibatch": size,
-            "predictor_training": bool(aux_weight or call_weight),
+            "predictor_training": bool(aux_weight or call_weight)
+            and not freeze_predictor,
         }
 
     device = old.device
     practice = getattr(policy, "central", None) is not None and vector_targets is None
+    # Keep rank supervision and diagnostics. Exclude frozen observer gradients
+    # from clipping, Adam moments and step counters, including under DDP.
+    fixed = (
+        [p for name, p in policy.named_parameters() if vrpo._opponent_predictor(name)]
+        if freeze_predictor
+        else ()
+    )
     step_optimizer = vrpo.scheduled_step(
         policy,
         optimizer,
@@ -3180,6 +3191,8 @@ def _optimize(
                     local = None
                     if timing:
                         timing.mark("reduce")
+                for parameter in fixed:
+                    parameter.grad = None
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.parameters(), 1.0, error_if_nonfinite=not asynchronous
                 )
@@ -5013,15 +5026,15 @@ def main(argv=None, *, runtime=None):
                 # Synthetic hidden hands are useful for decisions, not supervision.
                 # Keep both predictions in the forward pass. Omit the loss graphs
                 # so Adam sees no gradients (including zeros) for the predictors.
-                train_predictors = (
-                    not args.normal_only_predictors or start_mode == "normal"
-                )
+                supervise = not args.normal_only_predictors or start_mode == "normal"
+                freeze_predictor = job is not None and args.wu_predictor_lr_factor == 0
+                train_predictors = supervise and not freeze_predictor
                 predictor_lr = None
-                if job and train_predictors:
+                if job and supervise:
                     stats["predictor_lr"] = lr * args.wu_predictor_lr_factor
                     if args.wu_predictor_lr_factor != 1:
                         predictor_lr = stats["predictor_lr"]
-                if args.normal_only_predictors:
+                if args.normal_only_predictors or freeze_predictor:
                     stats["predictor_update"] = int(train_predictors)
                 staged = (
                     job is not None
@@ -5058,13 +5071,14 @@ def main(argv=None, *, runtime=None):
                             minibatch,
                             args.gae_lambda,
                             supervision=supervision,
-                            aux_weight=args.opponent_aux if train_predictors else 0.0,
-                            call_weight=args.call_aux if train_predictors else 0.0,
+                            aux_weight=args.opponent_aux if supervise else 0.0,
+                            call_weight=args.call_aux if supervise else 0.0,
                             gate_balance=args.gate_balance,
                             value_lambda=args.value_lambda,
                             entropy_coef=entropy,
                             critic_lr=critic_lr,
                             predictor_lr=predictor_lr,
+                            freeze_predictor=freeze_predictor,
                             defense_weight=args.wu_defense_weight
                             if job and train_predictors
                             else 1.0,

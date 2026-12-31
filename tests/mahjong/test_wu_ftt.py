@@ -605,7 +605,7 @@ def test_ftt_predictor_switches_do_not_change_saved_runs():
     assert args.hand_ron and args.wu_ron_pair_weight == 0.2
     assert args.wu_predictor_lr_factor * args.lr == 1e-4
     for key, value in (
-        ("--wu-predictor-lr-factor", "0"),
+        ("--wu-predictor-lr-factor", "-1"),
         ("--wu-ron-pair-weight", "nan"),
         ("--reader-layers", "1"),
     ):

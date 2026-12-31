@@ -139,7 +139,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
     params = [t.detach().clone() for t in policy.parameters()]
 
-    def train(limit=8):
+    def train(limit=8, *, freeze=False):
         return ppo.minibatch_update(
             policy,
             opt,
@@ -153,6 +153,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             branch_weight=args.branch_weight,
             q_weight=args.q_weight,
             microbatch=limit,
+            freeze_predictor=freeze,
             predictor_lr=opt.param_groups[0]["lr"] / 2 if mode == "vrpo" else None,
             ron_pair_weight=0.2 if mode == "vrpo" else 0.0,
             defense_weight=1.5 if mode == "vrpo" else 1.0,
@@ -245,6 +246,16 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
             assert split["ppo_timing"]["rollin_ties_skipped"] == 5
             assert opt.state[predictor]["step"] == 6
             assert torch.equal(expected, policy.central.action.weight)
+            # A frozen fine-tuning arm still runs diagnostics, but neither the
+            # weights nor Adam clocks can follow the other scheduled groups.
+            opt.param_groups[0]["lr"] = args.lr
+            previous = predictor.detach().clone()
+            frozen = train(freeze=True)
+            assert not frozen["ppo_timing"]["predictor_training"]
+            assert frozen["predictor_metrics"]["noten_one"]["n"] > 0
+            assert opt.state[predictor]["step"] == 6
+            assert torch.equal(previous, predictor)
+            assert not torch.equal(expected, policy.central.action.weight)
     assert result["ppo_steps"] == 30 and result["ppo_prism_pairs"] == 1
     if mode == "vrpo":
         assert result["vrpo_other_mse"] > 0

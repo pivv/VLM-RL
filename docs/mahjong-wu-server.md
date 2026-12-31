@@ -279,6 +279,39 @@ bash scripts/mahjong_wu.sh watch arena --out "$out" --section match --opponent p
 
 결과를 보고할 때는 공통 사전학습 단계와 분기 뒤 학습 예산, 새로 초기화한 가중치, 상대와 평가 시드를 구분한다. 이 비교에서 측정하는 것은 기존 공개 예측 모델에서 입력 방식을 전환했을 때의 효과다. 독립 학습 시드가 하나라면 대결 시드별 신뢰구간만으로 학습 간 변동을 추정할 수 없다.
 
+### 천봉 봉황탁 기보로 공개 예측기 추가 학습
+
+기존 latent 실행의 최근 확정 저장본을 사용한다. 기존 폴더는 유지한다. 아래 명령은 기보 준비와 추가 학습, 고정 검증, 새 실행 폴더 생성까지 수행한다. 자기대국은 별도로 시작한다.
+
+```bash
+bash scripts/mahjong_wu.sh tenhou \
+  --from runs/wu-ftt-192-latent --out runs/wu-ftt-192-tenhou \
+  --control-out runs/wu-ftt-192-frozen --device cuda --workers 8
+```
+
+- 기본은 GPU 한 장이다. GPU가 없는 환경에서는 `--device cpu`를 쓴다. `--workers`는 XML을 재생하는 CPU 프로세스 수다.
+- 원본이 없으면 고정한 버전의 [봉황탁 XML 압축 파일](https://huggingface.co/datasets/nikketryhard/tenhou-houou-mjai/tree/6450bb584cef43ede3b514df48e301a832c6818b)을 `runs/tenhou-data`에 받는다. 약 18.6 GB의 원본과 연도별 DB를 저장할 공간이 필요하다. SHA-256을 확인하고 선택한 연도만 추출한다. Python zstandard 또는 zstd 명령이 필요하다. 개별 기보를 내려받지 않는다.
+- 기존 보관본은 `--data /mnt/e/Tenhou` 또는 `--data /경로/tenhou-original-xml.tar.zst`로 지정한다. 연도별 SQLite 파일 한 개도 지정할 수 있다. 준비만 할 때는 `bash scripts/mahjong_wu.sh tenhou --prepare-only --years 2024 2025`를 쓴다. 같은 `--cache` 위치의 연도별 DB를 재사용한다.
+- 기본은 2025년 4인 동남전 00a9다. `--years 2024 2025`처럼 연도를 지정할 수 있다. 기보 ID의 해시로 약 10%를 검증 전용으로 남겨 시드가 바뀌어도 학습에 섞이지 않게 한다. 최신 기보부터 학습 최대 10,000반장, 검증 최대 512반장을 고른다. `--games 0`이면 선택한 연도의 학습용 기보 전체를 쓴다.
+- 빠른 동작 점검에는 `--games 32 --validation 8 --selfplay 0 --workers 0 --batch 32`를 추가한다. 이때는 WU 자기대국 검증과 Actor 선택 비교를 생략한다.
+
+국당 최대 4개 타패 시점에서 공개 예측기를 한 번의 패스로 학습한다. 기본 설정은 `--samples 4 --batch 128 --lr 1e-5`다. 치·퐁 직후 타패도 포함한다. 공개 상호작용은 실제 타패와 리치 선언에 해당하는 장면을 지도한다. 치·퐁·대명깡을 선택하는 순간의 별도 장면이나 화료 역·타점 전용 보조 모듈은 이 단계에서 직접 학습하지 않는다. 플레이어 식별자는 모델에 넣지 않는다.
+
+천봉 검증 기보와 원본 모델의 자기대국 8반장(`--selfplay`)에서 같은 국면을 추가 학습 전후로 채점한다. 대조군 폴더는 생략할 수 있다. 지정하면 양쪽에 같은 비교 결과 `tenhou.json`을 저장한다.
+
+```bash
+bash scripts/mahjong_wu.sh monitor train --out runs/wu-ftt-192-tenhou --section response --detail
+```
+
+3타 내 보유패 방출은 관측 당시 가진 실물 패를 추적한다. 상대가 가진 패종이 두 종류 이상일 때 그중 예측 1위가 나온 비율과 균등 추첨 기댓값을 함께 본다. 공동 1위는 균등 분배하며 한 장도 나오지 않은 경우도 포함한다. 실제 보유 여부는 진단에만 쓴다. 34종 전체에서 고른 결과도 따로 표시한다. 동일 국면의 Actor 비교는 강제 행동을 제외한 최대 512개 기회에서 아레나 선택 규칙을 적용한다. 34패 투영 유사도와 행동 변경률만으로 실력 변화를 판단할 수 없다.
+
+두 분기 모두 자기대국을 재개하면 공개 예측기를 고정한다. Actor의 레이턴트 결합층, 순위 보조층과 Critic은 계속 갱신한다. 원본의 진행도, GRP와 고정 placement 상대가 유지된다. 천봉 학습으로 바뀐 파라미터의 이전 Adam 상태만 제거한다. 아래 두 명령은 각각 다른 노드에서 실행하거나 같은 노드에서 순차 실행한다. 같은 누적 반장 수의 외부 아레나 결과를 비교한다.
+
+```bash
+bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-tenhou
+bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-frozen
+```
+
 ### 행동별 34종 쯔모 전망과 리치 선택 규칙 대조
 
 완료한 아레나가 있는 폴더를 지정한다. 기본은 GPU 한 장이며 아래 예시는 epsilon과의 최신 대결만 재생한다. `--opponent epsilon`을 빼면 상대별로 최근 대결을 사용한다.

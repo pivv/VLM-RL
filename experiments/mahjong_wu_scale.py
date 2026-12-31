@@ -53,7 +53,7 @@ def schedule_options(parser):
     parser.add_argument(
         "--wu-predictor-lr-factor",
         type=float,
-        help="multiply the Actor LR for the opponent predictor only (new FTT preset 0.5, otherwise 1)",
+        help="multiply the Actor LR for the opponent predictor only (0 freezes the predictor, new FTT preset 0.5, otherwise 1)",
     )
     parser.add_argument(
         "--wu-defense-weight",
@@ -122,8 +122,8 @@ def schedule_config(args, mode, saved=None, completed=0):
 
     factor = setting("wu_predictor_lr_factor", 1.0)
     pairs = setting("wu_ron_pair_weight", 0.0)
-    if not isfinite(factor) or factor <= 0:
-        raise ValueError("--wu-predictor-lr-factor must be finite and positive")
+    if not isfinite(factor) or factor < 0:
+        raise ValueError("--wu-predictor-lr-factor must be finite and nonnegative")
     if not isfinite(pairs) or pairs < 0:
         raise ValueError("--wu-ron-pair-weight must be finite and nonnegative")
     defense = setting("wu_defense_weight", 1.0)

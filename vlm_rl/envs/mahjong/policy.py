@@ -2635,6 +2635,9 @@ class MahjongPolicy(DiscreteActorCritic):
             safety,
             seat_memory,
             False,
+            passage=passage_fields(tokens[:, PAD_HAND:], self.opponents.tiles)
+            if self.reader_passage
+            else None,
         )
         # Public logits, concealed counts and wait profiles are the final outputs
         # in the same order used by forward(observer_only=True).

@@ -131,13 +131,17 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
-if [[ "${1:-}" == fork-interaction && -z "${PYTHON_BIN:-}" ]]; then
+if [[ ( "${1:-}" == fork-interaction || "${1:-}" == tenhou ) && -z "${PYTHON_BIN:-}" ]]; then
     for candidate in .venv-cuda/bin/python .venv/bin/python python3; do
         if "$candidate" -c 'import torch, numpy' 2>/dev/null; then
             py="$candidate"
             break
         fi
     done
+fi
+if [[ "${1:-}" == tenhou ]]; then
+    shift
+    exec "$py" -m experiments.mahjong_wu_tenhou "$@"
 fi
 if [[ "${1:-}" == monitor || "${1:-}" == watch ]]; then
     mode=$1

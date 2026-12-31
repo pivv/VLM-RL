@@ -233,7 +233,10 @@ def fork(
     placement_source=None,
     control_out=None,
     control_for=None,
+    train_observer=None,
 ):
+    if train_observer is not None and (not public_latent or control_for is not None):
+        raise ValueError("fine-tuning requires a latent source run")
     origin = None
     if control_for is not None:
         if (
@@ -295,7 +298,21 @@ def fork(
         # source tensors. Both branches use this same committed snapshot.
         control = saved.copy() if control_out is not None else None
         original = {k: saved[k] for k in ("config", "policy")}
-        if origin is not None:
+        if train_observer is not None:
+            cfg = saved["config"]
+            if not (
+                cfg.get("public_latent")
+                and cfg.get("public_interaction")
+                and cfg.get("actor_placement")
+                and cfg.get("wu_lr") == "ftt"
+                and not cfg.get("league_size")
+            ):
+                raise ValueError("천봉 추가 학습에는 WU FTT latent 저장본이 필요합니다")
+            run["wu_predictor_lr_factor"] = 0.0
+            saved["config"] = dict(cfg, out=str(out), wu_predictor_lr_factor=0.0)
+            if control is not None:
+                control["config"] = dict(saved["config"], out=str(control_out))
+        elif origin is not None:
             _probability_control(saved, out)
         else:
             convert(
@@ -342,10 +359,12 @@ def fork(
         )
         if origin is None and parent:
             run["fork"]["parent"] = parent
-        if origin and "placement" in origin:
+        reference = parent if train_observer is not None else origin
+        if reference and "placement" in reference:
+            run["fork"]["placement"] = reference["placement"]
             target = models / "placement.pt"
-            shutil.copyfile(control_for / "models" / "placement.pt", target)
-            if digest(target) != origin["placement"]["sha256"]:
+            shutil.copyfile((control_for or source) / "models" / "placement.pt", target)
+            if digest(target) != reference["placement"]["sha256"]:
                 raise ValueError("고정 placement SHA-256 불일치")
         if placement_source is not None:
             run["fork"]["placement"] = _freeze_placement(
@@ -354,18 +373,31 @@ def fork(
         options = (control_for or source) / "arena-options.json"
         if options.exists():
             shutil.copyfile(options, stage / "arena-options.json")
+        if train_observer is not None:
+            # Finish copying all rotating source files before starting a long fit.
+            # The callback replaces policy and Adam state without mutating the control.
+            report = train_observer(saved)
+            report["source"] = {"step": step, "sha256": pointer["sha256"]}
+            write_json(stage / "tenhou.json", report)
+            run["fork"]["tenhou"] = dict(trained=True, **report["training"])
         if control is not None:
-            _probability_control(control, control_out)
+            if train_observer is None:
+                _probability_control(control, control_out)
+                other_run = dict(run, public_latent=False)
+            else:
+                other_run = dict(run, fork=dict(run["fork"], tenhou={"trained": False}))
             other = Path(temp) / control_out.name
             shutil.copytree(stage, other)
-            _write_branch(
-                other, control_out, dict(run, public_latent=False), pointer, control
-            )
+            _write_branch(other, control_out, other_run, pointer, control)
         _write_branch(stage, out, run, pointer, saved)
         if control is not None:
             other.rename(control_out)
         stage.rename(out)
-    if control_for is not None or control_out is not None:
+    if train_observer is not None:
+        print(f"공개 예측기 고정  천봉 추가 학습 {out}  원본 {pointer['sha256'][:12]}")
+        if control is not None:
+            print(f"공개 예측기 고정  자기대국 대조군 {control_out}")
+    elif control_for is not None or control_out is not None:
         print(
             f"확률 입력 대조군  {control_out or out}  공통 원본 {pointer['sha256'][:12]}  순위 보조 양쪽 동일"
         )
