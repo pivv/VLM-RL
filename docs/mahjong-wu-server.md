@@ -1002,6 +1002,19 @@ bash scripts/mahjong_wu.sh arena-backfill --out "$out" --device cuda
 - `--last 3`은 상대별 최근 3건, `--step 129 --opponent wh`는 해당 회차와 상대만 선택한다. 옮겨 둔 모델은 `--model 경로`로 지정할 수 있다. 대결 당시와 SHA-256이 일치해야 한다.
 - 원래 패보를 재생해 리치 기회와 보류를 센다. 상대 예측은 패보와 모델이 일치하는 저장값을 먼저 사용한다. 패보만 남았다면 선택 통계를 복원할 수 있다. 일부 수순의 예측이 없으면 해당 예측 지표는 부분 표본으로 채우지 않는다. 당시 모델을 찾은 뒤 같은 명령을 다시 실행하면 남은 예측을 계산한다.
 - 완료한 상대마다 `arena-forecast/회차/상대/summary.json`과 재추론한 반장별 `decisions/`를 남긴다. 기존 패보·아레나 기록은 유지한다. 같은 대결 기록의 결과만 `arena-results --predictor`에서 다음 조회부터 `*`로 표시한다. `watch`에서는 재추론하지 않는다. `--refresh`로 저장한 수순별 예측을 재사용해 집계를 다시 만들 수 있다.
+- 백필은 WU 차례의 타패 정보를 복원한다. 상대 차례의 수비와 행동별 순위 확률까지 함께 보려면 아래처럼 `arena-audit record`를 한 번 실행하고 두 분석에서 같은 파일을 읽는다. `--oracle` 없이도 가능하다. 기존 기록을 쓸 때는 기록 당시의 오라클 옵션을 유지한다.
+
+```bash
+audit="$out/audit-0233"
+bash scripts/mahjong_wu.sh arena-audit record --arena "$out/arena-progress/0233" \
+  --out "$audit" --opponents mahjax epsilon --device cuda
+bash scripts/mahjong_wu.sh arena-audit summary --out "$audit" \
+  --opponents mahjax epsilon --group no_safe --section defense diagnosis
+bash scripts/mahjong_wu.sh rank-audit --out "$out" --step 233 \
+  --opponents mahjax epsilon --audit "$audit" --forecast --grp --device cuda
+```
+
+상대 차례의 `WU 론·제한`은 해당 상대의 손패와 공개 정보로 WU가 위험을 평가한 결과다. 실제 타패보다 샨텐이 나빠지지 않는 후보 중 최저 위험패를 택했을 때 즉시 론 가능률이 얼마나 바뀌는지 보여 준다. 실제 방총에는 화료자의 론 수락도 필요하다.
 
 한 쌍은 시드와 기준 좌석을 공유한 두 반장이다. WU 단독은 WU 한 자리와 상대 세 자리가 함께 둔 반장에서 WU 한 자리의 성적이다. 세 자리는 상대 단독 반장의 WU 세 좌석 평균이다. 전체는 WU 네 좌석을 같은 가중치로 집계한다. 같은 시드의 두 반장을 묶어 95% 신뢰구간을 구한다. 단독 1만 반장과 세 자리 배치 1만 반장을 합친 결과를 외부의 단독 2만 반장 평가와 비교할 때는 표본 구성을 구분한다.
 

@@ -89,6 +89,25 @@ def test_predictors_replay_mixed_legal_widths_without_oracle_leakage():
     assert not np.isfinite(public["actor"][0, len(views[0].choices) :]).any()
 
 
+def test_matchup_archive_pads_calls_after_fixed_arms_for_each_rival():
+    from .test_wu_responses import build_policy
+
+    model = build_policy()
+    t = chi_table()
+    offer = t.observation
+    t.play(1)
+    discard = t.observation
+    archive = audit.predict(model, [discard, offer], 1)
+    logits = archive["wait.matchup_logits"]
+    calls = archive["wait.call_ids"]
+    assert calls.shape[1] > 0 and not calls[0].any()
+    assert logits.shape[:3] == (2, 3, 4 + calls.shape[1])
+    assert not logits[0, :, 4:].any()
+    for i, view in enumerate((discard, offer)):
+        raw = audit.predict(model, [view], 1)["wait.matchup_logits"]
+        np.testing.assert_allclose(logits[i, :, : raw.shape[2]], raw[0])
+
+
 def test_top_three_do_not_count_masked_exit_or_unranked_fourth_option():
     allowed = np.array([[1, 1, 1, 1, 0], [1, 1, 0, 0, 0]], bool)
     danger = np.array([[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], bool)

@@ -51,17 +51,20 @@ def pack(path, **arrays):
             tmp.unlink(missing_ok=True)
 
 
-def pad(batches, fill=0):
+def pad(batches, fill=0, *, axis=1):
     """Concatenate variable widths without discarding any action or event."""
     if len({x.shape[1:] for x in batches}) == 1:
         return np.concatenate(batches)
-    width = max(x.shape[1] for x in batches)
-    out = np.full(
-        (sum(map(len, batches)), width, *batches[0].shape[2:]), fill, batches[0].dtype
-    )
+    shape = list(batches[0].shape)
+    shape[0] = sum(map(len, batches))
+    shape[axis] = max(x.shape[axis] for x in batches)
+    out = np.full(shape, fill, batches[0].dtype)
+    region = [slice(None)] * len(shape)
     offset = 0
     for x in batches:
-        out[offset : offset + len(x), : x.shape[1]] = x
+        region[0] = slice(offset, offset + len(x))
+        region[axis] = slice(x.shape[axis])
+        out[tuple(region)] = x
         offset += len(x)
     return out
 
@@ -177,7 +180,12 @@ def predict(model, views, batch, *, oracle=None, progress=None):
                 add("river.keys", ef.neighbors(events, reader))
                 add("river.fields", ef.river_fields(events, reader, public, pred, safe))
     return {
-        key: pad(chunks, -np.inf if key == "actor" else 0)
+        # Matchups store [batch, rival, four fixed arms + call slots, outputs].
+        key: pad(
+            chunks,
+            -np.inf if key == "actor" else 0,
+            axis=2 if key == "wait.matchup_logits" else 1,
+        )
         for key, chunks in cols.items()
     } | {"greedy": np.array(greedy, np.int16)}
 
