@@ -1,0 +1,330 @@
+"""Read completed WU arena analyses. No checkpoint, replay or ML runtime needed."""
+
+from collections import Counter
+
+from experiments import mahjong_wu_arena_report as report
+from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_display import print_table
+from experiments.mahjong_wu_standings import round_label
+
+VERSION = 1
+AUDIT = (
+    "defense",
+    "diagnosis",
+    "situations",
+    "safety",
+    "predictor",
+    "river",
+    "meld",
+    "yaku",
+)
+SECTIONS = (
+    "match",
+    "timing",
+    "overview",
+    "riichi",
+    "rank",
+    "grp",
+    "endgame",
+    "q",
+    *AUDIT,
+)
+
+
+def cached(out, game):
+    path = report.forecast_folder(out, game) / "analysis.json"
+    if path.is_file():
+        row = review.read(path)
+        if (
+            row.get("version") == VERSION
+            and row.get("source") == game["forecast_key"]
+            and row.get("step") == game["step"]
+            and row.get("opponent") == game["opponent"]
+        ):
+            return row
+
+
+def completed(out):
+    """Use the journal's exact successful retry, including its set of paired seeds."""
+    from experiments.mahjong_wu_evaluation import arena_status
+
+    pointer = review.latest(out)
+    if not pointer:
+        raise ValueError(f"저장된 WU 실행 없음  {out}")
+    sources = {}
+    status = arena_status(
+        out,
+        review.read(out / "run.json"),
+        review.read(pointer)["step"],
+        details=True,
+        sources=sources,
+    )
+    games = sorted(
+        (g for g in status["results"] if g["pairs"]),
+        key=lambda g: g["step"],
+        reverse=True,
+    )
+    return games, sources
+
+
+def records(out, *, last=1, opponent=None, section=None, games=None):
+    """Select the last N ready analyses independently per opponent."""
+    if games is None:
+        games, _ = completed(out)
+    counts = Counter()
+    selected, waiting = [], []
+    for game in games:
+        name = game["opponent"]
+        if opponent and name != opponent:
+            continue
+        if last and counts[name] >= last:
+            continue
+        row = cached(out, game)
+        if row is None or (
+            row.get("missing")
+            and (
+                (section in (*AUDIT, "q") and not row.get("audit"))
+                or (section == "rank" and not row.get("placement"))
+                or (section == "grp" and not row.get("grp"))
+            )
+        ):
+            waiting.append(f"{name}@{game['step']}")
+            continue
+        selected.append(row)
+        counts[name] += 1
+    return selected, waiting
+
+
+def overview(rows):
+    table = {}
+    for row in rows:
+        name = row["opponent"]
+        placement = row.get("placement", {}).get("groups", {}).get("전체", {})
+
+        def brier(data):
+            return f"{data['brier4']:.4f}" if data else "-"
+
+        fields = {
+            "반장": f"{2 * row['pairs']:,}",
+            "WU Brier4": brier(placement),
+            "GRP": brier(placement.get("baseline", {}).get("GRP")),
+            "현재순위": brier(placement.get("baseline", {}).get("현재 순위")),
+        }
+        for side, label in (("WU", "WU"), (name, "상대")):
+            stats = row.get("audit", {}).get("matched", {}).get(side, {})
+            t = stats.get("totals", {})
+            fields[label + " 실제/제한"] = (
+                f"{100 * t['played'] / t['n']:.2f}/{100 * t['min_preserve'] / t['n']:.2f}"
+                if t.get("n") and "min_preserve" in t
+                else "-"
+            )
+        table[f"{name}@{row['step']}"] = fields
+    print_table("대상", table)
+    print("Brier4는 실제 WU 행동에서 최종 4위 확률 오차. 낮을수록 좋음.")
+    print(
+        "실제/제한은 각자 차례의 즉시 론 가능률(%). 제한은 현 선택보다 샨텐을 악화시키지 않는 WU 최저 위험패."
+    )
+
+
+def _pct(k, n):
+    return f"{k / n:.2%}" if n else "-"
+
+
+def _compact(row, section, detail=False):
+    """Keep each opponent and checkpoint separate, including the two lineups."""
+    name = row["opponent"]
+    audit = row.get("audit", {})
+    if section == "rank":
+        r = row.get("placement", {}).get("groups", {}).get("전체")
+        if r:
+            fields = {
+                "행동": f"{r['n']:,}",
+                "적중": f"{r['top1']:.1%}",
+                "NLL": f"{r['nll']:.3f}",
+                "4위 예상/실제": f"{r['predicted'][3]:.1%}/{r['actual'][3]:.1%}",
+                "Brier4": f"{r['brier4']:.4f}",
+            }
+            grp = r["baseline"].get("GRP")
+            fields["WU−GRP 95% CI"] = _interval(
+                grp.get("delta4_ci") if grp else None, 4
+            )
+            hand = r.get("hand_end")
+            fields["국 정산 적중"] = f"{hand['top1']:.1%}" if hand else "-"
+            yield "", fields
+    elif section == "grp":
+        for wu in (True, False):
+            # Same boundary and starting seat rank. Do not average Brier across strata.
+            for r in row["grp"]:
+                if r["wu"] == wu and (detail or r["rank"] in (3, 4)):
+                    yield (
+                        (" WU" if wu else " 상대")
+                        + f" {round_label(r['round'])} {r['rank']}위",
+                        {
+                            "좌석": f"{r['n']:,}",
+                            "4위 예상": f"{r['p4']:.1%}",
+                            "실제": _pct(r["last"], r["n"]),
+                            "Brier": f"{r['brier']:.4f}",
+                            "진행도": f"{r['progress_brier']:.4f}",
+                        },
+                    )
+    elif section == "endgame":
+        for r in row["endgame"]:
+            m = r["transitions"]
+            if any(map(sum, m)):
+                yield (
+                    (" WU" if r["wu"] else " 상대") + " " + round_label(r["round"]),
+                    {
+                        "4위 탈출": _pct(sum(m[3][:3]), sum(m[3])),
+                        "3→4위": _pct(m[2][3], sum(m[2])),
+                        "1·2→4위": _pct(m[0][3] + m[1][3], sum(map(sum, m[:2]))),
+                    },
+                )
+    elif section == "diagnosis":
+        for side, data in audit.get("matched", {}).items():
+            if data:
+                c = data["totals"]
+                yield (
+                    " WU" if side == "WU" else " 상대",
+                    {
+                        "타패": f"{c['n']:,}",
+                        "실제": _pct(c["played"], c["n"]),
+                        "WU 최저": _pct(c["min"], c["n"]),
+                        "샨텐 유지·개선": _pct(c["min_preserve"], c["n"]),
+                        "제한−실제 CI(%p)": _interval(
+                            data["ci_pp"].get("min_preserve"), 2
+                        ),
+                    },
+                )
+    elif section in ("defense", "safety", "situations", "q"):
+        groups = {
+            "defense": ["all"],
+            "safety": ["no_safe", "bypass", "quiet"],
+            "situations": ["first_riichi", "chase", "dama_choice", "south4"],
+            "q": ["all"],
+        }[section]
+        labels = {
+            "no_safe": "안전패 없음",
+            "bypass": "안전패 보유·미확인 선택",
+            "quiet": "리치 없음",
+            "first_riichi": "선제",
+            "chase": "추격",
+            "dama_choice": "보류",
+            "south4": "남4국",
+        }
+        for side in ["WU", name] if section in ("defense", "safety") else ["WU"]:
+            for key in groups:
+                c = audit.get("defense", {}).get(side, {}).get(key, {})
+                n = c.get("n")
+                if not n:
+                    continue
+                if section == "q":
+                    if c.get("q_rows"):
+                        yield (
+                            "",
+                            {
+                                "타패": f"{c['q_rows']:,}",
+                                "Q 론 노출": _pct(c["q_legal"], c["q_rows"]),
+                                "갈림": f"{c['q_dilemmas']:,}",
+                                "Q 3패 회피": _pct(c["q3_exit"], c["q_dilemmas"]),
+                                "Actor 3패 회피": _pct(
+                                    c["actor3_exit"], c["q_dilemmas"]
+                                ),
+                            },
+                        )
+                    continue
+                yield (
+                    (" WU" if side == "WU" else " 상대")
+                    + (" " + labels[key] if key in labels else ""),
+                    {
+                        "타패": f"{n:,}",
+                        "실방총": _pct(c["hits"], n),
+                        "실제 론 노출": _pct(c["legal"], n),
+                        "예측 최저": _pct(c["min_legal"], n),
+                        "동일 샨텐 최저": _pct(c["same_legal"], n),
+                    },
+                )
+    else:
+        for label, c in audit.get("profiles", {}).get(section, {}).items():
+            if label not in CORE[section] or not c.get("n"):
+                continue
+            n = c["n"]
+            yield (
+                " " + label,
+                {
+                    "표본": f"{n:,}",
+                    "예측": _pct(c["predicted"], n),
+                    "실제": _pct(c["actual"], n),
+                    "Brier": f"{c['square'] / n:.4f}",
+                },
+            )
+
+
+def _interval(bounds, precision):
+    return (
+        "[" + ", ".join(f"{x:+.{precision}f}" for x in bounds) + "]" if bounds else "-"
+    )
+
+
+CORE = {
+    "river": {f"옆패 {i:+} 대기|텐파이" for i in (-2, -1, 1, 2)}
+    | {"전체 버림패 ±1 대기|텐파이", "전체 버림패 ±2 대기|텐파이"},
+    "meld": {"tanyao", "toitoi", "honitsu", "chinitsu", "yakuhai"},
+    "yaku": {"화료", "tanyao", "yakuhai", "혼·청일색"},
+    "predictor": {"텐파이", "대기|텐파이", "론 가능·미확인", "울기"},
+}
+NOTES = {
+    "rank": "실제 WU 선택에서 반장 최종 순위. CI는 시드 쌍별 4위 Brier 차이, 음수면 WU 우세.",
+    "grp": "남3·4국과 서1~4국 첫 진입 시 최종 4위 확률. 진행도 기준과 Brier 비교.",
+    "diagnosis": "같은 손패에서 즉시 론 가능률 비교. 제한은 실제 선택보다 샨텐을 악화시키지 않는 후보.",
+    "defense": "실방총은 실제 정산, 대안은 즉시 론 가능 여부. 이후 진행은 미측정.",
+    "q": "갈림은 론패·회피패가 공존하는 타패. 3패 회피는 상위 3개에 회피패가 있는 비율.",
+    "river": "같은 무늬 미확인 ±1·2패. 전체는 중복 패종을 제외하고 옆패는 직전 타패 기준. 대기는 텐파이 조건부.",
+    "meld": "화료한 상대의 부로별 역 관련성. 반복 관측 포함.",
+    "yaku": "상대 화료 및 화료 조건부 역. 반복 관측 포함.",
+    "predictor": "WU 차례에서 관측한 세 좌석 기준. 같은 모델 좌석 포함.",
+}
+
+
+def render(rows, section, detail=False):
+    if not rows:
+        print("완료된 통합 분석 없음. arena-backfill 실행 후 자동 반영.")
+        return
+    if section == "overview":
+        overview(rows)
+        for row in rows:
+            if row.get("missing"):
+                print(f"{row['opponent']}@{row['step']}  " + " · ".join(row["missing"]))
+        return
+    if section in NOTES:
+        print(NOTES[section])
+    if section == "endgame":
+        print_table(
+            "대상",
+            {
+                f"{r['opponent']}@{r['step']}": {
+                    "서입/반장": f"{e['west']:,}/{e['matches']:,}",
+                    "서입률": _pct(e["west"], e["matches"]),
+                    "서장 국수": f"{e['west_hands']:,}",
+                    "유국만관/전체 국": f"{e['nagashi']:,}/{e['hands']:,}",
+                }
+                for r in rows
+                if (e := r.get("extensions"))
+            },
+        )
+        print("서입은 반장당 한 번, 서장 국수는 연장 포함. 순위는 각 국 첫 진입 기준.")
+    if detail and section != "grp":
+        for row in rows:
+            print(
+                f"\n{row['opponent']}@{row['step']}  {2 * row['pairs']:,}반장  {section}"
+            )
+            print(row["sections"].get(section) or "미측정")
+        return
+    table = {
+        f"{r['opponent']}@{r['step']}{suffix}": data
+        for r in rows
+        for suffix, data in _compact(r, section, detail)
+    }
+    if table:
+        print_table("대상", table)
+    else:
+        print("해당 측정 기록 없음")

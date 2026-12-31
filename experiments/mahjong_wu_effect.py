@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from statistics import median
 
 from experiments import mahjong_wu_push_fold as response
-from experiments.mahjong_wu_standings import CASES, cases
+from experiments.mahjong_wu_standings import CASES, ROUNDS, cases
 
 # This threshold is for reporting, in the same rank utility units as trial_gaps.
 # Bump the version if the definition changes. Never pool different definitions.
@@ -27,7 +27,7 @@ def tags(root):
     """Carry retrospective strata to the learner, never to model inputs."""
     if root.standing is not None:
         s = root.standing
-        result = [f"rank_s{3 + s.bucket % 2}_{s.rank}"]
+        result = [f"rank_{s.stage}_{s.rank}"]
         if s.rank == 1:
             for bit, (key, _) in LEAD.items():
                 if not s.flags & bit:
@@ -134,7 +134,9 @@ def _cases(focus):
         return [("reach_" + key, label) for key, label in CASES.items()]
     if focus == "순위":
         return [
-            (f"rank_s{s}_{r}", f"남{s}국 {r}위") for s in (3, 4) for r in (4, 3, 2, 1)
+            (f"rank_{stage}_{r}", f"{label} {r}위")
+            for stage, label in ROUNDS.items()
+            for r in (4, 3, 2, 1)
         ] + list(LEAD.values())
     return []
 
@@ -262,7 +264,7 @@ def _oracle_check(rows, groups):
     )
 
 
-def _compare(rows, names, total):
+def _compare(rows, names, total, *, focus="compare"):
     from experiments.mahjong_wu_prism import slot
     from experiments.mahjong_wu_review import prism_metrics
 
@@ -291,6 +293,8 @@ def _compare(rows, names, total):
         else:
             label = slot(kind)
         groups[label].add(kind)
+    if focus == "q":
+        return _oracle_check(rows, groups)
     data = {k: [_measured(r, kinds) for r in rows] for k, kinds in groups.items()}
     totals = {}
     for label, sample in data.items():
@@ -349,6 +353,8 @@ def _compare(rows, names, total):
         "채택은 그 대안으로 1위가 바뀐 건수. 새 1위를 검증하지 못하면 판정에서 제외. 악화는 반대로 바뀐 건수. 순개선은 채택−악화. 비용과 백만 단위는 분기 스텝 기준."
     )
 
+    if focus == "brief":
+        return
     pairs = []
 
     def compare(label, ref, left, right):
@@ -411,8 +417,8 @@ def report(rows, counts, names, recorded, total, focus):
         f"일반 {matches:,}반장  실행 {executed:,}지점  반장당 {executed / matches:.2f}지점  "
         f"분기 {total:,}스텝  순위 v{session.get('rank_prism_version', '-')}"
     )
-    if focus == "compare":
-        return _compare(rows, names, total)
+    if focus in ("brief", "compare", "q"):
+        return _compare(rows, names, total, focus=focus)
     groups = defaultdict(set)
     for k in names:
         if focus in ("slots", "kinds", slot(k), k):

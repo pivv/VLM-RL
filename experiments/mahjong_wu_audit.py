@@ -69,6 +69,28 @@ def pad(batches, fill=0, *, axis=1):
     return out
 
 
+def shape_targets(state, hidden):
+    """Offline snapshots lack the native last-discard cache. Rebuild labels only."""
+    import torch
+
+    from vlm_rl.envs.mahjong import oracle_forecast as of
+    from vlm_rl.envs.mahjong import rival_shape, shape
+
+    packet = hidden.cpu().numpy().copy()
+    standing = packet[:, 1:]
+    valid = (standing[..., of.FLAGS] & 1) != 0
+    flags = standing[..., of.MAP : of.QUOTES]
+    for i, j in zip(*np.where(valid & ~flags.any(-1)), strict=True):
+        codes = standing[i, j, :14].astype(int)
+        faces = (codes[codes > 0] - 1) % 34
+        distance, useful = shape.distance(np.bincount(faces, minlength=34).tolist())
+        if distance > 0:
+            standing[i, j, of.DIST] = distance + 1
+            flags[i, j] = ((useful >> np.arange(34)) & 1) * 2
+    labels = rival_shape.targets(state.cpu(), torch.from_numpy(packet))
+    return torch.stack(labels, -1).to(torch.int8)
+
+
 def predict(model, views, batch, *, oracle=None, progress=None):
     """Only the observation enters the predictor. Optional hidden inputs go to VRPO."""
     import torch
@@ -145,6 +167,8 @@ def predict(model, views, batch, *, oracle=None, progress=None):
                 vector_q=oracle is not None,
             )
             values = dict(zip(keys, out, strict=True))
+            if oracle is not None and getattr(model, "rival_shape", False):
+                add("actual.shape", shape_targets(inputs[0], hidden))
             for key, tensor in values.items():
                 add(key, tensor)
             logits = values["actor"].float().cpu()
@@ -593,24 +617,36 @@ def _parallel(jobs, devices, path, args):
         available.close()
 
 
-def record(args):
+def record(args, *, jobs=None, resolve=None, upgrade=False):
     from experiments import mahjong_wu_review as review
 
     print(f"패보 분석  원본·체크포인트·기존 기록 확인  {args.arena}", flush=True)
     pending = []
     reused = 0
     path = None
-    for src, dest, identity, info in _games(args):
+    for src, dest, identity, info in _games(args) if jobs is None else jobs:
         if dest.exists():
             with np.load(dest, allow_pickle=False) as a:
-                if read(a, "meta") != {**identity, "game_sha256": review.digest(src)}:
+                meta = read(a, "meta")
+                expected = {**identity, "game_sha256": review.digest(src)}
+                if meta == expected:
+                    if not (
+                        getattr(args, "require_shape", False)
+                        and "actual.shape" not in a
+                    ):
+                        reused += 1
+                        continue
+                # Only replace matching games lacking requested oracle data.
+                elif not (
+                    upgrade
+                    and identity["oracle"]
+                    and meta == {**expected, "oracle": False}
+                ):
                     raise ValueError(
                         f"기존 분석과 입력 불일치  {dest}  다른 --out을 지정하세요."
                     )
-            reused += 1
-            continue
         if path is None:
-            path = _checkpoint(args, info)
+            path = resolve() if resolve else _checkpoint(args, info)
         pending.append((src, dest, identity))
     total = reused + len(pending)
     print(

@@ -3,6 +3,14 @@
 from dataclasses import dataclass, replace
 from random import Random
 
+
+def round_label(index):
+    return f"{'동남서북'[index // 4]}{index % 4 + 1}국"
+
+
+ROUNDS = {f"{'s' if i < 8 else 'w'}{i % 4 + 1}": round_label(i) for i in range(6, 12)}
+
+
 # Same order as wu_special::StandingKind. These tags are never policy inputs.
 KINDS = (
     "comeback_fourth",
@@ -121,7 +129,7 @@ def show_commitments(counts):
 
 @dataclass(frozen=True)
 class Standing:
-    bucket: int  # 2 * zero-based rank + (0 for South 3, 1 for South 4)
+    bucket: int  # v5 South 0..7, v6 adds West 8..23, grouped by rank
     actor: int
     critic: int
     gap: int  # hundreds of points between the player and third/last
@@ -133,7 +141,13 @@ class Standing:
 
     @property
     def rank(self):
-        return self.bucket // 2 + 1
+        return self.bucket // 2 + 1 if self.bucket < 8 else (self.bucket - 8) // 4 + 1
+
+    @property
+    def stage(self):
+        if self.bucket < 8:
+            return f"s{3 + self.bucket % 2}"
+        return f"w{1 + self.bucket % 4}"
 
     def include(self, root, hint):
         from vlm_rl.envs.mahjong.wu_contrasts import SEVEN_HINTS
@@ -171,7 +185,7 @@ class Standing:
 
     def account(self, root, comparisons, counts):
         gaps = {root.actions[0]: 0, **{c.alternative: c.gap for c in comparisons}}
-        prefix = f"standing.s{3 + self.bucket % 2}.{self.rank}."
+        prefix = f"standing.{self.stage}.{self.rank}."
         counts[prefix + "n"] += 1
         if self.exploration is not None:
             counts["standing.rule2"] += int(self.support in gaps)
@@ -243,10 +257,20 @@ class Standing:
         ] += 1
 
 
+def show_rounds(counts):
+    print(
+        "순위 PRISM  국별 실행  "
+        + "  ".join(
+            f"{label} {sum(counts[f'standing.{stage}.{r}.n'] for r in range(1, 5)):,}"
+            for stage, label in ROUNDS.items()
+        )
+    )
+
+
 def show(counts, branch_steps):
     def total(k):
         return sum(
-            counts[f"standing.s{s}.{r}.{k}"] for s in (3, 4) for r in range(1, 5)
+            counts[f"standing.{stage}.{r}.{k}"] for stage in ROUNDS for r in range(1, 5)
         )
 
     measured = branch_steps and all(
@@ -276,14 +300,14 @@ def show(counts, branch_steps):
     print(
         "순위 PRISM  국·현재순위   실행   원국 4위 추락   일치    Q우세   Actor우세    동률   둘보다 우세한 대안"
     )
-    for s in (3, 4):
+    for stage, label in ROUNDS.items():
         for r in (4, 3, 2, 1):
             row = [
-                counts[f"standing.s{s}.{r}.{k}"]
+                counts[f"standing.{stage}.{r}.{k}"]
                 for k in ("n", "dropped", "agree", "q", "actor", "tie", "other")
             ]
             if row[0]:
-                print(f"순위 PRISM  남{s}국 {r}위  " + " ".join(f"{v:8,}" for v in row))
+                print(f"순위 PRISM  {label} {r}위  " + " ".join(f"{v:8,}" for v in row))
 
     def pair(key):
         return [counts[f"standing.pair.{key}.{k}"] for k in ("riichi", "dama", "tie")]

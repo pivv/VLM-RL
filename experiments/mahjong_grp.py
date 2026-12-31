@@ -239,6 +239,13 @@ class SelfGRP:
             return
         games = self.state["games"]
         new = stats.get("grp", ())
+        # Each unfinished boundary names the next hand. A West renchan
+        # contributes another hand, but only one entry per hanchan.
+        if new and all(g["length"] == 8 for g in new):
+            west = [sum(b[0] >= 8 for b in g["boundaries"]) for g in new]
+            stats["west_sample"] = len(west)
+            stats["west_matches"] = sum(n > 0 for n in west)
+            stats["west_hands"] = sum(west)
         if new and paths:
             from vlm_rl.envs.mahjong.wu_rollout import placement_rows
 

@@ -131,6 +131,21 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == monitor || "${1:-}" == watch ]]; then
+    mode=$1
+    shift
+    if [[ "$mode" == watch ]]; then
+        case " $* " in
+            *" --watch "*|*" --watch="*|*" --interval "*|*" --interval="*) ;;
+            *) set -- "$@" --watch ;;
+        esac
+    fi
+    exec "$py" -u -m experiments.mahjong_wu_monitor "$@"
+fi
+if [[ "${1:-}" == arena-audit && "${2:-}" != record && "${2:-}" != summary ]]; then
+    shift
+    exec "$py" -u -m experiments.mahjong_wu_monitor arena "$@"
+fi
 if [[ "${1:-}" == pair-audit ]]; then
     if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then
         case " $* " in
@@ -156,6 +171,9 @@ if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audi
     fi
     if [[ -z "${PYTHON_BIN:-}" ]]; then
         cuda=0
+        if [[ "$mode" == backfill && " $* " != *" --light "* && " $* " != *" --device cpu "* && " $* " != *" --device=cpu "* ]]; then
+            cuda=1
+        fi
         case " $* " in
             *" --device cuda "*|*" --device=cuda "*|*" --gpus "*|*" --gpus="*|*" --web-device cuda "*|*" --web-device=cuda "*) cuda=1 ;;
         esac

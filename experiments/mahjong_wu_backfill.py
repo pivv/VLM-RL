@@ -1,16 +1,21 @@
 """Rebuild completed WU arena reports without touching the live arena or trainer."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from contextlib import redirect_stdout
+from io import StringIO
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import torch
 
 from experiments import mahjong_arena as arena
 from experiments import mahjong_arena_forecast as forecast
+from experiments import mahjong_wu_analysis as analysis
 from experiments import mahjong_wu_arena_report as report
-from experiments import mahjong_wu_evaluation as evaluation
+from experiments import mahjong_wu_audit as audit
 from experiments import mahjong_wu_review as review
 from experiments import mahjong_wu_scores as scores
 from experiments.mahjong_arena_stats import Behavior
@@ -25,6 +30,8 @@ class Checkpoint:
     def __init__(self, args):
         self.args = args
         self.model = self.digest = None
+        self.hashes = {}
+        self.grp_sources = None
 
     def get(self, folder, digest):
         if not self.args.device:
@@ -33,6 +40,19 @@ class Checkpoint:
             return self.model
         from experiments.mahjong_mixed import load
 
+        path = self.resolve(folder, digest)
+        if path is None:
+            print(f"당시 모델 없음  {digest[:12]}  패보와 저장값만 사용", flush=True)
+            return None
+        print(f"당시 모델 확인  {path}  {self.args.device}", flush=True)
+        self.model = self.digest = None
+        if self.args.device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA 장치가 없어 재추론할 수 없습니다")
+        self.model = load(path).to(self.args.device)
+        self.digest = digest
+        return self.model
+
+    def resolve(self, folder, digest):
         out = self.args.out
         paths = [self.args.model] if self.args.model else []
         comparison = folder / "comparison.json"
@@ -48,15 +68,14 @@ class Checkpoint:
         )
         paths.extend(sorted((out / "review").glob("*/model.pt")))
         for path in dict.fromkeys(paths):
-            if path.is_file() and review.digest(path) == digest:
-                print(f"당시 모델 확인  {path}  {self.args.device}", flush=True)
-                self.model = self.digest = None
-                if self.args.device == "cuda" and not torch.cuda.is_available():
-                    raise RuntimeError("CUDA 장치가 없어 재추론할 수 없습니다")
-                self.model = load(path).to(self.args.device)
-                self.digest = digest
-                return self.model
-        print(f"당시 모델 없음  {digest[:12]}  패보와 저장값만 사용", flush=True)
+            if not path.is_file():
+                continue
+            st = path.stat()
+            key = (path, st.st_size, st.st_mtime_ns)
+            if key not in self.hashes:
+                self.hashes[key] = review.digest(path)
+            if self.hashes[key] == digest:
+                return path
         return None
 
 
@@ -199,7 +218,7 @@ def _pairs(folder, source, digest, archive, cache, *, record_type=Replay):
 
 
 @torch.inference_mode()
-def rebuild(args, game, source, checkpoint):
+def restore_forecast(args, game, source, checkpoint):
     step, name = game["step"], game["opponent"]
     dest = report.forecast_folder(args.out, game)
     dest.mkdir(parents=True, exist_ok=True)
@@ -209,76 +228,247 @@ def rebuild(args, game, source, checkpoint):
     digest = source["result"]["A"]["sha256"]
     total = 2 * game["pairs"]
     print(f"{step}회 {name}  패보 {total}반장", flush=True)
-    with lock(dest / "backfill.lock", wait=False):
-        old = report.cached_forecast(args.out, game)
-        if not args.refresh:
-            if old and (not old["pending"] or not args.device):
-                print(f"  저장된 복원 결과 사용  미계산 {old['pending']:,}타")
-                return
-            if any(
-                k.startswith("forecast.response_") for k in game["breakdown"]["WU"][3]
-            ):
-                print("  대결 당시 세부 기록 사용")
-                return
-        counts, progress = Counter(), Counter()
-        stream = _pairs(folder, source, digest, archive, cache)
-        done = 0
-        model = None
-        checked = False
-        while chunk := list(islice(stream, 16)):
-            jobs = []
-            for replay in chunk:
-                for i, view in replay.pending:
-                    if not checked:
-                        model = checkpoint.get(folder, digest)
-                        checked = True
-                    if model is not None and (
-                        getattr(model, "action_outcomes", False)
-                        or i not in replay.readings
-                    ):
-                        jobs.append((replay, i, view))
-            if jobs:
-                _infer(jobs, model, args.batch)
-            for replay in chunk:
-                replay.finish(digest, cache, counts, progress)
-            done += len(chunk)
-            print(
-                f"  {done}/{total}반장  저장값 {progress['saved']:,}타  재추론 {progress['inferred']:,}타",
-                flush=True,
-            )
-        result = source["result"]["A"]
-        for key, expected in (("hands", "hands"), ("wins", "agari")):
-            if expected in result and counts[key] != result[expected]:
-                raise ValueError(f"{name} 대결 {key} 집계 불일치")
-        original = game["breakdown"]["WU"][3]
-        for k in ("offers.riichi", "actions.riichi"):
-            if k in original and original[k] != counts[k]:
-                raise ValueError(f"{name} 대결 {k} 불일치")
-        forecast.finalize(counts)
-        # Do not replace a whole-match statistic with a subset of its games.
-        stats = {k: v for k, v in counts.items() if k.startswith("riichi.")}
-        for k in ("offers.riichi", "actions.riichi"):
-            stats[k] = counts[k]
-        if not progress["missing"]:
-            for k, v in counts.items():
-                if k.startswith("forecast.") and not (
-                    progress["pending"] and k.startswith("forecast.response_")
-                ):
-                    stats[k] = v
-        if old and old["pending"] < progress["pending"]:
-            print("  기존 복원 결과의 표본이 더 많아 유지")
+    old = report.cached_forecast(args.out, game)
+    if not args.refresh:
+        if old and (not old["pending"] or not args.device):
+            print(f"  저장된 복원 결과 사용  미계산 {old['pending']:,}타")
             return
-        write_json(
-            dest / "summary.json",
-            {
-                "version": 1,
-                "source": game["forecast_key"],
-                "stats": stats,
-                "pending": progress["pending"],
-                "inferred": progress["inferred"],
-            },
+        if not old and any(
+            k.startswith("forecast.response_") for k in game["breakdown"]["WU"][3]
+        ):
+            print("  대결 당시 세부 기록 사용")
+            return
+    counts, progress = Counter(), Counter()
+    stream = _pairs(folder, source, digest, archive, cache)
+    done = 0
+    model = None
+    checked = False
+    while chunk := list(islice(stream, 16)):
+        jobs = []
+        for replay in chunk:
+            for i, view in replay.pending:
+                if not checked:
+                    model = checkpoint.get(folder, digest)
+                    checked = True
+                if model is not None and (
+                    getattr(model, "action_outcomes", False) or i not in replay.readings
+                ):
+                    jobs.append((replay, i, view))
+        if jobs:
+            _infer(jobs, model, args.batch)
+        for replay in chunk:
+            replay.finish(digest, cache, counts, progress)
+        done += len(chunk)
+        print(
+            f"  {done}/{total}반장  저장값 {progress['saved']:,}타  재추론 {progress['inferred']:,}타",
+            flush=True,
         )
-        print(f"  복원 완료  미계산 {progress['pending']:,}타  {dest}", flush=True)
+    result = source["result"]["A"]
+    for key, expected in (("hands", "hands"), ("wins", "agari")):
+        if expected in result and counts[key] != result[expected]:
+            raise ValueError(f"{name} 대결 {key} 집계 불일치")
+    original = game["breakdown"]["WU"][3]
+    for k in ("offers.riichi", "actions.riichi"):
+        if k in original and original[k] != counts[k]:
+            raise ValueError(f"{name} 대결 {k} 불일치")
+    forecast.finalize(counts)
+    # Do not replace a whole-match statistic with a subset of its games.
+    stats = {k: v for k, v in counts.items() if k.startswith("riichi.")}
+    for k in ("offers.riichi", "actions.riichi"):
+        stats[k] = counts[k]
+    if not progress["missing"]:
+        for k, v in counts.items():
+            if k.startswith("forecast.") and not (
+                progress["pending"] and k.startswith("forecast.response_")
+            ):
+                stats[k] = v
+    if old and old["pending"] < progress["pending"]:
+        print("  기존 복원 결과의 표본이 더 많아 유지")
+        return
+    write_json(
+        dest / "summary.json",
+        {
+            "version": 1,
+            "source": game["forecast_key"],
+            "stats": stats,
+            "pending": progress["pending"],
+            "inferred": progress["inferred"],
+        },
+    )
+    print(f"  복원 완료  미계산 {progress['pending']:,}타  {dest}", flush=True)
+
+
+def capture(fn, *args, **kwargs):
+    """Keep human-readable detail alongside the machine-readable aggregates."""
+    with redirect_stdout(StringIO()) as text:
+        data = fn(*args, **kwargs)
+    return data, text.getvalue().strip()
+
+
+class MissingCheckpoint(Exception):
+    pass
+
+
+def prepare(args, game, source, checkpoint):
+    """Reuse the same archive as legacy arena-audit and verify both lineups."""
+    step, name = game["step"], game["opponent"]
+    options = SimpleNamespace(
+        arena=args.out / "arena-progress" / f"{step:04}",
+        out=args.out / f"audit-{step:04}",
+        opponents=[name],
+        pairs=0,
+        device=args.device,
+        batch=args.batch,
+        workers=args.gpus,
+        oracle=False,
+    )
+    folder = options.arena / name
+    if (
+        review.read(folder / "config.json") != source["config"]
+        or review.read(folder / "paired.json")["seeds"] != source["paired"]["seeds"]
+    ):
+        raise ValueError("저장된 대결과 패보 폴더 불일치")
+    jobs = list(audit._games(options))
+    digest = source["result"]["A"]["sha256"]
+    if len(jobs) != game["pairs"] * 2 or jobs[0][2]["model"] != digest:
+        raise ValueError("대결 모델 또는 시드 수 불일치")
+    # Archived oracle decisions are usable even if the checkpoint was removed.
+    for _, dest, _, _ in jobs:
+        if dest.exists():
+            with np.load(dest, allow_pickle=False) as z:
+                options.oracle = audit.read(z, "meta")["oracle"]
+            break
+    # Earlier Q archives can predate the hidden shanten/ukeire labels.
+    # Only request a rebuild when the original weights support those heads.
+    path = checkpoint.resolve(folder, digest)
+    if path is not None:
+        state = torch.load(path, map_location="meta", mmap=True, weights_only=True)
+        options.oracle = any(k.startswith("central.") for k in state["policy"])
+        options.require_shape = options.oracle and state["config"].get("rival_shape")
+    for _, _, meta, _ in jobs:
+        meta["oracle"] = options.oracle
+
+    def resolve():
+        if path is None:
+            raise MissingCheckpoint
+        return path
+
+    try:
+        audit.record(options, jobs=jobs, resolve=resolve, upgrade=True)
+    except MissingCheckpoint:
+        return jobs, None
+    # Restrict aggregation to committed seeds. A retried evaluation may leave
+    # excluded or previously valid games alongside the newly committed ones.
+    pairs = [(a[2], a[1], b[1]) for a, b in zip(jobs[::2], jobs[1::2], strict=True)]
+    return jobs, pairs
+
+
+@torch.inference_mode()
+def rebuild(args, game, source, checkpoint):
+    from experiments import mahjong_wu_audit_report as detail
+    from experiments import mahjong_wu_placement as placement
+    from experiments import mahjong_wu_rank_audit as rank
+
+    step, name = game["step"], game["opponent"]
+    dest = report.forecast_folder(args.out, game)
+    old = analysis.cached(args.out, game)
+    if not args.refresh and old and not old["missing"]:
+        print(f"{step}회 {name}  통합 분석 재사용", flush=True)
+        return True
+    print(f"{step}회 {name}  {game['pairs'] * 2}반장  전체 분석 준비", flush=True)
+    jobs, pairs = prepare(args, game, source, checkpoint)
+    restore_forecast(args, game, source, checkpoint)
+    saved = report.cached_forecast(args.out, game)
+    stats = game["breakdown"]["WU"][3] | (saved["stats"] if saved else {})
+    row = {
+        "version": analysis.VERSION,
+        "source": game["forecast_key"],
+        "step": step,
+        "opponent": name,
+        "pairs": game["pairs"],
+        "model": jobs[0][2]["model"],
+        "oracle": jobs[0][2]["oracle"],
+        "sections": {},
+        "missing": [],
+        "riichi": report._forecast_rows(
+            stats, games=2 * game["pairs"], opponent=game["breakdown"]["상대"][3]
+        ),
+    }
+    sections = row["sections"]
+    missing = row["missing"]
+    if saved and saved["pending"]:
+        missing.append(f"WU 예측 {saved['pending']:,}타 미계산")
+    _, sections["match"] = capture(report.detail_rows, game)
+    boards = defaultdict(list)
+    row["extensions"] = Counter()
+    row["endgame"], sections["endgame"] = capture(
+        rank.actual, jobs, boards, totals=row["extensions"]
+    )
+    if checkpoint.grp_sources is None:
+        checkpoint.grp_sources = rank.placement_sources(
+            args.out, review.read(review.latest(args.out))["step"]
+        )
+    judge, row["grp_source"] = rank.evaluator(
+        args.out, step, sources=checkpoint.grp_sources
+    )
+    if judge is None and isinstance(checkpoint.grp_sources.get(step), dict):
+        missing.append("당시 GRP 파일 없음")
+    row["grp"], sections["grp"] = capture(rank.calibration, boards, judge)
+    if pairs is None:
+        missing.append(
+            f"당시 모델 {row['model'][:10]} 없음 · 양쪽 타패·행동별 순위 대기"
+        )
+    else:
+        print(f"{step}회 {name}  수비·상대 예측·순위 집계", flush=True)
+        options = SimpleNamespace(
+            out=args.out,
+            audit=jobs[0][1].parent.parent,
+            step=step,
+            opponents=[name],
+            section=["all"],
+            group="all",
+            target="all",
+            report=None,
+            batch=args.batch,
+        )
+        data = detail.summarize(
+            options, audit.VERSION, archives={name: pairs}, display=False
+        )[name]
+        row["audit"] = data
+        _, sections["q"] = capture(detail.show_q, data["defense"]["WU"]["all"])
+        for key in analysis.AUDIT:
+            _, sections[key] = capture(detail.show_report, name, data, {key})
+
+        def model():
+            loaded = checkpoint.get(jobs[0][0].parent, row["model"])
+            if loaded is None:
+                raise MissingCheckpoint
+            return loaded
+
+        with np.load(jobs[0][1], allow_pickle=False) as z:
+            has_rank = "forecast.placement_features" in z
+        if has_rank:
+            try:
+                ranks = placement.evaluate(
+                    options,
+                    jobs,
+                    rank.read_game,
+                    judge,
+                    model_factory=model,
+                    display_results=False,
+                )
+                row["placement"] = ranks[name]
+                _, sections["rank"] = capture(placement.display, ranks)
+            except MissingCheckpoint:
+                missing.append("일부 순위 확률 복원에 당시 모델 필요")
+        else:
+            sections["rank"] = "당시 모델에 행동별 순위 예측 기록 없음"
+    if missing:
+        print("  " + " · ".join(missing), flush=True)
+    if not old or not missing or len(missing) <= len(old["missing"]):
+        write_json(dest / "analysis.json", row)
+    print(f"{step}회 {name}  통합 분석 저장  {dest}", flush=True)
+    return not missing
 
 
 def main(argv=None):
@@ -287,12 +477,12 @@ def main(argv=None):
     parser.add_argument("--step", type=int)
     parser.add_argument("--opponent")
     parser.add_argument(
-        "--last", type=int, default=1, help="Last N completed matches per opponent"
+        "--last", type=int, help="Last N completed matches per opponent (default all)"
     )
     parser.add_argument(
         "--device",
         choices=("cpu", "cuda"),
-        help="Infer missing predictions only when set",
+        help="Full backfill defaults to cuda. Use cpu for local verification.",
     )
     parser.add_argument(
         "--model",
@@ -301,49 +491,69 @@ def main(argv=None):
     )
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument(
+        "--gpus", type=int, default=1, help="Parallel GPU workers per match"
+    )
+    parser.add_argument(
+        "--light",
+        action="store_true",
+        help="Only restore WU discard stats, offline unless --device is set",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Rebuild summaries from recorded and cached readings",
     )
     args = parser.parse_args(argv)
-    if min(args.last, args.batch) < 1 or (args.model and not args.device):
-        parser.error("positive --last/--batch required, --model requires --device")
-    pointer = review.latest(args.out)
-    if not pointer:
-        parser.error("저장된 WU 실행 없음")
-    step = review.read(pointer)["step"]
-    sources = {}
-    status = evaluation.arena_status(
-        args.out,
-        review.read(args.out / "run.json"),
-        step,
-        details=True,
-        sources=sources,
-    )
-    games = sorted(
-        (
-            g
-            for g in status["results"]
-            if (args.step is None or g["step"] == args.step)
-            and (not args.opponent or args.opponent == g["opponent"])
-        ),
-        key=lambda g: g["step"],
-    )
+    if not args.light:
+        args.device = args.device or "cuda"
+    if args.gpus > 1 and (args.light or args.device != "cuda"):
+        parser.error("--gpus requires full CUDA backfill")
+    if (
+        min(args.batch, args.gpus) < 1
+        or (args.last is not None and args.last < 1)
+        or (args.model and not args.device)
+    ):
+        parser.error(
+            "positive --last/--batch/--gpus required, --model requires --device"
+        )
+    try:
+        completed, sources = analysis.completed(args.out)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    games = [
+        g
+        for g in reversed(completed)
+        if (args.step is None or g["step"] == args.step)
+        and (not args.opponent or args.opponent == g["opponent"])
+    ]
     groups = report.predictor_groups(games, args.last)
     if not groups:
         parser.error("완료된 대결 기록 없음")
     torch.set_num_threads(1)
     checkpoint = Checkpoint(args)
     failures = 0
+    pending = []
+    print(
+        f"대결 {sum(map(len, groups))}건  {'WU 타패만' if args.light else '전체 분석'}  최신 회차부터",
+        flush=True,
+    )
     with wt_batch.feature_backend("cpu"):
         for group in groups:
             for game in group:
                 key = game["step"], game["opponent"]
                 try:
-                    rebuild(args, game, sources[key], checkpoint)
+                    dest = report.forecast_folder(args.out, game)
+                    dest.mkdir(parents=True, exist_ok=True)
+                    with lock(dest / "backfill.lock", wait=False):
+                        if args.light:
+                            restore_forecast(args, game, sources[key], checkpoint)
+                        elif not rebuild(args, game, sources[key], checkpoint):
+                            pending.append(f"{key[1]}@{key[0]}")
                 except (OSError, KeyError, ValueError, RuntimeError) as exc:
                     print(f"{key[0]}회 {key[1]} 복원 실패  {exc}", flush=True)
                     failures += 1
+    if pending:
+        print("일부 미계산  " + "  ".join(pending))
     if failures:
         raise SystemExit(f"복원 실패 {failures}건")
 

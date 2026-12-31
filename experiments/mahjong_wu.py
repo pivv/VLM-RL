@@ -1157,10 +1157,10 @@ def train(args):
                     "순위 PRISM은 CUDA VRPO, seven 또는 six 및 native/special PRISM이 필요합니다."
                 )
             rank_prism = False
-        rank_version = 5 if rank_prism else 0
+        rank_version = 6 if rank_prism else 0
         if rank_prism:
             print(
-                f"순위 PRISM v{rank_version}  일반 수비 시작 후 남3·4국 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
+                f"순위 PRISM v{rank_version}  일반 수비 시작 후 남3·4국과 서1~4국 통합 반장당 최대 1지점  4위 탈출 40% · 3위 방어 40% · 2위 10% · 1위 10% 우선"
             )
             if prism_actions == "seven":
                 print(
@@ -1547,7 +1547,7 @@ def _main():
                 "--rank-prism",
                 action=argparse.BooleanOptionalAction,
                 default=None,
-                help="review South 3/4 placement and stratify the existing riichi slot (FTT default, persists on resume)",
+                help="review South 3/4 and West 1-4 placement and stratify the existing riichi slot (FTT default, persists on resume)",
             )
             cmd.add_argument(
                 "--prism-preset",

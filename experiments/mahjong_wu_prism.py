@@ -370,7 +370,11 @@ def show(rows, last, *, effect=None):
         return response.show(
             c, declare_first=selected[0].get("prism_effect_declare_first")
         )
-    if effect in (None, "compare"):
+    if standings >= 6 and c["standing.matches"] and effect in (None, "compare", "brief"):
+        from experiments.mahjong_wu_standings import show_rounds
+
+        show_rounds(c)
+    if effect in (None, "compare", "q"):
         show_exposure(c)
     if effect is not None:
         from experiments.mahjong_wu_effect import report

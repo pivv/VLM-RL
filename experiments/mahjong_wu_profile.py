@@ -709,14 +709,16 @@ def summarize(rows):
     return result
 
 
-def show(out, last, as_json, *, brief=False):
+def show(out, last, as_json, *, brief=False, rows=None):
     if last < 0:
         raise ValueError("--last must be non-negative")
+    if rows is None:
+        rows = read(out, samples=False) if brief else read(out)
     if brief:
         from experiments.mahjong_wu_display import show_brief
 
-        return show_brief(out, read(out, samples=False), last)
-    rows = read(out)[-last:]
+        return show_brief(out, rows, last)
+    rows = rows[-last:]
     report = summarize(rows)
     if as_json:
         print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))

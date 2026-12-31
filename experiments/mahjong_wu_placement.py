@@ -312,9 +312,11 @@ def display(reports):
     )
 
 
-def evaluate(args, jobs, read_game, judge):
+def evaluate(args, jobs, read_game, judge, *, model_factory=None, display_results=True):
     @lru_cache(maxsize=1)
     def model():
+        if model_factory is not None:
+            return model_factory()
         path = audit._checkpoint(args, jobs[0][3])
         return audit._load_model(path, args.device, False).eval()
 
@@ -349,5 +351,6 @@ def evaluate(args, jobs, read_game, judge):
         if not observations:
             raise ValueError(f"{name} 평가 가능한 WU 행동 없음")
         reports[name] = dict(summarize(observations, judge), cached_games=hits)
-    display(reports)
+    if display_results:
+        display(reports)
     return reports

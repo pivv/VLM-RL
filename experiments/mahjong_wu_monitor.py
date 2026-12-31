@@ -1,0 +1,571 @@
+"""Read-only WU views shared by one-shot reports and paged terminal monitors."""
+
+import argparse
+import os
+import select
+import shutil
+import sys
+import time
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+from experiments import mahjong_wu_analysis as analysis
+from experiments import mahjong_wu_display as display
+from experiments import mahjong_wu_evaluation as evaluation
+from experiments import mahjong_wu_prism as prism
+from experiments import mahjong_wu_profile as profile
+from experiments import mahjong_wu_review as review
+
+SECTIONS = {
+    "speed": ("gpu", "speed", "profile"),
+    "train": (
+        "learning",
+        "actor",
+        "riichi",
+        "predictor",
+        "response",
+        "defense",
+        "river",
+        "meld",
+        "yaku",
+        "q",
+        "grp",
+        "rank",
+        "prism",
+        "practice",
+    ),
+    "arena": analysis.SECTIONS,
+}
+
+# All measured predictor heads are included in detail, including keys added later.
+CORE = {
+    "tenpai",
+    "wait_ready",
+    "ron_ready",
+    "tenpai_quiet",
+    "ron_quiet",
+    "ron_riichi",
+    "noten_one",
+    "noten_two_or_less",
+    "noten_upto_8",
+    "ready_upto_2",
+    "ready_upto_4",
+    "ready_in_1",
+    "ready_in_2",
+    "held",
+    "called",
+    "later_calls",
+    "win_points",
+    "rival_win",
+    "rival_tanyao",
+    "rival_yakuhai",
+    "rival_toitoi",
+    "rival_flush",
+    "rival_chiitoitsu",
+    "rival_sangen",
+    "rival_suushi",
+    "rival_sanshoku_doujun",
+    "rival_ittsu",
+    "public_self_ready",
+    "public_self_wait",
+}
+
+
+def family(key):
+    if key.startswith(
+        ("tsumo", "ron_rank", "ron_overtaken", "response_pressure_", "response_quiet_")
+    ):
+        return "defense"
+    for prefix, section in (
+        ("river_", "river"),
+        ("meld_", "meld"),
+        ("rival_", "yaku"),
+        ("response_", "response"),
+    ):
+        if key.startswith(prefix):
+            return section
+    return "predictor"
+
+
+def _number(x, fmt=".3f"):
+    return "-" if x is None else format(x, fmt)
+
+
+def predictions(rows, section, detail):
+    samples = display.predictor_rows(rows)
+    step, metrics = next(samples, (None, {}))
+    if not metrics:
+        print("일반 예측기 측정 대기")
+        return
+    previous, old = next(samples, (None, {}))
+    print(f"학습 표본 {step}회  이전 {previous or '-'}회  예측/실측(%)")
+    labels = dict(display.predictor_labels())
+    labels["win_points"] = "상대 화료 타점"
+    table, amounts = {}, {}
+    for key in dict.fromkeys((*labels, *metrics)):
+        m = metrics.get(key)
+        if not m or not m.get("n") or family(key) != section:
+            continue
+        if not detail and section in ("predictor", "yaku") and key not in CORE:
+            continue
+        label = labels.get(key, key)
+        if "brier" in m:
+            n = m["n"]
+            mean = m.get("mean_p")
+            expected = _number(100 * mean if mean is not None else None, ".2f")
+            table[label] = {
+                "AUC": _number(m.get("auc")),
+                "이전": _number(old.get(key, {}).get("auc")),
+                "Brier": _number(m["brier"], ".4f"),
+                "예측/실측": f"{expected}/{100 * m['positive'] / n:.2f}",
+                "양성/표본": f"{m['positive']:,}/{n:,}",
+            }
+        elif "mae" in m:
+            amounts[label] = {
+                "MAE": _number(m.get("mae"), ",.0f"),
+                "편향": _number(m.get("bias"), "+,.0f"),
+                "표본": f"{m['n']:,}",
+            }
+    if table:
+        display.print_table("항목", table)
+    if amounts:
+        display.print_table("점수", amounts)
+    if section == "defense":
+        for key, title in (
+            ("hand_ron", "손패 내"),
+            ("no_safe_riichi", "공통 안전패 없는 리치"),
+        ):
+            c = metrics.get(key, {})
+            if c.get("decisions"):
+                print(
+                    f"{title}  론 구분 AUC {_number(c.get('ron_auc'))} ({c['n']:,}건)  "
+                    f"론 최저 선택 시 노출 {_number(c.get('ron_min'), '.2%')} ({c['decisions']:,}건)"
+                )
+        if c := metrics.get("vs_riichi"):
+            print(
+                f"상대 리치  {c['discards']:,}타  공통 안전패 없음 {c['no_safe']:,}  "
+                f"선택 가능 {c['choice']:,}  안전패 {c['safe']:,}  미확인 {c['unconfirmed']:,}"
+            )
+    elif section == "river":
+        print("실제 텐파이에서 버림패 주변의 미확인 패종 기준")
+    elif section in ("meld", "yaku"):
+        print("역은 화료한 자리 기준. 부로로 확정된 역패는 예측에서 제외.")
+    if not table and not amounts:
+        print("해당 예측 표본 없음")
+
+
+def training(rows, info, section, detail, last):
+    from experiments import mahjong_wu as wu
+
+    if not rows:
+        print("첫 저장 대기")
+        return
+    normal = [
+        r
+        for r in rows
+        if r.get("start") == "normal" and not r.get("metrics_incomplete")
+    ]
+    window = last or 5
+    if section == "actor":
+        return display.show_selfplay(normal[-window:])
+    if section == "riichi":
+        return display.show_riichi_choices(rows, window)
+    if section == "response":
+        display.show_responses(rows, window, choices=False)
+        if detail:
+            predictions(rows, section, True)
+        return
+    if section == "practice":
+        if detail or not normal:
+            display.show_practice_riichi(rows)
+        else:
+            practice = review.totals([r for r in rows if r.get("start") != "normal"])
+            print(
+                f"누적 {practice['practice_rounds']:,}국  화료 {_number(practice['win_rate'], '.2%')}  "
+                f"방총 {_number(practice['deal_in_rate'], '.2%')}  유국 텐파이 {_number(practice['draw_tenpai_rate'], '.2%')}"
+            )
+        return
+    if section == "prism":
+        prism.show(normal, last or 10, effect="compare" if detail else "brief")
+        if detail and normal:
+            prism.show(normal, last or 10)
+            prism.show(normal, last or 10, effect="공수")
+            if normal[-1].get("standing.nominated"):
+                prism.show(normal, last or 10, effect="순위")
+            prism.show(normal, last or 10, effect="kinds")
+            prism.history(rows)
+        return
+    if section == "grp":
+        measured = [r for r in normal[-window:] if r.get("west_sample")]
+        if measured:
+            games = sum(r["west_sample"] for r in measured)
+            west = sum(r["west_matches"] for r in measured)
+            hands = sum(r["west_hands"] for r in measured)
+            print(
+                f"서입  일반 {len(measured)}갱신  {west:,}/{games:,}반장 ({west / games:.2%})  연장 포함 {hands:,}국"
+            )
+        draws = [
+            r
+            for r in normal[-window:]
+            if r.get("rounds") and ("draws.exhaustive" in r or "draws.nm" in r)
+        ]
+        if draws:
+            print(
+                f"유국만관 정산  일반 {len(draws)}갱신  {sum(r.get('draws.nm', 0) for r in draws):,}/{sum(r['rounds'] for r in draws):,}국"
+            )
+        current = next(
+            (
+                r["placement_source"]
+                for r in reversed(rows)
+                if r.get("placement_source")
+            ),
+            None,
+        )
+        print(
+            "GRP 순위 보상 검증  현재",
+            current["file"] if isinstance(current, dict) else current or "-",
+            "  RMSE(점)는 낮을수록 좋음",
+        )
+        checks = [r["grp_validation"] for r in rows if r.get("grp_validation")]
+        if not checks:
+            print("저장된 GRP 검증 없음")
+            return
+        display.print_table(
+            "회차",
+            {
+                str(c["iteration"]): {
+                    "일반 반장": f"{c['normal_matches']:,}",
+                    "학습": f"{c['train_matches']:,}",
+                    "검증": f"{c['held_matches']:,}",
+                    "점수판": f"{c['held_boards']:,}",
+                    "진행도": f"{c['progress_rmse']:,.1f}",
+                    "이전": f"{c['previous_rmse']:,.1f}",
+                    "후보": f"{c['candidate_rmse']:,.1f}",
+                    "채택": "예" if c["accepted"] else "유지",
+                }
+                for c in (checks if detail and not last else checks[-window:])
+            },
+        )
+        return
+    if section in ("learning", "q", "rank"):
+        keys = {
+            "learning": {
+                "actor": "Actor",
+                "critic": "Critic",
+                "approx_kl": "KL",
+                "entropy": "엔트로피",
+                "grad_norm": "기울기",
+                "lr": "Actor LR",
+                "critic_lr": "Critic LR",
+                "predictor_lr": "예측 LR",
+            },
+            "q": {
+                "vrpo_own_mse": "내 Q MSE",
+                "vrpo_other_mse": "타가 Q MSE",
+                "q_loss": "Q 손실",
+                "q_gap_loss": "Q 격차 손실",
+                "q_policy_v_mse": "Q·V MSE",
+                "value_explained_variance": "설명분산",
+            },
+            "rank": {
+                "final_rank_nll": "반장 최종 NLL",
+                "hand_rank_nll": "국 정산 NLL",
+                "aux_rank_nll": "순위 손실",
+            },
+        }[section]
+        recent = (rows if section == "learning" else normal)[-window:]
+        if section == "rank":
+            print(
+                "실제 행동과 PRISM 순위 표본의 학습 손실. 실전 확률 검증은 arena rank."
+            )
+        display.print_table(
+            "저장",
+            {
+                str(r["iteration"]): {
+                    title: _number(r.get(k), ".5g") for k, title in keys.items()
+                }
+                for r in recent
+            },
+        )
+        if not any(r.get(k) is not None for r in recent for k in keys):
+            print("해당 학습 지표 없음")
+        if section == "learning" and detail:
+            wu.show_stats(rows, info)
+        if section == "q":
+            prism.show(normal, last or 10, effect="q")
+        return
+    predictions(rows, section, detail)
+
+
+def speed(out, section, detail, last, cache):
+    from experiments import mahjong_wu as wu
+    from experiments import mahjong_wu_benchmark as benchmark
+
+    if section == "gpu":
+        return wu.status(out, detail=detail, saved_cache=cache.setdefault("gpu", {}))
+    pointer = review.latest(out)
+    stamp = (pointer, pointer.stat().st_mtime_ns, detail) if pointer else None
+    if stamp is None:
+        print("첫 저장 대기")
+        return
+    if cache.get("stamp") != stamp:
+        cache["rows"] = profile.read(out, samples=detail)
+        cache["stamp"] = stamp
+    if section == "profile":
+        return profile.show(out, last or 3, False, brief=not detail, rows=cache["rows"])
+    options = argparse.Namespace(
+        last=last or 3, matches_per_update=None, baseline_update=None, baseline_last=1
+    )
+    benchmark.restart_summary(
+        cache["rows"], review.read(out / "run.json"), options, brief=not detail
+    )
+
+
+def arena(args, section, cache):
+    options = {
+        "opponent": args.opponent,
+        "last": None if args.history else (args.last or 1),
+    }
+    if section in ("match", "timing", "riichi"):
+        if section == "timing":
+            return evaluation.show_results(args.out, timing=True, **options)
+        if section == "match":
+            if not args.history and not args.last:
+                options["last"] = 3
+            return evaluation.show_results(
+                args.out, summary=not args.detail, detail=args.detail, **options
+            )
+        if args.history:
+            options["last"] = len(analysis.completed(args.out)[0]) or 1
+        return evaluation.show_results(args.out, predictor=True, **options)
+    # The completed journal is stable between appends. Read compact reports
+    # anew so a running backfill appears even when training is stopped.
+    journal = args.out / "arena.jsonl"
+    stamp = (
+        review.latest(args.out),
+        journal.stat().st_mtime_ns if journal.exists() else None,
+    )
+    if cache.get("journal") != stamp:
+        cache["games"] = analysis.completed(args.out)[0]
+        cache["journal"] = stamp
+    rows, waiting = analysis.records(
+        args.out, section=section, games=cache["games"], **options
+    )
+    if waiting:
+        print(
+            f"백필 대기 {len(waiting)}건  "
+            + "  ".join(waiting[:5])
+            + (" …" if len(waiting) > 5 else "")
+        )
+    analysis.render(rows, section, args.detail)
+
+
+def read_section(args, section, cache):
+    cache = cache.setdefault(args.view, {})
+    if args.view == "speed":
+        return speed(args.out, section, args.detail, args.last, cache)
+    if args.view == "arena":
+        return arena(args, section, cache)
+    pointer = review.latest(args.out)
+    step = review.read(pointer)["step"] if pointer else 0
+    if cache.get("step") != step:
+        cache["rows"] = profile.read(args.out, samples=False)
+        cache["info"] = review.read(args.out / "run.json")
+        cache["step"] = step
+    training(cache["rows"], cache["info"], section, args.detail, args.last)
+
+
+def wrap(line, width):
+    """Wrap in terminal cells, including labels mixing Hangul and ASCII."""
+    buf, size = "", 0
+    for char in line.expandtabs():
+        if not char.isprintable():
+            continue
+        cells = display.cells(char)
+        if size + cells > width:
+            yield buf
+            buf, size = "", 0
+        buf += char
+        size += cells
+    if buf:
+        yield buf
+
+
+def pages(text, columns, lines):
+    width, height = max(2, columns - 1), max(1, lines - 2)
+    result = []
+    page = []
+    header = None
+    for line in text.splitlines():
+        if not line.strip():
+            header = None
+            continue
+        if " | " not in line:
+            header = None
+        elif line.split(" | ", 1)[0].strip() in (
+            "항목",
+            "대상",
+            "회차",
+            "회차 상대",
+            "저장",
+            "점수",
+            "리치 기회",
+            "AUC/표본",
+            "선언 후",
+            "보류 후",
+        ):
+            header = line if display.cells(line) <= width else None
+        for part in wrap(line, width):
+            if len(page) == height or (
+                height >= 2 and len(page) == height - 1 and part == header
+            ):
+                result.append(page)
+                page = []
+                if header and header != part and height >= 3:
+                    page.append(header)
+            page.append(part)
+    return [*result, page] if page else result or [["측정 대기"]]
+
+
+@contextmanager
+def terminal():
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        print("\033[?1049h\033[?25l", end="", flush=True)
+        yield fd
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        print("\033[?25h\033[?1049l", end="", flush=True)
+
+
+def snapshot(args, section, cache):
+    with redirect_stdout(StringIO()) as stream:
+        read_section(args, section, cache)
+    return stream.getvalue()
+
+
+def rotate(args, sections, cache):
+    index = page = 0
+    paused = False
+    content = None
+    with terminal() as fd:
+        while True:
+            size = shutil.get_terminal_size()
+            args.view, section = sections[index]
+            if content is None:
+                try:
+                    content = snapshot(args, section, cache)
+                except (ValueError, OSError, KeyError, SystemExit) as exc:
+                    content = f"조회 실패  {exc}"
+                stamp = time.strftime("%H:%M:%S")
+            parts = pages(content, *size)
+            page = min(page, len(parts) - 1)
+            mode = "상세" if args.detail else "요약"
+            title = f"{args.view}  {section}  {page + 1}/{len(parts)}  {mode}  {index + 1}/{len(sections)}  {stamp}"
+            hint = f"{'정지' if paused else str(args.watch) + '초'}  n/p 페이지  ]/[ 섹션  Space 정지  d 상세  q 종료"
+            if display.cells(hint) >= size.columns:
+                hint = f"{'정지' if paused else str(args.watch) + '초'} q 종료 d 상세 n/p 페이지 [/] 섹션 Space"
+            output = [next(wrap(title, max(2, size.columns - 1))), *parts[page]]
+            output.extend([""] * max(0, size.lines - len(output) - 1))
+            output.append(next(wrap(hint, max(2, size.columns - 1))))
+            print("\033[H\033[2J" + "\n".join(output[: size.lines]), end="", flush=True)
+            deadline = time.monotonic() + args.watch
+            while True:
+                if shutil.get_terminal_size() != size:
+                    content = None
+                    key = ""
+                    break
+                remaining = deadline - time.monotonic()
+                if not paused and remaining <= 0:
+                    key = "n"
+                    break
+                if select.select([fd], [], [], 0.5 if paused else min(0.5, remaining))[
+                    0
+                ]:
+                    data = os.read(fd, 1)
+                    if not data:
+                        return
+                    key = data.decode("ascii", "ignore")
+                    break
+            if key == "q":
+                return
+            if key == " ":
+                paused = not paused
+            elif key == "d":
+                args.detail = not args.detail
+                content = None
+                page = 0
+            elif key == "n" and page + 1 < len(parts):
+                page += 1
+            elif key == "p" and page:
+                page -= 1
+            elif key in ("n", "p", "[", "]"):
+                index = (index + (-1 if key in ("p", "[") else 1)) % len(sections)
+                page = sys.maxsize if key == "p" else 0
+                content = None
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="  ".join(f"{v}  {' '.join(names)}" for v, names in SECTIONS.items()),
+    )
+    p.add_argument("view", choices=(*SECTIONS, "all"))
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--section", nargs="+", default=["all"])
+    p.add_argument("--detail", action="store_true")
+    p.add_argument(
+        "--watch",
+        "--interval",
+        type=int,
+        nargs="?",
+        const=10,
+        help="Rotate pages every N seconds (default 10)",
+    )
+    p.add_argument("--opponent")
+    span = p.add_mutually_exclusive_group()
+    span.add_argument("--last", type=int)
+    span.add_argument("--history", action="store_true")
+    args = p.parse_args(argv)
+    if args.view not in ("all", "arena") and (args.opponent or args.history):
+        p.error("--opponent and --history apply to arena")
+    if any(n is not None and n < 1 for n in (args.last, args.watch)):
+        p.error("--watch and --last must be positive")
+    views = SECTIONS if args.view == "all" else (args.view,)
+    names = [key for view in views for key in SECTIONS[view]]
+    if set(args.section) - set(names) - {"all"}:
+        p.error(f"{args.view} --section  " + " ".join(names))
+    sections = [
+        (view, key)
+        for view in views
+        for key in (
+            SECTIONS[view] if "all" in args.section else dict.fromkeys(args.section)
+        )
+        if key in SECTIONS[view]
+    ]
+    cache = {}
+    if args.watch and sys.stdout.isatty() and sys.stdin.isatty():
+        try:
+            return rotate(args, sections, cache)
+        except KeyboardInterrupt:
+            return
+    failures = 0
+    for args.view, section in sections:
+        print(f"\n[{args.view} / {section}]")
+        try:
+            print(snapshot(args, section, cache).rstrip() or "측정 대기")
+        except (OSError, ValueError, KeyError, SystemExit) as exc:
+            print(f"조회 실패  {exc}")
+            failures += 1
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

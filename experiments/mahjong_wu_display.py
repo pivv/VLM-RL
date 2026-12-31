@@ -504,12 +504,13 @@ def show_riichi_choices(rows, limit):
     print("비율은 양쪽 보유 중 최선 샨텐 유지/악화. 안전은 리치자 전원 기준.")
 
 
-def show_responses(rows, limit):
+def show_responses(rows, limit, *, choices=True):
     """Pool probabilities and outcomes using the valid seat count for each direction."""
     measured = (
         (step, m) for step, m in predictor_rows(rows) if "response_hold_later_hit" in m
     )
-    show_riichi_choices(rows, limit)
+    if choices:
+        show_riichi_choices(rows, limit)
     samples = list(islice(measured, limit))
     if not samples:
         print("저장된 일반 대국의 상대별 론·방총 예측 기록 없음")
@@ -634,18 +635,8 @@ def show_practice_riichi(rows):
             )
 
 
-def show_predictor(rows):
-    samples = predictor_rows(rows)
-    latest = next(samples, None)
-    if latest is None:
-        print("저장된 일반 대국 예측기 측정값 없음")
-        return
-    step, metrics = latest
-    old_step, previous = next(samples, (None, {}))
-    prior = f"직전 측정 {old_step}회" if old_step else "직전 측정 없음"
-    print(f"예측기  일반 {step}회 / 저장 {len(rows)}회  {prior}  학습 중 표본")
-    print("항목              AUC    이전   Brier       양성/표본")
-    for key, name in (
+def predictor_labels():
+    return (
         ("tenpai", "텐파이"),
         ("wait_ready", "텐파이 대기"),
         ("ron_ready", "텐파이 론"),
@@ -735,7 +726,21 @@ def show_predictor(rows):
         ("rival_ittsu", "일기통관"),
         ("public_self_ready", "내 텐파이"),
         ("public_self_wait", "내 대기"),
-    ):
+    )
+
+
+def show_predictor(rows):
+    samples = predictor_rows(rows)
+    latest = next(samples, None)
+    if latest is None:
+        print("저장된 일반 대국 예측기 측정값 없음")
+        return
+    step, metrics = latest
+    old_step, previous = next(samples, (None, {}))
+    prior = f"직전 측정 {old_step}회" if old_step else "직전 측정 없음"
+    print(f"예측기  일반 {step}회 / 저장 {len(rows)}회  {prior}  학습 중 표본")
+    print("항목              AUC    이전   Brier       양성/표본")
+    for key, name in predictor_labels():
         if key not in metrics:
             continue
         now = metrics[key]

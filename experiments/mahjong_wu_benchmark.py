@@ -511,7 +511,7 @@ def show_projection(projection):
     )
 
 
-def restart_summary(rows, info, args):
+def restart_summary(rows, info, args, *, brief=False):
     """Restrict both sides to full, committed updates on matching hardware."""
     sessions = info.get("sessions", [])
     if not sessions or not (start := sessions[-1].get("start_unix")):
@@ -578,6 +578,8 @@ def restart_summary(rows, info, args):
     print(
         f"이번 실행 {version}  GPU {len(devices)}장  일반 {size:,}반장당 {wu['wall_seconds']['total'] / len(current):.1f}초"
     )
+    if brief:
+        return wu
     if memory := current[-1].get("learner_before_collect_mib"):
         print(
             f"최근 수집 시작 시 학습기 PID {current[-1]['learner_pid']}  GPU별 할당(MiB) "

@@ -177,9 +177,16 @@ def test_native_declaration_review(enabled, capsys):
 
 
 @pytest.mark.parametrize(
-    "enabled,late_lead", [(True, False), (True, True), (False, False)]
+    "enabled,late_lead,west",
+    [
+        (True, False, False),
+        (True, True, False),
+        (False, False, False),
+        (True, False, True),
+        (False, False, True),
+    ],
 )
-def test_native_standings(enabled, late_lead):
+def test_native_standings(enabled, late_lead, west, capsys):
     with wt_batch.feature_backend("cpu"):
         n = 8
         tables = imported([Table((), 710, 169) for _ in range(n)])
@@ -188,6 +195,8 @@ def test_native_standings(enabled, late_lead):
         state = pool.states[::2]
         state[:, 38] = 17
         state[:, 0] = torch.tensor([5, 6, 7, 6, 7, 6, 7, 7])
+        if west:
+            state[:, 0] = torch.tensor([5, 8, 9, 10, 11, 8, 11, 11])
         if late_lead:
             state[5, 0] = 7
         state[:, 1] = state[:, 0] % 4
@@ -283,19 +292,50 @@ def test_native_standings(enabled, late_lead):
             "protect_first",
             "comeback_fourth",
         ]
-        assert [bank.placements[i].standing.bucket for i in range(1, 7)] == [
-            6,
-            7,
-            4,
-            3,
-            int(late_lead),
-            7,
-        ]
+        expected = (
+            [20, 21, 18, 15, 8, 23]
+            if west
+            else [
+                6,
+                7,
+                4,
+                3,
+                int(late_lead),
+                7,
+            ]
+        )
+        assert [bank.placements[i].standing.bucket for i in range(1, 7)] == expected
         from experiments.mahjong_wu_effect import tags
 
         leader = tags(bank.placements[5])
         assert "lead_retreat" in leader
-        if late_lead:
+        if west:
+            assert set(leader) == {"rank_w1_1", "lead_ready", "lead_retreat"}
+            for i, stage in enumerate(("w1", "w2", "w3", "w4", "w1", "w4"), 1):
+                root = bank.placements[i]
+                rank = [4, 4, 3, 2, 1, 4][i - 1]
+                assert tags(root)[0] == f"rank_{stage}_{rank}"
+                root.standing.account(
+                    root, [SimpleNamespace(alternative=b, gap=1)], counts
+                )
+                assert counts[f"standing.{stage}.{rank}.n"] == 1
+                assert counts[f"standing.{stage}.{rank}.dropped"] == int(i in (3, 4, 5))
+            assert not any(k.startswith("standing.s") for k in counts)
+            prism.show(
+                [
+                    dict(
+                        counts,
+                        start="normal",
+                        iteration=1,
+                        learner_session={"rank_prism_version": 6},
+                    )
+                ],
+                1,
+            )
+            log = capsys.readouterr().out
+            assert "서1국 2" in log and "서4국 2" in log and "실행 6 " in log
+            assert "서4국 2위" in log and "서3국 3위" in log
+        elif late_lead:
             assert {"rank_s4_1", "lead_one", "lead_close", "lead_cheap"} <= set(leader)
         else:
             assert set(leader) == {"rank_s3_1", "lead_ready", "lead_retreat"}
@@ -669,14 +709,14 @@ def test_resume_rank_prism_is_a_session_change(tmp_path, monkeypatch):
     (out / "run.json").write_text(json.dumps(old))
     updated = run("--rank-prism")
     assert updated["sessions"][-1]["rank_prism"]
-    assert updated["sessions"][-1]["rank_prism_version"] == 5
+    assert updated["sessions"][-1]["rank_prism_version"] == 6
     assert (
         updated["schedule"] == old["schedule"]
         and updated["sessions"][0] == old["sessions"][0]
     )
     assert run()["sessions"][-1]["rank_prism"]
     monkeypatch.setenv("WU_PRISM_ACTIONS", "six")
-    assert run()["sessions"][-1]["rank_prism_version"] == 5
+    assert run()["sessions"][-1]["rank_prism_version"] == 6
     assert not run("--no-rank-prism")["sessions"][-1]["rank_prism"]
     assert not run()["sessions"][-1]["rank_prism"]
     assert run("--prism-preset", "classic")["sessions"][-1]["prism_layout"] == "classic"

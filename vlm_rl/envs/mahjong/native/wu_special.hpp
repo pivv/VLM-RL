@@ -547,12 +547,15 @@ struct Standing {
     unsigned priority;
 };
 struct StandingBank {
-    Standing top[8][2];
+    // Keep v5 South buckets 0..7. West 1..4 have a separate row per rank.
+    Standing top[24][2];
     unsigned seed;
+    int west;
+    static int rank_of(int b) { return b<8?b/2:(b-8)/4; }
     void observe(const Output& o,int hand,int v,int a,int actor,int critic,
                  const long long* x,const long long* rows,int n,const float* shape,
                  const float* risk,const wu_resident::Labels* labels,unsigned key,int& keep) {
-        if(v<=0 || o.round<6 || o.round>7 || o.kind!=Cut || o.n>28 ||
+        if(v<=0 || o.round<6 || o.round>11 || !(o.game&8) || o.kind!=Cut || o.n>28 ||
            (o.p[o.turn].flags&Reached) || x[11*a]!=1 || actor<0 || critic<0 ||
            actor>=o.n || critic>=o.n || x[11*actor]!=1 || x[11*critic]!=1) return;
         int s=o.turn,first=(o.dealer+16-o.round)%4,rank=rank_at(o,s,first);
@@ -640,7 +643,8 @@ struct StandingBank {
         }
         if(alt<0) return;
         unsigned priority=(level<<28)|(id>>4);
-        auto& pair=top[2*rank+o.round-6];
+        if(o.round>=8) west=1;
+        auto& pair=top[o.round<8?2*rank+o.round-6:4*rank+o.round];
         int k=(!pair[0].root.version || priority>pair[0].priority)?0:1;
         if(k && pair[1].root.version && priority<=pair[1].priority) return;
         // Only for a retained position. Complement a retreat with an attack
@@ -718,13 +722,17 @@ struct StandingBank {
     void settle(const Output& o,int hand,int first) {
         // Half of seeds preferentially retain a fall from any non-last
         // position. Include losses to tsumo and draws, not only deal-ins.
-        for(int b=0;b<6;++b) for(auto& c:top[b])
-            if(c.root.version && c.hand==hand && rank_at(o,c.seat,first)==3) {
-                c.flags|=4;
-                if(seed&1) c.priority|=1u<<31;
+        for(int b=0;b<(west?24:8);++b) {
+            if(rank_of(b)==3) continue;
+            for(auto& c:top[b]) {
+                if(c.root.version && c.hand==hand && rank_at(o,c.seat,first)==3) {
+                    c.flags|=4;
+                    if(seed&1) c.priority|=1u<<31;
+                }
             }
-        for(int b=0;b<6;++b) if(top[b][1].priority>top[b][0].priority) {
-            auto temp=top[b][1];top[b][1]=top[b][0];top[b][0]=temp;
+            if(top[b][1].priority>top[b][0].priority) {
+                auto temp=top[b][1];top[b][1]=top[b][0];top[b][0]=temp;
+            }
         }
     }
 };
@@ -1166,17 +1174,22 @@ struct Sampler {
             // of each rank's draws. A fall in a different rank must not
             // displace the requested rank when it is available.
             unsigned draw=mix_review(bank.seed+41)%100;
-            int wanted=2*(draw<40?3:draw<80?2:draw<90?1:0)+int(draw%10<6);
+            int wanted=draw<40?3:draw<80?2:draw<90?1:0;
+            // Prefer West on half the seeds within a rank. Long extensions
+            // cannot take more slots or crowd out all South decisions.
+            bool prefer_west=mix_review(bank.seed^0x3af7b589u)&1;
             unsigned best=0;
-            for(int b=0;b<8;++b) for(auto& c:bank.top[b]) {
+            for(int b=0;b<(bank.west?24:8);++b) for(auto& c:bank.top[b]) {
                 int v=c.root.version;
                 if(blocked(v) || v==out.width.version || v==out.forecast.version ||
                    v==out.guard.version || v==out.wait_pair.version) continue;
                 unsigned p=mix_review(bank.seed+unsigned(b))>>5;
-                if(b==wanted) p|=1u<<28;
-                if(draw>=40 && (bank.seed&1) && (c.flags&4)) p|=1u<<29;
-                if(b/2==wanted/2) p|=1u<<30;
-                if((b>=6)==(wanted>=6)) p|=1u<<31;
+                int rank=StandingBank::rank_of(b);
+                if(b==2*wanted+int(draw%10<6)) p|=1u<<27;
+                if(draw>=40 && (bank.seed&1) && (c.flags&4)) p|=1u<<28;
+                if((b>=8)==prefer_west) p|=1u<<29;
+                if(rank==wanted) p|=1u<<30;
+                if((rank==3)==(wanted==3)) p|=1u<<31;
                 if(!out.placement.version || p>best) {
                     best=p;out.placement=c.root;out.rank_bucket=b;
                     out.rank_actor=c.actor;out.rank_critic=c.critic;

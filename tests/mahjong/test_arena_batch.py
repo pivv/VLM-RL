@@ -295,7 +295,7 @@ def test_rival_forecast_metrics_identical_on_replay(tmp_path, monkeypatch, capsy
             contents = {k: saved[k] for k in saved.files if k != "personal"}
         scores.audit.pack(record, **contents)
 
-    args = ["--out", str(out)]
+    args = ["--out", str(out), "--light"]
     summary = out / "arena-forecast/0001/previous/summary.json"
     backfill.main(args)
     partial = ev.review.read(summary)

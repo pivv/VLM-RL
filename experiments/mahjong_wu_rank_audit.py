@@ -19,6 +19,7 @@ from experiments import mahjong_wu_defense as defense
 from experiments.mahjong_arena_stats import CALLS, ron_style
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
+from experiments.mahjong_wu_standings import round_label
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import placement, wt_batch
 
@@ -85,7 +86,7 @@ def entries(game, owners, counts, moves=None, boards=None):
     at_risk = []
     for deal, hand in enumerate(game["rounds"]):
         r = hand["round"]
-        if r in (6, 7) and r not in seen:
+        if 6 <= r < 12 and r not in seen:
             seen.add(r)
             if boards is not None:
                 boards.append(([8, r, hand["honba"], *scores], owners, game["ranks"]))
@@ -116,11 +117,13 @@ def fraction(x, n):
     return f"{x}/{n} ({x / n:.1%})" if n else "해당 없음"
 
 
-def actual(jobs, boards=None):
+def actual(jobs, boards=None, *, totals=None):
     by_name = defaultdict(Counter)
     for job in jobs:
         data, owners = read_game(job)
         name = job[2]["opponent"]
+        if totals is not None:
+            totals.update(extension_counts(data["match"]))
         entries(
             data["match"],
             owners,
@@ -131,7 +134,14 @@ def actual(jobs, boards=None):
     print("실전  각 국 첫 진입 → 반장 최종 순위  연장 중복 제외  도달한 좌석만 집계")
     rows = []
     for name, counts in by_name.items():
-        for r in (6, 7):
+        for r in range(6, 12):
+            if r >= 8 and not any(
+                counts[side, r, i, j]
+                for side in (True, False)
+                for i in range(1, 5)
+                for j in range(1, 5)
+            ):
+                continue
             for wu in (True, False):
                 matrix = [
                     [counts[wu, r, i, j] for j in range(1, 5)] for i in range(1, 5)
@@ -156,7 +166,7 @@ def actual(jobs, boards=None):
                 )
                 drops = sum(x[3] for x in matrix[:3])
                 print(
-                    f"{name} 남{r - 3}국 {'WU' if wu else '상대'}  "
+                    f"{name} {round_label(r)} {'WU' if wu else '상대'}  "
                     f"4위 탈출 {fraction(sum(matrix[3][:3]), sum(matrix[3]))}  "
                     f"1~3→4위 {fraction(drops, sum(map(sum, matrix[:3])))}  "
                     f"3→4위 {fraction(matrix[2][3], sum(matrix[2]))}  "
@@ -175,13 +185,25 @@ def actual(jobs, boards=None):
                 if src.total() != fallen:
                     raise ValueError("3위 출발 후 최종 4위 집계 불일치")
                 print(
-                    f"{name} 남{r - 3}국 {'WU' if wu else '상대'}  3위 출발  "
+                    f"{name} {round_label(r)} {'WU' if wu else '상대'}  3위 출발  "
                     f"추락 {fraction(fallen, sum(matrix[2]))}  본인 방총 {fallen - src['other']}  "
                     f"선언패 {src['declare']}  리치 후 {src['locked']}  자유 선택 {src['choice']}  "
                     f"강제 {src['forced']}  창깡 {src['kan']}  방총 외 {src['other']}"
                     + (f"  타패 기록 없음 {src['unknown']}" if src["unknown"] else "")
                 )
     return rows
+
+
+def extension_counts(game):
+    hands = game["rounds"]
+    west = sum(hand["round"] >= 8 for hand in hands)
+    return {
+        "matches": 1,
+        "west": int(west > 0),
+        "west_hands": west,
+        "hands": len(hands),
+        "nagashi": sum(bool(h.get("nagashi")) or h.get("draw") == "nm" for h in hands),
+    }
 
 
 def sample(jobs, n, seed, *, audit_dir=None):
@@ -282,19 +304,33 @@ def sample(jobs, n, seed, *, audit_dir=None):
     return chosen
 
 
-def evaluator(out, step):
+def placement_sources(out, step):
+    """Include the last active GRP over practice steps. Ignore uncommitted rows."""
     source = None
     path = out / "metrics.jsonl"
+    if not path.exists():
+        path = out / "metrics.jsonl.gz"
+    sources = {}
     if path.exists():
-        with path.open("rb") as stream:
+        from experiments.mahjong_wu_review import open_log
+
+        with open_log(path) as stream:
             for line in stream:
                 row = json.loads(line)
                 if row["iteration"] > step:
                     break
                 if row.get("placement_source"):
                     source = row["placement_source"]
+                sources[row["iteration"]] = source
                 if row["iteration"] == step:
                     break
+    return sources
+
+
+def evaluator(out, step, *, sources=None):
+    if sources is None:
+        sources = placement_sources(out, step)
+    source = sources.get(step)
     if source == grp.PROGRESS:
         return source, source
     if source and (out / source["file"]).is_file():
@@ -304,7 +340,7 @@ def evaluator(out, step):
 
 @torch.inference_mode()
 def calibration(boards, judge):
-    """Out-of-sample fourth-place forecast at the first South 3/4 boundary."""
+    """Fourth-place forecast at first entry to South 3/4 and West rounds."""
     if judge is None or judge == grp.PROGRESS:
         print("GRP 실전  학습된 순위 분포가 없어 확률 평가 생략")
         return []
@@ -348,7 +384,7 @@ def calibration(boards, judge):
             )
             if rank in (3, 4):
                 print(
-                    f"GRP 실전  {name} 남{r - 3}국 {'WU' if wu else '상대'} {rank}위  "
+                    f"GRP 실전  {name} {round_label(r)} {'WU' if wu else '상대'} {rank}위  "
                     f"최종 4위 예상 {c['p'] / n:.1%}  실제 {fraction(c['last'], n)}  "
                     f"Brier {c['brier'] / n:.4f}  진행도 기준 {c['proxy'] / n:.4f}"
                 )

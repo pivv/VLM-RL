@@ -376,7 +376,26 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
     if "predictor" in sections:
         c = out["predictor"]
         observe(c["텐파이"], p[..., 0], y[..., 0], view)
-        observe(c["대기|텐파이"], p[..., 1:35], y[..., 1:35], view[..., None])
+        ready = view & (y[..., 0] == 1)
+        observe(c["대기|텐파이"], p[..., 1:35], y[..., 1:35], ready[..., None])
+        if "actual.shape" in z:
+            from vlm_rl.envs.mahjong import rival_shape
+
+            # Use the same conditional bins and missing-label masks as training.
+            labels = z["actual.shape"][ids]
+            bins = np.split(f[..., op.SHAPE], np.cumsum(rival_shape.BINS)[:-1], -1)
+            for label, column, limit in (
+                ("노텐 1샨텐", 0, 0),
+                ("노텐 2샨텐 이하", 0, 1),
+                ("노텐 유효패 ≤8장", 1, 1),
+                ("텐파이 대기 ≤2장", 2, 1),
+                ("텐파이 대기 ≤4장", 2, 2),
+            ):
+                logits = bins[column]
+                weights = np.exp(logits - logits.max(-1, keepdims=True))
+                prob = weights[..., : limit + 1].sum(-1) / weights.sum(-1)
+                target = labels[..., column]
+                observe(c[label], prob, target <= limit, view & (target >= 0))
         counts = z["counts"][ids, 1:]
         held = 1 - np.exp(counts[..., 0] - np.logaddexp.reduce(counts, axis=-1))
         observe(
@@ -411,6 +430,21 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
         called = z["p.call"][ids].reshape(len(ids), 14, 3, 3).sum(-1).transpose(0, 2, 1)
         observe(c["울기"], called, labels.max(-1), view[..., None])
     if "river" in sections:
+        ready = view & (y[..., 0] == 1)
+        if "river.keys" in z:
+            # Same as train: count a face once per opponent, even if it
+            # neighbours several discards. Seat zero is the observing seat.
+            keys = z["river.keys"][ids]
+            for distance, offsets in ((1, keys[..., 1:3]), (2, keys[..., ::3])):
+                near = np.zeros((len(ids), 4 * 34 + 1), bool)
+                near[np.arange(len(ids))[:, None], offsets.reshape(len(ids), -1)] = True
+                mask = near[:, 34:-1].reshape(-1, 3, 34) & ~safe & ready[..., None]
+                observe(
+                    out["river"][f"전체 버림패 ±{distance} 대기|텐파이"],
+                    p[..., 1:35],
+                    y[..., 1:35],
+                    mask,
+                )
         # Last discard only, one observation per target and offset. No suit wrap.
         last = z["last_discard"][ids, :3]
         for d in (-2, -1, 1, 2):
@@ -423,7 +457,7 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
                 out["river"][f"옆패 {d:+} 대기|텐파이"],
                 p[i, j, 1 + face],
                 a,
-                np.ones_like(a, bool),
+                ready[i, j] & ~safe[i, j, face],
             )
             have = x["allowed"][selected][i] & (
                 x["faces"][selected][i] == face[:, None]
@@ -642,6 +676,28 @@ def rate(a, n):
     return f"{a / n:.2%}" if n else "-"
 
 
+def show_q(c):
+    if c["q_rows"]:
+        print(
+            f"  오라클 내 Q 최대  {c['q_rows']:,}타  변경 {c['q_changed']:,}  론 가능 {rate(c['q_legal'], c['q_rows'])}  실방총 회피 {c['q_avoided']:,}  신규 론 가능 {c['q_new']:,}  회피패 있어도 론 가능 {c['q_missed_exit']:,}  샨텐 악화 {c['q_more_shanten']:,}"
+        )
+        print(
+            f"  론·회피 모두 가능한 {c['q_dilemmas']:,}타에서 상위 3패 중 회피 가능  "
+            f"Q {rate(c['q3_exit'], c['q_dilemmas'])}  Actor {rate(c['actor3_exit'], c['q_dilemmas'])}  "
+            f"Q에만 있음 {c['q3_only']:,}  Actor에만 있음 {c['actor3_only']:,}"
+        )
+        for key, label in (
+            ("hard", "론 가능 3패종 이상"),
+            ("efficient", "최소 샨텐 유지하며 회피"),
+        ):
+            n = c[f"q3_{key}"]
+            if n:
+                print(
+                    f"    {label}  {n:,}타 중 상위 3패에 포함  "
+                    f"Q {rate(c[f'q3_{key}_exit'], n)}  Actor {rate(c[f'actor3_{key}_exit'], n)}"
+                )
+
+
 def show_defense(rows, name, group, ci):
     print("양쪽의 실제 선택과 WU 예측 최저 위험 선택  강제·리치 후 고정 타패 제외")
     print(
@@ -694,25 +750,7 @@ def show_defense(rows, name, group, ci):
         print(
             f"  {label}  변경 {c[prefix + '_changed']:,}  실방총 회피 {c[prefix + '_avoided']:,}  신규 론 가능 {c[prefix + '_new']:,}  샨텐 악화 {c[prefix + '_more_shanten']:,}  타당 론 노출액 {c['points'] / c['n']:.1f} → {c[prefix + '_points'] / c['n']:.1f}점"
         )
-    if c["q_rows"]:
-        print(
-            f"  오라클 내 Q 최대  {c['q_rows']:,}타  변경 {c['q_changed']:,}  론 가능 {rate(c['q_legal'], c['q_rows'])}  실방총 회피 {c['q_avoided']:,}  신규 론 가능 {c['q_new']:,}  회피패 있어도 론 가능 {c['q_missed_exit']:,}  샨텐 악화 {c['q_more_shanten']:,}"
-        )
-        print(
-            f"  론·회피 모두 가능한 {c['q_dilemmas']:,}타에서 상위 3패 중 회피 가능  "
-            f"Q {rate(c['q3_exit'], c['q_dilemmas'])}  Actor {rate(c['actor3_exit'], c['q_dilemmas'])}  "
-            f"Q에만 있음 {c['q3_only']:,}  Actor에만 있음 {c['actor3_only']:,}"
-        )
-        for key, label in (
-            ("hard", "론 가능 3패종 이상"),
-            ("efficient", "최소 샨텐 유지하며 회피"),
-        ):
-            n = c[f"q3_{key}"]
-            if n:
-                print(
-                    f"    {label}  {n:,}타 중 상위 3패에 포함  "
-                    f"Q {rate(c[f'q3_{key}_exit'], n)}  Actor {rate(c[f'actor3_{key}_exit'], n)}"
-                )
+    show_q(c)
     for key, label in (("actual", "실제 타패"), ("min", "WU만 최저 선택")):
         if key in ci:
             lo, hi = ci[key]
@@ -765,7 +803,7 @@ def show_profiles(profiles):
             print(f"  {label}  {n:,}  {detail}")
 
 
-def summarize(args, version):
+def summarize(args, version, *, archives=None, display=True):
     names = args.opponents or sorted(
         d.name for d in args.out.iterdir() if d.is_dir() and any(d.glob("*.npz"))
     )
@@ -778,7 +816,11 @@ def summarize(args, version):
         web_bot = load_web(args.web_device)
     report = {}
     for name in names:
-        files = list(complete(args.out / name, version))[: args.pairs or None]
+        files = (
+            archives[name]
+            if archives is not None
+            else list(complete(args.out / name, version))[: args.pairs or None]
+        )
         if not files:
             raise ValueError(f"{name} 완성된 시드 쌍 없음")
         if len({m["model"] for m, _, _ in files}) != 1:
@@ -878,68 +920,7 @@ def summarize(args, version):
                 ]
             )
         ci = interval(comparisons)
-        if "defense" in sections:
-            if args.group == "all":
-                from experiments.mahjong_wu_defense import show
-
-                show(name, counts, None)
-            show_defense(rows, name, args.group, ci)
-        if "situations" in sections:
-            print(
-                "WU 상황별 타패  실방총 / 론 가능 / 예측 최저시 론 가능 / 같은 샨텐에서 회피한 실방총"
-            )
-            for key in (
-                "first_riichi",
-                "chase",
-                "dama_choice",
-                "ready_hand",
-                "one_away",
-                "far",
-                "low",
-                "mid",
-                "high",
-                "price_miss",
-                "price_high",
-                "flush",
-                "outside",
-                "sanshoku",
-                "toitoi",
-                "south4",
-                "south4_low",
-            ):
-                c = rows["WU"][key]
-                print(
-                    f"  {GROUPS[key]}  {c['n']:,}타  {c['hits']:,} / {c['legal']:,} / {c['min_legal']:,} / {c['same_avoided']:,}"
-                )
-            c = rows["WU"]["south4_low"]
-            print(
-                f"남4국  자 한 명에게 3900점 이하 단독 론 허용 시 순위 유지 후보 선택 {c['cheap_selected']:,}타  실제 방총 {c['cheap_hit']:,}건"
-            )
-            print(
-                "타점대는 합법 타패 중 단일 상대 최고 실점 기준. 역·오판은 해당 후보 하나 이상. 우라·연장·고의성 미판정."
-            )
-        if "safety" in sections:
-            print("양쪽 전체 자발적 타패 안전패 분석  필터 적용 전")
-            for side, counters in stats.items():
-                tiles.show(side, counters)
-        if "diagnosis" in sections:
-            matched = {side: matched_stats(data) for side, data in snapshots.items()}
-            show_matched(matched)
-            show_diagnosis(profile["diagnosis"], name, args.target)
-        if sections.intersection(PROFILES):
-            print(
-                "WU 타패 시점마다 관측. 역·부로 관련성은 화료 좌석 기준. 반복 관측 포함."
-            )
-            show_profiles(profile)
-            if (
-                sections.intersection({"meld", "yaku"})
-                and "meld" not in profile
-                and "meld" in sections
-            ):
-                print("부로별 예측 미측정")
         quality = scores.summarize() if scores is not None else {}
-        if quality:
-            show_scores(quality, name, args.target)
         report[name] = {
             "model": digest,
             "seeds": [m["seed"] for m, _, _ in files],
@@ -953,10 +934,82 @@ def summarize(args, version):
             "safety": stats,
         }
         if "diagnosis" in sections:
-            report[name]["matched"] = matched
+            report[name]["matched"] = {
+                side: matched_stats(data) for side, data in snapshots.items()
+            }
             report[name]["opponent_turn_diagnosis"] = rival_profile["diagnosis"]
+        if display:
+            show_report(name, report[name], sections)
     if not report:
         raise ValueError("no archived games")
     if args.report:
         with args.report.open("x") as f:
             print(json.dumps(report, ensure_ascii=False, allow_nan=False), file=f)
+    return report
+
+
+def show_report(name, data, sections):
+    """Render selected sections from one aggregation of the paired games."""
+    rows, counts = data["defense"], data["all_hand_counts"]
+    group, target, ci = data["group"], data["target"], data["ci"]
+    stats, profile = data["safety"], data["profiles"]
+    matched = data.get("matched")
+    if "defense" in sections:
+        if group == "all":
+            from experiments.mahjong_wu_defense import show
+
+            show(name, counts, None)
+        show_defense(rows, name, group, ci)
+    if "situations" in sections:
+        print(
+            "WU 상황별 타패  실방총 / 론 가능 / 예측 최저시 론 가능 / 같은 샨텐에서 회피한 실방총"
+        )
+        for key in (
+            "first_riichi",
+            "chase",
+            "dama_choice",
+            "ready_hand",
+            "one_away",
+            "far",
+            "low",
+            "mid",
+            "high",
+            "price_miss",
+            "price_high",
+            "flush",
+            "outside",
+            "sanshoku",
+            "toitoi",
+            "south4",
+            "south4_low",
+        ):
+            c = rows["WU"][key]
+            print(
+                f"  {GROUPS[key]}  {c['n']:,}타  {c['hits']:,} / {c['legal']:,} / {c['min_legal']:,} / {c['same_avoided']:,}"
+            )
+        c = rows["WU"]["south4_low"]
+        print(
+            f"남4국  자 한 명에게 3900점 이하 단독 론 허용 시 순위 유지 후보 선택 {c['cheap_selected']:,}타  실제 방총 {c['cheap_hit']:,}건"
+        )
+        print(
+            "타점대는 합법 타패 중 단일 상대 최고 실점 기준. 역·오판은 해당 후보 하나 이상. 우라·연장·고의성 미판정."
+        )
+    if "safety" in sections:
+        print("양쪽 전체 자발적 타패 안전패 분석  필터 적용 전")
+        for side, counters in stats.items():
+            tiles.show(side, counters)
+    if "diagnosis" in sections:
+        show_matched(matched)
+        show_diagnosis(profile["diagnosis"], name, target)
+    if sections.intersection(PROFILES):
+        print("WU 타패 시점마다 관측. 역·부로 관련성은 화료 좌석 기준. 반복 관측 포함.")
+        show_profiles({k: v for k, v in profile.items() if k in sections})
+        if (
+            sections.intersection({"meld", "yaku"})
+            and "meld" not in profile
+            and "meld" in sections
+        ):
+            print("부로별 예측 미측정")
+    quality = data["forecast_scores"]
+    if quality and sections.intersection({"predictor", "diagnosis"}):
+        show_scores(quality, name, target)

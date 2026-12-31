@@ -1,0 +1,304 @@
+"""WU terminal views must be usable on a reporting node with no ML runtime."""
+
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from experiments import mahjong_grp
+from experiments import mahjong_wu_analysis as analysis
+from experiments import mahjong_wu_audit as audit
+from experiments import mahjong_wu_backfill as backfill
+from experiments import mahjong_wu_monitor as monitor
+from experiments import mahjong_wu_rank_audit as rank
+from experiments.run_storage import write_json
+from vlm_rl.envs.mahjong import oracle_forecast as oracle
+
+
+@pytest.mark.parametrize("cols,lines", [(84, 24), (47, 7), (14, 4)])
+def test_terminal_paging_fits_and_keeps_last_line(cols, lines):
+    content = "항목 | AUC\n" + "\n".join(f"항목{i} | {i:03}" for i in range(122))
+    pages = monitor.pages(content + "\n마지막 줄", cols, lines)
+    assert len(pages) > 1
+    assert all(0 < len(page) <= lines - 2 for page in pages)
+    assert all(monitor.display.cells(s) < cols for page in pages for s in page)
+    assert pages[-1][-1] == "마지막 줄"
+    assert [
+        s for page in pages for s in page if s.startswith("항목") and s != "항목 | AUC"
+    ] == content.splitlines()[1:]
+
+
+def test_monitor_no_model_committed_only(tmp_path):
+    m = {"n": 40, "positive": 6, "mean_p": 0.16, "auc": 0.87, "brier": 0.04}
+    data = {
+        "iteration": 1,
+        "start": "normal",
+        "matches": 4,
+        "rounds": 48,
+        "west_sample": 4,
+        "west_matches": 1,
+        "west_hands": 2,
+        "placement_source": "progress",
+        "predictor_metrics": {
+            "tenpai": m,
+            "river_near_2": m,
+            "meld_tanyao": m,
+            "rival_yakuhai": m,
+            "new_metric": m,
+            "response_reach_later_hit": m,
+        },
+        "final_rank_nll": 0.9,
+        "hand_rank_nll": 0.2,
+        "vrpo_own_mse": 0.027,
+        "grp_validation": {
+            "iteration": 1,
+            "normal_matches": 4,
+            "train_matches": 3,
+            "held_matches": 1,
+            "held_boards": 12,
+            "progress_rmse": 5000,
+            "previous_rmse": 4000,
+            "candidate_rmse": 3900,
+            "accepted": True,
+        },
+    }
+    write_json(tmp_path / "run.json", {"schedule": ["normal"]})
+    write_json(tmp_path / "commit-0001.json", {"step": 1})
+    (tmp_path / "metrics.jsonl").write_text(json.dumps(data) + '\n{"iteration":2,')
+    command = [
+        sys.executable,
+        "-S",
+        "-m",
+        "experiments.mahjong_wu_monitor",
+        "train",
+        "--out",
+        str(tmp_path),
+        "--section",
+        "rank",
+        "grp",
+        "q",
+        "predictor",
+        "river",
+        "meld",
+        "yaku",
+        "response",
+        "--detail",
+    ]
+    text = subprocess.check_output(command, text=True)
+    for term in (
+        "반장 최종 NLL",
+        "국 정산 NLL",
+        "3,900.0",
+        "서입",
+        "1/4반장",
+        "0.027",
+        "new_metric",
+        "두 칸 대기",
+        "부로 탕야오",
+        "역패",
+        "선언 이후 방총",
+    ):
+        assert term in text
+    assert "[train / actor]" not in text
+    text = subprocess.check_output(
+        [
+            "bash",
+            "scripts/mahjong_wu.sh",
+            "watch",
+            "train",
+            "--interval",
+            "2",
+            "--out",
+            str(tmp_path),
+            "--section",
+            "predictor",
+        ],
+        env=dict(os.environ, PYTHON_BIN=sys.executable),
+        text=True,
+        timeout=10,
+    )
+    assert "텐파이" in text and "new_metric" not in text and "\033" not in text
+
+
+def test_rotating_watch_timer_and_controls(monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    args = SimpleNamespace(watch=1, detail=False)
+    keys = iter((b"d", b" ", b"]", b"[", b"p", b"q"))
+    monkeypatch.setattr(monitor, "terminal", lambda: nullcontext(17))
+    monkeypatch.setattr(
+        monitor.shutil, "get_terminal_size", lambda: os.terminal_size((48, 6))
+    )
+    monkeypatch.setattr(
+        monitor,
+        "snapshot",
+        lambda a, s, c: "첫줄\n둘\n셋\n넷\n끝" if s == "rank" else "리치",
+    )
+    monkeypatch.setattr(monitor.os, "read", lambda fd, n: next(keys))
+    monkeypatch.setattr(monitor.select, "select", lambda *a: ([17], [], []))
+    # First page advances automatically. Subsequent changes are interactive.
+    ticks = iter((0, 2))
+    monkeypatch.setattr(monitor.time, "monotonic", lambda: next(ticks, 2))
+    monitor.rotate(args, [("train", "rank"), ("arena", "riichi")], {})
+    screens = capsys.readouterr().out.split("\033[H\033[2J")[1:]
+    assert all(len(s.splitlines()) == 6 for s in screens)
+    assert "2/2" in screens[1] and "끝" in screens[1]
+    assert "상세" in screens[2] and "정지" in screens[3]
+    assert "arena  riichi" in screens[4] and "train  rank" in screens[5]
+
+
+def _game(step, name):
+    return {
+        "step": step,
+        "opponent": name,
+        "error": None,
+        "pairs": 1,
+        "forecast_key": f"{name}-{step}",
+    }
+
+
+def test_cache_matches_journal_and_falls_back_per_opponent(tmp_path):
+    games = [
+        _game(5, "epsilon"),
+        _game(4, "epsilon"),
+        _game(3, "mahjax"),
+        _game(2, "epsilon"),
+        _game(1, "mahjax"),
+    ]
+    for game in games:
+        analysis.report.forecast_folder(tmp_path, game).mkdir(parents=True)
+        row = dict(
+            game,
+            version=analysis.VERSION,
+            source=game["forecast_key"],
+            missing=[],
+            audit={"matched": {}},
+        )
+        if game["step"] == 5:
+            row["source"] = "superseded"
+        if game["step"] == 4:
+            row.pop("audit")
+            row["missing"] = ["모델 없음"]
+        write_json(
+            analysis.report.forecast_folder(tmp_path, game) / "analysis.json", row
+        )
+    selected, waiting = analysis.records(tmp_path, games=games, section="defense")
+    assert [r["step"] for r in selected] == [3, 2]
+    assert waiting == ["epsilon@5", "epsilon@4"]
+    selected, _ = analysis.records(tmp_path, games=games, last=None, opponent="mahjax")
+    assert [r["step"] for r in selected] == [3, 1]
+
+
+def test_backfill_defaults_to_all_and_supports_per_opponent_limit(
+    tmp_path, monkeypatch
+):
+    games = [_game(6, "epsilon"), _game(3, "mahjax"), _game(1, "epsilon")]
+    sources = {(g["step"], g["opponent"]): g["step"] for g in games}
+    monkeypatch.setattr(analysis, "completed", lambda out: (games, sources))
+    seen = []
+
+    def record(args, game, source, checkpoint):
+        seen.append((source, args.device))
+        return True
+
+    monkeypatch.setattr(backfill, "rebuild", record)
+    backfill.main(["--out", str(tmp_path)])
+    assert sorted(seen) == [(1, "cuda"), (3, "cuda"), (6, "cuda")]
+    seen.clear()
+    backfill.main(
+        [
+            "--out",
+            str(tmp_path),
+            "--device",
+            "cpu",
+            "--last",
+            "1",
+            "--opponent",
+            "epsilon",
+        ]
+    )
+    assert seen == [(6, "cpu")]
+
+
+def test_shape_labels_do_not_change_oracle_or_use_future_cache():
+    state = torch.zeros(1, 88)
+    hidden = torch.zeros(1, 4, oracle.WIDTH, dtype=torch.uint8)
+    hidden[0, 1:3, oracle.FLAGS] = 1
+    hidden[0, 1, :13] = torch.tensor([1, 2, 3, 6, 7, 8, 13, 14, 15, 19, 20, 28, 33])
+    hidden[0, 2, oracle.MAP + 2] = 1
+    original = hidden.clone()
+    labels = audit.shape_targets(state, hidden)
+    assert labels[0, 0, 0] == 0 and labels[0, 0, 1] >= 0 and labels[0, 0, 2] == -1
+    assert labels[0, 1].tolist() == [-1, -1, 2]
+    assert labels[0, 2].tolist() == [-1, -1, -1]
+    assert torch.equal(hidden, original)
+
+
+def test_west_renchan_grp_and_nagashi(tmp_path, capsys):
+    scores = [26000, 25500, 24500, 24000]
+    game = {
+        "ranks": [1, 2, 3, 4],
+        "rounds": [
+            {"round": i, "honba": h, "scores": scores, "draw": "nm" if i == 9 else None}
+            for i, h in ((7, 0), (8, 1), (8, 2), (9, 0))
+        ],
+    }
+    assert rank.extension_counts(game) == {
+        "matches": 1,
+        "west": 1,
+        "west_hands": 3,
+        "hands": 4,
+        "nagashi": 1,
+    }
+    boards = []
+    rank.entries(game, [True, False, False, False], Counter(), boards=boards)
+    assert [r[0][1] for r in boards] == [7, 8, 9]
+    judge = mahjong_grp.GlobalReward().eval()
+    rows = rank.calibration({"mahjax": boards}, judge)
+    assert sum(r["n"] for r in rows if r["round"] == 8) == 4
+    assert "서1국" in capsys.readouterr().out
+    stats = {
+        "start": "normal",
+        "grp": [{"length": 8, "boundaries": [[i, 0, *scores] for i in (7, 8, 8, 9)]}],
+    }
+    mahjong_grp.SelfGRP(tmp_path, mahjong_grp.SELF_GRP).observe(stats)
+    assert stats["west_matches"] == 1 and stats["west_hands"] == 3
+    analysis.render([{"step": 1, "opponent": "mahjax", "grp": rows}], "grp", True)
+    assert "서2국" in capsys.readouterr().out
+
+
+def test_archive_upgrade_only_accepts_matching_source(tmp_path):
+    source = tmp_path / "one.json"
+    source.write_text("{}")
+    target = tmp_path / "one.npz"
+    meta = {"oracle": False, "game_sha256": monitor.review.digest(source), "seed": 123}
+    audit.pack(target, meta=audit.encoded(meta), other=np.zeros((1, 2)))
+    args = SimpleNamespace(
+        arena=tmp_path, device="cpu", out=tmp_path, batch=2, oracle=True
+    )
+    jobs = [(source, target, {"oracle": True, "seed": 123}, {})]
+
+    def resolve():
+        raise backfill.MissingCheckpoint
+
+    with pytest.raises(backfill.MissingCheckpoint):
+        audit.record(args, jobs=jobs, resolve=resolve, upgrade=True)
+    audit.pack(target, meta=audit.encoded(dict(meta, oracle=True)))
+    args.require_shape = True
+    with pytest.raises(backfill.MissingCheckpoint):
+        audit.record(args, jobs=jobs, resolve=resolve, upgrade=True)
+    audit.pack(
+        target,
+        meta=audit.encoded(dict(meta, oracle=True)),
+        **{"actual.shape": np.zeros((1, 3, 3))},
+    )
+    audit.record(args, jobs=jobs, resolve=resolve, upgrade=True)
+    source.write_text('{"changed":true}')
+    with pytest.raises(ValueError, match="분석과 입력 불일치"):
+        audit.record(args, jobs=jobs, resolve=resolve, upgrade=True)
