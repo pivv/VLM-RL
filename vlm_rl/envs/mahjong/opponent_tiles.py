@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from . import latency, safety, wu_fast
+from . import rival_shape as rs
 from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import PAD_HAND
@@ -92,6 +93,7 @@ class TileReader(nn.Module):
         kinds,
         *,
         opponent_shanten=False,
+        rival_shape=False,
         turn_forecasts=False,
         reader_width=32,
         independent_width=False,
@@ -151,7 +153,7 @@ class TileReader(nn.Module):
         self.local_supervision = False
         self.routes = nn.Linear(
             width,
-            tf.WIDTH
+            tf.WIDTH + rs.WIDTH * rival_shape
             if turn_forecasts
             else SHANTEN_BINS
             if opponent_shanten

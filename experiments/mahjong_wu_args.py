@@ -42,6 +42,7 @@ UPGRADES = (
     "matchup_forecast",
     "rival_settlement",
     "pair_input_mlp",
+    "rival_shape",
 )
 LEGACY_EVIDENCE = {
     "reader_passage": False,
@@ -55,6 +56,7 @@ LEGACY_EVIDENCE = {
     "oracle_draws": False,
     "matchup_forecast": False,
     "rival_settlement": False,
+    "rival_shape": False,
     "pair_hands": False,
     "pair_input_mlp": False,
     "pair_melds": False,
@@ -82,6 +84,7 @@ VRPO_EVIDENCE = {
     "oracle_draws": False,
     "matchup_forecast": False,
     "rival_settlement": False,
+    "rival_shape": False,
     "pair_hands": False,
     "pair_input_mlp": False,
     "pair_melds": False,
@@ -221,6 +224,10 @@ def evidence_options(parser):
             "rival_settlement",
             "add rival-specific tsumo payments, gap changes and direct-hit requirements",
         ),
+        (
+            "rival_shape",
+            "classify current opponent shanten and remaining effective or waiting copies",
+        ),
         ("pair_melds", "include our fixed meld tiles in each private matchup hand"),
         (
             "placement_outcomes",
@@ -329,6 +336,7 @@ FTT_MODEL = {
     "oracle_draws": True,
     "matchup_forecast": True,
     "rival_settlement": True,
+    "rival_shape": True,
     "pair_hands": True,
     "pair_input_mlp": True,
     "pair_melds": True,
@@ -453,6 +461,7 @@ def settings(args, count, saved=None, *, completed=0):
             defaults["reader_width"] = args.predictor_width
         if args.oracle_predictor or args.oracle_forecast is False:
             defaults.pop("oracle_draws", None)
+            defaults.pop("rival_shape", None)
         if args.reader_passage is False:
             defaults.pop("reader_discard_sources", None)
         if args.hand_ron:
@@ -606,6 +615,10 @@ def settings(args, count, saved=None, *, completed=0):
     direct = getattr(args, "oracle_risk", None)
     if direct is None:
         direct = saved.get("oracle_risk", evidence["oracle_predictor"])
+    if evidence["rival_shape"] and (not oracle or evidence["oracle_predictor"]):
+        raise ValueError(
+            "--rival-shape requires --oracle-forecast and --no-oracle-predictor"
+        )
     if evidence["oracle_draws"] and (not oracle or evidence["oracle_predictor"]):
         raise ValueError(
             "--oracle-draws requires --oracle-forecast and --no-oracle-predictor"

@@ -36,6 +36,7 @@ from . import decision_tokens as decisions
 from . import draw_recovery as recovery
 from . import hand_forecast as hf
 from . import opponents as rival_model
+from . import rival_shape as rs
 from . import table_context as tc
 from . import turn_forecast as tf
 from . import wait_profiles as wp
@@ -578,6 +579,7 @@ class MahjongPolicy(DiscreteActorCritic):
         oracle_draws=False,
         matchup_forecast=False,
         rival_settlement=False,
+        rival_shape=False,
         pair_hands=False,
         pair_input_mlp=False,
         pair_melds=False,
@@ -629,6 +631,16 @@ class MahjongPolicy(DiscreteActorCritic):
         self.has_forecast = architecture in FORECAST_ARCHITECTURES
         self.call_routes = call_routes
         self.opponent_shanten = opponent_shanten
+        self.rival_shape = rival_shape
+        if rival_shape and not (
+            decision_tokens
+            and turn_forecasts
+            and oracle_forecast
+            and not oracle_predictor
+        ):
+            raise ValueError(
+                "rival shape requires WU turn forecasts and the independent oracle"
+            )
         self.whole_waits = whole_waits
         self.action_payments = action_payments
         self.score_routes = score_routes
@@ -947,6 +959,7 @@ class MahjongPolicy(DiscreteActorCritic):
                             width,
                             KINDS,
                             opponent_shanten=opponent_shanten,
+                            rival_shape=rival_shape,
                             turn_forecasts=turn_forecasts,
                             reader_width=wu_arch["reader_width"]
                             if wu_arch
@@ -980,7 +993,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.tile_beliefs = nn.Linear(5 * 23 - 5, width, bias=False)
                 nn.init.zeros_(self.tile_beliefs.weight)
                 route_width = (
-                    tf.WIDTH
+                    tf.WIDTH + rs.FEATURES * rival_shape
                     if turn_forecasts
                     else SHANTEN_BINS + 1
                     if opponent_shanten
@@ -2998,6 +3011,13 @@ class MahjongPolicy(DiscreteActorCritic):
                 timer.mark(state, "observer")
             if self.turn_forecasts:
                 route_prob = turn_distribution(extra_logits.detach()).flatten(2)
+                if self.rival_shape:
+                    ready = extra_logits[..., :1].detach().float().sigmoid()
+                    ready = ready.masked_fill(state[:, 5:8, None] > 0, 1)
+                    shape_probs = rs.evidence(
+                        extra_logits[..., rival_model.SHAPE], ready
+                    )
+                    route_prob = torch.cat((route_prob, shape_probs), -1)
                 visible = score_forecast.visible_fu(
                     t[:, PAD_HAND:], KINDS, include_self=True
                 )

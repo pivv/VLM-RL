@@ -51,6 +51,8 @@ def test_frozen_actor_probes_reach_both_sides_and_restore_model(capsys):
     model = mixed.policy_from_config(
         ppo.training_config(build(setup("--ftt-model")))
     ).eval()
+    # Exercise the learned seat forecast path even on a fresh model.
+    model.actor_routes.weight.normal_(std=0.02)
     samples = []
     for case in (2, 4, 6):
         t, _, pair = wait_table(74950 + case, 169, 74950, case)

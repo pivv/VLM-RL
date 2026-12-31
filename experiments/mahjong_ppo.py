@@ -69,6 +69,7 @@ from vlm_rl.envs.mahjong import (
     open_yaku,
     opponents,
     placement,
+    rival_shape,
     vrpo,
     wu_contrasts,
     wu_inputs,
@@ -2932,6 +2933,9 @@ def _optimize(
                 if detail and (aux_weight or call_weight):
                     detail.mark(old)
                 if aux_weight:
+                    shape_labels = None
+                    if getattr(policy, "rival_shape", False) and linked is not None:
+                        shape_labels = rival_shape.targets(inputs[0], inputs[21])
                     if (
                         epoch == 0
                         and micro_index % 8 == 0
@@ -2947,6 +2951,7 @@ def _optimize(
                             estimates if forecast else None,
                             inputs,
                             selected,
+                            shape_labels=shape_labels,
                             river_reader=policy.opponents.tiles
                             if policy.opponents.river_risk is not None
                             else None,
@@ -2957,6 +2962,7 @@ def _optimize(
                         if linked is None
                         else None,
                         linked=linked,
+                        shape_labels=shape_labels,
                         # WU field 8 is the pre-discard safety of each hand slot
                         # against each rival, aligned with the legal ron labels.
                         ron_safety=inputs[8]
@@ -3786,6 +3792,10 @@ def parse_args(argv=None):
             args.hand_observer_width <= 0 or args.hand_observer_width % 4
         ):
             ap.error("--hand-observer-width must be a positive multiple of four")
+    if args.rival_shape and not (
+        args.turn_forecasts and args.oracle_forecast and not args.oracle_predictor
+    ):
+        ap.error("--rival-shape requires turn forecasts and the independent WU oracle")
     if args.turn_forecasts and (
         args.opponent_shanten or not args.normal_only_predictors
     ):
@@ -4261,6 +4271,8 @@ def upgrade_opponent_style(policy, saved):
         prefixes += ("opponents.tiles.pair_input.",)
     if policy.rival_settlement:
         mahjong_wu_adam.upgrade(policy, saved)
+    if policy.rival_shape and not saved["config"].get("rival_shape"):
+        mahjong_wu_adam.upgrade_rival_shape(policy, saved)
     if policy.oracle_draws and not saved["config"].get("oracle_draws"):
         prefixes += (
             "critic_features.actions.draw_encoder.switch.",
@@ -4567,6 +4579,7 @@ def main(argv=None, *, runtime=None):
         oracle_draws=args.oracle_draws,
         matchup_forecast=args.matchup_forecast,
         rival_settlement=args.rival_settlement,
+        rival_shape=args.rival_shape,
         pair_hands=args.pair_hands,
         pair_input_mlp=args.pair_input_mlp,
         pair_melds=args.pair_melds,
@@ -4600,7 +4613,9 @@ def main(argv=None, *, runtime=None):
     ).to(args.device)
     reference = deepcopy(policy).eval().requires_grad_(False)
     adam = (
-        mahjong_wu_adam.SettlementAdam if policy.rival_settlement else torch.optim.Adam
+        mahjong_wu_adam.SettlementAdam
+        if policy.rival_settlement or policy.rival_shape
+        else torch.optim.Adam
     )
     opt = adam(policy.parameters(), lr=args.lr)
     begin, elapsed = 0, 0.0

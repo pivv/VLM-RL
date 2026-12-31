@@ -1,11 +1,11 @@
-"""Resume WU with permanently widened settlement inputs."""
+"""Resume WU with permanently widened projections and preserved Adam moments."""
 
 import torch
 
 from vlm_rl.envs.mahjong.calculated_hand import SETTLEMENT_COLUMNS
 
 
-def _moments(base, tail, left, right):
+def _moments(base, tail, left, right, dim=1):
     if not left and not right:
         return {}
     first = int(left["step"]) if left else 0
@@ -13,7 +13,7 @@ def _moments(base, tail, left, right):
     merged = {"step": left["step"] if left else right["step"].new_zeros(())}
     if first != second:
         # Both halves now receive gradients together, so the offset is constant.
-        merged["settlement_clock"] = (tail.size(1), second - first)
+        merged["settlement_clock"] = (tail.size(dim), second - first, dim)
     for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
         if key in left or key in right:
             merged[key] = torch.cat(
@@ -21,7 +21,7 @@ def _moments(base, tail, left, right):
                     left[key] if left else torch.zeros_like(base),
                     right[key] if right else torch.zeros_like(tail),
                 ),
-                1,
+                dim,
             )
     return merged
 
@@ -59,6 +59,33 @@ def upgrade(policy, saved):
     group["params"] = [ids[k] for k in order if k not in extra_names]
 
 
+def upgrade_rival_shape(policy, saved):
+    """Append output rows and Actor columns without changing parameter IDs."""
+    from vlm_rl.envs.mahjong import rival_shape as rs
+    from vlm_rl.envs.mahjong import turn_forecast as tf
+
+    weights = saved["policy"]
+    params = dict(policy.named_parameters())
+    (group,) = saved["optimizer"]["param_groups"]
+    order = [k for k in params if k in weights]
+    ids = dict(zip(order, group["params"], strict=True))
+    states = saved["optimizer"]["state"]
+    for key, dim, width in (
+        ("opponents.tiles.routes.weight", 0, rs.WIDTH),
+        ("opponents.tiles.routes.bias", 0, rs.WIDTH),
+        ("actor_routes.weight", 1, rs.FEATURES),
+    ):
+        old = weights[key]
+        if old.size(dim) != tf.WIDTH or params[key].size(dim) != tf.WIDTH + width:
+            raise ValueError(f"unexpected WU turn projection for {key}")
+        size = list(old.shape)
+        size[dim] = width
+        tail = old.new_zeros(size)
+        weights[key] = torch.cat((old, tail), dim)
+        if state := states.get(ids[key]):
+            states[ids[key]] = _moments(old, tail, state, {}, dim)
+
+
 class SettlementAdam(torch.optim.Adam):
     """Keep Adam bias correction exact when old columns have different ages.
 
@@ -74,11 +101,12 @@ class SettlementAdam(torch.optim.Adam):
         for param, state in self.state.items():
             if "settlement_clock" not in state:
                 continue
-            width, offset = state["settlement_clock"]
-            sizes = (param.size(1) - width, width)
-            views = param.detach().split(sizes, 1)
+            width, offset, *axis = state["settlement_clock"]
+            dim = axis[0] if axis else 1  # Older checkpoints only split columns.
+            sizes = (param.size(dim) - width, width)
+            views = param.detach().split(sizes, dim)
             moments = {
-                k: v.split(sizes, 1)
+                k: v.split(sizes, dim)
                 for k, v in state.items()
                 if k not in ("step", "settlement_clock")
             }
@@ -87,7 +115,7 @@ class SettlementAdam(torch.optim.Adam):
                 dict(step=clocks[i], **{k: v[i] for k, v in moments.items()})
                 for i in range(2)
             ]
-            self._columns[param] = sizes, views, states
+            self._columns[param] = (sizes, dim), views, states
 
     def step(self, closure=None):
         if not self._columns:
@@ -107,8 +135,10 @@ class SettlementAdam(torch.optim.Adam):
                     if p not in self._columns or p.grad is None:
                         params.append(p)
                         continue
-                    sizes, views, states = self._columns[p]
-                    for view, grad, state in zip(views, p.grad.split(sizes, 1), states):
+                    (sizes, dim), views, states = self._columns[p]
+                    for view, grad, state in zip(
+                        views, p.grad.split(sizes, dim), states
+                    ):
                         view.grad = grad
                         self.state[view] = state
                         params.append(view)

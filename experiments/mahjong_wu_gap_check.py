@@ -236,6 +236,13 @@ def _history(out, source, target, *, pinned=False):
         "measured": len(measured),
         "trials": sum(r.get("prism_response_trials", 0) for r in span),
     }
+    # Pin this to committed losses, not the options of a later launch.
+    shape_start = next(
+        (r["iteration"] for r in normal if r.get("aux_rival_shanten") is not None),
+        None,
+    )
+    if shape_start is not None:
+        history["rival_shape_start"] = shape_start
     if normal:
         last = normal[-1]
         history["last"] = {
@@ -304,6 +311,8 @@ def display(data):
         print(
             "구간 내 차이 손실 기록이 없어 이번 비교로 보조 학습의 효과를 판단할 수 없습니다."
         )
+    if start := h.get("rival_shape_start"):
+        print(f"상대 샨텐·장수 보조 시작 {start}회  일반 학습 손실 기록 기준")
     print(
         f"선언−보류  {data['source']}회 속행 고정  양쪽 통과 {data['sites']:,}지점 {data['walls']:,}패산  시드 {data['seeds']:,}개"
     )

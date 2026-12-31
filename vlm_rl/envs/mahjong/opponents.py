@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from . import discard_calls, rank_risk, ron_prices, wait_profiles, wu_fast
+from . import discard_calls, rank_risk, rival_shape, ron_prices, wait_profiles, wu_fast
 from . import table_context as tc
 from . import turn_forecast as tf
 from .constants import AKADORAS, PAD_HAND
@@ -48,6 +48,9 @@ def turn_distribution(pred):
     return tf.probabilities(pred[..., CALL_START : CALL_START + tf.WIDTH])
 
 
+# New seat logits follow the unchanged future-turn prefix. The payment
+# and call suffixes are still addressed from the end of the tensor.
+SHAPE = slice(CALL_START + tf.WIDTH, CALL_START + tf.WIDTH + rival_shape.WIDTH)
 RISK_COLUMNS = slice(-discard_calls.SIZE - rank_risk.RON_WIDTH, -discard_calls.SIZE)
 
 
@@ -741,6 +744,7 @@ def losses(
     declared=None,
     defense_weight=1.0,
     linked=None,
+    shape_labels=None,
 ):
     """Each task has its own denominator. Only legal ron offers supervise points."""
     y = (
@@ -896,6 +900,13 @@ def losses(
             tile_width, bins, task = TILE_TARGETS, BINS, "opponent_routes"
             labels = y[:, :3, ROUTE_START : ROUTE_START + len(GOALS)]
         risk_width = width - tile_width
+        if turns and logits.size(-1) == SHAPE.stop + risk_width + discard_calls.SIZE:
+            end = SHAPE.stop
+            # Old auxiliary replay rows lack a pre-action oracle packet.
+            if shape_labels is not None:
+                parts.update(rival_shape.losses(logits[..., SHAPE], shape_labels))
+        elif shape_labels is not None:
+            raise ValueError("rival shape labels require the extended seat outputs")
         if not turns:
             end = CALL_START + labels.size(-1) * bins
         if (

@@ -191,6 +191,7 @@ def remove_forecasts(model, key):
         if full:
             for layer in (
                 model.actor_table.prediction,
+                model.actor_routes,
                 model.actor_wait,
                 model.tile_beliefs,
                 model.self_visibility,
@@ -253,6 +254,7 @@ def forward(model, x, key=None, factor=None, *, capture=None, cached=None):
             hooks.enter_context(intervene(model, x, key, factor))
         for layer in (
             model.actor_table.prediction,
+            model.actor_routes,
             model.actor_table.river,
             model.actor_table.faces,
             model.actions,

@@ -211,6 +211,7 @@ def test_compare_cli_reuses_saved_trials_finds_pre_change_and_verifies_order(
                         "prism_response_weight": 0.1,
                     },
                     "aux_prism_response_gap": 0.002,
+                    "aux_rival_shanten": 0.25,
                     "prism_response_trials": 20,
                 }
             ),
@@ -225,10 +226,10 @@ def test_compare_cli_reuses_saved_trials_finds_pre_change_and_verifies_order(
     assert result["hashes"]["130"] == marker["sha256"]
     assert result["history"]["measured"] == 4
     assert result["history"]["trials"] == 56
-    assert (
-        "학습 코드 12345678  보조 ×0.1  수집 20분기  차이 손실 0.002000"
-        in capsys.readouterr().out
-    )
+    assert result["history"]["rival_shape_start"] == 130
+    log = capsys.readouterr().out
+    assert "학습 코드 12345678  보조 ×0.1  수집 20분기  차이 손실 0.002000" in log
+    assert "상대 샨텐·장수 보조 시작 130회" in log
     assert not (tmp_path / "review").exists()
     pointer.write_text(json.dumps(dict(marker, sha256="wrong")))
     with pytest.raises(ValueError, match="SHA-256"):

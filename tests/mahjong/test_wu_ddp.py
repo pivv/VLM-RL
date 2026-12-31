@@ -106,6 +106,7 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
                 reader_counts_only=True,
                 canonical_suits=True,
                 reader_discard_sources=True,
+                rival_shape=True,
             ),
         }
     policy, args, paths, bank, _ = speed.example(1222, critic_mode=mode, **overrides)
@@ -171,6 +172,9 @@ def test_ddp_update_keeps_uneven_branches_and_adam(monkeypatch, mode):
         assert not result["ppo_timing"]["reused_ranks"]
         assert {float(v["step"]) for v in opt.state.values()} == {2}
         if mode == "vrpo":
+            assert result["aux_rival_shanten"] > 0
+            assert result["aux_rival_copies"] > 0
+            assert result["predictor_metrics"]["noten_one"]["n"] > 0
             # Use the same banks as single-seat practice, without other-seat
             # targets, roll-ins, or supervised updates. Predictor Adam state
             # from normal play must also stay frozen through both epochs.

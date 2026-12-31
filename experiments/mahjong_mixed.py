@@ -84,6 +84,7 @@ def policy_from_config(cfg):
                 "oracle_draws",
                 "matchup_forecast",
                 "rival_settlement",
+                "rival_shape",
                 "pair_hands",
                 "pair_input_mlp",
                 "pair_melds",

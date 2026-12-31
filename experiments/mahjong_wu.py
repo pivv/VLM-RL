@@ -165,6 +165,10 @@ def preflight(args, mark=print):
         print(
             "상대별 공수 · 리치 · 다마 텐파이 예측  보류·울기·리치별 론과 방총 시 역전"
         )
+    if plan.rival_shape:
+        print(
+            "상대 좌석  노텐 샨텐·유효패 장수 / 텐파이 대기패 장수 분류  1~3타 후 텐파이 유지"
+        )
     if plan.early_faces:
         print("공개 예측기 첫 층부터 자리별 34패와 버림패·부로 상호 참조")
     if plan.pair_hands:

@@ -164,7 +164,11 @@ def _rank(rank, rendezvous, mailboxes, devices, config):
     )
     try:
         model = policy_from_config(config).to(device)
-        adam = SettlementAdam if model.rival_settlement else torch.optim.Adam
+        adam = (
+            SettlementAdam
+            if model.rival_settlement or model.rival_shape
+            else torch.optim.Adam
+        )
         optimizer = adam(model.parameters())
         parallel = torch.nn.parallel.DistributedDataParallel(
             model,

@@ -6,6 +6,7 @@ from vlm_rl.envs.mahjong import (
     discard_calls,
     event_forecast,
     hand_forecast,
+    rival_shape,
     score_forecast,
     wu_fast,
     wu_rollout,
@@ -133,7 +134,17 @@ class Predictions:
             self._accumulate(self.errors, keys, scores.reshape(len(keys), 3))
 
     @torch.no_grad()
-    def add(self, pred, linked, forecast, inputs, selected, river_reader=None):
+    def add(
+        self,
+        pred,
+        linked,
+        forecast,
+        inputs,
+        selected,
+        river_reader=None,
+        *,
+        shape_labels=None,
+    ):
         # Group by label width so a single kernel covers all yaku, for
         # example, without padding the small heads to the 34-face width.
         groups = {}
@@ -142,6 +153,22 @@ class Predictions:
             groups.setdefault(p.numel(), []).append((key, p.flatten(), y.flatten()))
 
         self._collect(pred, linked, forecast, inputs, selected, river_reader, binary)
+        if shape_labels is not None:
+            scores = pred[0][:256, :, op.SHAPE]
+            distance, improve, wait = rival_shape.distributions(scores)
+            for key, p, target, index in (
+                ("noten_one", distance, shape_labels[0], 0),
+                ("noten_two_or_less", distance, shape_labels[0], 1),
+                ("noten_upto_8", improve, shape_labels[1], 1),
+                ("ready_upto_2", wait, shape_labels[2], 1),
+                ("ready_upto_4", wait, shape_labels[2], 2),
+            ):
+                y = target[:256]
+                binary(
+                    key,
+                    p[..., : index + 1].sum(-1),
+                    (y <= index).long().masked_fill(y < 0, -1),
+                )
         for group in groups.values():
             keys, probs, labels = zip(*group)
             self._binary_batch(keys, torch.stack(probs), torch.stack(labels))
