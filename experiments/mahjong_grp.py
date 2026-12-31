@@ -89,7 +89,11 @@ class GlobalReward(nn.Module):
 @lru_cache(maxsize=1)
 def frozen(path, digest, *, device="cpu"):
     """Load the same fixed evaluator once per worker, outside PPO's RNG."""
-    data = Path(path).read_bytes()
+    return frozen_bytes(Path(path).read_bytes(), digest, device=device)
+
+
+def frozen_bytes(data, digest, *, device="cpu"):
+    """Verify the bytes before decoding a standalone or embedded GRP."""
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("GRP checkpoint changed during training")
     state = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)

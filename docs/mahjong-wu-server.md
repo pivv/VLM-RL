@@ -1034,7 +1034,7 @@ done
 | train | `actor` · `riichi` | 자기대국 화료·방총·울기·리치 선택률, 선제·추격, 보류 후 재선언, 첫 기회 이후 결과 |
 | train | `predictor` · `defense` | 텐파이·샨텐·유효패·대기 폭·론·울기·타점, 공수·리치·다마, 손패 내 론 구분과 안전패 선택 |
 | train | `response` | 나 vs 상대의 행동별 론·방총·쯔모, 상세에서 반응·역전·실점·수입과 저장된 세부 지표 |
-| train | `river` · `meld` · `yaku` | 버림패 ±1·2 대기, 부로별 역 관련성, 상대 화료와 역별 예측 |
+| train | `yaku` | 상대 화료와 역별 예측, 삼색동순·삼색동각·일기통관, 버림패 ±1·2 대기, 부로별 역 관련성 |
 | train | `q` | 내 Q·타가 Q 오차, PRISM에서 오라클 Q와 Actor의 즉시 론 노출·선택 불일치·보상 우열 |
 | train | `grp` · `rank` | 서입·유국만관 기록, GRP 검증 RMSE와 후보 채택, 행동별 국 정산·반장 최종 순위 NLL |
 | train | `prism` · `practice` | 슬롯별 비용·대안·채택·악화와 순위 국별 실행 수, 상세에서 유형 비교·국별 순위·공수·리치·설정 이력, 연습 성적 |
@@ -1047,8 +1047,10 @@ done
 
 `--section` 생략 시 해당 화면의 모든 섹션을 표시한다. 여러 이름을 공백으로 나열할 수 있다. `all`에서 양쪽에 같은 이름이 있으면 학습과 아레나 모두 표시한다. `monitor`는 한 번 출력한다. `watch`도 파이프 또는 파일로 보낼 때는 한 번만 출력한다. 긴 상세 통계는 파일로 남겨 검색할 수 있다.
 
+학습 화면에서는 버림패 주변 대기와 부로별 역을 `yaku`에 함께 표시한다. 두 항목만 따로 보려면 `--section river meld`를 쓴다. 삼색동각은 숫자 1~9의 예측을 합쳐 상대 화료 표본에서 평가한다. 해당 역이 한 번도 없으면 AUC를 `-`로 표시하고 양성 건수와 Brier는 그대로 제공한다.
+
 ```bash
-bash scripts/mahjong_wu.sh watch train --out "$out" --section actor riichi predictor q grp rank prism
+bash scripts/mahjong_wu.sh watch train --out "$out" --section actor riichi predictor yaku q grp rank prism
 bash scripts/mahjong_wu.sh watch arena --out "$out" --section overview match rank grp endgame diagnosis
 bash scripts/mahjong_wu.sh monitor train --out "$out" --section prism --last 10 --detail
 bash scripts/mahjong_wu.sh monitor arena --out "$out" --opponent epsilon --history --section grp endgame
@@ -1066,7 +1068,8 @@ out=runs/wu-ftt-192-placement
 bash scripts/mahjong_wu.sh arena-backfill --out "$out"
 ```
 
-- 기본은 CUDA 1장, 배치 128이다. 병렬 실행은 `--gpus 4`, 메모리가 부족하면 `--batch 32`, 로컬 검증은 `--device cpu`를 쓴다. `--last 3`은 상대별 최근 3건, `--opponent mahjax`는 해당 상대만 처리한다. 완료된 대결이 추가되면 같은 명령을 다시 실행한다.
+- 기본은 CUDA 1장, 배치 128이다. 병렬 실행은 `--gpus 4`, 메모리가 부족하면 `--batch 32`, 로컬 검증은 `--device cpu`를 쓴다. `--last 3`은 상대별 최근 3건, `--opponent mahjax`는 해당 상대만 처리한다. 선택된 대결은 모든 상대를 통틀어 최신 회차부터 처리한다. 완료된 대결이 추가되면 같은 명령을 다시 실행한다.
+- 당시 GRP 파일이 사라졌거나 SHA-256이 다르면 실행 폴더와 `review`의 GRP 사본, 같은 GRP를 사용한 저장 체크포인트에서 기록된 SHA-256과 일치하는 사본을 찾는다. 없으면 GRP 비교를 보류하고 다른 분석은 저장한다. `arena overview`에서 사유를 확인할 수 있다. 원본 가중치를 확보한 뒤 같은 백필 명령을 다시 실행한다. 학습 파일은 수정하지 않는다.
 - `arena-progress` 아래 패보와 대결 설정, 유효 시드, 당시 모델의 SHA-256을 검증한다. 이동한 모델은 `--model 경로`로 지정할 수 있다. 원본 패보와 일치하는 `audit-회차/상대/*.npz`를 재사용한다. VRPO 모델과 가중치가 있으면 오라클 Q가 없는 이전 기록을 Q 포함 기록으로 보강한다. 양쪽 좌석의 수순별 원시 기록이 쌓이므로 여유 공간을 확인한다.
 - 집계는 `arena-forecast/회차/상대/`에 저장한다. `summary.json`은 기존 예측 표와 공유하고 `analysis.json`은 상세 분석에 쓴다. 중단 후 재실행하면 완료한 기록을 재사용한다. `--refresh`는 저장된 수순에서 집계를 다시 만든다. `--light`는 기존 WU 타패 복원 전용이며 `--device`를 생략하면 저장값만 사용한다.
 - 당시 가중치가 없으면 복원 가능한 지표만 제공한다. 해당 헤드가 없었던 모델이나 표본이 없는 조건은 미측정이다. `monitor`와 `watch`는 저장된 결과만 읽는다. 새 대국이나 가상 분기, 외부 웹 모델 추론을 시작하지 않는다. 별도의 정책 제거 실험과 가상 분기 실험은 아래 개별 명령으로 실행한다.
@@ -1087,6 +1090,8 @@ bash scripts/mahjong_wu.sh arena-results --out "$out"
 ```
 
 WU 아레나는 개별 대국의 패보 검증이나 행동 통계 집계가 실패하면 같은 시드의 두 반장을 모두 제외한다. 유효 쌍만 순위, 화료, 방총, 행동 통계와 신뢰구간에 넣는다. `comparison.json`의 `requested_pairs`, `pairs`, `excluded_pairs`가 요청, 유효, 제외 쌍 수다. `excluded.json`에 시드와 사유를 남긴다. 역만 화료는 그대로 포함하고 판수 합계의 분모는 `wins_with_han`으로 둔다. 유효 쌍이 없거나 장치나 모델 로드가 실패하면 대결 오류로 보고한다. `--verify-only`는 계속 엄격하게 검사한다.
+
+`arena match` 요약에는 대결별 첫 제외 시드, 단독 모델과 오류를 표시한다. 상세에서는 기록된 모든 제외 사유를 볼 수 있다. 단독 모델은 그 반장에 한 자리로 참가한 쪽이며 오류를 일으킨 모델과 다를 수 있다. 어댑터 오류를 수정한 뒤에는 `arena-watch --retry 233 miai-c`처럼 회차와 상대를 지정한다. 기존 패보는 다시 검증하고 없는 반장만 새로 대국한다. 유효 쌍이 늘어나면 같은 회차의 결과가 갱신되며 다음 백필에서 해당 대결을 다시 집계한다. 자동 평가는 제외된 시드를 반복 시도하지 않는다.
 
 저장된 중간·최종 대결 결과는 `bash scripts/mahjong_wu.sh arena-results --out runs/wu-vrpo-6x128`로 조회한다. 대국을 시작하지 않는다. 같은 시점과 상대에 대한 중복 시도는 성공한 결과를 우선해 한 번만 표시한다. 평균 순위 차이가 음수면 WU 쪽 평균 순위가 더 높다. 양쪽 모델의 1~4위율은 검증된 모든 좌석, 화료율·방총률·리치율·부로율은 좌석별 참여 국수를 기준으로 한다. 이전 기록에서 빠진 값은 `-`로 표시한다. `--brief`를 붙이면 순위 비교만 나온다.
 

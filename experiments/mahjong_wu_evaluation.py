@@ -257,6 +257,8 @@ def arena_status(out, manifest, step, *, details=False, live=None, sources=None)
                     matches[key]["timing"] = row.get("timing") or {}
                     matches[key]["requested"] = requested.get(key, 0) * 2
                 if details and result.get("pairs"):
+                    if result.get("excluded_pairs"):
+                        matches[key]["exclusions"] = row.get("excluded", {})
                     # A retry, larger seed block or different model must never
                     # inherit statistics from a different journal entry.
                     matches[key]["forecast_key"] = hashlib.sha256(line).hexdigest()
@@ -415,6 +417,25 @@ def _show_timing(stages, status, live, step, only_step, opponent, last):
         print("\n".join(lines))
 
 
+def show_exclusions(out, game, *, detail):
+    step, name = game["step"], game["opponent"]
+    prefix = f"{step}회 {name}  제외"
+    reasons = game.get("exclusions")
+    if not reasons:
+        path = out / "arena-progress" / f"{step:04}" / name / "excluded.json"
+        print(f"{prefix} 사유 확인  {path}")
+        return
+    for i, (seed, lineups) in enumerate(reasons.items()):
+        if i and not detail:
+            print(f"{prefix} {len(reasons) - 1}쌍 더 있음  --detail로 확인")
+            break
+        for focus, reason in lineups.items():
+            message = " ".join(str(reason).split())
+            if not detail and len(message) > 100:
+                message = message[:99] + "…"
+            print(f"{prefix}  시드 {seed}  {focus} 단독  {message}")
+
+
 def show_results(
     out,
     *,
@@ -505,6 +526,10 @@ def show_results(
             report_view.detail_rows(game)
     if rows:
         print_table("회차 상대", rows)
+    if summary or detail:
+        for game in games:
+            if game["excluded"]:
+                show_exclusions(out, game, detail=detail)
     if not played:
         print("집계된 대결 결과 없음")
     if status["next"]:
@@ -737,7 +762,12 @@ def retry(out, step, opponent, *, workers=2, tables=32, devices=0):
     folder.mkdir(parents=True, exist_ok=True)
     result = folder / "comparison.json"
     with lock(folder / "retry.lock", wait=False):
-        if result.exists() and requested_pairs(review.read(result)) >= pairs:
+        # The watcher considers excluded seeds finished. An explicit retry can
+        # fill the missing games after an adapter fix, at the original budget.
+        completed = review.read(result) if result.exists() else None
+        if completed and (
+            completed["pairs"] >= pairs or requested_pairs(completed) > pairs
+        ):
             record(out, folder, stage, opponent)
         else:
             # compare also locks this folder. Do not race a running match

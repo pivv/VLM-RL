@@ -24,11 +24,11 @@ SECTIONS = {
         "actor",
         "riichi",
         "predictor",
+        "yaku",
         "response",
         "defense",
         "river",
         "meld",
-        "yaku",
         "q",
         "grp",
         "rank",
@@ -37,6 +37,9 @@ SECTIONS = {
     ),
     "arena": analysis.SECTIONS,
 }
+
+# Keep the two short tables available as filters, but rotate them with yaku.
+TRAIN_SUBSECTIONS = {"river": "yaku", "meld": "yaku"}
 
 # All measured predictor heads are included in detail, including keys added later.
 CORE = {
@@ -66,6 +69,7 @@ CORE = {
     "rival_sangen",
     "rival_suushi",
     "rival_sanshoku_doujun",
+    "rival_sanshoku_doukou",
     "rival_ittsu",
     "public_self_ready",
     "public_self_wait",
@@ -103,11 +107,15 @@ def predictions(rows, section, detail):
     labels = dict(display.predictor_labels())
     labels["win_points"] = "상대 화료 타점"
     table, amounts = {}, {}
-    for key in dict.fromkeys((*labels, *metrics)):
+    keys = dict.fromkeys((*labels, *metrics))
+    for key in sorted(keys, key=lambda k: family(k) != section):
         m = metrics.get(key)
-        if not m or not m.get("n") or family(key) != section:
+        group = family(key)
+        if not m or not m.get("n"):
             continue
-        if not detail and section in ("predictor", "yaku") and key not in CORE:
+        if group != section and TRAIN_SUBSECTIONS.get(group) != section:
+            continue
+        if not detail and group in ("predictor", "yaku") and key not in CORE:
             continue
         label = labels.get(key, key)
         if "brier" in m:
@@ -147,9 +155,9 @@ def predictions(rows, section, detail):
                 f"상대 리치  {c['discards']:,}타  공통 안전패 없음 {c['no_safe']:,}  "
                 f"선택 가능 {c['choice']:,}  안전패 {c['safe']:,}  미확인 {c['unconfirmed']:,}"
             )
-    elif section == "river":
+    if section in ("river", "yaku"):
         print("실제 텐파이에서 버림패 주변의 미확인 패종 기준")
-    elif section in ("meld", "yaku"):
+    if section in ("meld", "yaku"):
         print("역은 화료한 자리 기준. 부로로 확정된 역패는 예측에서 제외.")
     if not table and not amounts:
         print("해당 예측 표본 없음")
@@ -548,6 +556,11 @@ def main(argv=None):
             SECTIONS[view] if "all" in args.section else dict.fromkeys(args.section)
         )
         if key in SECTIONS[view]
+        and not (
+            view == "train"
+            and key in TRAIN_SUBSECTIONS
+            and ("all" in args.section or TRAIN_SUBSECTIONS[key] in args.section)
+        )
     ]
     cache = {}
     if args.watch and sys.stdout.isatty() and sys.stdin.isatty():

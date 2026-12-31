@@ -269,7 +269,15 @@ CORE = {
     "river": {f"옆패 {i:+} 대기|텐파이" for i in (-2, -1, 1, 2)}
     | {"전체 버림패 ±1 대기|텐파이", "전체 버림패 ±2 대기|텐파이"},
     "meld": {"tanyao", "toitoi", "honitsu", "chinitsu", "yakuhai"},
-    "yaku": {"화료", "tanyao", "yakuhai", "혼·청일색"},
+    "yaku": {
+        "화료",
+        "tanyao",
+        "yakuhai",
+        "혼·청일색",
+        "삼색동순",
+        "삼색동각",
+        "일기통관",
+    },
     "predictor": {"텐파이", "대기|텐파이", "론 가능·미확인", "울기"},
 }
 NOTES = {

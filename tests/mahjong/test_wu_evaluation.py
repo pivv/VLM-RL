@@ -381,6 +381,7 @@ def test_arena_results_read_only_and_success_survives_retry(
             "id": [119, "wh", "success"],
             "step": 119,
             "opponent": "wh",
+            "excluded": {"1000670004": {"ppo": "ValueError: unexpected pass"}},
             "result": {
                 "A": {"avg_rank": 2.4},
                 "B": {"avg_rank": 2.6},
@@ -402,6 +403,7 @@ def test_arena_results_read_only_and_success_survives_retry(
     ev.show_results(tmp_path, summary=True)
     summary = capsys.readouterr().out
     assert summary.count("-/-") == 4 and "제외 쌍" in summary
+    assert "시드 1000670004  ppo 단독  ValueError: unexpected pass" in summary
     assert saved == {p: p.read_bytes() for p in tmp_path.iterdir()}
 
 
@@ -644,6 +646,41 @@ def test_smaller_interim_budget_keeps_completed_large_result(
     ev.show_results(tmp_path, timing=True)
     text = capsys.readouterr().out
     assert "유효 511/512쌍" in text and "1,024/1,024반장" in text
+
+
+def test_explicit_retry_fills_excluded_seed_and_updates_journal(tmp_path, monkeypatch):
+    stage = ev.Stage(233, 1_024_000, "arena-0233.pt", (("miai-c", 128),))
+    monkeypatch.setattr(ev, "plan_for_run", lambda *_: [stage])
+    monkeypatch.setattr(ev, "refresh", lambda out: None)
+    write_json(tmp_path / "run.json", {})
+    write_json(tmp_path / "commit-0233.json", {"step": 233})
+    folder = tmp_path / "arena-progress/0233/miai-c"
+    folder.mkdir(parents=True)
+    write_json(folder / "config.json", {"start": ev.INTERIM_SEED})
+    report = {
+        "A": {"sha256": "a", "avg_rank": 2.5},
+        "B": {"sha256": "b", "avg_rank": 2.5},
+        "pairs": 127,
+        "excluded_pairs": 1,
+        "rank_gap": 0,
+    }
+    write_json(folder / "comparison.json", report)
+    ev.record(tmp_path, folder, stage, "miai-c")
+    calls = []
+
+    def fill(out, stage, name, opp, pairs, *rest):
+        calls.append((name, pairs))
+        write_json(
+            folder / "comparison.json", dict(report, pairs=pairs, excluded_pairs=0)
+        )
+        ev.record(out, folder, stage, name)
+
+    monkeypatch.setattr(ev, "evaluate", fill)
+    ev.retry(tmp_path, 233, "miai-c")
+    ev.retry(tmp_path, 233, "miai-c")
+    assert calls == [("miai-c", 128)]
+    (game,) = ev.arena_status(tmp_path, {}, 233)["results"]
+    assert game["pairs"] == 128 and game["excluded"] == 0
 
 
 @pytest.mark.parametrize(

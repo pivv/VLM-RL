@@ -1,7 +1,9 @@
 """South 3/4 entry to final placement, with optional frozen-WU paired continuations."""
 
 import argparse
+import hashlib
 import json
+import pickle
 from collections import Counter, defaultdict
 from itertools import combinations
 from math import comb, prod
@@ -327,15 +329,55 @@ def placement_sources(out, step):
     return sources
 
 
+def _grp_copies(out, sources, source):
+    """Read-only recovery. Never replace the trainer's active GRP file."""
+    for path in [out / "grp.pt", *out.glob("grp-*.pt"), *out.glob("review/*/grp.pt")]:
+        if path == out / source["file"] or not path.is_file():
+            continue
+        yield str(path.relative_to(out)), path.read_bytes()
+    # A single fitted GRP may be active for several consecutive checkpoints.
+    # Only map checkpoints that actually used this digest.
+    for step, active in sources.items():
+        if not isinstance(active, dict) or active.get("sha256") != source["sha256"]:
+            continue
+        manifest = out / f"commit-{step:04}.json"
+        if not manifest.is_file():
+            continue
+        try:
+            entry = json.loads(manifest.read_bytes())
+            name = entry.get("file")
+            if name not in (f"step-{step:04}.pt", f"recovery-{step:04}.pt"):
+                continue
+            saved = torch.load(
+                out / name, weights_only=True, mmap=True, map_location="meta"
+            )
+        except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError):
+            # A rolling recovery point may have expired during the scan.
+            continue
+        if isinstance(saved.get("grp_file"), bytes):
+            yield name + " 내 GRP", saved["grp_file"]
+
+
 def evaluator(out, step, *, sources=None):
     if sources is None:
         sources = placement_sources(out, step)
     source = sources.get(step)
     if source == grp.PROGRESS:
         return source, source
-    if source and (out / source["file"]).is_file():
-        return grp.frozen(str(out / source["file"]), source["sha256"]), source["file"]
-    return None, "당시 GRP 없음"
+    if not source or not source.get("sha256"):
+        return None, "당시 GRP 없음"
+    path, expected = out / source["file"], source["sha256"]
+    issue = "파일 없음"
+    if path.is_file():
+        data = path.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual == expected:
+            return grp.frozen_bytes(data, expected), source["file"]
+        issue = f"SHA-256 불일치 (기록 {expected[:12]}, 파일 {actual[:12]})"
+    for name, data in _grp_copies(out, sources, source):
+        if hashlib.sha256(data).hexdigest() == expected:
+            return grp.frozen_bytes(data, expected), name
+    return None, f"당시 GRP {source['file']} {issue}"
 
 
 @torch.inference_mode()

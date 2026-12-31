@@ -187,7 +187,20 @@ def miai_key(engine, table, seat, history, bot=MIAI_BOT):
         session, consumed, key = table._mikiri[seat]
         if consumed == len(history):
             return key
-        result = session.feed(history[consumed:])
+        new = history[consumed:]
+        result = session.feed(new)
+        # A replacement draw can offer a win or another kan first. After
+        # passing that offer the table reveals just the delayed kan dora.
+        # Mikiri consumes the marker without emitting another decision frame.
+        if (
+            not result["acted"]
+            and key.startswith(("discard/", "riichi/"))
+            and history[consumed - 1]["type"] == "tsumo"
+            and history[consumed - 1]["actor"] == seat
+            and all(event["type"] == "dora" for event in new)
+        ):
+            table._mikiri[seat] = session, len(history), key
+            return key
     key = "pass"
     if result["acted"]:
         # Live 'reply' splits reach into two events. The ranked candidate

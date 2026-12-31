@@ -375,6 +375,20 @@ def rebuild(args, game, source, checkpoint):
     if not args.refresh and old and not old["missing"]:
         print(f"{step}회 {name}  통합 분석 재사용", flush=True)
         return True
+    if checkpoint.grp_sources is None:
+        checkpoint.grp_sources = rank.placement_sources(
+            args.out, review.read(review.latest(args.out))["step"]
+        )
+    judge, grp_source = rank.evaluator(args.out, step, sources=checkpoint.grp_sources)
+    original = checkpoint.grp_sources.get(step)
+    if isinstance(original, dict):
+        if judge is None:
+            print(f"{step}회 {name}  {grp_source}  GRP 비교만 보류", flush=True)
+            if not args.refresh and old and old["missing"] == [grp_source]:
+                print(f"{step}회 {name}  나머지 분석 재사용", flush=True)
+                return False
+        elif grp_source != original["file"]:
+            print(f"{step}회 {name}  당시 GRP 사본 확인  {grp_source}", flush=True)
     print(f"{step}회 {name}  {game['pairs'] * 2}반장  전체 분석 준비", flush=True)
     jobs, pairs = prepare(args, game, source, checkpoint)
     restore_forecast(args, game, source, checkpoint)
@@ -388,6 +402,7 @@ def rebuild(args, game, source, checkpoint):
         "pairs": game["pairs"],
         "model": jobs[0][2]["model"],
         "oracle": jobs[0][2]["oracle"],
+        "grp_source": grp_source,
         "sections": {},
         "missing": [],
         "riichi": report._forecast_rows(
@@ -404,15 +419,8 @@ def rebuild(args, game, source, checkpoint):
     row["endgame"], sections["endgame"] = capture(
         rank.actual, jobs, boards, totals=row["extensions"]
     )
-    if checkpoint.grp_sources is None:
-        checkpoint.grp_sources = rank.placement_sources(
-            args.out, review.read(review.latest(args.out))["step"]
-        )
-    judge, row["grp_source"] = rank.evaluator(
-        args.out, step, sources=checkpoint.grp_sources
-    )
-    if judge is None and isinstance(checkpoint.grp_sources.get(step), dict):
-        missing.append("당시 GRP 파일 없음")
+    if judge is None and isinstance(original, dict):
+        missing.append(grp_source)
     row["grp"], sections["grp"] = capture(rank.calibration, boards, judge)
     if pairs is None:
         missing.append(
@@ -520,38 +528,46 @@ def main(argv=None):
         completed, sources = analysis.completed(args.out)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    games = [
-        g
-        for g in reversed(completed)
-        if (args.step is None or g["step"] == args.step)
-        and (not args.opponent or args.opponent == g["opponent"])
-    ]
-    groups = report.predictor_groups(games, args.last)
-    if not groups:
+    # completed() is newest first across all opponents. The predictor display
+    # groups by opponent instead, which can put a retired opponent first.
+    games = []
+    counts = Counter()
+    for game in completed:
+        name = game["opponent"]
+        if (
+            game["error"]
+            or (args.step is not None and game["step"] != args.step)
+            or (args.opponent and args.opponent != name)
+            or (args.last and counts[name] >= args.last)
+        ):
+            continue
+        games.append(game)
+        counts[name] += 1
+    if not games:
         parser.error("완료된 대결 기록 없음")
     torch.set_num_threads(1)
     checkpoint = Checkpoint(args)
     failures = 0
     pending = []
     print(
-        f"대결 {sum(map(len, groups))}건  {'WU 타패만' if args.light else '전체 분석'}  최신 회차부터",
+        f"대결 {len(games)}건  {'WU 타패만' if args.light else '전체 분석'}  "
+        f"최신 회차부터  {games[0]['step']}회 → {games[-1]['step']}회",
         flush=True,
     )
     with wt_batch.feature_backend("cpu"):
-        for group in groups:
-            for game in group:
-                key = game["step"], game["opponent"]
-                try:
-                    dest = report.forecast_folder(args.out, game)
-                    dest.mkdir(parents=True, exist_ok=True)
-                    with lock(dest / "backfill.lock", wait=False):
-                        if args.light:
-                            restore_forecast(args, game, sources[key], checkpoint)
-                        elif not rebuild(args, game, sources[key], checkpoint):
-                            pending.append(f"{key[1]}@{key[0]}")
-                except (OSError, KeyError, ValueError, RuntimeError) as exc:
-                    print(f"{key[0]}회 {key[1]} 복원 실패  {exc}", flush=True)
-                    failures += 1
+        for game in games:
+            key = game["step"], game["opponent"]
+            try:
+                dest = report.forecast_folder(args.out, game)
+                dest.mkdir(parents=True, exist_ok=True)
+                with lock(dest / "backfill.lock", wait=False):
+                    if args.light:
+                        restore_forecast(args, game, sources[key], checkpoint)
+                    elif not rebuild(args, game, sources[key], checkpoint):
+                        pending.append(f"{key[1]}@{key[0]}")
+            except (OSError, KeyError, ValueError, RuntimeError) as exc:
+                print(f"{key[0]}회 {key[1]} 복원 실패  {exc}", flush=True)
+                failures += 1
     if pending:
         print("일부 미계산  " + "  ".join(pending))
     if failures:

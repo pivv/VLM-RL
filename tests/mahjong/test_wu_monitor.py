@@ -47,9 +47,12 @@ def test_monitor_no_model_committed_only(tmp_path):
         "placement_source": "progress",
         "predictor_metrics": {
             "tenpai": m,
+            "river_near_1": m,
             "river_near_2": m,
             "meld_tanyao": m,
             "rival_yakuhai": m,
+            "rival_sanshoku_doujun": m,
+            "rival_sanshoku_doukou": dict(m, positive=0, auc=None),
             "new_metric": m,
             "response_reach_later_hit": m,
         },
@@ -106,6 +109,15 @@ def test_monitor_no_model_committed_only(tmp_path):
     ):
         assert term in text
     assert "[train / actor]" not in text
+    assert text.count("옆패 대기") == text.count("부로 탕야오") == 1
+    base = command[: command.index("--section")]
+    summary = subprocess.check_output(base + ["--section", "yaku"], text=True)
+    assert all(
+        k in summary for k in ("옆패 대기", "두 칸 대기", "부로 탕야오", "삼색동순")
+    )
+    assert "0/40" in next(s for s in summary.splitlines() if "삼색동각" in s)
+    short = subprocess.check_output(base + ["--section", "river", "meld"], text=True)
+    assert "옆패 대기" in short and "부로 탕야오" in short and "삼색동순" not in short
     text = subprocess.check_output(
         [
             "bash",
@@ -198,18 +210,31 @@ def test_cache_matches_journal_and_falls_back_per_opponent(tmp_path):
 def test_backfill_defaults_to_all_and_supports_per_opponent_limit(
     tmp_path, monkeypatch
 ):
-    games = [_game(6, "epsilon"), _game(3, "mahjax"), _game(1, "epsilon")]
+    games = [
+        _game(233, "epsilon"),
+        _game(233, "mahjax"),
+        _game(207, "epsilon"),
+        _game(129, "wh"),
+    ]
     sources = {(g["step"], g["opponent"]): g["step"] for g in games}
     monkeypatch.setattr(analysis, "completed", lambda out: (games, sources))
     seen = []
 
     def record(args, game, source, checkpoint):
-        seen.append((source, args.device))
+        seen.append((source, game["opponent"], args.device))
         return True
 
     monkeypatch.setattr(backfill, "rebuild", record)
     backfill.main(["--out", str(tmp_path)])
-    assert sorted(seen) == [(1, "cuda"), (3, "cuda"), (6, "cuda")]
+    assert seen == [
+        (233, "epsilon", "cuda"),
+        (233, "mahjax", "cuda"),
+        (207, "epsilon", "cuda"),
+        (129, "wh", "cuda"),
+    ]
+    seen.clear()
+    backfill.main(["--out", str(tmp_path), "--last", "1"])
+    assert [step for step, *_ in seen] == [233, 233, 129]
     seen.clear()
     backfill.main(
         [
@@ -223,7 +248,31 @@ def test_backfill_defaults_to_all_and_supports_per_opponent_limit(
             "epsilon",
         ]
     )
-    assert seen == [(6, "cpu")]
+    assert seen == [(233, "epsilon", "cpu")]
+
+
+def test_historical_grp_requires_identical_copy_and_never_replaces_active(tmp_path):
+    path = tmp_path / "grp-0314.pt"
+    torch.save({"model": mahjong_grp.GlobalReward().state_dict()}, path)
+    original = path.read_bytes()
+    source = {"file": path.name, "sha256": monitor.review.digest(path)}
+    sources = {129: source, 130: source}
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="GRP checkpoint changed"):
+        mahjong_grp.frozen(str(path), source["sha256"])
+    judge, reason = rank.evaluator(tmp_path, 129, sources=sources)
+    assert judge is None and "SHA-256" in reason
+    assert path.name in reason and source["sha256"][:12] in reason
+    write_json(tmp_path / "commit-0130.json", {"step": 130, "file": "step-0130.pt"})
+    torch.save({"grp_file": original}, tmp_path / "step-0130.pt")
+    judge, origin = rank.evaluator(tmp_path, 129, sources=sources)
+    assert isinstance(judge, mahjong_grp.GlobalReward) and "step-0130.pt" in origin
+    review = tmp_path / "review" / "run-0129"
+    review.mkdir(parents=True)
+    (review / "grp.pt").write_bytes(original)
+    judge, origin = rank.evaluator(tmp_path, 129, sources=sources)
+    assert isinstance(judge, mahjong_grp.GlobalReward) and "review" in origin
+    assert path.read_bytes() == b"changed"
 
 
 def test_shape_labels_do_not_change_oracle_or_use_future_cache():

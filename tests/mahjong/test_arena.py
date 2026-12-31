@@ -91,6 +91,29 @@ def test_miai_reuses_only_same_seat_and_hand_and_converts_riichi():
     assert not table._mikiri
 
 
+def test_miai_delayed_dora_keeps_the_same_draw_discard_only():
+    table = SimpleNamespace(_mikiri={})
+    engine = Mock()
+    session = engine.new_mjai_session.return_value
+    discard = {"type": "dahai", "pai": "7p", "tsumogiri": False}
+    session.feed.side_effect = [
+        {"acted": True, "top_k": [{"mjai": discard}]},
+        {"acted": False},
+        {"acted": False},
+    ]
+    history = [{"type": "tsumo", "actor": 2, "pai": "6p"}]
+    assert miai_key(engine, table, 2, history, "C") == "discard/15/0/0"
+    marker = {"type": "dora", "dora_marker": "9s"}
+    history.append(marker)
+    for _ in range(2):
+        assert miai_key(engine, table, 2, history, "C") == "discard/15/0/0"
+    session.feed.assert_called_with([marker])
+    assert session.feed.call_count == 2
+    history.append(discard | {"actor": 2})
+    assert miai_key(engine, table, 2, history, "C") == "pass"
+    session.feed.assert_called_with([history[-1]])
+
+
 def test_single_no_red_replay_and_rank():
     def discard_first(t, *_):
         assert not t.board.akadoras
