@@ -115,6 +115,7 @@ def family(key):
         ("meld_", "meld"),
         ("rival_", "yaku"),
         ("response_", "response"),
+        ("interaction_", "response"),
     ):
         if key.startswith(prefix):
             return section
@@ -208,6 +209,12 @@ def settings(out, info, row, detail):
     if "prism_response_weight" in row:
         saved["prism_response_weight"] = row["prism_response_weight"]
     print(f"{out if detail else out.name}  최근 실행 {launch.get('start', '-')}")
+    if info.get("public_interaction"):
+        print(
+            "네 좌석 공개 상호작용 1층  Actor 네 좌석 확률 입력  개인 예측 PRISM 보조 끔"
+        )
+        if origin := info.get("fork"):
+            print(f"원본 {origin['source']}  저장 {origin['step']}회에서 분기")
     if not row:
         print("일반 갱신 저장 대기")
     elif launch.get("start_unix") is None or saved.get("start_unix") is None:
@@ -316,6 +323,14 @@ def training(rows, info, section, detail, last, *, compact=False):
     if section == "riichi":
         return display.show_riichi_choices(rows, window)
     if section == "response":
+        if info.get("public_interaction"):
+            start = info.get("fork", {}).get("step", 0)
+            print(
+                "네 좌석·12방향 공개 예측  실제 선택 기준  방출은 현재 보유한 실물 패 기준"
+            )
+            return predictions(
+                [r for r in normal if r["iteration"] > start], section, detail
+            )
         display.show_responses(rows, window, choices=False, compact=compact)
         if detail:
             predictions(rows, section, True)

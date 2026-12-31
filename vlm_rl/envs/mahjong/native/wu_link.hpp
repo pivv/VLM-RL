@@ -6,7 +6,7 @@ struct Cursor {
     int tail, fresh, last[4][2], seen[4], stage[4];
 };
 struct Event {
-    int prev, seat, kind, face, pos, done, ready, hand, value, stage[4],
+    int prev, seat, kind, tile, pos, done, ready, hand, value, stage[4],
         rank[4], before[4], after[4], winner[4], price[4][17], live, post_ready, pressure, eligible, stance[4], payer, pair, paid[4], offer, compare;
 };
 struct Truth {
@@ -14,9 +14,11 @@ struct Truth {
             next[3], moves[3], release[4][34], win, tsumo[3][3],
             result[3][11], prices[3][17], own[3], valid, meld_goals[4], stance[3], declare[3], branch, later_hit[3], later_ron[3], later_points[3], personal[3], arm, option, reversal[3],
             ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3], hand_rank;
+    // Scratch during record, then one label row per seat in observer order.
+    int16_t scene, interaction[4][24];
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==113*4);
-static_assert(sizeof(Truth)==1252*2);
+static_assert(sizeof(Truth)==1349*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // A scored three-set pattern leaves just one free set and one pair.
 // They cannot supply an extra rank in all three suits. Hence the rank
@@ -151,7 +153,7 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
     Option a=pre.choices[action];
     int k=a.kind();
     e.prev=c.tail; c.tail=index+1;
-    e.seat=s; e.kind=k; e.face=a.tile()/4; e.live=pre.live;
+    e.seat=s; e.kind=k; e.tile=a.tile(); e.live=pre.live;
     e.done=post.result; e.value=raw?raw->opened[action][1]:-1;
     e.ready=0; e.hand=0;
     e.pressure=0;e.eligible=0;e.compare=0;
@@ -205,6 +207,18 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
     }
     if(!y) return;
     y->valid=pre.n>1 && k!=Ron && k!=Tsumo && k!=Nine;
+    if(grouped==2 && y->valid && (k==Cut || k==Reach || e.offer)) {
+        y->scene=k==Reach?1:k>=Chi && k<=Open?k-Chi+2:0;
+        for(int j=0;j<4;++j) {
+            const auto& held=pre.p[(s+j)%4];
+            auto* dst=y->interaction[j];
+            for(int i=0;i<9;++i) dst[i]=0;
+            for(int i=0;i<held.size;++i) {
+                int id=held.hand[i];
+                dst[id/16] |= 1<<(id%16);
+            }
+        }
+    }
     y->open[0]=raw->opened[action][0];
     y->open[1]=raw->opened[action][1];
     if(pre.kind!=Cut || pre.n<=1) return;
@@ -261,7 +275,55 @@ struct Future {
     const Event* next_cut[4];
     const Event* second_cut[4];
     const Event* last_cut;
+    const Event* third_cut[4];
+    int caller[4];
 };
+// Evaluate all twelve directions on the same observed continuation. Do not
+// label absent replies as folds, or newly drawn copies as held releases.
+inline void interaction(const Event& e,const Event& end,const Future& f,Truth* y,const Event* events) {
+    for(int i=0;i<4;++i) {
+        int a=(e.seat+i)%4;
+        auto* row=y->interaction[i];
+        auto* next=f.next_cut[a];
+        const Event* cuts[3]={next,f.second_cut[a],f.third_cut[a]};
+        int releases[3]={34,34,34};
+        for(int j=0;j<3;++j) if(cuts[j]) {
+            int id=cuts[j]->tile;
+            if(row[id/16] & (1<<(id%16))) releases[j]=id/4;
+        }
+        for(int j=0;j<9;++j) row[j]=-1;
+        for(int j=0;j<3;++j) row[3+j]=releases[j];
+        bool response=next && !(next->pressure&(1<<a));
+        if(response && (next->eligible&(1<<a)))
+            row[0]=next->kind==Reach?1:next->post_ready?2:0;
+        row[1]=(end.winner[a]&3)==2;
+        if(row[1]) row[2]=end.paid[a];
+        const Event* previous=nullptr;
+        if(response) for(int r=e.prev-1;r>=0;r=events[r].prev-1) {
+            const auto& old=events[r];
+            if(old.done) break;
+            if(old.seat==a && (old.kind==Cut || old.kind==Reach)) {
+                previous=&old;break;
+            }
+        }
+        for(int j=0;j<3;++j) {
+            int b=(a+j+1)%4;
+            auto* d=row+6+6*j;
+            if(response) {
+                d[0]=next->stance[b];
+                if(previous && previous->stance[b]>=0 && previous->stance[b]<=1 &&
+                   d[0]>=0 && d[0]<=2) d[1]=d[0]==2;
+            }
+            // Direction a -> b means a deals in to b, or a calls b's next cut.
+            d[2]=end.payer==a && end.winner[b]!=0;
+            if(d[2]) {
+                d[3]=end.paid[b];
+                if(e.before[a]<e.before[b]) d[4]=end.after[a]>end.after[b];
+            }
+            if(f.next_cut[b]) d[5]=f.caller[b]==a;
+        }
+    }
+}
 inline void resolve(const Event& e,const Event& end,const Event& last, Future& f,Truth* y,const Event* events) {
     int s=e.seat,k=e.kind;
     if(y) {
@@ -277,6 +339,13 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
                     (e.compare==1 && e.stance[s]>=0 && e.stance[s]<=2));
         bool direct=end.payer==s && ((held || style) ? !f.last_cut :
                     forced && f.last_cut && f.last_cut==f.next_cut[s]);
+        if(y->scene>=0) {
+            // Immediate risk is scored per tile. Condition future outcomes on
+            // the first cut passing, as in the arena's hold/reach comparison.
+            if((k==Pass && !call) || (end.payer==s &&
+                (((k==Cut || k==Reach) && !f.last_cut) || direct))) y->scene=-1;
+            else interaction(e,end,f,y,events);
+        }
         int pressure=e.pressure | (k==Reach?1<<s:0);
         bool tracked=held || call || style;
         if(tracked) {
@@ -357,15 +426,17 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
     }
     if(e.hand) f.ready[s]=e.live;
     if(k==Cut || k==Reach) {
+        f.third_cut[s]=f.second_cut[s];
+        f.caller[s]=f.called>=Chi && f.called<=Open ? f.who : -1;
         f.second_cut[s]=f.next_cut[s];
         f.next_cut[s]=&e;
         if(!f.last_cut) f.last_cut=&e;
         f.held[s][2]=f.held[s][1]; f.held[s][1]=f.held[s][0];
         f.held[s][0]=e.post_ready;
-        f.next[s]=e.face;
-        f.later[s][0]|=one<<e.face;
+        f.next[s]=e.tile/4;
+        f.later[s][0]|=one<<(e.tile/4);
         if(f.called>=Chi && f.called<=Open)
-            f.later[s][(f.who+4-s)%4]|=one<<e.face;
+            f.later[s][(f.who+4-s)%4]|=one<<(e.tile/4);
         if(k==Cut && e.value==1) f.yaku[s]=1;
     }
     if(!f.last_cut && (k==Closed || k==Added)) f.last_cut=&e;

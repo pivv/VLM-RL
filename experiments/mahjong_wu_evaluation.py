@@ -161,12 +161,21 @@ def suite_for(out):
 
 
 def plan_for_run(run, out=None):
-    return stages(
+    plan = stages(
         scale.schedule_tables(run),
         run.get("drill_multiplier") or 1,
         suite_for(out) if out is not None else "standard",
         **scale.plan_options(run),
     )
+    if "fork" in run:
+        step = run["fork"]["step"]
+        # Do not replay the parent's arena queue. Use the original policy as
+        # the previous opponent until this branch has a milestone of its own.
+        return (
+            Stage(step, 0, "fork-original.pt", ()),
+            *(s for s in plan if s.step > step),
+        )
+    return plan
 
 
 def match_progress(folder, games, *, live=None):

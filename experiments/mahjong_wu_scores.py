@@ -8,6 +8,7 @@ import torch
 
 from experiments import mahjong_wu_audit as audit
 from experiments import mahjong_wu_review as review
+from vlm_rl.envs.mahjong import wu_interaction
 
 
 class Scores(NamedTuple):
@@ -22,7 +23,8 @@ class Scores(NamedTuple):
 def score_batch(policy, batch, views):
     """The same public readings for live play and recorded decisions."""
     inputs = policy._inputs(batch)
-    personal = getattr(policy, "action_outcomes", False)
+    public = getattr(policy, "public_interaction", False)
+    personal = public or getattr(policy, "action_outcomes", False)
     logits, _, pred, *profiles = policy(
         inputs, actor_only=True, predictions=True, wait_predictions=personal
     )
@@ -34,7 +36,11 @@ def score_batch(policy, batch, views):
         pred[:, :3, :49].float().sigmoid().flatten(1),
         inputs[4][:, :, 0],
     ]
-    if personal:
+    if public:
+        fields.append(
+            wu_interaction.arena_responses(profiles[0].interaction).flatten(1)
+        )
+    elif personal:
         raw = profiles[0].matchup_logits[:, :, :2, :]
         fields.append(raw[..., [0, 1, 22]].float().sigmoid().flatten(1))
     packed = torch.cat(fields, 1).cpu()
@@ -173,7 +179,11 @@ def archived(path, game, model, *, oracle=False, personal=False):
         prob = torch.from_numpy(a["opponents"][:, :3, :49]).sigmoid().numpy()
         shanten = a["shanten"]
         outcomes = None
-        if personal and "wait.matchup_logits" in a:
+        if personal and "wait.interaction" in a:
+            outcomes = wu_interaction.arena_responses(
+                torch.from_numpy(a["wait.interaction"])
+            ).numpy()
+        elif personal and "wait.matchup_logits" in a:
             raw = a["wait.matchup_logits"]
             if (
                 raw.ndim == 4

@@ -796,6 +796,13 @@ def losses(
     ):
         parts.update(Responses.losses(profiles, linked, future_weights))
 
+    if profiles is not None and profiles.interaction is not None and linked is not None:
+        from . import wu_interaction
+
+        parts.update(
+            wu_interaction.losses(profiles.interaction, linked, future_weights)
+        )
+
     if ron_safety is not None:
         # WU supplies the resident [batch, hand, rival] tensor directly.
         safety = (
@@ -1277,6 +1284,8 @@ class OpponentHeads(nn.Module):
         pred = self.ready_wait(player)
         if self.structured:
             visible = state[:, None, 54:88].expand_as(river)
+            if self.tiles is not None and self.tiles.interaction is not None:
+                visible = tile_inputs[1][1][:, None].expand_as(river)
             # For counts-only readers derive the blocker flag solely from
             # the number visible. Do not expose a separate private histogram.
             blocker = (
@@ -1412,6 +1421,8 @@ class OpponentHeads(nn.Module):
                         queries[0], pred, wait_codes, summary=queries[1]
                     )
                     if self.tiles.local_supervision:
+                        if self.tiles.interaction is not None:
+                            profile = profile._replace(interaction=queries.pop())
                         local, initial = queries[2:]
                         pooled = (
                             local[:, :, FACES]

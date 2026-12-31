@@ -210,6 +210,12 @@ class View:
         if price is not None:
             price = gather(price, torch.cat((self.back, 34 + self.inverse), 1), 2)
         local = wait.local_ready_wait
+        if wait.interaction is not None:
+            from .wu_interaction import FIELDS
+
+            wait = wait._replace(
+                interaction=replace_axis(wait.interaction, FIELDS, self.back)
+            )
         wait = wait._replace(
             shape_logits=gather(wait.shape_logits, self.back, 2),
             joint=gather(wait.joint, self.back, 2),

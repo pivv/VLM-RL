@@ -23,7 +23,7 @@ from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
 from experiments.mahjong_wu_standings import round_label
 from play.mahjong.table import Table
-from vlm_rl.envs.mahjong import placement, wt_batch
+from vlm_rl.envs.mahjong import placement, wt_batch, wu_interaction
 
 
 def read_game(job):
@@ -654,28 +654,38 @@ def visibility(samples, model):
     if not model.plans or model.opponent_history:
         return
     x = model._inputs([model.encode(t.observation, followups={}) for t, _ in samples])
-    if model.opponent_style:
+    public = getattr(model, "public_interaction", False)
+    if public or model.opponent_style:
         _, _, profile = model(x, actor_only=True, wait_predictions=True)
-        raw = profile.matchup_logits[:, :, :2].float()
-        outcomes = torch.cat(
-            (
-                raw[..., :2].sigmoid(),
-                torch.nn.functional.softplus(raw[..., 2:3]) * 8000,
-                torch.where(
-                    (x[0][:, 5:8] > 0)[..., None, None],
-                    raw.new_tensor([0, 1, 0, 0, 0]),
-                    raw[..., 3:8].softmax(-1),
+        if public:
+            outcomes, draw, rival_draw, switches = (
+                a.cpu()
+                for a in wu_interaction.riichi_audit(
+                    profile.interaction, x[0][:, 5:8] > 0
+                )
+            )
+        else:
+            raw = profile.matchup_logits[:, :, :2].float()
+            outcomes = torch.cat(
+                (
+                    raw[..., :2].sigmoid(),
+                    torch.nn.functional.softplus(raw[..., 2:3]) * 8000,
+                    torch.where(
+                        (x[0][:, 5:8] > 0)[..., None, None],
+                        raw.new_tensor([0, 1, 0, 0, 0]),
+                        raw[..., 3:8].softmax(-1),
+                    ),
+                    raw[..., 8:10].sigmoid(),
                 ),
-                raw[..., 8:10].sigmoid(),
-            ),
-            -1,
-        ).cpu()
-        if model.action_outcomes:
-            reached = x[0][:, 5:8] > 0
-            next_fold = raw[..., 22].sigmoid().masked_fill(reached[..., None], 0)
-            draw = raw[..., 11].mean(1).sigmoid().cpu()
-            rival_draw = raw[..., 14].sigmoid().cpu()
-            switches = next_fold.cpu()
+                -1,
+            ).cpu()
+            if model.action_outcomes:
+                reached = x[0][:, 5:8] > 0
+                next_fold = raw[..., 22].sigmoid().masked_fill(reached[..., None], 0)
+                draw = raw[..., 11].mean(1).sigmoid().cpu()
+                rival_draw = raw[..., 14].sigmoid().cpu()
+                switches = next_fold.cpu()
+        if public or model.action_outcomes:
             for i, (_, info) in enumerate(samples):
                 for arm, action in zip((1, 0), info["actions"], strict=True):
                     action["self_draw"] = draw[i, arm].item()

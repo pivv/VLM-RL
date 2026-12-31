@@ -688,6 +688,16 @@ def predictor_labels():
         ("called_pon", "퐁"),
         ("called_daiminkan", "대명깡"),
         ("later_calls", "이후 울기"),
+        ("interaction_release", "3타 내 보유패 방출"),
+        ("interaction_riichi", "다음 타패 리치"),
+        ("interaction_dama", "다음 타패 다마"),
+        ("interaction_draw", "좌석별 쯔모"),
+        ("interaction_push", "좌석 간 밀기"),
+        ("interaction_fold", "좌석 간 내리기"),
+        ("interaction_switch", "밀기 후 내리기"),
+        ("interaction_hit", "좌석 간 방총"),
+        ("interaction_reversal", "방총 시 역전당함"),
+        ("interaction_call", "상대 다음 타패 울기"),
         *[
             (f"response_{arm}_{key}", f"{label} {title}")
             for arm, label in (("quiet", "리치 없음"), ("pressure", "리치 있음"))

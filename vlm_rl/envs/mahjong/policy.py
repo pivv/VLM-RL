@@ -29,6 +29,7 @@ from . import (
     score_forecast,
     vrpo,
     wu_fast,
+    wu_interaction,
     wu_suits,
     yaku_distance,
 )
@@ -574,6 +575,7 @@ class MahjongPolicy(DiscreteActorCritic):
         hand_ron=False,
         reader_counts_only=False,
         canonical_suits=False,
+        public_interaction=False,
         opponent_style=False,
         action_outcomes=False,
         oracle_draws=False,
@@ -1231,6 +1233,8 @@ class MahjongPolicy(DiscreteActorCritic):
                         fields = calc.placement_width(
                             response.PERSONAL + response.OUTCOMES
                         )
+                        if public_interaction:
+                            fields = calc.placement_width(0) + 4 * wu_interaction.FIELDS
                     self.placement_option = nn.Linear(fields, hand_width, bias=False)
                     self.actor_decoder.forecast = calc.CalculatedInput(
                         width,
@@ -1556,7 +1560,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     # Separate policy weights. Only the public facts are shared.
                     draw_dim = self.actions.draw_encoder.face.size(-1)
                     self.actor_passage = nn.Linear(
-                        3 * fields, width + draw_dim, bias=False
+                        3 * fields
+                        + (wu_interaction.RELEASE if public_interaction else 0),
+                        width + draw_dim,
+                        bias=False,
                     )
                     nn.init.zeros_(self.actor_passage.weight)
                 if reader_counts_only:
@@ -1684,7 +1691,11 @@ class MahjongPolicy(DiscreteActorCritic):
             raise ValueError("pair_hands requires opponent_style")
         if matchup_forecast and not opponent_style:
             raise ValueError("matchup_forecast requires opponent_style")
-        if rival_settlement and not (matchup_forecast and pair_hands):
+        if (
+            rival_settlement
+            and not public_interaction
+            and not (matchup_forecast and pair_hands)
+        ):
             raise ValueError(
                 "rival_settlement requires matchup_forecast and pair_hands"
             )
@@ -1693,11 +1704,40 @@ class MahjongPolicy(DiscreteActorCritic):
         if pair_melds and not (pair_hands and self.hand_melds):
             raise ValueError("pair_melds requires pair_hands and expanded melds")
         if placement_outcomes and not (
-            action_outcomes and rival_settlement and calculated_hand and rank_forecast
+            (action_outcomes or public_interaction)
+            and rival_settlement
+            and calculated_hand
+            and rank_forecast
         ):
             raise ValueError(
                 "placement_outcomes requires matchup outcomes and settlement forecasts"
             )
+        self.public_interaction = public_interaction
+        if public_interaction:
+            reader = self.opponents.tiles
+            if not (
+                reader_counts_only
+                and early_faces
+                and reader_passage
+                and reader.local_supervision
+                and reader.seat_summary is not None
+                and reader.player.out_features == width
+                and placement_outcomes
+                and not opponent_style
+                and not self.actor_seat_latent
+            ):
+                raise ValueError(
+                    "public interaction requires the four-seat FTT placement reader"
+                )
+            with torch.random.fork_rng(devices=[]):
+                reader.interaction = wu_interaction.Interaction(width)
+                self.actor_interaction = nn.Linear(
+                    wu_interaction.ACTOR, width, bias=False
+                )
+                nn.init.zeros_(self.actor_interaction.weight)
+                self.actor_fixed_draw = nn.Linear(1, width, bias=False)
+                draw = self.actions.draw_encoder
+                draw.switch = nn.Linear(2, draw.face.size(-1), bias=False)
         self.placement_outcomes = placement_outcomes
         self.pair_melds = pair_melds
         self.pair_input_mlp = pair_input_mlp
@@ -2669,11 +2709,14 @@ class MahjongPolicy(DiscreteActorCritic):
             response_forecast, own_draw = calc.matchup_forecast(
                 state, c, extra[1], plans, draw_slots
             )
+        elif self.public_interaction:
+            response_forecast = calc.placement_changes(state, plans, draw_slots)
         if self.rival_settlement:
             targets = placement.overtake_thresholds(state, self.defense_ladder)
             row_evidence = overtake.waits(extra[1], targets)
             settlement, _ = calc.rival_settlement(state, c, extra[1], row_evidence[0])
-            response_settlement = calc.settlement_slots(c, settlement)
+            if self.opponent_style:
+                response_settlement = calc.settlement_slots(c, settlement)
         if self.canonical_suits:
             public_order = wu_suits.public_order(t)
             suits = wu_suits.View(wu_suits.hand_order(state, t, public_order))
@@ -2932,6 +2975,28 @@ class MahjongPolicy(DiscreteActorCritic):
                     actor_ready=actor_ready,
                     discard_order=public_order,
                 )
+                if self.opponent_style or self.public_interaction:
+                    own_draw, rival_draw = calc.draw_chances(
+                        state,
+                        c,
+                        extra[1],
+                        extra_logits[..., 0].detach().sigmoid()
+                        if actor_ready is None
+                        else actor_ready[..., 0],
+                        seat_wait.local_ready_wait,
+                        own=own_draw,
+                    )
+                if self.public_interaction:
+                    interaction, released = wu_interaction.probabilities(
+                        seat_wait.interaction
+                    )
+                    # Our own one-draw quote depends on the discard. It stays
+                    # on the hand and action tokens below.
+                    common = torch.cat(
+                        (F.pad(rival_draw, (1, 0))[..., None], interaction.flatten(2)),
+                        -1,
+                    )
+                    actor_memory = actor_memory + self.actor_interaction(common)
                 if self.opponent_style:
                     modes = rival_model.Responses.discard_modes(
                         c,
@@ -2953,16 +3018,6 @@ class MahjongPolicy(DiscreteActorCritic):
                         c,
                         modes,
                         targets[..., 0] > 0,
-                    )
-                    own_draw, rival_draw = calc.draw_chances(
-                        state,
-                        c,
-                        extra[1],
-                        extra_logits[..., 0].detach().sigmoid()
-                        if actor_ready is None
-                        else actor_ready[..., 0],
-                        seat_wait.local_ready_wait,
-                        own=own_draw,
                     )
                     seat_update = self.actor_style(
                         torch.cat((response_fields, rival_draw[..., None]), -1)
@@ -3284,9 +3339,10 @@ class MahjongPolicy(DiscreteActorCritic):
                         response_forecast,
                         discard_risks,
                         settlement,
-                        personal_fields,
-                        modes,
-                        call_ids,
+                        personal_fields if self.opponent_style else None,
+                        modes if self.opponent_style else None,
+                        call_ids if self.opponent_style else None,
+                        public=interaction if self.public_interaction else None,
                     )
                 rank_logits, ranks = self.placement_head(
                     self.placement_option(rank_inputs)
@@ -3367,6 +3423,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         .clamp_min(0)[..., None]
                         .expand_as(comparison)
                     )
+                if self.opponent_style or self.public_interaction:
                     tile_draw = own_draw.new_zeros(len(c), PAD_HAND + 1)
                     tile_draw.scatter_add_(
                         1,
@@ -3376,15 +3433,20 @@ class MahjongPolicy(DiscreteActorCritic):
                     draw = self.actor_fixed_draw(
                         torch.cat((tile_draw[:, 1:], own_draw), 1)[..., None]
                     )
-                    actor_early = (
-                        actor_early[0]
-                        + (tile_style + draw[:, :PAD_HAND]).to(actor_early[0].dtype),
-                        (actor_early[1] + draw[:, PAD_HAND:]).scatter_add(
+                    held_draw, special = (
+                        draw[:, :PAD_HAND],
+                        actor_early[1] + draw[:, PAD_HAND:],
+                    )
+                    if self.opponent_style:
+                        held_draw = tile_style + held_draw
+                        special = special.scatter_add(
                             1,
                             gate_ids,
-                            comparison.to(actor_early[1].dtype)
-                            * (valid_ids > 0)[..., None],
-                        ),
+                            comparison.to(special.dtype) * (valid_ids > 0)[..., None],
+                        )
+                    actor_early = (
+                        actor_early[0] + held_draw.to(actor_early[0].dtype),
+                        special,
                     )
                 if self.meld_visibility and previews.size(-1) >= 16:
                     calls = (c[..., 0] == 3) | (c[..., 0] == 4)
@@ -3537,6 +3599,10 @@ class MahjongPolicy(DiscreteActorCritic):
             face_passage = draw_passage = None
             if passage is not None:
                 facts = passage[:, 1:].transpose(1, 2).flatten(2).to(state.dtype)
+                if self.public_interaction:
+                    facts = torch.cat(
+                        (facts, released.permute(0, 3, 1, 2).flatten(2)), -1
+                    )
                 encoded = self.actor_passage(facts)
                 face_passage, draw_passage = encoded.split(
                     (h.size(-1), self.actions.draw_encoder.face.size(-1)), -1

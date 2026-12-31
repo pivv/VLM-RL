@@ -9,6 +9,7 @@ from vlm_rl.envs.mahjong import (
     rival_shape,
     score_forecast,
     wu_fast,
+    wu_interaction,
     wu_rollout,
 )
 from vlm_rl.envs.mahjong import opponents as op
@@ -153,6 +154,40 @@ class Predictions:
             groups.setdefault(p.numel(), []).append((key, p.flatten(), y.flatten()))
 
         self._collect(pred, linked, forecast, inputs, selected, river_reader, binary)
+        interaction = getattr(pred[3], "interaction", None) if len(pred) > 3 else None
+        if interaction is not None:
+            z, y, p, t, released = wu_interaction.observed(
+                interaction[:256], linked[:256]
+            )
+            closed = z[..., :3].softmax(-1)
+            stance = p[..., :5].softmax(-1)
+
+            def event(values, mask):
+                return mask.short().masked_fill(values < 0, -1)
+
+            binary(
+                "interaction_riichi", closed[..., 1], event(y[..., 0], y[..., 0] == 1)
+            )
+            binary("interaction_dama", closed[..., 2], event(y[..., 0], y[..., 0] == 2))
+            binary("interaction_draw", z[..., 3].sigmoid(), y[..., 1])
+            binary(
+                "interaction_release",
+                z[..., wu_interaction.FIELDS :].sigmoid(),
+                released,
+            )
+            binary(
+                "interaction_push",
+                stance[..., :2].sum(-1),
+                event(t[..., 0], t[..., 0] <= 1),
+            )
+            binary("interaction_fold", stance[..., 2], event(t[..., 0], t[..., 0] == 2))
+            for name, i, j in (
+                ("switch", 5, 1),
+                ("hit", 6, 2),
+                ("reversal", 8, 4),
+                ("call", 9, 5),
+            ):
+                binary("interaction_" + name, p[..., i].sigmoid(), t[..., j])
         if shape_labels is not None:
             scores = pred[0][:256, :, op.SHAPE]
             distance, improve, wait = rival_shape.distributions(scores)

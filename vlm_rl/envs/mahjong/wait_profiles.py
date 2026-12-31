@@ -311,6 +311,7 @@ class SeatPrediction(NamedTuple):
     matchups: torch.Tensor | None = None
     matchup_logits: torch.Tensor | None = None
     call_ids: torch.Tensor | None = None
+    interaction: torch.Tensor | None = None
 
     def tiles(self, ids):
         by_face = self.joint.transpose(1, 2).flatten(2)

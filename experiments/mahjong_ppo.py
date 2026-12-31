@@ -888,7 +888,7 @@ def play(
         from vlm_rl.envs.mahjong import wu_link
 
         linked = rollout_cache.timeline = wu_link.Timeline(
-            engine, policy.action_outcomes
+            engine, policy.action_outcomes, interaction=policy.public_interaction
         )
     use_linked = linked is not None and not rollout_cache.check
     archive = wu_review.Snapshots(engine, table_count) if defer and selectors else None
@@ -1317,6 +1317,7 @@ def play(
         and start == "normal"
         and track_forecast
         and getattr(policy, "placement_outcomes", False)
+        and not getattr(policy, "public_interaction", False)
         and response_weight() > 0,
         "rank_labels": track_forecast
         and getattr(policy, "placement_outcomes", False)
@@ -4583,6 +4584,7 @@ def main(argv=None, *, runtime=None):
         hand_ron=args.hand_ron,
         reader_counts_only=args.reader_counts_only,
         canonical_suits=args.canonical_suits,
+        public_interaction=args.public_interaction,
         opponent_style=args.opponent_style,
         action_outcomes=args.action_outcomes,
         oracle_draws=args.oracle_draws,
@@ -4953,7 +4955,9 @@ def main(argv=None, *, runtime=None):
                     getattr(policy, "placement_outcomes", False)
                     and start_mode == "normal"
                 ):
-                    stats["prism_response_weight"] = response_weight()
+                    stats["prism_response_weight"] = (
+                        0.0 if policy.public_interaction else response_weight()
+                    )
                     stats["event_rates"] = {k: getattr(args, k) for k in EVENT_RATES}
                 if args.drill_batch:
                     stats["reward_source"] = "round_delta" if single_round else "match"

@@ -208,6 +208,14 @@ def _draw_changes(plans, slots, unseen, scale):
 
 
 @torch.no_grad()
+def placement_changes(state, plans, slots):
+    """Keep only the five computed draw outcomes used by the placement head."""
+    unseen = 4 * (1 - state[:, 54:88].float()).clamp_min(0)
+    scale = (state[:, 19:20] > 0) / unseen.sum(1, keepdim=True).clamp_min(1)
+    return _draw_changes(plans, slots, unseen, scale)
+
+
+@torch.no_grad()
 def matchup_forecast(state, choices, rows, plans, slots):
     """Private, pre-choice evidence shared by all three matchup hands.
 
@@ -382,7 +390,19 @@ def placement_width(matchup):
 
 @torch.no_grad()
 def placement_options(
-    values, choices, facts, delta, draw, hand, risks, settlement, personal, modes, ids
+    values,
+    choices,
+    facts,
+    delta,
+    draw,
+    hand,
+    risks,
+    settlement,
+    personal=None,
+    modes=None,
+    ids=None,
+    *,
+    public=None,
 ):
     """Align class predictions to actions without replaying the predictor.
 
@@ -391,21 +411,26 @@ def placement_options(
     """
     kind, flag, slot = choices[..., :3].unbind(-1)
     cut = kind == 1
+    batch = torch.arange(len(kind), device=kind.device)[:, None]
     declared = cut & (flag == 1)
-    hold = cut & ((flag == -1) | (modes == 3))
-    arm = torch.where((modes == 1) | (modes == 2), modes + 2, 0)
-    arm = torch.where(declared, 2, torch.where(hold, 1, arm)).long()
-    if ids.size(1):
-        offered = arm.new_zeros(len(arm), arm.size(1) + 1)
-        offered.scatter_(
-            1,
-            ids.long(),
-            torch.arange(5, 5 + ids.size(1), device=ids.device).expand_as(ids),
-        )
-        arm = torch.where(cut, arm, offered[:, 1:])
-    batch = torch.arange(len(arm), device=arm.device)[:, None]
-    grouped = personal.transpose(1, 2).flatten(2)
-    reaction = grouped[batch, (arm - 1).clamp_min(0)] * (arm > 0)[..., None]
+    if public is not None:
+        from . import wu_interaction
+
+        reaction = wu_interaction.placement(public, choices)
+    else:
+        hold = cut & ((flag == -1) | (modes == 3))
+        arm = torch.where((modes == 1) | (modes == 2), modes + 2, 0)
+        arm = torch.where(declared, 2, torch.where(hold, 1, arm)).long()
+        if ids.size(1):
+            offered = arm.new_zeros(len(arm), arm.size(1) + 1)
+            offered.scatter_(
+                1,
+                ids.long(),
+                torch.arange(5, 5 + ids.size(1), device=ids.device).expand_as(ids),
+            )
+            arm = torch.where(cut, arm, offered[:, 1:])
+        grouped = personal.transpose(1, 2).flatten(2)
+        reaction = grouped[batch, (arm - 1).clamp_min(0)] * (arm > 0)[..., None]
     changes = hand[batch, (slot - 1).clamp(0, PAD_HAND - 1), -5:]
     return torch.cat(
         (

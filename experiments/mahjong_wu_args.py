@@ -45,6 +45,7 @@ UPGRADES = (
     "rival_shape",
 )
 LEGACY_EVIDENCE = {
+    "public_interaction": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -73,6 +74,7 @@ LEGACY_EVIDENCE = {
 
 
 VRPO_EVIDENCE = {
+    "public_interaction": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -188,6 +190,10 @@ def evidence_options(parser):
         help="perturb one rival prediction group during normal play",
     )
     for key, help_text in (
+        (
+            "public_interaction",
+            "replace private matchup hands with one four-seat public Transformer",
+        ),
         (
             "reader_passage",
             "add per-seat public safety, tsumogiri and claim evidence to 34 face queries",
@@ -311,6 +317,14 @@ def policy_options(parser):
 
 # Only the launcher selects this preset. Old runs retain their own model and
 # training targets even when resumed via the same shell shortcut.
+PRIVATE_OPTIONS = (
+    "opponent_style",
+    "action_outcomes",
+    "matchup_forecast",
+    "pair_hands",
+    "pair_input_mlp",
+    "pair_melds",
+)
 FTT_WIDTH = 192
 FTT_MODEL = {
     "input_width": FTT_WIDTH,
@@ -457,6 +471,9 @@ def settings(args, count, saved=None, *, completed=0):
     saved = saved or {}
     if not saved and getattr(args, "ftt_model", False):
         defaults = {k: v for k, v in FTT_MODEL.items() if getattr(args, k) is None}
+        if args.public_interaction:
+            for key in PRIVATE_OPTIONS:
+                defaults.pop(key, None)
         if args.predictor_width is not None and args.reader_width is None:
             defaults["reader_width"] = args.predictor_width
         if args.oracle_predictor or args.oracle_forecast is False:
@@ -481,13 +498,18 @@ def settings(args, count, saved=None, *, completed=0):
             defaults.pop("rival_settlement", None)
         if args.pair_hands is False:
             defaults.pop("pair_input_mlp", None)
-        if args.matchup_forecast is False or args.pair_hands is False:
+        if not args.public_interaction and (
+            args.matchup_forecast is False or args.pair_hands is False
+        ):
             defaults.pop("rival_settlement", None)
         if not defaults.get("pair_hands", args.pair_hands):
             defaults.pop("pair_melds", None)
         if not (
             defaults.get("rival_settlement", args.rival_settlement)
-            and defaults.get("action_outcomes", args.action_outcomes)
+            and (
+                args.public_interaction
+                or defaults.get("action_outcomes", args.action_outcomes)
+            )
         ):
             defaults.pop("placement_outcomes", None)
         args = argparse.Namespace(**(vars(args) | defaults))
@@ -581,8 +603,22 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--pair-hands requires --opponent-style")
     if evidence["pair_melds"] and not evidence["pair_hands"]:
         raise ValueError("--pair-melds requires --pair-hands")
+    public = evidence["public_interaction"]
+    if public and (
+        any(evidence[k] for k in PRIVATE_OPTIONS)
+        or not (
+            evidence["placement_outcomes"]
+            and evidence["early_faces"]
+            and evidence["reader_passage"]
+            and not evidence["actor_seat_latent"]
+            and ffn
+        )
+    ):
+        raise ValueError(
+            "public interaction needs FTT placement without private pair inputs"
+        )
     if evidence["placement_outcomes"] and not (
-        evidence["action_outcomes"] and evidence["rival_settlement"]
+        (public or evidence["action_outcomes"]) and evidence["rival_settlement"]
     ):
         raise ValueError(
             "--placement-outcomes requires --action-outcomes and --rival-settlement"
@@ -591,8 +627,10 @@ def settings(args, count, saved=None, *, completed=0):
         raise ValueError("--pair-input-mlp requires --pair-hands")
     if evidence["matchup_forecast"] and not evidence["opponent_style"]:
         raise ValueError("--matchup-forecast requires --opponent-style")
-    if evidence["rival_settlement"] and not (
-        evidence["matchup_forecast"] and evidence["pair_hands"]
+    if (
+        evidence["rival_settlement"]
+        and not public
+        and not (evidence["matchup_forecast"] and evidence["pair_hands"])
     ):
         raise ValueError(
             "--rival-settlement requires --matchup-forecast and --pair-hands"

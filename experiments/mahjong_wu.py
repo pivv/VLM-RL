@@ -164,6 +164,10 @@ def preflight(args, mark=print):
     print(
         f"Critic {plan.critic_mode}  연습 PPO  리그 {plan.league_size}  론 실점 {11 if plan.ron_distribution else 1}개 출력"
     )
+    if plan.public_interaction:
+        print(
+            "공개 상호작용 1층  네 좌석 · 12방향 공수와 방총 · 3타 내 보유패 방출  Actor 네 좌석 확률 입력"
+        )
     if plan.opponent_style:
         print(
             "상대별 공수 · 리치 · 다마 텐파이 예측  보류·울기·리치별 론과 방총 시 역전"
@@ -191,7 +195,11 @@ def preflight(args, mark=print):
         print(
             "예측기 손패 전망  타패별 역 거리 · 리치/보류 타점 · 다음 쯔모 · 대기 변경 · 후리텐 회피"
         )
-    if plan.rival_settlement:
+    if plan.public_interaction:
+        print(
+            "Actor·Critic 정산 전망 유지  순위 예측은 계산 전망과 행동별 공개 반응 사용"
+        )
+    elif plan.rival_settlement:
         print(
             "Actor·Critic·상대별 손패 예측  쯔모 부담액·점수차 개선폭·역전 비중·직격 필수 비중"
         )
@@ -1195,7 +1203,14 @@ def train(args):
             print("일반 대국 PRISM 오판 검토 꺼짐")
         with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
             info = preflight(args, mark)
-        if info.get("placement_outcomes"):
+        if info.get("public_interaction"):
+            if getattr(args, "prism_response_weight", None):
+                raise ValueError(
+                    "the private PRISM loss is unavailable in public interaction runs"
+                )
+            sampling["prism_response_weight"] = 0.0
+            print("PRISM 개인 예측 보조 끔  행동별 순위 학습 유지")
+        elif info.get("placement_outcomes"):
             weight = getattr(args, "prism_response_weight", None)
             if weight is None:
                 weight = previous.get("prism_response_weight")
@@ -1221,6 +1236,8 @@ def train(args):
                 raise ValueError("use the original schedule and device")
             info["started"] = old["started"]
             info["sessions"] = old["sessions"]
+            if "fork" in old:
+                info["fork"] = old["fork"]
         elif (out / "config.json").exists():
             raise ValueError("choose a dedicated WU output folder")
         if args.recover_unlogged:
@@ -1336,6 +1353,11 @@ def _main():
     from experiments import mahjong_wu_compare as arena
 
     commands = p.add_subparsers(dest="action", required=True)
+    branch = commands.add_parser(
+        "fork-interaction", help="fork a saved FTT placement run with four public seats"
+    )
+    branch.add_argument("--from", dest="source", type=Path, required=True)
+    branch.add_argument("--out", type=Path, required=True)
     locks = commands.add_parser(
         "locks", help="show shared run locks and owners without changing training"
     )
@@ -1621,6 +1643,10 @@ def _main():
         args, train_flags = p.parse_known_args()
         return run(args, train_flags)
     args = p.parse_args()
+    if args.action == "fork-interaction":
+        from experiments.mahjong_wu_fork import fork
+
+        return fork(args.source, args.out)
     if args.action == "locks":
         show_locks(args.out)
     elif args.action == "profile":

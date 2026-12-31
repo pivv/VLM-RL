@@ -79,6 +79,7 @@ def policy_from_config(cfg):
                 "hand_ron",
                 "reader_counts_only",
                 "canonical_suits",
+                "public_interaction",
                 "opponent_style",
                 "action_outcomes",
                 "oracle_draws",

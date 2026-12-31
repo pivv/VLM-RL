@@ -126,6 +126,7 @@ class TileReader(nn.Module):
         self.passage = None
         self.discard_sources = False
         self.all_rivers = False
+        self.interaction = None
         self.pair_hands = False
         self.pair_opening_layers = 0
         self.opening = None
@@ -651,7 +652,7 @@ class TileReader(nn.Module):
                 "early private attention and final read are separate experiments"
             )
         dora, public_seen, *opening = facts
-        seen = state[:, 54:88]
+        seen = public_seen if self.interaction is not None else state[:, 54:88]
         ids = tokens[:, :PAD_HAND, 1]
         hand = None
         if self.face_key is None:
@@ -785,8 +786,13 @@ class TileReader(nn.Module):
         if self.face_mix is not None:
             x = self.mix_faces(x)
             other = x[:, 1:]
+        interaction = None
         summaries = x[:, :, FACES] if self.seat_summary is not None else None
         x = x[:, :, :FACES]
+        if self.interaction is not None:
+            summaries, interaction = self.interaction(
+                summaries, x, kv, padding, passage, state[:, 4:8]
+            )
         other = x[:, 1:]
         limits = torch.cat((public_seen[:, None], seen[:, None].expand(-1, 3, -1)), 1)
         n = torch.arange(COPIES, device=ids.device)
@@ -814,5 +820,7 @@ class TileReader(nn.Module):
             # The prior already enforces visible copy limits. Only the local
             # representation can receive gradients from this intermediate loss.
             initial = self.count(local[:, :, :FACES]) + prior[:, 1:]
+            if interaction is not None:
+                return (*result, x, summaries, local, initial, interaction)
             return (*result, x, summaries, local, initial)
         return (*result, x, summaries) if return_queries else result

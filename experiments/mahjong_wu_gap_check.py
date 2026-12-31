@@ -10,7 +10,7 @@ from experiments import mahjong_wu_evaluation as arena
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_discard_check import decisions
 from experiments.mahjong_wu_placement import paired_interval
-from vlm_rl.envs.mahjong import wt_batch
+from vlm_rl.envs.mahjong import wt_batch, wu_interaction
 
 
 def _forecast(action):
@@ -145,7 +145,10 @@ def _replay(out, report, read_game):
 
 @torch.inference_mode()
 def _predict(views, model, batch, step):
-    if not model.opponent_style or not model.action_outcomes or model.opponent_history:
+    public = getattr(model, "public_interaction", False)
+    if model.opponent_history or (
+        not public and (not model.opponent_style or not model.action_outcomes)
+    ):
         raise ValueError("나 vs 상대 리치·보류 결과 예측이 필요한 점검입니다.")
     predictions = []
     with wt_batch.feature_backend("cpu"):
@@ -155,13 +158,24 @@ def _predict(views, model, batch, step):
                 [model.encode(v, followups={}) for v in views[start : start + batch]]
             )
             _, _, profile = model(x, actor_only=True, wait_predictions=True)
-            raw = profile.matchup_logits[:, :, :2].float()
+            if public:
+                outcomes, draw, rival_draw, _ = wu_interaction.riichi_audit(
+                    profile.interaction, x[0][:, 5:8] > 0
+                )
+                hit, ron = outcomes[..., 0], outcomes[..., 1]
+            else:
+                raw = profile.matchup_logits[:, :, :2].float()
+                hit, ron = raw[..., 0].sigmoid(), raw[..., 1].sigmoid()
+                draw, rival_draw = (
+                    raw[..., 11].mean(1).sigmoid(),
+                    raw[..., 14].sigmoid(),
+                )
             p = torch.cat(
                 (
-                    raw[..., 0].sigmoid().transpose(1, 2),
-                    raw[..., 1].sigmoid().transpose(1, 2),
-                    raw[..., 11].mean(1).sigmoid().unsqueeze(-1),
-                    raw[..., 14].sigmoid().mean(1).unsqueeze(-1),
+                    hit.transpose(1, 2),
+                    ron.transpose(1, 2),
+                    draw.unsqueeze(-1),
+                    rival_draw.mean(1).unsqueeze(-1),
                 ),
                 -1,
             )

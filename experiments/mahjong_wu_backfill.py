@@ -283,7 +283,9 @@ def restore_forecast(args, game, source, checkpoint):
                     model = checkpoint.get(folder, digest)
                     checked = True
                 if model is not None and (
-                    getattr(model, "action_outcomes", False) or i not in replay.readings
+                    getattr(model, "action_outcomes", False)
+                    or getattr(model, "public_interaction", False)
+                    or i not in replay.readings
                 ):
                     jobs.append((replay, i, view))
         if jobs:
