@@ -248,13 +248,22 @@ bash scripts/mahjong_wu.sh fork-interaction --from "$src" \
 - `--control-out`을 생략하면 잠재표현 모델만 만든다. `--placement`는 해당 폴더의 마지막 확정 모델을 고정한다. 두 폴더 모두 `run.json`의 `fork`에 공통 원본 회차와 SHA-256, 고정 상대 정보를 저장한다. 이전 분기 기록은 `parent`에 남긴다.
 - 중간 아레나에서는 `previous` 직후 같은 반장 수로 고정 `placement`와 대결한다. 첫 `previous`는 분기 직전 모델이고 이후부터는 각 실험의 직전 평가 모델이다.
 
-노드 A에서 확률 입력 모델을 시작하거나 재개한다.
+잠재표현 모델을 먼저 시작했다면 다른 노드에서 아래 명령으로 확률 입력 대조군만 한 번 만든다. 실행 중인 잠재표현 학습은 그대로 둔다.
+
+```bash
+bash scripts/mahjong_wu.sh fork-interaction \
+  --control-for runs/wu-ftt-192-latent --out runs/wu-ftt-192-prob
+```
+
+`--control-for`는 잠재표현 모델의 분기 기록에서 원본 interaction 폴더와 저장 회차를 읽는다. 원본에 그 회차의 전체 학습 저장본이 남아 있어야 한다. 체크섬이 다르거나 파일이 없으면 생성을 중단한다. 고정 placement가 있으면 잠재표현 모델에 보관한 사본을 검증해 사용한다. 이미 `--control-out`으로 대조군을 만든 경우 바로 아래 학습 명령만 실행한다.
+
+확률 입력 모델을 맡은 노드에서 학습을 시작하거나 재개한다.
 
 ```bash
 bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-prob
 ```
 
-노드 B에서 잠재표현 모델을 시작하거나 재개한다.
+잠재표현 모델을 맡은 노드에서 학습을 시작하거나 재개한다.
 
 ```bash
 bash scripts/mahjong_wu.sh ftt --out runs/wu-ftt-192-latent

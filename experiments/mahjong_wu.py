@@ -1399,7 +1399,13 @@ def _main():
         type=Path,
         help="freeze the last committed placement policy for every interim arena",
     )
-    branch.add_argument("--from", dest="source", type=Path, required=True)
+    source = branch.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from", dest="source", type=Path)
+    source.add_argument(
+        "--control-for",
+        type=Path,
+        help="fork a probability-input control at an existing latent run's original checkpoint",
+    )
     branch.add_argument("--out", type=Path, required=True)
     locks = commands.add_parser(
         "locks", help="show shared run locks and owners without changing training"
@@ -1696,6 +1702,7 @@ def _main():
             public_latent=args.public_latent,
             placement_source=args.placement,
             control_out=args.control_out,
+            control_for=args.control_for,
         )
     if args.action == "locks":
         show_locks(args.out)

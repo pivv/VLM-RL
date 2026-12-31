@@ -163,11 +163,21 @@ def convert(saved, out, *, actor_placement=True, public_latent=False):
     )
 
 
-def _committed(source):
-    manifest = review.latest(source)
+def _committed(source, origin=None):
+    if origin is None:
+        manifest = review.latest(source)
+    else:
+        step = origin["step"]
+        manifest = source / f"commit-{step:04}.json"
+        if not manifest.is_file() or not (source / f"recovery-{step:04}.pt").is_file():
+            raise ValueError(
+                f"대조군에 필요한 원본 {step}회 학습 저장본 없음  {source}"
+            )
     if not manifest or not (source / "fleet").exists():
         raise ValueError("no committed WU fleet checkpoint")
     pointer = review.read(manifest)
+    if origin is not None and pointer["sha256"] != origin["sha256"]:
+        raise ValueError(f"대조군 원본 {origin['step']}회 SHA-256 불일치  {source}")
     step = pointer["step"]
     if pointer["file"] != f"recovery-{step:04}.pt" or int(manifest.stem[7:]) != step:
         raise ValueError("invalid recovery pointer")
@@ -178,6 +188,17 @@ def _committed(source):
     if saved["iteration"] != step:
         raise ValueError("invalid recovery step")
     return pointer, saved
+
+
+def _probability_control(saved, out):
+    # Both arms use the same auxiliary rank head, even for legacy sources.
+    cfg = saved["config"]
+    if not cfg.get("public_interaction") or cfg.get("public_latent"):
+        raise ValueError("expected a probability-input interaction checkpoint")
+    if cfg.get("actor_placement"):
+        saved["config"] = dict(cfg, out=str(out))
+    else:
+        convert(saved, out)
 
 
 def _freeze_placement(source, target):
@@ -204,14 +225,40 @@ def _write_branch(stage, out, run, pointer, saved):
 
 
 def fork(
-    source: Path,
+    source: Path | None,
     out: Path,
     *,
     actor_placement=True,
     public_latent=False,
     placement_source=None,
     control_out=None,
+    control_for=None,
 ):
+    origin = None
+    if control_for is not None:
+        if (
+            source is not None
+            or public_latent
+            or not actor_placement
+            or placement_source is not None
+            or control_out is not None
+        ):
+            raise ValueError("use --control-for with --out only")
+        latent = review.read(control_for / "run.json")
+        origin = latent.get("fork")
+        if not (
+            latent.get("public_latent")
+            and latent.get("public_interaction")
+            and latent.get("actor_placement")
+            and origin
+            and {"source", "step", "sha256"} <= origin.keys()
+        ):
+            raise ValueError("--control-for requires an existing latent fork")
+        if out.resolve().is_relative_to(control_for.resolve()):
+            raise ValueError("use a new output directory outside the latent run")
+        source = Path(origin["source"])
+    if source is None:
+        raise ValueError("expected --from or --control-for")
     if public_latent and not actor_placement:
         raise ValueError("--public-latent requires --actor-placement")
     if control_out is not None and (
@@ -232,7 +279,7 @@ def fork(
             or dst.resolve().is_relative_to(source.resolve())
         ):
             raise ValueError("use a new output directory outside the source run")
-    pointer, saved = _committed(source)
+    pointer, saved = _committed(source, origin)
     step = pointer["step"]
     run = review.read(source / "run.json")
     if bool(run.get("public_interaction")) != bool(
@@ -248,9 +295,12 @@ def fork(
         # source tensors. Both branches use this same committed snapshot.
         control = saved.copy() if control_out is not None else None
         original = {k: saved[k] for k in ("config", "policy")}
-        convert(
-            saved, out, actor_placement=actor_placement, public_latent=public_latent
-        )
+        if origin is not None:
+            _probability_control(saved, out)
+        else:
+            convert(
+                saved, out, actor_placement=actor_placement, public_latent=public_latent
+            )
         torch.save(original, models / "fork-original.pt")
         for i, name in review.snapshots(original["config"]).items():
             if (
@@ -287,23 +337,25 @@ def fork(
             public_interaction=True,
             actor_placement=actor_placement,
             public_latent=public_latent,
-            fork={"step": step, "source": str(source), "sha256": pointer["sha256"]},
+            fork=origin
+            or {"step": step, "source": str(source), "sha256": pointer["sha256"]},
         )
-        if parent:
+        if origin is None and parent:
             run["fork"]["parent"] = parent
+        if origin and "placement" in origin:
+            target = models / "placement.pt"
+            shutil.copyfile(control_for / "models" / "placement.pt", target)
+            if digest(target) != origin["placement"]["sha256"]:
+                raise ValueError("고정 placement SHA-256 불일치")
         if placement_source is not None:
             run["fork"]["placement"] = _freeze_placement(
                 placement_source, models / "placement.pt"
             )
-        if (source / "arena-options.json").exists():
-            shutil.copyfile(source / "arena-options.json", stage / "arena-options.json")
+        options = (control_for or source) / "arena-options.json"
+        if options.exists():
+            shutil.copyfile(options, stage / "arena-options.json")
         if control is not None:
-            # If the source still uses rank probabilities, migrate both heads
-            # with the same seed. Only the public input path should differ.
-            if control["config"].get("actor_placement"):
-                control["config"] = dict(control["config"], out=str(control_out))
-            else:
-                convert(control, control_out)
+            _probability_control(control, control_out)
             other = Path(temp) / control_out.name
             shutil.copytree(stage, other)
             _write_branch(
@@ -313,9 +365,9 @@ def fork(
         if control is not None:
             other.rename(control_out)
         stage.rename(out)
-    if control_out is not None:
+    if control_for is not None or control_out is not None:
         print(
-            f"확률 입력 대조군  {control_out}  공통 원본 {pointer['sha256'][:12]}  순위 보조 양쪽 동일"
+            f"확률 입력 대조군  {control_out or out}  공통 원본 {pointer['sha256'][:12]}  순위 보조 양쪽 동일"
         )
     if baseline := run["fork"].get("placement"):
         print(

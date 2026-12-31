@@ -434,7 +434,10 @@ def test_latent_channels_and_detached_actor(monkeypatch):
 
 
 @pytest.mark.parametrize("actor_rank", [False, True])
-def test_fork_interaction_to_latent_freezes_placement(tmp_path, actor_rank):
+def test_fork_interaction_to_latent_freezes_placement(
+    tmp_path, actor_rank, monkeypatch
+):
+    from experiments import mahjong_wu
     from vlm_rl.envs.mahjong import wu_latent
 
     src, public, dst = (tmp_path / d for d in ("placement", "interaction", "latent"))
@@ -536,6 +539,32 @@ def test_fork_interaction_to_latent_freezes_placement(tmp_path, actor_rank):
             assert opt.state[p]["exp_avg"].shape == p.shape
             p.grad = torch.ones_like(p)
     opt.step()
+
+    # Starting the control later must not follow any of the three latest pointers.
+    for folder in (public, dst, src):
+        write_json(folder / "commit-0002.json", {"step": 2})
+    write_json(dst / "arena-options.json", {"suite": "standard"})
+    late = tmp_path / "late"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["wu", "fork-interaction", "--control-for", str(dst), "--out", str(late)],
+    )
+    mahjong_wu.main()
+    assert review.read(late / "run.json")["fork"] == meta["fork"]
+    assert review.read(late / "arena-options.json") == {"suite": "standard"}
+    assert digest(late / "models/placement.pt") == meta["fork"]["placement"]["sha256"]
+    delayed = recovery.recover(late)
+    assert delayed["config"] == dict(base["config"], out=str(late))
+    torch.testing.assert_close(delayed["policy"], base["policy"], rtol=0, atol=0)
+    torch.testing.assert_close(delayed["optimizer"], base["optimizer"], rtol=0, atol=0)
+    assert review.read(dst / "run.json") == meta
+    with pytest.raises(ValueError, match="new output"):
+        fork(None, late, control_for=dst)
+    pointer = public / "commit-0001.json"
+    write_json(pointer, dict(review.read(pointer), sha256="bad"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        fork(None, tmp_path / "bad", control_for=dst)
+    assert not (tmp_path / "bad").exists()
 
 
 @torch.no_grad()
