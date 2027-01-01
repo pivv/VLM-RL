@@ -1363,6 +1363,9 @@ def play(
             refill=coalesce and prism_batch >= 2048,
             sources=table_count if overlap else 0,
             arm_budget=prism_batch if overlap else 0,
+            refill_parts=int(os.getenv("WU_PRISM_REFILL_PARTS", "3"))
+            if joined and start == "normal"
+            else 3,
         )
         if eligible and prism_pipeline and limit
         else None

@@ -160,6 +160,12 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
     rank.main()
     info = json.loads(report.read_text())["forecast"]["mahjax"]
     assert info["matched"] == 4 and info["cached_games"] == 2
+    assert info["reward"]["n"] == 8  # 2 nonterminal hands × (1 + 3 WU seats)
+    assert info["reward"]["mse_gain_ci"] is None
+    bounds = info["boundaries"]
+    assert [bounds[k]["n"] for k in ("before", "action", "after")] == [2, 2, 2]
+    assert bounds["action"]["brier4"] == pytest.approx((0.3**2 + 0.7**2) / 2)
+    assert bounds["before"]["after_delta4_ci"] is None
     groups = info["groups"]
     assert groups["전체"]["n"] == 4 and groups["전체"]["top1"] == 0.5
     assert groups["리치 선언"]["predicted"][3] == pytest.approx(0.7)
@@ -334,3 +340,63 @@ def test_placement_aligns_private_arms_with_each_legal_choice():
     start = calc.INPUTS + 11 + CHANGE + placement.RIICHI_DELTA + 1
     assert out[0, 0, start : start + 5].all()
     assert not out[0, 1, start : start + 5].any()
+
+
+def test_grp_post_uses_next_board_and_excludes_terminal_hand(capsys):
+    from experiments.mahjong_wu_analysis import rank_boundaries
+
+    def judge(boards):
+        assert boards.tolist() == [[8, 8, 2, 20000, 25000, 27000, 28000]]
+        return SimpleNamespace(ranks=torch.eye(4).flip(0)[None])
+
+    p = np.full((3, 4), 0.25)
+    result = forecast.boundaries(
+        np.array([3, 4, 4]),
+        np.array([0, 1, 0]),
+        np.array([3, 2, 3]),
+        p,
+        p,
+        [(8, 8, 2, 20000, 25000, 27000, 28000)] * 2 + [None],
+        judge,
+    )
+    assert result["after"]["n"] == 2
+    assert result["after"]["rmse"] == result["after"]["brier4"] == 0
+    assert result["before"]["after_delta4_ci"][1] < 0
+    rank_boundaries(
+        [{"opponent": "epsilon", "step": 1, "placement": {"boundaries": result}}], True
+    )
+    output = capsys.readouterr().out
+    assert "국 후 GRP" in output and "보상 RMSE" in output
+
+
+def test_reward_accuracy_weights_each_hand_once(capsys):
+    from experiments.mahjong_wu_analysis import rank_boundaries
+
+    def judge(boards):
+        p = torch.full((len(boards), 4, 4), 0.25)
+        p[boards[:, 1] == 1, 0] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+        return SimpleNamespace(ranks=p)
+
+    match = {
+        "ranks": [4, 1, 2, 3],
+        "rounds": [{"round": i, "honba": 0, "scores": [25000] * 4} for i in range(2)],
+    }
+    rows = [
+        r
+        for seed in (3, 4)
+        for r in forecast.reward_rows(
+            {**match, "seed": seed}, [True, False, False, False]
+        )
+    ]
+    reward = forecast.reward_accuracy(rows, judge)
+    assert reward == {
+        "n": 2,
+        "before": 45.0,
+        "after": 0.0,
+        "mse_gain": 2025.0,
+        "mse_gain_ci": [2025.0, 2025.0],
+    }
+    rank_boundaries(
+        [{"opponent": "mahjax", "step": 3, "placement": {"reward": reward}}], False
+    )
+    assert "MSE 감소" in capsys.readouterr().out

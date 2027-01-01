@@ -62,8 +62,8 @@ WATCH_GROUPS = {
     },
     "arena": {
         "match": ("timing",),
-        "riichi": ("situations", "draw"),
-        "predictor": ("river", "meld", "yaku"),
+        "riichi": ("situations", "draw", "inputs"),
+        "predictor": ("response", "river", "meld", "yaku"),
         "defense": ("diagnosis", "safety", "q"),
         "rank": ("overview", "grp", "endgame"),
     },
@@ -286,7 +286,13 @@ def settings(out, info, row, detail):
     add("1~4위 보상(천점)", lambda s: scale.rank_points(s.get("rank_utility")))
     add("순위 PRISM", _rank_setting)
     add("후보", lambda s: s.get("prism_actions", "-"))
-    add("슬롯 배분", lambda s: s.get("prism_layout", "-"))
+    add(
+        "슬롯 배분·보충",
+        lambda s: (
+            s.get("prism_layout", "-")
+            + (f" · 1/{s['prism_refill_parts']}" if "prism_refill_parts" in s else "")
+        ),
+    )
     add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
     add("책임지불 추첨", lambda s: _number(s.get("pao_prism_rate"), ".1%"))
     add(
@@ -596,6 +602,11 @@ def arena(args, section, cache):
         grp_blocked=grp_blocked,
         **options,
     )
+    if section == "inputs":
+        analysis.pair_results(args.out, **options)
+    if section in ("inputs", "response") and not waiting and not rows:
+        print("해당 공개 예측 실험 기록 없음")
+        return
     if waiting:
         print(
             f"백필 대기 {len(waiting)}건  "

@@ -335,6 +335,39 @@ watch -n 5 'bash scripts/mahjong_wu.sh trio --status --detail --last 3'
 
 전체 요약은 `runs/wu-trio/summary.json`에, 각 구간의 누적 결과와 다음 시드는 `series-*/totals.json`에 저장한다. ‘직전 완주’에는 이번 실행에서 세 조합을 모두 돌린 가장 최근 바퀴의 유효 반장 수와 실제 경과 시간, 초당 반장 수가 나온다. 진행 중인 각 조합의 로그 경로는 요약 파일의 `logs`에 기록한다. 추가 바퀴에서는 시드별 순위와 점수, 집계와 로그만 저장하므로 도중에 중단한 조합은 해당 시드 묶음부터 다시 돈다. `tmux attach -t wu-trio`로 진행 상황을 확인하고 Ctrl+C로 두 작업을 종료한다.
 
+종합표의 7단 pt는 1~4위에 +90/+45/0/−135를 적용한 좌석당 평균이다. 최신 구간의 7단 순서와 조합별 A−B에는 95% 신뢰구간을 붙인다. 평균순위 차이는 음수, 7단 차이는 양수일 때 A가 앞선다. 같은 시드로 자리를 바꾼 두 반장과 세 조합을 함께 재표집한다. 이전 구간의 신뢰구간은 `paired.json`이 남아 있으면 대결 프로세스를 재시작할 때 복원한다.
+
+### 국 전후 GRP와 공개 예측, hybrid 입력 비교
+
+기존 `trio` 프로세스를 갱신된 코드로 다시 시작하면 GPU 1의 백필 작업이 기존 아레나 기록에 새 분석을 추가한다. 학습은 그대로 둔다. 아래 조회는 저장된 결과만 읽는다. 한 번 출력하려면 `watch`를 `monitor`로 바꾸고, 세부 표는 `--detail`로 확인한다.
+
+```bash
+out=runs/wu-ftt-192-hybrid
+bash scripts/mahjong_wu.sh watch arena --out "$out" --section rank response inputs --last 1
+```
+
+- `rank`는 마지막 국을 제외하고 WU 좌석당 국별 1건으로 국 전후의 최종 순위 보상 RMSE를 비교한다. 국 전 MSE에서 국 후 MSE를 뺀 값의 시드 쌍 95% 신뢰구간이 양수이면 정산 후 예측 오차가 줄어든 것이다. 다음 표에서는 동일한 WU 행동에서 국 시작 GRP, 행동 시점 순위 헤드, 정산 후 다음 국의 GRP를 비교한다. 최종 4위 Brier와 차이의 시드 쌍별 신뢰구간을 표시한다. 상세 표에는 4개 순위의 적중률, NLL, Brier와 최종 순위 보상 RMSE가 나온다. 아래의 기존 행동 기준 표에는 마지막 국도 포함된다.
+- `response`는 WU가 타패한 뒤 상대 모델의 방출, 리치·다마, 쯔모, 공수 전환, 방총, 역전과 울기를 평가한다. 상세 표는 좌석 간 행동을 상대→WU, 상대→상대, WU→상대로 분리한다.
+- `inputs`는 hybrid에서 확률만, 잠재표현만, 양쪽 모두를 차례로 제거하고 후속 타패 후보까지 다시 계산한다. 패보의 같은 국면에서 행동 변화, 확률 분포 변화, 리치 선언율, 론패와 회피패가 공존할 때의 즉시 론 노출을 비교한다.
+
+종국 성적은 별도 대결이 필요하다. 여유 GPU에서 아래 명령을 실행하면 같은 시드·좌석에서 WU 한 자리의 입력만 바꾸고 반장 종료까지 진행한다. 결과는 같은 `inputs` 표에서 함께 볼 수 있다.
+
+```bash
+bash scripts/mahjong_wu.sh pair-audit --out "$out" --opponents self --pairs 128 --tables 128 --device cuda --remove all
+```
+
+일반 순위 전용 학습은 GRP의 최종 순위 확률에 +30/+15/0/−45를 곱해 더한 기댓값을 사용한다. 국 정산 때 기댓값 변화를 50으로 나눠 지급한다. 반장 종료 때는 확정 순위 보상을 50으로 나눈 값에서 누적 지급액을 뺀다. PRISM의 국 단위 대안 비교는 해당 국 정산 후 GRP를 쓰고 반장이 끝난 분기는 확정 순위를 쓴다.
+
+### PRISM 보충 크기 시험
+
+일반 대국에서 PRISM 분기를 묶어 배정할 때 기본 설정은 이후 보충 묶음을 동시 상한의 약 1/3로 잡는다. 다음 재개 시 기존 명령 앞에 `WU_PRISM_REFILL_PARTS=4`를 붙이면 약 1/4로 줄인다. 분기 동시 상한, 선정 기준, 보상식은 유지한다. 배치 구성과 처리 순서가 달라질 수 있다. 환경 변수를 생략하면 다음 실행은 기본값 3을 사용한다.
+
+```bash
+WU_PRISM_REFILL_PARTS=4 bash scripts/mahjong_wu.sh ftt --out "$out"
+```
+
+`monitor train --section settings`의 슬롯 배분·보충에서 설정을 확인한다. `monitor speed --section speed profile --last 3 --detail`에서 대기 중 가동률, 보충을 막은 원인, 잔여 PRISM 시간과 8,192반장당 전체 시간을 함께 비교한다. 두 명령 모두 `--out "$out"`을 지정한다.
+
 ### 34종 쯔모 후 타점 전망
 
 세 실험 모두 Actor와 Critic의 기존 34종 전망에 같은 타점 정보를 추가한다. 이전 저장본을 재개할 때 추가한 네 열의 가중치와 Adam 모멘트는 0에서 시작한다. 리치로 손패가 고정된 경우, 남은 패가 5장 미만인 경우, 2샨텐 이상인 경우에는 추가 손바꿈 타점을 쓰지 않는다. 직접 쯔모 화료와 영상개화는 기존 화료 경로에서 처리한다.
@@ -1240,7 +1273,7 @@ done
 |---|---|---|
 | speed (3) | `gpu → speed → profile` | 장치별 할당 최대치, 이전 실행과 속도 비교, 수집·학습 구간별 분포 |
 | train (8) | `learning → actor → predictor → yaku → response → q → rank → prism` | learning에 설정·연습, actor에 첫 리치 기회별 결과, yaku에 버림패·부로, rank에 GRP 검증을 묶는다. 최신 GRP 검증은 요약에도 표시한다. |
-| arena (5) | `match → riichi → predictor → defense → rank` | match에 일정·시간, riichi에 상황별 선택, predictor에 버림패·부로·역, defense에 수비 비교·안전패·Q, rank에 종합 비교·GRP·종반을 묶는다. |
+| arena (5) | `match → riichi → predictor → defense → rank` | match에 일정·시간, riichi에 상황별 선택·34종 쯔모·hybrid 입력, predictor에 공개 상호작용·버림패·부로·역, defense에 수비 비교·안전패·Q, rank에 종합 비교·GRP·종반을 묶는다. |
 
 기본 `watch arena`의 `match`는 상대마다 최근 완료한 대결 한 건을 표시한다. 진행 중인 대결은 아래에 따로 표시한다. 화료율·방총률·리치율·부로율은 전체 좌석·국 기준이며, 선언율은 같은 국의 반복 기회까지 포함한 리치 가능 횟수 기준이다. 두 값은 WU/상대 순서의 백분율이다. 기존 대결 기록으로 계산하며 측정값이 없으면 `-`로 표시하거나 빈 열을 생략한다. 좁은 창에서는 4위율을 우선 표시하고 120열부터 1~4위율을 모두 보여 준다.
 
@@ -1262,7 +1295,8 @@ done
 | train | `prism` · `practice` | 슬롯별 비용·대안·채택·악화와 순위 국별 실행 수, 상세에서 유형 비교·국별 순위·공수·리치·설정 이력, 연습 성적 |
 | arena | `match` · `timing` | 양쪽 1~4위율, 평균순위 차이와 신뢰구간, 화료·방총·리치·부로율과 선언율, 좌석 배치별 성적, 대결 일정·진행 시간 |
 | arena | `overview` · `riichi` | WU·GRP·현재 순위의 4위 확률 오차와 양쪽 수비 비교, 리치 기회와 선언·보류 후 예측 |
-| arena | `rank` · `grp` · `endgame` | 행동별 순위 적중·NLL·Brier, 남3·4국과 서장 첫 진입별 GRP 검증, 4위 추락·탈출과 원인, 서입률·유국만관 건수 |
+| arena | `response` · `inputs` · `draw` | 상대 모델의 공개 상호작용 예측, hybrid 입력 경로별 제거와 별도 종국 대조, 34종 쯔모 전망 의존도 |
+| arena | `rank` · `grp` · `endgame` | 국 전후 GRP와 행동별 순위 헤드의 최종 4위 Brier·보상 RMSE, 행동별 순위 적중·NLL·Brier, 남3·4국과 서장 첫 진입별 GRP 검증, 4위 추락·탈출과 원인, 서입률·유국만관 건수 |
 | arena | `q` · `defense` · `diagnosis` | 오라클 Q와 Actor 상위 3패의 회피 가능성, 양쪽 실제 방총, 각자 손패에서 WU가 고른 최저 위험패와 실제 타패의 론 노출 차이 |
 | arena | `situations` · `safety` | 선제·추격·다마·샨텐·타점·역·남4국, 안전패 유무와 선택 |
 | arena | `predictor` · `river` · `meld` · `yaku` | WU가 본 텐파이·대기·보유·울기·상대 타점, 지원 시 샨텐·유효패·대기 폭, 버림패 주변, 부로별 역과 상대 역 |

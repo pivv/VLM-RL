@@ -1052,7 +1052,11 @@ class PairedPipeline:
         sources=0,
         arm_budget=0,
         joined=False,
+        refill_parts=3,
     ):
+        if refill_parts not in (3, 4):
+            raise ValueError("PRISM refill_parts must be 3 or 4")
+        self.refill_parts = refill_parts
         self.pool = None
         if joined:
             from experiments.mahjong_wu_branches import Pool
@@ -1166,15 +1170,15 @@ class PairedPipeline:
         while len(self.active) < self.max_waves and self.waiting:
             topping_up = len(self.active) >= self.capacity
             until = self.cuts[0] - self.launched if self.cuts else None
-            # Start with two dense waves. Then admit a third-budget refill
+            # Start with two dense waves. Then admit smaller refills
             # instead of waiting for half of all arms to finish. Base the
             # cut on the FIFO position rather than a racing completion count.
             target = 2 * self.width
             if self.overlap and self.width >= 4 and self.waves >= 2:
-                target = 4 * self.width // 3
+                target = 4 * self.width // (self.refill_parts if self.dense else 3)
                 if self.dense and not drain and self.waves < 6:
                     # Small initial refills share inference with live games.
-                    # Later, keep one-third waves to amortize admissions and
+                    # Later, keep fixed waves to amortize admissions and
                     # settlement even when their transitions run together.
                     target = self.width
             if (
@@ -1183,6 +1187,7 @@ class PairedPipeline:
                 and not drain
                 and (self.running + target * self.repeats > self.budget)
             ):
+                accel.count("prism_block_live")
                 break
             # Charge actual arms against the historical two-action capacity.
             # Never split one root across waves or duplicate its anchor.
@@ -1197,6 +1202,7 @@ class PairedPipeline:
                     break
             short = used < target and n == until
             if not drain and not short and used < target and n == len(self.waiting):
+                accel.count("prism_block_roots")
                 break
             size = used * self.repeats
             if (
@@ -1204,6 +1210,7 @@ class PairedPipeline:
                 and self.running
                 and self.running + size > self.budget
             ):
+                accel.count("prism_block_live")
                 break
             # Finished arms retain their wall and roll-in offsets until
             # settlement of the whole wave. Bound that storage separately.
@@ -1212,6 +1219,7 @@ class PairedPipeline:
                 and self.resident
                 and sum(self.resident.values()) + size > 2 * self.budget
             ):
+                accel.count("prism_block_resident")
                 break
             if n == until:
                 self.cuts.popleft()
@@ -1232,6 +1240,10 @@ class PairedPipeline:
         """Stage each admitted wave exactly once before a shared inference."""
         self._admit(drain)
         if self.waiting:
+            if len(self.active) == self.max_waves:
+                accel.count("prism_block_waves")
+            accel.count("prism_queued_budget", self.budget)
+            accel.count("prism_queued_live", self.running)
             self.queued_budget += self.budget
             self.idle += max(0, self.budget - self.running)
             self.blocked += int(self.running * 2 < self.budget)

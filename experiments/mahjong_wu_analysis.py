@@ -25,12 +25,24 @@ SECTIONS = (
     "overview",
     "riichi",
     "draw",
+    "inputs",
+    "response",
     "rank",
     "grp",
     "endgame",
     "q",
     *AUDIT,
 )
+
+
+def needs_boundaries(row):
+    placement = row.get("placement", {})
+    base = placement.get("groups", {}).get("전체", {}).get("baseline", {})
+    return "GRP" in base and "boundaries" not in placement
+
+
+def needs_public(row, run):
+    return run.get("public_interaction") and row.get("audit") and "public" not in row
 
 
 def cached(out, game, *, draw=False):
@@ -77,6 +89,13 @@ def records(out, *, last=1, opponent=None, section=None, games=None, grp_blocked
         games, _ = completed(out)
     counts = Counter()
     selected, waiting = [], []
+    public = section in ("response", "inputs")
+    if public:
+        run = review.read(out / "run.json")
+        if not run.get(
+            "public_hybrid" if section == "inputs" else "public_interaction"
+        ):
+            return [], []
     for game in games:
         name = game["opponent"]
         if opponent and name != opponent:
@@ -84,6 +103,9 @@ def records(out, *, last=1, opponent=None, section=None, games=None, grp_blocked
         if last and counts[name] >= last:
             continue
         row = cached(out, game, draw=True) if section == "draw" else cached(out, game)
+        if public and (not row or "public" not in row):
+            waiting.append(f"{name}@{game['step']}")
+            continue
         if (
             section == "grp"
             and grp_blocked is not None
@@ -316,7 +338,7 @@ CORE = {
     "predictor": {"텐파이", "대기|텐파이", "론 가능·미확인", "울기"},
 }
 NOTES = {
-    "rank": "실제 WU 선택에서 반장 최종 순위. CI는 시드 쌍별 4위 Brier 차이, 음수면 WU 우세.",
+    "rank": "실제 WU 행동에서 반장 최종 순위. GRP는 국 시작 기준. WU−GRP 4위 Brier 차이가 음수면 WU 우세.",
     "grp": "남3·4국과 서1~4국 첫 진입 시 최종 4위 확률. 진행도 기준과 Brier 비교.",
     "diagnosis": "같은 손패에서 즉시 론 가능률 비교. 제한은 실제 선택보다 샨텐을 악화시키지 않는 후보.",
     "defense": "실방총은 실제 정산, 대안은 즉시 론 가능 여부. 이후 진행은 미측정.",
@@ -399,6 +421,10 @@ def render(rows, section, detail=False, *, grouped=False):
     if not rows:
         print("완료된 통합 분석 없음. arena-backfill 실행 후 자동 반영.")
         return
+    if section in ("response", "inputs"):
+        return public_results(rows, section, detail)
+    if section == "rank":
+        rank_boundaries(rows, detail)
     if section == "overview":
         overview(rows)
         show_missing(rows)
@@ -440,3 +466,175 @@ def render(rows, section, detail=False, *, grouped=False):
         print_table("대상", table)
     else:
         print("해당 측정 기록 없음")
+
+
+def rank_boundaries(rows, detail):
+    table, full, rewards = {}, {}, {}
+    for row in rows:
+        name = f"{row['opponent']}@{row['step']}"
+        if r := row.get("placement", {}).get("reward"):
+            rewards[name] = {
+                "좌석·국": f"{r['n']:,}",
+                "국 전 RMSE": f"{r['before']:.3f}",
+                "국 후 RMSE": f"{r['after']:.3f}",
+                "MSE 감소": f"{r['mse_gain']:+.2f}",
+                "시드 쌍 95% CI": _interval(r["mse_gain_ci"], 2),
+            }
+        b = row.get("placement", {}).get("boundaries")
+        if not b:
+            continue
+        table[name] = {
+            "행동": f"{b['before']['n']:,}",
+            **{
+                title: f"{b[k]['brier4']:.4f}"
+                for k, title in (
+                    ("before", "국 전 GRP"),
+                    ("action", "행동 WU"),
+                    ("after", "국 후 GRP"),
+                )
+            },
+            "후−전 95% CI": _interval(b["before"]["after_delta4_ci"], 4),
+            "후−WU 95% CI": _interval(b["action"]["after_delta4_ci"], 4),
+        }
+        for key, title in (
+            ("before", "국 전 GRP"),
+            ("action", "행동 WU"),
+            ("after", "국 후 GRP"),
+        ):
+            v = b[key]
+            full[f"{name} {title}"] = {
+                "적중": f"{v['top1']:.1%}",
+                "NLL": f"{v['nll']:.3f}",
+                "4분류 Brier": f"{v['brier']:.4f}",
+                "보상 RMSE": f"{v['rmse']:.3f}",
+            }
+    if rewards:
+        print(
+            "최종 순위 보상 예측 · WU 좌석당 국별 1건 · 마지막 국 제외 · MSE 감소가 양수면 국 후 GRP 개선"
+        )
+        print_table("대상", rewards)
+    if table:
+        print(
+            "반장 종료 국 제외 · 같은 WU 행동에서 최종 4위 Brier 비교 · 음수면 정산 후 GRP 우세"
+        )
+        print_table("대상", table)
+        if detail:
+            print(
+                "최종 순위 보상 RMSE는 +30/+15/0/−45 기준. 국 후 GRP는 다음 국 시작 점수판 사용."
+            )
+            print_table("대상", full)
+    elif any(needs_boundaries(r) for r in rows):
+        print("국 전후 GRP 비교 대기 · arena-backfill로 기존 자료 갱신")
+
+
+def public_results(rows, section, detail):
+    table = {}
+    if section == "inputs":
+        print(
+            "hybrid에서 한 경로씩 제거 · 후속 타패 재계산 · 정상→제거 · 종국 성적 미측정"
+        )
+        for row in rows:
+            for key, groups in row["public"]["inputs"].items():
+                for tag, c in groups.items():
+                    if not detail and tag != "전체":
+                        continue
+                    name = f"{row['opponent']}@{row['step']} {key} 제거 {tag}"
+                    n, offers = c["n"], c.get("offers", 0)
+                    mixed = c.get("mixed", 0)
+                    table[name] = {
+                        "결정": f"{n:,}",
+                        "재현": _pct(c["reproduced"], n),
+                        "행동 변경": _pct(c["changed"], n),
+                        "평균 TV": _pct(c["tv"], n),
+                        "패 변경": f"{c['cut']:,}" if "cut" in c else "-",
+                        "리치 기회": f"{offers:,}" if offers else "-",
+                        "선언율": f"{c['reach'] / offers:.1%}→{c['off'] / offers:.1%}"
+                        if offers
+                        else "-",
+                        "공존": f"{mixed:,}" if mixed else "-",
+                        "론 노출": f"{c['on_ron'] / mixed:.2%}→{c['off_ron'] / mixed:.2%}"
+                        if mixed
+                        else "-",
+                    }
+        print_table("대상", table)
+        print(
+            "both는 두 경로 모두 제거. 론 노출은 론패와 회피패가 공존한 타패에서 계산."
+        )
+        return
+    names = {
+        "release": "3타 내 보유패 방출",
+        "riichi": "다음 타패 리치",
+        "dama": "다음 타패 다마",
+        "draw": "쯔모",
+        "push": "밀기",
+        "fold": "내리기",
+        "switch": "밀기 후 내리기",
+        "hit": "방총",
+        "reversal": "방총 시 역전당함",
+        "call": "다음 타패 울기",
+    }
+    print("WU 타패가 통과한 국면 · 상대 모델 좌석 기준 · 방향은 행동 주체→대상")
+    for row in rows:
+        stats = row["public"]["response"]
+        label = f"{row['opponent']}@{row['step']}"
+        if not detail:
+            table[label] = {
+                title: f"{stats[key]['auc']:.3f}"
+                if stats.get(key, {}).get("auc") is not None
+                else "-"
+                for key, title in names.items()
+            }
+            continue
+        for prefix, direction in (
+            ("", "상대→WU"),
+            ("other_", "상대→상대"),
+            ("wu_", "WU→상대"),
+        ):
+            for key, title in names.items():
+                v = stats.get(prefix + key)
+                if not v or not v["n"]:
+                    continue
+                who = (
+                    "상대"
+                    if key in ("release", "riichi", "dama", "draw")
+                    else direction
+                )
+                table[f"{label} {who} {title}"] = {
+                    "AUC": f"{v['auc']:.3f}" if v["auc"] is not None else "-",
+                    "Brier": f"{v['brier']:.4f}",
+                    "예측/실측": f"{v['mean_p']:.2%}/{v['positive'] / v['n']:.2%}",
+                    "양성/표본": f"{v['positive']:,}/{v['n']:,}",
+                }
+    print_table("대상" if detail else "AUC 상대→WU", table)
+
+
+def pair_results(out, *, last, opponent):
+    """Read completed paired hanchans independently of the arena schedule."""
+    table, seen = {}, Counter()
+    for path in sorted((out / "pair-audit").glob("*/*/*-no-*.json"), reverse=True):
+        data = review.read(path)
+        cfg, stats = data["config"], data["summary"]
+        name, key = cfg["opponent"], cfg["variant"]
+        if opponent and opponent != name:
+            continue
+        if last and seen[name, key] >= last:
+            continue
+        seen[name, key] += 1
+        fields = {"쌍": f"{stats['pairs']:,}", "경로 불일치": str(stats["unexpected"])}
+        for k, label, places in (
+            ("rank", "평균순위", 3),
+            ("dan", "7단 pt", 2),
+            ("last", "4위율(%p)", 2),
+        ):
+            values = stats[k]
+            fields[label + " Δ [95% CI]"] = (
+                f"{values['delta']:+.{places}f} " + _interval(values["ci"], places)
+            )
+        table[f"{name}@{cfg['step']} {key} 제거 {cfg['start']}/{cfg['device']}"] = (
+            fields
+        )
+    if table:
+        print(
+            "별도 종국 대조 · 한 자리만 변경 · 제거−사용 · 평균순위와 4위율은 양수, 7단 pt는 음수면 사용 우세"
+        )
+        print_table("상대·회차·조건·시드", table)

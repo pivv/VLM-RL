@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from functools import lru_cache
+from itertools import pairwise
 
 import numpy as np
 import torch
@@ -13,6 +14,7 @@ from experiments.mahjong_opponent_probe import auc
 from experiments.mahjong_pairs import play_match
 from experiments.mahjong_vs_sl import choose_greedy
 from experiments.mahjong_wu_display import cells
+from experiments.mahjong_wu_scale import WU_UTILITY
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import placement, wt_batch
 from vlm_rl.envs.mahjong.policy import FACE
@@ -109,6 +111,41 @@ def replay(data, moves, model, batch):
     return np.concatenate(rows), greedy, choices, selected
 
 
+def scoreboards(match):
+    scores = [25000] * 4
+    for hand in match["rounds"]:
+        yield (8, hand["round"], hand["honba"], *scores)
+        scores = hand["scores"]
+
+
+def reward_rows(match, owners):
+    """One row per WU seat per nonterminal hand, even without a decision."""
+    for before, after in pairwise(scoreboards(match)):
+        for seat, own in enumerate(owners):
+            if own:
+                yield match["seed"], seat, match["ranks"][seat] - 1, before, after
+
+
+@torch.inference_mode()
+def reward_accuracy(rows, judge):
+    seeds, seats, ranks, before, after = map(np.asarray, zip(*rows, strict=True))
+    boards, index = np.unique(np.vstack((before, after)), axis=0, return_inverse=True)
+    utility = np.asarray(WU_UTILITY) / 1000
+    expected = judge(torch.as_tensor(boards)).ranks.numpy() @ utility
+    pre, post = (expected[i, seats] for i in np.split(index, 2))
+    target = utility[ranks]
+    # No advance leaves the prior expectation unchanged. Score both against
+    # the same terminal utility, pairing the two lineups of every seed.
+    a, b = (pre - target) ** 2, (post - target) ** 2
+    return {
+        "n": len(rows),
+        "before": float(np.sqrt(a.mean())),
+        "after": float(np.sqrt(b.mean())),
+        "mse_gain": float((a - b).mean()),
+        "mse_gain_ci": paired_interval(seeds, a - b),
+    }
+
+
 def extract(data, moves, forecasts):
     match = data["match"]
     rows, greedy, choices, selected = forecasts
@@ -125,6 +162,7 @@ def extract(data, moves, forecasts):
             raise ValueError(f"국 정산 순위 확률 오류  {match['seed']}")
         hand_probs /= mass
     seen = set()
+    boards = list(scoreboards(match))
     for i, move in enumerate(moves.values()):
         if choices[i][move["index"]] != move["action"]:
             raise ValueError("순위 예측과 실제 행동 불일치")
@@ -132,8 +170,9 @@ def extract(data, moves, forecasts):
             continue
         seat, deal = move["seat"], move["deal"]
         hand = match["rounds"][deal]
-        scores = match["rounds"][deal - 1]["scores"] if deal else [25000] * 4
-        board = (8, hand["round"], hand["honba"], *scores)
+        board = boards[deal]
+        scores = board[3:]
+        after = boards[deal + 1] if deal + 1 < len(boards) else None
         tags = ["전체"]
         key = (seat, hand["round"])
         if hand["round"] in (6, 7) and key not in seen:
@@ -160,6 +199,7 @@ def extract(data, moves, forecasts):
             (placement.index(hand["scores"], seat), hand_probs[i])
             if hand_probs is not None
             else None,
+            after,
         )
 
 
@@ -190,9 +230,35 @@ def paired_interval(seeds, differences):
     return np.quantile(delta, [0.025, 0.975]).tolist()
 
 
+def boundaries(seeds, seats, y, before, action, after, judge):
+    """One common set of actions. Never reveal a terminal result to the GRP."""
+    ix = np.array([i for i, board in enumerate(after) if board is not None], dtype=int)
+    if not len(ix):
+        return {}
+    boards, inv = np.unique([after[i] for i in ix], axis=0, return_inverse=True)
+    post = judge(torch.as_tensor(boards)).ranks.numpy()[inv, seats[ix]].astype(float)
+    truth = y[ix]
+    utility = np.asarray(WU_UTILITY) / 1000
+    errors = {}
+    report = {}
+    for key, pred in (("before", before[ix]), ("action", action[ix]), ("after", post)):
+        errors[key] = (pred[:, 3] - (truth == 3)) ** 2
+        report[key] = dict(
+            metrics(pred, truth),
+            rmse=float(np.sqrt(np.mean((pred @ utility - utility[truth]) ** 2))),
+        )
+    for key in ("action", "before"):
+        report[key]["after_delta4_ci"] = paired_interval(
+            seeds[ix], errors["after"] - errors[key]
+        )
+    return report
+
+
 @torch.inference_mode()
 def summarize(observations, judge):
-    seeds, boards, seats, y, p, tags, matched, hand = zip(*observations, strict=True)
+    seeds, boards, seats, y, p, tags, matched, hand, after = zip(
+        *observations, strict=True
+    )
     has_hand = np.array([row is not None for row in hand])
     seeds, seats, y, p = map(np.asarray, (seeds, seats, y, p))
     boards, inv = np.unique(boards, axis=0, return_inverse=True)
@@ -234,7 +300,12 @@ def summarize(observations, judge):
                 baseline["현재 순위"][indices], np.asarray(truth)
             )["brier4"]
         result[key] = row
-    return {"groups": result, "matched": int(sum(matched)), "pairs": len(set(seeds))}
+    report = {"groups": result, "matched": int(sum(matched)), "pairs": len(set(seeds))}
+    if "GRP" in baseline:
+        report["boundaries"] = boundaries(
+            seeds, seats, y, baseline["GRP"], p, after, judge
+        )
+    return report
 
 
 def display(reports):
@@ -332,7 +403,7 @@ def evaluate(args, jobs, read_game, judge, *, model_factory=None, display_result
         by_rival[job[2]["opponent"]].append(job)
     reports = {}
     for name, games in by_rival.items():
-        observations = []
+        observations, rewards = [], []
         hits = 0
         for j, job in enumerate(games):
             if j == 1 or j % 8 == 0:
@@ -341,6 +412,8 @@ def evaluate(args, jobs, read_game, judge, *, model_factory=None, display_result
                     flush=True,
                 )
             data, owners = read_game(job)
+            if judge is not None and judge != grp.PROGRESS:
+                rewards.extend(reward_rows(data["match"], owners))
             moves = {
                 i: r
                 for i, r in enumerate(data["moves"])
@@ -357,6 +430,8 @@ def evaluate(args, jobs, read_game, judge, *, model_factory=None, display_result
         if not observations:
             raise ValueError(f"{name} 평가 가능한 WU 행동 없음")
         reports[name] = dict(summarize(observations, judge), cached_games=hits)
+        if rewards:
+            reports[name]["reward"] = reward_accuracy(rewards, judge)
     if display_results:
         display(reports)
     return reports

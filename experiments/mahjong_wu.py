@@ -1024,6 +1024,7 @@ def watch(args, info):
             "rank_prism",
             "rank_prism_version",
             "prism_response_weight",
+            "prism_refill_parts",
             "prism_keep",
             "prediction_prism_rate",
             "pao_prism_rate",
@@ -1038,6 +1039,7 @@ def watch(args, info):
             env={
                 **os.environ,
                 "WU_PRISM_ACTIONS": session["prism_actions"],
+                "WU_PRISM_REFILL_PARTS": str(session.get("prism_refill_parts", 3)),
                 "WU_PRISM_RESPONSE_WEIGHT": str(
                     session.get("prism_response_weight", 0)
                 ),
@@ -1168,6 +1170,9 @@ def train(args):
     from experiments.rollout_pool import lock
 
     prism_actions = os.getenv("WU_PRISM_ACTIONS", "seven")
+    refill_parts = int(os.getenv("WU_PRISM_REFILL_PARTS", "3"))
+    if refill_parts not in (3, 4):
+        raise ValueError("WU_PRISM_REFILL_PARTS must be 3 or 4")
     if prism_actions not in ("seven", "six", "wide", "pair"):
         raise ValueError("WU_PRISM_ACTIONS must be seven, six, wide or pair")
 
@@ -1335,6 +1340,7 @@ def train(args):
                 "collection": info.get("collection"),
                 "rolling_preview": os.getenv("WU_ROLLING_PREVIEW") == "1",
                 "prism_overlap": os.getenv("WU_PRISM_OVERLAP", "1") != "0",
+                "prism_refill_parts": refill_parts,
                 "prism_actions": prism_actions,
                 "rank_utility": info.get("rank_utility"),
                 "rank_prism": rank_prism,

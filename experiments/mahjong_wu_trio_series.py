@@ -142,3 +142,106 @@ def combine(old, new, first, start):
         merged["rates"].append(list(arena_rates(side, behavior)))
     merged["rank_gap"] = merged["A"]["avg_rank"] - merged["B"]["avg_rank"]
     return merged
+
+
+def dan_points(side):
+    from experiments.mahjong_wu_arena_report import DAN
+
+    ranks = side.get("ranks")
+    if not ranks or not sum(ranks):
+        return side.get("dan")
+    return sum(x * y for x, y in zip(DAN, ranks, strict=True)) / sum(ranks)
+
+
+def dan_block(rows, start):
+    """Joint payoff histogram. Each model gets four seats per seed per matchup."""
+    from collections import Counter
+
+    from experiments.mahjong_wu_arena_report import DAN
+
+    scores = {}
+    for j, row in enumerate(rows):
+        items = review.read(Path(row["folder"]) / "paired.json")["seeds"]
+        end = start + arena.requested_pairs(row)
+        if len(items) != row["pairs"]:
+            raise ValueError("7단 시드 쌍 수 불일치")
+        for item in items:
+            seed = item["seed"]
+            a, b = item["ranks"]
+            if not (start <= seed < end and 1 <= a <= 4 and 1 <= b <= 4):
+                raise ValueError("7단 시드 또는 순위 범위 불일치")
+            values = scores.setdefault(seed, [None] * 3)
+            if values[j] is not None:
+                raise ValueError("7단 시드 중복")
+            # On the second table A owns every rank except B's solo rank.
+            values[j] = DAN[a - 1] - DAN[b - 1]
+    return Counter(map(tuple, scores.values()))
+
+
+def dan_report(total, first, folder, previous=None, block=None, start=None):
+    """Pool disjoint blocks. Bootstrap a wall jointly across the three duels."""
+    from collections import Counter
+
+    import numpy as np
+
+    rows = total["rows"]
+    if previous and previous.get("dan"):
+        hist = Counter({tuple(v): n for v, n in previous["dan"]["hist"]})
+        hist.update(dan_block(block, start))
+    elif total["cycles"] == 1:
+        hist = dan_block(rows, first)
+    else:
+        # Upgrade old totals from small per-seed files, without replaying games.
+        hist = Counter()
+        cursor = first
+        for cycle in range(total["cycles"]):
+            part = []
+            for row in rows:
+                path = (
+                    Path(row["folder"])
+                    if cycle == 0
+                    else (folder / str(cursor) / f"{row['a']}-vs-{row['b']}")
+                )
+                part.append(
+                    dict(review.read(path / "comparison.json"), folder=str(path))
+                )
+            hist.update(dan_block(part, cursor))
+            cursor += max(map(arena.requested_pairs, part))
+        if cursor != total["next_seed"]:
+            raise ValueError("7단 누적 시드 범위 불일치")
+    values = np.asarray(list(hist), float)
+    n = np.asarray(list(hist.values()))
+    valid = np.isfinite(values).astype(float)
+    values = np.nan_to_num(values) / 4
+    sizes = n @ valid
+    if not np.array_equal(sizes, [row["pairs"] for row in rows]):
+        raise ValueError("7단 누적 쌍 수 불일치")
+    means = (n @ values) / sizes
+    for row, score in zip(rows, means, strict=True):
+        if any(
+            not np.isclose(dan_points(row[k]), expected)
+            for k, expected in (("A", score), ("B", -score))
+        ):
+            raise ValueError("7단 시드와 좌석 정산 불일치")
+    rng = np.random.default_rng(1222)
+    draws = rng.multinomial(n.sum(), n / n.sum(), size=5000)
+    counts = draws @ valid
+    samples = (draws @ values) / np.where(counts, counts, np.nan)
+
+    def ci(x):
+        if not np.isfinite(x).all():
+            return None
+        return np.quantile(x, [0.025, 0.975]).tolist()
+
+    by_name = {}
+    for j, row in enumerate(rows):
+        row["dan_gap_95"] = ci(samples[:, j] * 2) if sizes[j] >= 2 else None
+        for name, sign in ((row["a"], 1), (row["b"], -1)):
+            by_name.setdefault(name, []).append(sign * samples[:, j])
+    total["dan"] = {
+        "hist": list(hist.items()),
+        "ci": {
+            name: ci(sum(x) / 2) if min(sizes) >= 2 else None
+            for name, x in by_name.items()
+        },
+    }

@@ -56,7 +56,14 @@ def acceleration(samples):
                 k: v
                 for k, v in sample.get("native", {}).items()
                 if k.startswith(
-                    ("graph_", "eager_", "compiled_ticks_", "compile_fallback")
+                    (
+                        "graph_",
+                        "eager_",
+                        "compiled_ticks_",
+                        "compile_fallback",
+                        "prism_block_",
+                        "prism_queued_",
+                    )
                 )
                 or k
                 in (
@@ -151,6 +158,15 @@ def acceleration_text(stats):
         )
     if roots := stats.get("prism_sorted_roots"):
         text += f"  잔여 패산별 정렬 {roots:,}지점"
+    if budget := stats.get("prism_queued_budget"):
+        text += f"  PRISM 대기 중 가동 {stats.get('prism_queued_live', 0) / budget:.1%}  보충 대기 사유(회)"
+        for key, label in (
+            ("live", "가동 상한"),
+            ("resident", "정산 대기 포함 상한"),
+            ("waves", "묶음 상한"),
+            ("roots", "후보 부족"),
+        ):
+            text += f"  {label} {stats.get('prism_block_' + key, 0):,}"
     if not text and total:
         text = f"기본 추론 {total:,}회"
     return text.strip()

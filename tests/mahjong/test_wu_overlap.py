@@ -311,3 +311,34 @@ def test_prism_drain_groups_only_unstarted_roots_by_public_remaining(monkeypatch
     assert issued == roots[:first] + tail
     assert p.completed == p.launched == len(roots)
     assert not p.pending_steps and not p.cuts
+
+
+@pytest.mark.parametrize("parts", [3, 4])
+def test_dense_refill_size_and_block_counters(monkeypatch, parts):
+    from experiments.mahjong_wu_profile import acceleration, acceleration_text
+    from vlm_rl.envs.mahjong import latency
+
+    monkeypatch.setenv("WU_COLLECT_REFILL", "1")
+    launched = []
+
+    def run(group):
+        n = sum(len(root.actions) for root in group) * 2
+        launched.append(n)
+        yield n
+        yield joint.Pending(n // 2, [], n // 2)
+        yield n // 2
+
+    p = PairedPipeline(
+        48, run, sources=1, repeats=2, arm_budget=192, refill_parts=parts
+    )
+    roots = [SimpleNamespace(actions=(0, 1)) for _ in range(400)]
+    p.publish((roots,))
+    with latency.collect() as timer:
+        timer.start("prism")
+        while p.tick(drain=True) is not None:
+            p.flush()
+            assert p.running <= 192 and sum(p.resident.values()) <= 384
+        text = acceleration_text(acceleration([{"native": timer.native}]))
+    assert launched[:3] == [96, 96, 192 // parts]
+    assert sum(launched) == 1600 and p.completed == len(roots)
+    assert "보충 대기 사유" in text and "가동 상한" in text

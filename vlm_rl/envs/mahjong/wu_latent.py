@@ -99,16 +99,20 @@ def trim(model, name, value):
     return value[:, indices].contiguous()
 
 
+def remove_probabilities(model):
+    for prefix in DROPPED:
+        parent, _, key = prefix[:-1].rpartition(".")
+        setattr(model.get_submodule(parent), key, None)
+    for name in INPUTS:
+        layer = model.get_submodule(name)
+        layer.weight = nn.Parameter(trim(model, name, layer.weight.detach()))
+        layer.in_features = layer.weight.size(1)
+    model.actor_decoder.forecast.facts_only = True
+
+
 def install(model, width):
     """Attach latent projections, trimming probability inputs only in latent-only runs."""
     if model.latent_only:
-        for prefix in DROPPED:
-            parent, _, key = prefix[:-1].rpartition(".")
-            setattr(model.get_submodule(parent), key, None)
-        for name in INPUTS:
-            layer = model.get_submodule(name)
-            layer.weight = nn.Parameter(trim(model, name, layer.weight.detach()))
-            layer.in_features = layer.weight.size(1)
-        model.actor_decoder.forecast.facts_only = True
+        remove_probabilities(model)
     model.opponents.tiles.export_latents = True
     model.actor_latent = PublicInput(width)

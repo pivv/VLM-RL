@@ -1,4 +1,4 @@
-"""Paired hanchans with only the focal WU's personal forecasts masked."""
+"""Paired hanchans with a single focal WU intervention."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -121,7 +121,9 @@ def observe(c, table, on, off, modes):
 
 
 class Probe:
-    def __init__(self):
+    def __init__(self, variant=None, no_prob=None):
+        self.variant = variant
+        self.no_prob = no_prob
         self.counts = defaultdict(Counter)
         self.first_change = {}
 
@@ -144,10 +146,14 @@ class Probe:
             observe(self.counts[job], t, a, b, m)
         return on
 
-    @staticmethod
-    def masked(model, tables, jobs):
+    def masked(self, model, tables, jobs):
         # Encode again inside the intervention so the chi/pon and declaration
         # follow-up discard proposals can change as well.
+        if self.variant:
+            from experiments.mahjong_wu_public_audit import masked
+
+            with masked(model, self.no_prob, self.variant) as actor:
+                return batch.decisions(actor, tables)
         with remove_forecasts(model, "no_pair"):
             return batch.decisions(model, tables)
 
@@ -186,7 +192,8 @@ def prefix_matches(moves, other, seat, expected):
 
 def play_block(args, name, players, jobs):
     policies, external, events = players
-    probe = Probe()
+    variant = getattr(args, "variant", None)
+    probe = Probe(variant, getattr(args, "no_prob", None))
     original = {}
     rows = {}
 
@@ -211,7 +218,7 @@ def play_block(args, name, players, jobs):
         ("사용", probe.normal, collect),
         ("제거", probe.masked, compare),
     ):
-        print(f"{name}  나 vs 상대 {title}  {len(jobs)}반장", flush=True)
+        print(f"{name}  {variant or '나 vs 상대'} {title}  {len(jobs)}반장", flush=True)
         batch.play(
             jobs,
             "wu",
@@ -233,6 +240,7 @@ def play_block(args, name, players, jobs):
 
 METRICS = {
     "rank": ("평균순위", None),
+    "dan": ("7단 pt", None),
     "last": ("4위율", None),
     "score": ("반장 순점수", None),
     "win": ("화료율", "hands"),
@@ -268,19 +276,21 @@ def summarize(rows):
     weights = rng.multinomial(n, np.full(n, 1 / n), size=2000).astype(float)
     for key, (_, denominator) in METRICS.items():
 
-        def values(row, side):
+        def values(row, side, key=key, denominator=denominator):
             if key == "mixed":
                 return [
                     row["actions"].get(side + "_ron", 0),
                     row["actions"].get("mixed", 0),
                 ]
             game = row[side]
+            if key == "dan":
+                return [arena.DAN[game["rank"] - 1], 1]
             return [game[key], game[denominator] if denominator else 1]
 
         data = np.asarray(
             [[values(r, s) for s in ("on", "off")] for r in rows], dtype=float
         )
-        scale = 1 if key in ("rank", "score") else 100
+        scale = 1 if key in ("rank", "score", "dan") else 100
         num, den = data.sum(axis=0).T
         if not den.all():
             continue
@@ -298,14 +308,16 @@ def summarize(rows):
     return stats
 
 
-def display(name, stats):
+def display(name, stats, variant=None):
     def fraction(k, total):
         return (
             f"{c[k]:,}/{c[total]:,} ({100 * c[k] / c[total]:.2f}%)" if c[total] else "-"
         )
 
     c = Counter(stats["actions"])
-    print(f"\n{name}  {stats['pairs']:,}쌍  WU 한 자리의 나 vs 상대 입력만 변경")
+    print(
+        f"\n{name}  {stats['pairs']:,}쌍  WU 한 자리의 {variant or '나 vs 상대'} 입력만 변경"
+    )
     print(
         f"같은 국면  선택 변경 {fraction('changed', 'decisions')}  타패 변경 {fraction('tile_changed', 'cuts')}  선언만 변경 {c['declaration_only']:,}"
     )
@@ -341,7 +353,7 @@ def display(name, stats):
             f"{title}{' ' * width}{m['on']:8,.{d}f}  {m['off']:9,.{d}f}  {m['delta']:+10,.{d}f}  {interval}"
         )
     print(
-        "순위·4위율·방총률 차이가 양수면 사용 우세. 비율은 %, 차이는 %p. 론 노출은 즉시 론 가능 여부."
+        "순위·4위율·방총률 차이가 양수면 사용 우세. 7단 pt는 음수면 사용 우세. 비율은 %, 차이는 %p. 론 노출은 즉시 론 가능 여부."
     )
     print(
         "변경은 정상 경로의 같은 국면에서 비교. 종국은 같은 시드·좌석에서 각각 끝까지 대국."
@@ -351,7 +363,9 @@ def display(name, stats):
 def evaluate(args, step, digest, model, name):
     folder = args.out / "pair-audit" / f"{step:04}-{digest[:10]}" / name
     folder.mkdir(parents=True, exist_ok=True)
-    report = folder / f"{args.start}-{args.device}.json"
+    variant = getattr(args, "variant", None)
+    suffix = f"-no-{variant}" if variant else ""
+    report = folder / f"{args.start}-{args.device}{suffix}.json"
     config = dict(
         version=2,
         step=step,
@@ -360,6 +374,8 @@ def evaluate(args, step, digest, model, name):
         start=args.start,
         device=args.device,
     )
+    if variant:
+        config["variant"] = variant
     with lock(report.with_suffix(".lock"), wait=False):
         data = review.read(report) if report.exists() else dict(config=config, rows=[])
         if data["config"] != config:
@@ -392,7 +408,7 @@ def evaluate(args, step, digest, model, name):
             if len(rows) == args.pairs
             else summarize(rows[: args.pairs])
         )
-        display(name, result)
+        display(name, result, variant)
         print(f"결과 {report}  누적 {len(rows)}쌍")
 
 
@@ -409,6 +425,11 @@ def main(argv=None):
         default=["self"],
     )
     p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    p.add_argument(
+        "--remove",
+        choices=("prob", "latent", "both", "all"),
+        help="hybrid 제거 대상. 기본은 세 조건 각각 비교",
+    )
     p.add_argument("--pairs", type=int, default=32)
     p.add_argument("--start", type=int, default=1000870000)
     p.add_argument("--workers", type=int, default=2)
@@ -418,7 +439,7 @@ def main(argv=None):
         data = review.read(args.from_report)
         config = data["config"]
         print(f"WU 저장 {config['step']}회 {config['sha256'][:10]}  {config['device']}")
-        display(config["opponent"], data["summary"])
+        display(config["opponent"], data["summary"], config.get("variant"))
         return
     if (
         min(args.pairs, args.workers, args.tables) < 1
@@ -433,13 +454,23 @@ def main(argv=None):
         print("시작 좌석을 균등하게 하려면 --pairs를 4의 배수로 지정하세요.")
     torch.set_num_threads(1)
     step, digest, model = checkpoint(args.out, args.step)
-    check_model(model)
+    if not getattr(model, "public_hybrid", False):
+        if args.remove:
+            p.error("--remove는 hybrid 저장본에서만 사용할 수 있습니다.")
+        check_model(model)
     model.to(args.device)
     print(
         f"WU 저장 {step}회 {digest[:10]}  {args.device}  상대당 {args.pairs}쌍  상대 세 자리 고정"
     )
+    variants = [None]
+    if getattr(model, "public_hybrid", False):
+        from experiments.mahjong_wu_public_audit import VARIANTS, stripped
+
+        variants = VARIANTS if args.remove in (None, "all") else [args.remove]
+        args.no_prob = stripped(model) if args.remove != "latent" else None
     for name in dict.fromkeys(args.opponents):
-        evaluate(args, step, digest, model, name)
+        for args.variant in variants:
+            evaluate(args, step, digest, model, name)
 
 
 if __name__ == "__main__":

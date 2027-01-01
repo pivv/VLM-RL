@@ -758,3 +758,26 @@ def test_partial_standings_and_equal_opponent_weight(capsys, monkeypatch):
     assert "1위" not in text
     trio.standings(2_256_896, games)
     assert "1위 hybrid 2.422 | 공동 2위 prob·latent 2.539" in capsys.readouterr().out
+
+
+def test_dan_ci_keeps_shared_seeds_and_upgrades_previous_totals(args):
+    args.once = False
+    # All three matchups use identical rank pairs. The middle model's
+    # opponent-balanced score cancels exactly in every bootstrap replicate.
+    for _ in range(2):
+        jobs, _ = compare(args)
+        for job in jobs:
+            complete_duel(job)
+    _, result = compare(args)
+    assert not result["warnings"]
+    rows = result["results"]
+    assert trio.averages(rows, "dan") == {"prob": 5.625, "latent": 0, "hybrid": -5.625}
+    assert rows[0]["dan_ci"]["latent"] == [0, 0]
+    assert 0 < rows[0]["dan_gap_95"][0] < 11.25 < rows[0]["dan_gap_95"][1]
+    path = next(args.out.glob("*/series-*/totals.json"))
+    data = trio.review.read(path)
+    data.pop("dan")
+    for r in data["rows"]:
+        r.pop("dan_gap_95")
+    write_json(path, data)
+    assert compare(args)[1]["results"] == rows

@@ -430,6 +430,74 @@ def prepare(args, game, source, checkpoint):
 
 @torch.inference_mode()
 def rebuild(args, game, source, checkpoint):
+    from experiments import mahjong_wu_placement as placement
+    from experiments import mahjong_wu_rank_audit as rank
+
+    done = rebuild_base(args, game, source, checkpoint)
+    row = analysis.cached(args.out, game)
+    if not row:
+        return done
+    run = review.read(args.out / "run.json")
+    public = analysis.needs_public(row, run)
+    boundaries = analysis.needs_boundaries(row)
+    if not (public or boundaries):
+        return done
+    options, jobs, folder, digest = paired_jobs(args, game, source)
+    path = report.forecast_folder(args.out, game) / "analysis.json"
+    step, name = game["step"], game["opponent"]
+
+    def model():
+        loaded = checkpoint.get(folder, digest)
+        if loaded is None:
+            raise MissingCheckpoint
+        return loaded
+
+    # Upgrade old summaries in place. No rerun of the oracle, draw gate
+    # or predictor when the match archives already contain the readings.
+    if boundaries:
+        if step in checkpoint.grps:
+            judge, _ = checkpoint.grps[step]
+        else:
+            judge, _ = rank.evaluator(args.out, step, sources=checkpoint.grp_sources)
+        if judge is None:
+            print(f"{step}회 {name}  국 전후 비교용 당시 GRP 없음", flush=True)
+            done = False
+        else:
+            options.audit = jobs[0][1].parent.parent
+            options.step = step
+            try:
+                reports = placement.evaluate(
+                    options,
+                    jobs,
+                    rank.read_game,
+                    judge,
+                    model_factory=model,
+                    display_results=False,
+                )
+            except MissingCheckpoint:
+                done = False
+            else:
+                row["placement"] = reports[name]
+                _, row["sections"]["rank"] = capture(placement.display, reports)
+                write_json(path, row)
+    if public:
+        from experiments import mahjong_wu_public_audit
+
+        if any(not job[1].is_file() for job in jobs):
+            jobs, pairs = prepare(args, game, source, checkpoint)
+            if pairs is None:
+                return False
+        try:
+            hybrid = model() if run.get("public_hybrid") else None
+        except MissingCheckpoint:
+            return False
+        row["public"] = mahjong_wu_public_audit.evaluate(jobs, hybrid, args.batch)
+        write_json(path, row)
+    return done
+
+
+@torch.inference_mode()
+def rebuild_base(args, game, source, checkpoint):
     from experiments import mahjong_wu_audit_report as detail
     from experiments import mahjong_wu_placement as placement
     from experiments import mahjong_wu_rank_audit as rank

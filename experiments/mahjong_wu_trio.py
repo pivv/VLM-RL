@@ -163,6 +163,12 @@ def cycle_jobs(args, count, models, latest, summary):
     folder = args.out / str(count) / f"series-{identity}-{args.start}"
     state = folder / "totals.json"
     total = review.read(state) if state.exists() else None
+    if total and not total.get("dan"):
+        try:
+            series.dan_report(total, args.start, folder)
+            write_json(state, total)
+        except (OSError, ValueError, KeyError) as exc:
+            summary["warnings"].append(f"7단 CI 복원 보류  {count:,}반장  {exc}")
     while True:
         cycle = total["cycles"] + 1 if total else 1
         start = total["next_seed"] if total else args.start
@@ -175,6 +181,7 @@ def cycle_jobs(args, count, models, latest, summary):
         rows, jobs = block(args, count, models, folder, start, pairs, cycle)
         if jobs:
             break
+        previous, part = total, rows
         if total:
             rows = [
                 series.combine(old, new, args.start, start)
@@ -184,11 +191,18 @@ def cycle_jobs(args, count, models, latest, summary):
         # entire new cycle, never a mixture of different seed counts.
         offset = max(arena.requested_pairs(r) for r in rows)
         total = {"cycles": cycle, "next_seed": args.start + offset, "rows": rows}
+        try:
+            series.dan_report(total, args.start, folder, previous, part, start)
+        except (OSError, ValueError, KeyError) as exc:
+            summary["warnings"].append(f"7단 CI 집계 보류  {count:,}반장  {exc}")
+            for row in rows:
+                row.pop("dan_gap_95", None)
         folder.mkdir(parents=True, exist_ok=True)
         write_json(state, total)
     if total:
         summary["results"].extend(
-            dict(row, cycles=total["cycles"]) for row in total["rows"]
+            dict(row, cycles=total["cycles"], dan_ci=total.get("dan", {}).get("ci", {}))
+            for row in total["rows"]
         )
     # Finish an open cycle before switching to a newer checkpoint. Give every
     # historical checkpoint a first pass before repeating the newest one.
@@ -238,14 +252,19 @@ def comparisons(args, runs, summary):
 
 
 @lru_cache(maxsize=4096)
-def _ready(out, step, name, source, draw, inode, modified):
+def _ready(out, step, name, source, draw, inode, modified, public):
     """Keep only a validity bit per report between polls."""
     game = {"step": step, "opponent": name, "forecast_key": source}
     cached = analysis.cached(out, game, draw=draw)
-    return bool(cached and not cached.get("missing"))
+    if not cached or cached.get("missing"):
+        return False
+    return draw or not (
+        analysis.needs_boundaries(cached)
+        or analysis.needs_public(cached, {"public_interaction": public})
+    )
 
 
-def ready(out, game, draw):
+def ready(out, game, draw, public=False):
     path = forecast_folder(out, game) / ("draw-gate.json" if draw else "analysis.json")
     try:
         st = path.stat()
@@ -259,6 +278,7 @@ def ready(out, game, draw):
         draw,
         st.st_ino,
         st.st_mtime_ns,
+        public,
     )
 
 
@@ -270,13 +290,14 @@ def backfills(args, runs, summary):
         if not review.latest(out):
             continue
         games, _ = analysis.completed(out)
+        public = review.read(out / "run.json").get("public_interaction", False)
         for game in games:
             if game["error"]:
                 continue
             step, opponent = game["step"], game["opponent"]
             for draw in (False, True) if args.draw else (False,):
                 total += 1
-                if ready(out, game, draw):
+                if ready(out, game, draw, public):
                     done += 1
                     continue
                 kind = "draw" if draw else "full"
@@ -329,7 +350,10 @@ def averages(games, metric):
     scores = {name: [] for name in NAMES}
     for row in games:
         for side in ("a", "b"):
-            scores[row[side]].append(row[side.upper()].get(metric))
+            result = row[side.upper()]
+            scores[row[side]].append(
+                series.dan_points(result) if metric == "dan" else result.get(metric)
+            )
     return {
         name: sum(values) / 2 if len(values) == 2 and None not in values else None
         for name, values in scores.items()
@@ -370,6 +394,7 @@ def history(grouped, limit):
             continue
         ranks = averages(games, "avg_rank")
         points = averages(games, "net_score")
+        dan = averages(games, "dan")
         best = min(ranks.values())
         row = {
             "바퀴": f"{games[0].get('cycles', 1):,}",
@@ -378,7 +403,8 @@ def history(grouped, limit):
         }
         for name in NAMES:
             score = f"{points[name]:+,.0f}" if points[name] is not None else "-"
-            row[f"{name} 순위/순점"] = f"{ranks[name]:.3f}/{score}"
+            pt = f"{dan[name]:+.2f}" if dan[name] is not None else "-"
+            row[f"{name} 순위/순점/7단"] = f"{ranks[name]:.3f}/{score}/{pt}"
         rows[f"{count:,}"] = row
         if len(rows) == limit:
             break
@@ -389,6 +415,21 @@ def history(grouped, limit):
         )
 
 
+def dan_standings(games):
+    if len(games) != 3:
+        return
+    means = averages(games, "dan")
+    if None in means.values():
+        return
+    intervals = games[0].get("dan_ci", {})
+    entries = []
+    for name in sorted(NAMES, key=means.get, reverse=True):
+        bounds = intervals.get(name)
+        ci = f" [{bounds[0]:+.2f}, {bounds[1]:+.2f}]" if bounds else ""
+        entries.append(f"{name} {means[name]:+.2f}{ci}")
+    watch_line("7단 pt 높은 순  두 상대 평균 [95% CI]  " + "  |  ".join(entries))
+
+
 def show(summary, last, detail=False):
     grouped = {count: [] for count in summary["common"]}
     for row in summary["results"]:
@@ -396,6 +437,7 @@ def show(summary, last, detail=False):
     latest = next(iter(grouped), None)
     if latest is not None:
         standings(latest, grouped[latest])
+        dan_standings(grouped[latest])
     print(
         f"세 모델 대결  {summary['time']}  최근 대결용 저장본  "
         + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
@@ -439,7 +481,14 @@ def show(summary, last, detail=False):
             "A−B": f"{row['rank_gap']:+.3f}",
             "시드 쌍 95% CI": f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-",
             "제외 쌍": str(row.get("excluded_pairs", 0)),
+            "7단 A−B [95% CI]": "-",
         }
+        a, b = (series.dan_points(row[key]) for key in ("A", "B"))
+        if a is not None and b is not None:
+            bounds = row.get("dan_gap_95")
+            rows[label]["7단 A−B [95% CI]"] = f"{a - b:+.2f} " + (
+                f"[{bounds[0]:+.2f}, {bounds[1]:+.2f}]" if bounds else "-"
+            )
         if detail and row["matches"] == latest:
             fields = ("1위", "2위", "3위", "4위", "화료", "방총", "리치", "부로")
             for key, rates in zip(("a", "b"), row["rates"], strict=True):
@@ -451,6 +500,9 @@ def show(summary, last, detail=False):
         print_table("일반 반장  A−B", rows)
         print(
             "평균순위는 낮을수록 좋음. 대결별 95% CI가 0을 벗어나면 우세로 표시. 반복 조회 보정 없음."
+        )
+        print(
+            "7단 pt는 +90/+45/0/−135, 양의 차이는 A 우세. 종합 CI는 세 조합의 같은 시드를 묶어 재표집."
         )
         if details:
             print_table("대결  모델", details)
