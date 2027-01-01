@@ -83,6 +83,7 @@ from vlm_rl.envs.mahjong import (
 )
 from vlm_rl.envs.mahjong.constants import YAKUS
 from vlm_rl.envs.mahjong.hand_observer import JOINT_MODES, TABLE_MODES
+from vlm_rl.envs.mahjong.hands import ORPHANS
 from vlm_rl.envs.mahjong.policy import (
     ARCHITECTURES,
     ATTENTION_ARCHITECTURES,
@@ -505,6 +506,9 @@ def play(
         counts["riichi.hold.same_hand"] = counts["riichi.hold.same_wait"] = 0
         counts["riichi.hold.same_discard"] = 0
         counts["riichi.ankan.offers"] = counts["riichi.ankan.taken"] = 0
+        counts["offers.yao9"] = counts["actions.yao9"] = 0
+        for n in range(9, 14):
+            counts[f"offers.yao9.{n}"] = counts[f"actions.yao9.{n}"] = 0
     results = []
     boundaries = defaultdict(list)
     hand_start = defaultdict(int)
@@ -1808,7 +1812,19 @@ def play(
                         counts["actions." + c.kind] += 1
                         for kind in {choice.kind for choice in t.choices}:
                             counts["offers." + kind] += 1
-                            if kind == "riichi" and riichi_choices is not None:
+                            if (
+                                kind == "yao9"
+                                and use_wu
+                                and training
+                                and start == "normal"
+                            ):
+                                # The offer includes the first draw. Pairs count once.
+                                n = len(
+                                    {tile // 4 for tile in t.hand}.intersection(ORPHANS)
+                                )
+                                counts[f"offers.yao9.{n}"] += 1
+                                counts[f"actions.yao9.{n}"] += int(c.kind == "yao9")
+                            elif kind == "riichi" and riichi_choices is not None:
                                 offered = riichi_choices.setdefault(key, {})
                                 if start == "normal":
                                     _riichi_offer(

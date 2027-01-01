@@ -259,8 +259,13 @@ class RareReview:
         counts["rare.matches"] += 1
         if self.pao_rate:
             counts["rare.pao_matches"] += int(self.seen["pao"] > 0)
+            counts["rare.pao_with_yao9"] += int(
+                self.seen["pao"] > 0 and self.seen["yao9"] > 0
+            )
         free = defaultdict(dict)
         for kind, hands in self.pools.items():
+            if kind != "pao":
+                counts[f"rare.{kind}_matches"] += 1
             counts["rare.candidates." + kind] += self.seen[kind]
             counts["rare.hands." + kind] += len(hands)
             eligible = {}

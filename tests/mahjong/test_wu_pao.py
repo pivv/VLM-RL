@@ -118,7 +118,39 @@ def test_liability_respects_exceptions_collisions_and_one_slot():
         (root,) = sample.extra(used, counts)
         assert root.kind == "rare_" + wanted
         assert counts["rare.pao_matches"] == 1
+        assert counts["rare.yao9_matches"] == counts["rare.pao_with_yao9"] == 1
         assert counts["rare.pao_eligible"] == int(wanted == "pao")
+
+
+def test_rare_frequency_before_and_after_selection(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "130")
+    row = {
+        "iteration": 10,
+        "start": "normal",
+        "matches": 100,
+        "rounds": 1000,
+        "rare.matches": 100,
+        "rare.candidates.yao9": 21,
+        "rare.hands.yao9": 20,
+        "rare.yao9_matches": 18,
+        "branch_kind.rare_yao9": 15,
+        "rare.candidates.pao": 50,
+        "rare.hands.pao": 10,
+        "rare.pao_matches": 9,
+        "rare.pao_with_yao9": 3,
+        "branch_kind.rare_pao": 2,
+    }
+    prism.show([row], 10, effect="compare")
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "구종구패 21 20 2.000% 18.00% 15 1,228.8" in text
+    assert "책임지불 위험 50 10 1.000% 9.00% 2 163.8" in text
+    assert "동시 후보 3/100반장" in text
+    legacy = {k: v for k, v in row.items() if not k.endswith(("_matches", "with_yao9"))}
+    prism.show([legacy, row], 10, effect="compare")
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "희귀 유형 후보 건수 후보 국 국 비율 실행 실행/8192반장" in text
+    assert "구종구패 42 40 2.000% 30 1,228.8" in text
+    assert "동시 후보 3/100반장" in text
 
 
 def test_pao_monitor_excludes_old_sampling_period(capsys):

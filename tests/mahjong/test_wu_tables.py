@@ -1,5 +1,6 @@
 """Replay the web engine's physical moves through the resident WU state machine."""
 
+from collections import Counter
 from random import Random
 
 import pytest
@@ -220,6 +221,47 @@ def test_selfplay_hold_and_post_riichi_ankan(monkeypatch, second, change, kan):
     assert stats["riichi.hold.same_discard"] == int(change)
     assert stats["offers.ankan"] > stats["riichi.ankan.offers"] == 1
     assert stats["riichi.ankan.taken"] == int(kan)
+
+
+def test_yao9_counts_distinct_terminals_and_honors_at_offer(monkeypatch):
+    from experiments import mahjong_ppo as ppo
+    from vlm_rl.envs.mahjong.hands import ORPHANS
+
+    from .test_t_inputs import policy
+
+    # East has a pair of 1m and draws a new orphan for the ninth or tenth kind.
+    walls = [
+        deal([*ORPHANS[:8], 0, 2, 3, 4, 5], [ORPHANS[8]])._state.game.mahjong_tiles,
+        deal([*ORPHANS[:9], 0, 2, 3, 4], [ORPHANS[9]])._state.game.mahjong_tiles,
+    ]
+    expected = Counter()
+
+    def rig(wall, rng):
+        if walls:
+            wall[:] = walls.pop(0)
+
+    def choose(v):
+        if v.choices[0].kind == "pass":
+            if v.choices[1].kind != "yao9":
+                return 0
+            kinds = sum(any(t // 4 == f for t in v.hand) for f in ORPHANS)
+            expected[kinds] += 1
+            return int(kinds == 9)
+        return next(i for i, c in enumerate(v.choices) if c.kind == "discard")
+
+    def predict(model, obs, *args):
+        return [(choose(v), 0.0, 0.0, None) for v in obs]
+
+    monkeypatch.setattr(ppo, "transform_wall", lambda *args: rig)
+    monkeypatch.setattr(ppo, "encode_batch", lambda model, obs, **kw: list(obs))
+    with wt_batch.feature_backend("cpu"):
+        _, stats = ppo.play(policy("WU"), [1279, 1280], predict=predict)
+    assert expected[9] and expected[10]
+    assert stats["offers.yao9"] == sum(expected.values())
+    assert stats["actions.yao9"] == expected[9]
+    for n in range(9, 14):
+        assert stats[f"offers.yao9.{n}"] == expected[n]
+        assert stats[f"actions.yao9.{n}"] == (expected[n] if n == 9 else 0)
 
 
 @pytest.mark.parametrize("kan", [False, True])

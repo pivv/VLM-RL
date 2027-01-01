@@ -392,9 +392,46 @@ def _selfplay_column(r, *, compact=False):
         "상대 리치 안전패 선택": _percent(sum(moves[2:]), sum(moves)),
     }
     if not compact:
+        values["구종구패 선언율"] = _percent(
+            r.get("actions.yao9", 0), r.get("offers.yao9")
+        )
         values["리치 후 안깡 기회"] = f"{offers:,}" if offers is not None else "-"
         values["리치 후 안깡 실행"] = f"{taken:,}" if offers is not None else "-"
     return values
+
+
+def _show_yao9(rows, totals, compact):
+    offers = totals.get("offers.yao9", 0)
+    taken = totals.get("actions.yao9", 0)
+    measured = sum("offers.yao9.9" in r for r in rows)
+    rates = {}
+    table = {}
+    for n in range(9, 14):
+        count = totals.get(f"offers.yao9.{n}", 0)
+        declared = totals.get(f"actions.yao9.{n}", 0)
+        rates[n] = _percent(declared, count)
+        table[f"{n}종"] = {
+            "기회": f"{count:,}",
+            "선언": f"{declared:,}",
+            "속행": f"{count - declared:,}",
+            "선언율": rates[n],
+        }
+    rate = _percent(taken, offers)
+    if compact:
+        if not measured:
+            watch_line(f"구종구패 선언 {taken:,}/{offers:,} ({rate})  종별 미기록")
+            return
+        scope = f"종별 {measured}/{len(rows)}회 " if measured < len(rows) else ""
+        values = " ".join(f"{n}종 {rates[n]}" for n in rates)
+        watch_line(f"구종구패 {rate}  {scope}{values}")
+        return
+    print(
+        f"구종구패 선언 {taken:,}/{offers:,} ({rate})  종별 기록 {measured}/{len(rows)}갱신"
+    )
+    if measured:
+        print_table("요구패 종류", table)
+    else:
+        print("요구패 종류별 집계는 새 수집기의 일반 갱신부터 표시")
 
 
 def show_selfplay(rows, *, compact=False):
@@ -418,10 +455,16 @@ def show_selfplay(rows, *, compact=False):
             key not in r for r in rows
         ):
             del totals[key]
-    watch_line(
-        f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
-        f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
-    )
+    yao9 = "offers.yao9" in totals
+    title = "항목"
+    if compact and yao9:
+        # Fit the pooled breakdown on the same 24-line page as five updates.
+        title = f"일반 {totals['matches']:,}반장"
+    else:
+        watch_line(
+            f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
+            f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
+        )
     measured = sum("riichi.ankan.offers" in r for r in rows)
     for i in range(0, len(rows), 5):
         columns = {
@@ -433,12 +476,14 @@ def show_selfplay(rows, *, compact=False):
             if 0 < measured < len(rows):
                 columns["합산"]["리치 후 안깡 선택률"] = "-"
         print_table(
-            "항목",
+            title,
             {
                 label: {name: values[label] for name, values in columns.items()}
                 for label in next(iter(columns.values()))
             },
         )
+    if yao9:
+        _show_yao9(rows, totals, compact)
     if not measured:
         revision = (rows[-1].get("learner_session") or {}).get("revision")
         if revision:
@@ -460,7 +505,7 @@ def show_selfplay(rows, *, compact=False):
             "보류 후 비율은 좌석별 첫 기회 보류 전체 기준. 이후 선언과 비교하며 항목 간 중복 가능."
         )
         watch_line(
-            "손패는 타패 직후 구성(적패 구분), 타패는 버린 패종(적패 통합), 대기는 대기 패종 집합."
+            "첫 보류 직후와 리치 직후를 비교. 같은 손패는 남긴 패 구성(적패 구분), 같은 타패는 버린 패종(적패 통합), 같은 대기는 대기 패종 집합."
         )
         watch_line("리치 후 안깡은 본인 리치 뒤 안깡이 가능했던 차례 중 실행 비율.")
     if summary := predictor_summary(rows):

@@ -417,10 +417,12 @@ class Specialty:
             counts["rare.matches"] += 1
             if self.pao_rate:
                 counts["rare.pao_matches"] += int(report[154] > 0)
+                counts["rare.pao_with_yao9"] += int(report[154] > 0 and seen[19] > 0)
             if report[97]:
                 counts["rare.double_ron_hands"] += int(report[97])
             for j, name in enumerate(RARE[:-1], 19):
                 if seen[j]:
+                    counts[f"rare.{name}_matches"] += 1
                     counts["rare.candidates." + name] += int(seen[j])
                     counts["rare.hands." + name] += int(report[73 + j - 19])
             if report[154]:

@@ -757,6 +757,27 @@ def test_selfplay_summary_handles_unrecorded_choices(capsys):
     assert "상대 리치 있음 선언율" not in view
 
 
+def test_yao9_rates_pool_only_measured_bins(capsys):
+    old = {"iteration": 1, "offers.yao9": 90, "actions.yao9": 60}
+    current = {
+        "iteration": 2,
+        "offers.yao9": 10,
+        "actions.yao9": 9,
+        "offers.yao9.9": 9,
+        "actions.yao9.9": 9,
+        "offers.yao9.10": 1,
+        "actions.yao9.10": 0,
+    }
+    display.show_selfplay([old], compact=True)
+    assert "구종구패 선언 60/90 (66.7%) 종별 미기록" in capsys.readouterr().out
+    display.show_selfplay([old, current])
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "구종구패 선언 69/100 (69.0%) 종별 기록 1/2갱신" in text
+    assert "9종 9 9 0 100.0%" in text
+    assert "10종 1 0 1 0.0%" in text
+    assert "13종 0 0 0 -" in text
+
+
 def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     def row(i):
         return {
@@ -769,6 +790,12 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
             "draw_seats": 40000,
             "offers.chi": 1000,
             "offers.pon": 500,
+            "offers.yao9": 200,
+            "actions.yao9": 170,
+            "offers.yao9.9": 180,
+            "actions.yao9.9": 170,
+            "offers.yao9.10": 20,
+            "actions.yao9.10": 0,
             "offers.riichi": 113000,
             "actions.riichi": 73000,
             "riichi.choice.closed.declare.offers": 73000,
@@ -814,6 +841,7 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     assert "보류 후 같은 손패 리치 50.0% 25.0% 16.7% 12.5% 10.0% 16.7%" in text
     assert "보류 후 같은 타패 리치 10.0% 5.0% 3.3% 2.5% 2.0% 3.3%" in text
     assert "리치 후 안깡 선택률 100.0% 50.0% 33.3% 25.0% 20.0% 33.3%" in text
+    assert "구종구패 85.0% 9종 94.4% 10종 0.0% 11종 - 12종 - 13종 -" in text
     rows[1]["riichi.ankan.taken"] = 0
     monitor.training([legacy[0], rows[1]], {}, "actor", True, None)
     text = " ".join(capsys.readouterr().out.replace("|", " ").split())

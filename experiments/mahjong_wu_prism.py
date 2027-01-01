@@ -327,6 +327,58 @@ def show_exposure(counts, *, compact=False):
             )
 
 
+def _show_rare_frequency(rows, c):
+    """Compare pre-selection opportunities with the single rare slot."""
+    from experiments.mahjong_wu_display import print_table
+
+    matches = c["rare.matches"]
+    kinds = [k.removeprefix("rare.hands.") for k in c if k.startswith("rare.hands.")]
+    if not matches or not kinds:
+        return
+    labels = {
+        "combo": "복합역",
+        "dora": "도라 3개 이상",
+        "yao9": "구종구패",
+        "honitsu": "혼일색",
+        "chinitsu": "청일색",
+        "yakuman": "역만 접근",
+        "pao": "책임지불 위험",
+        "double_ron": "더블론 화료",
+        "double_deal_in": "더블론 방총",
+        "terminal_flat_ron": "종국 순위 유지 론",
+        "flat_ron": "보상 변화 작은 론",
+        "sparse_kokushi": "국사무쌍 표본 부족",
+    }
+    rounds = 0
+    if all(r.get("rounds") and r.get("matches") == r.get("rare.matches") for r in rows):
+        rounds = sum(r["rounds"] for r in rows)
+    table = {}
+    for kind in sorted(kinds, key=lambda k: (-c["rare.hands." + k], k)):
+        hands = c["rare.hands." + kind]
+        executed = c["branch_kind.rare_" + kind]
+        key = f"rare.{kind}_matches"
+        measured = all(key in r or not r.get("rare.hands." + kind) for r in rows)
+        table[labels.get(kind, kind)] = {
+            "후보 건수": f"{c['rare.candidates.' + kind]:,}",
+            "후보 국": f"{hands:,}",
+            "국 비율": f"{hands / rounds:.3%}" if rounds else "-",
+            "반장 비율": f"{c[key] / matches:.2%}" if measured else "-",
+            "실행": f"{executed:,}",
+            "실행/8192반장": f"{8192 * executed / matches:,.1f}",
+        }
+    print(f"희귀 국면 빈도  {matches:,}반장" + (f"  {rounds:,}국" if rounds else ""))
+    print_table("희귀 유형", table)
+    overlap = [r for r in rows if "rare.pao_with_yao9" in r]
+    if overlap:
+        total = sum(r["rare.matches"] for r in overlap)
+        print(
+            f"구종구패·책임지불 위험 동시 후보 {c['rare.pao_with_yao9']:,}/{total:,}반장 (중복 제거 전)"
+        )
+    print(
+        "후보 국·반장 비율은 추첨 전 같은 유형을 한 번만 집계. 실행은 희귀 슬롯만 집계."
+    )
+
+
 def _show_rare_decisions(rows, c, total, roots, pao, compact):
     """Count each eligible match once, even with several decisions or seats."""
 
@@ -470,6 +522,8 @@ def show(rows, last, *, effect=None, compact=False):
     roots = sum(c["branch_kind." + k] for k in names)
     if effect in (None, "brief", "compare"):
         _show_rare_decisions(selected, c, total, roots, pao, compact)
+    if effect == "compare":
+        _show_rare_frequency(selected, c)
     dedicated = {k for k in names if k.startswith("defense_")}
     recorded = {
         k
