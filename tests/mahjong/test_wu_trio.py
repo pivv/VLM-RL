@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,6 +169,88 @@ class NoWait:
         return True
 
 
+def test_live_status_reads_running_logs_without_a_new_scan(args, capsys):
+    initial, _ = compare(args)
+    a = initial[0].log
+    b = args.out / "series" / "1001070032" / "prob-vs-hybrid" / "duel.log"
+    c = initial[2].log
+    for path in (a, b, c):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    a.write_text(
+        "[past] cuda  완료 240/256반장  진행 16탁  정산 2,312국  83.8스텝/s\n"
+        "대결 1종  동시 1종\n128쌍, 총 256반장\n"
+        "[past] cuda  완료 0/256반장  진행 256탁  정산 120국  100.2스텝/s\n"
+        "[past] cuda  완료 5/256반장  진행 251탁  정산 1"
+    )
+    b.write_text(
+        "[past] cuda  완료 18/156반장  진행 138탁  정산 1,312국  85,141스텝  1,220.3스텝/s\n"
+    )
+    c.write_text("CUDA 커널 컴파일  NVRTC sm_90  시작\n")
+    old = time.time() - 75
+    os.utime(c, (old, old))
+    write_json(
+        args.out / "summary.json",
+        {
+            "common": [],
+            "results": [],
+            "time": "now",
+            "latest": {},
+            "backfill": {},
+            "warnings": [],
+            "workers": ["대결  조합당 128쌍", "백필"],
+            "logs": [str(a), str(b), str(c), "full.log"],
+        },
+    )
+    command = ["--status", "--out", str(args.out)]
+    assert trio.main(command) == 0
+    text = capsys.readouterr().out
+    assert "이번 바퀴  완료 118/768반장" in text
+    assert "진행 256탁  정산 120국" in text
+    assert "prob-vs-hybrid" in text and "85,141스텝" in text
+    assert "CUDA 컴파일 중  로그 갱신 없음" in text and str(c) in text
+    assert "full.log" not in text
+    with b.open("a") as log:
+        log.write("[prob-vs-hybrid] 1001070032 ppo 2  119/256반장\n")
+    assert trio.main(command) == 0
+    assert "이번 바퀴  완료 119/768반장" in capsys.readouterr().out
+
+
+def test_runner_prints_live_steps_between_scans(args, monkeypatch, capsys):
+    started = []
+
+    def launch(job, device):
+        started.append(job)
+        job.log.parent.mkdir(parents=True, exist_ok=True)
+        job.log.write_text("128쌍, 총 256반장\n")
+        return SimpleNamespace(poll=lambda: None)
+
+    class StopAfterTick:
+        stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, delay):
+            if self.stopped:
+                return True
+            for job in started:
+                with job.log.open("a") as log:
+                    log.write(
+                        "[past] cuda  완료 0/256반장  진행 256탁  정산 0국  6,144스텝  100.2스텝/s\n"
+                    )
+            self.stopped = True
+            return False
+
+    monkeypatch.setattr(trio, "launch", launch)
+    monkeypatch.setattr(trio, "shutdown", lambda p: None)
+    monkeypatch.setattr(trio.progress, "INTERVAL", 0)
+    assert trio.watch(args, ["0", "1"], StopAfterTick()) == 0
+    text = capsys.readouterr().out
+    assert text.count("세 모델 대결") == 1
+    assert text.count("이번 바퀴  완료 0/768반장") == 2
+    assert text.count("진행 256탁  정산 0국  6,144스텝") == 3
+
+
 def test_two_workers_reuse_and_follow_new_results(args, monkeypatch):
     for out in args.runs:
         trio.arena.journal(
@@ -303,6 +386,11 @@ def test_parallel_cycle_waits_for_straggler_and_publishes_together(args, monkeyp
             elif self.scans == 2:
                 assert len(started) == 3
                 assert "동시 1조합  최대 256탁" in status["workers"][0]
+                assert [status["live_duels"][j.label]["state"] for j in started] == [
+                    "완료",
+                    "완료",
+                    "진행",
+                ]
                 assert status["results"] == []
                 assert status["duel_speed"] is None
                 complete_duel(started[-1])
@@ -440,7 +528,9 @@ def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
     assert "2,457,600  prob−hybrid" in short and "부로" not in short
 
 
-def test_compact_duels_preserve_counts_and_pin_the_open_cycle(args, monkeypatch):
+def test_compact_duels_preserve_counts_and_pin_the_open_cycle(
+    args, monkeypatch, capsys
+):
     import torch
 
     from experiments import mahjong_arena as arena
@@ -454,16 +544,22 @@ def test_compact_duels_preserve_counts_and_pin_the_open_cycle(args, monkeypatch)
     monkeypatch.setattr(
         trio.arena,
         "SCRIPT",
-        ["bash", "-c", 'echo "$WU_ARENA_SUMMARY_ONLY $WU_ARENA_SCORES"', "wu"],
+        [
+            "bash",
+            "-c",
+            'echo "$WU_ARENA_SUMMARY_ONLY $WU_ARENA_SCORES $WU_TRIO_PROGRESS"',
+            "wu",
+        ],
     )
     assert trio.launch(job, "0").wait(timeout=5) == 0
-    assert job.log.read_text().strip() == "1 0"
+    assert job.log.read_text().strip() == "1 0 5"
     args.pairs = 8
     assert [j.command[4] for j in compare(args)[0]] == [4] * 3
 
     monkeypatch.setattr(arena, "load", lambda _: torch.nn.Identity())
     monkeypatch.setattr(batch, "decisions", lambda p, tables: [0] * len(tables))
     monkeypatch.setenv("WU_ARENA_SUMMARY_ONLY", "1")
+    monkeypatch.setenv("WU_TRIO_PROGRESS", "5")
     out = job.log.parent
     arena.main(
         [
@@ -482,6 +578,7 @@ def test_compact_duels_preserve_counts_and_pin_the_open_cycle(args, monkeypatch)
             str(out),
         ]
     )
+    assert "완료 0/4반장  진행 4탁  정산 0국  0스텝" in capsys.readouterr().out
     assert not list(out.glob("*-ppo.json")) and not list(out.glob("*-past.json"))
     assert trio.review.read(out / "paired.json")["pairs"] == 2
     for player in ("ppo", "past"):

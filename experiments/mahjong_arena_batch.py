@@ -1,5 +1,6 @@
 """Greedy arena batches. Each policy owns its input format and decision order."""
 
+import os
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
@@ -100,6 +101,16 @@ def play(
     pending = []
     done = 0
     last = began
+    trio_interval = os.getenv("WU_TRIO_PROGRESS")
+    interval = float(trio_interval or 10)
+
+    def report(now, tables_left):
+        steps = f"{stats['steps']:,}스텝  " if trio_interval else ""
+        print(
+            f"[{opponent}] {device}  완료 {done}/{len(jobs)}반장  진행 {tables_left}탁  "
+            f"정산 {stats['hands']:,}국  {steps}{stats['steps'] / max(now - began, 1e-6):,.1f}스텝/s",
+            flush=True,
+        )
 
     def drain(wait=False):
         nonlocal done
@@ -139,6 +150,8 @@ def play(
             engine = wu_table.Engine(lanes, walls)
             wall = {t: wall_id(t) for t in lanes}
             engine.deal(lanes)
+            if trio_interval:
+                report(perf_counter(), len(active))
             while active:
                 groups = defaultdict(list)
                 selected = {}
@@ -253,12 +266,8 @@ def play(
                 seconds["table"] += perf_counter() - before
                 drain()
                 now = perf_counter()
-                if now - last >= 10:
-                    print(
-                        f"[{opponent}] {device}  완료 {done}/{len(jobs)}반장  진행 {len(active)}탁  "
-                        f"정산 {stats['hands']:,}국  {stats['steps'] / (now - began):,.1f}스텝/s",
-                        flush=True,
-                    )
+                if now - last >= interval:
+                    report(now, len(active))
                     last = now
         drain(True)
     elapsed = perf_counter() - began

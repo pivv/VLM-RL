@@ -15,6 +15,7 @@ from threading import Event
 from experiments import mahjong_wu_analysis as analysis
 from experiments import mahjong_wu_evaluation as arena
 from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_trio_progress as progress
 from experiments import mahjong_wu_trio_series as series
 from experiments.mahjong_wu_arena_report import forecast_folder
 from experiments.mahjong_wu_compare import arena_rates
@@ -33,6 +34,7 @@ class DuelCycle:
     number: int
     pairs: int
     tables: int
+    logs: tuple
 
     def describe(self):
         return f"{self.matches:,}반장  {self.number}바퀴째  조합당 {self.pairs}쌍"
@@ -107,6 +109,7 @@ def block(args, count, models, folder, start, pairs, cycle):
         cycle,
         pairs,
         min(2 * pairs, args.arena_tables),
+        tuple((f"{a}-vs-{b}", path / "duel.log") for (a, b), path in paths.items()),
     )
     for (a, b), dest in paths.items():
         (first, _, sa), (second, _, sb) = models[a], models[b]
@@ -336,7 +339,7 @@ def averages(games, metric):
 def standings(count, games):
     prefix = f"{count:,}반장  {len(games)}/3 완료"
     if not games:
-        print(f"{prefix}  대결 결과 대기")
+        print(f"{count:,}반장  첫 바퀴 결과 대기")
         return
     if len(games) < 3:
         for row in games:
@@ -406,6 +409,7 @@ def show(summary, last, detail=False):
     )
     for gpu, state in enumerate(summary["workers"]):
         print(f"GPU {gpu}  {state}")
+    progress.show(summary)
     speed = summary.get("duel_speed")
     if speed:
         print(
@@ -461,6 +465,11 @@ def launch(job, device):
     if job.compact:
         env.update(WU_ARENA_SCORES="0", WU_ARENA_SUMMARY_ONLY="1")
     with job.log.open("ab") as log:
+        if job.cycle:
+            env["WU_TRIO_PROGRESS"] = str(progress.INTERVAL)
+            if log.tell():
+                log.write(f"\n{progress.ATTEMPT}\n".encode())
+                log.flush()
         return subprocess.Popen(
             [*arena.SCRIPT, *map(str, job.command)],
             env=env,
@@ -494,6 +503,25 @@ def running_status(running):
         f"진행 {cycle.describe()}  동시 {count}조합  "
         f"최대 {count * cycle.tables:,}탁  {names}"
     )
+
+
+def live_duels(running, queue, retry):
+    """Keep finished and waiting matchups in the denominator until cycle commit."""
+    cycle = (running or queue)[0].cycle
+    active = {job.log for job in running}
+    waiting = {job.log: job for job in queue if job.cycle == cycle}
+    result = {}
+    for name, path in cycle.logs:
+        if path in active:
+            state = "진행"
+        elif path in waiting:
+            state = "재시도 대기" if waiting[path] in retry else "대기"
+        elif (path.parent / "comparison.json").is_file():
+            state = "완료"
+        else:
+            state = "대기"
+        result[name] = {"log": str(path), "total": 2 * cycle.pairs, "state": state}
+    return result
 
 
 def cycle_speed(cycle, completed, began):
@@ -576,6 +604,8 @@ def watch(args, devices, stop):
                             completed.clear()
                         active[job] = i, launch(job, devices[i])
                         running.append(job)
+                    if i == 0 and (running or queue):
+                        summary["live_duels"] = live_duels(running, queue, retry)
                     state = f"미완료 {len(queue)}건"
                     if queue and not running:
                         state += f"  재시도 대기  {queue[0].log}"
@@ -592,9 +622,15 @@ def watch(args, devices, stop):
             if args.once and not active:
                 return int(failed or pending or bool(summary["warnings"]))
             until = time.monotonic() + args.interval
+            next_progress = time.monotonic() + progress.INTERVAL
             while not stop.wait(1) and time.monotonic() < until:
                 if any(p.poll() is not None for _, p in active.values()):
                     break
+                if time.monotonic() >= next_progress and any(
+                    job.cycle for job in active
+                ):
+                    progress.show(summary, stamp=True)
+                    next_progress = time.monotonic() + progress.INTERVAL
     finally:
         for _, process in active.values():
             shutdown(process)
