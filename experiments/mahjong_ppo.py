@@ -483,6 +483,11 @@ def play(
     boundaries = defaultdict(list)
     hand_start = defaultdict(int)
     grp_games = []
+    pao_rate = (
+        mahjong_wu_prism.pao_rate()
+        if rare_prism and use_wu and policy.whole_waits
+        else 0.0
+    )
     for seed in seeds:
         if progress:
             progress("탁 초기화", current=len(tables), total=len(seeds))
@@ -492,7 +497,7 @@ def play(
             )
         if rare_prism:
             rare[seed] = RareReview(
-                seed, branches_per_match + 2 * int(review_contrasts)
+                seed, branches_per_match + 2 * int(review_contrasts), pao_rate=pao_rate
             )
         if tactics_prism:
             tactics[seed] = mahjong_tactics.TacticsReview(

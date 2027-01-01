@@ -10,7 +10,7 @@ enum Type {
     Quiet, FlatDama, Declare, Dama, Width,
     Revive, Enable, Overtake, Widen, Yaku, Dead, NoWin,
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
-    Potential, Weak=Potential+5, Sparse=Weak+7, Types=Sparse+7
+    Potential, Weak=Potential+5, Sparse=Weak+7, Pao=Sparse+7, Types
 };
 enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256, Standings=512, PushFold=1024 };
 struct Root {
@@ -753,7 +753,8 @@ struct State {
 };
 struct Result {
     Root threat,sacrifice,width,declaration,rare;
-    int seen[Types],hands[Types-Abort],doubles,failed;
+    // Preserve the existing report offsets. New counters follow the response bank.
+    int seen[Pao],hands[Pao-Abort],doubles,failed;
     Root forecast;
     int admitted,control;
     Root guard;
@@ -769,10 +770,11 @@ struct Result {
     unsigned response_tags,response_offered;
     int response_draw;
     int response_decisions[6];
+    int pao_seen,pao_hands,pao_eligible;
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==154*4);
+static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==157*4);
 struct Page { alignas(8) int row[3072]; };
-struct Report { int row[154]; };
+struct Report { int row[157]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
     for(int i=n;i;i>>=1) --shift;
@@ -843,11 +845,34 @@ struct Sampler {
            risk[x[11*actor+2]-1]!=risk[x[11*critic+2]-1])
             offer(Disagree,{v,0,actor,critic});
     }
+    // Read the exact public quotes supplied to the policy. Never test whether
+    // a particular opponent actually has a pair or eventually wins.
+    int pao_contrast(const Output& o,int a,const long long* x,const float* shape,
+                     const float* quotes) {
+        if(o.choices[a].kind()!=Cut) return -1;
+        if(o.p[(o.turn+1)%4].n<2 && o.p[(o.turn+2)%4].n<2 &&
+           o.p[(o.turn+3)%4].n<2) return -1;
+        int pos=int(x[11*a+2])-1;
+        if(pos<0 || pos>=14) return -1;
+        auto exposed=[&](int p) {
+            auto q=quotes+6*p;
+            return q[0]>0 || q[2]>0 || q[4]>0;
+        };
+        bool risk=exposed(pos);
+        wu_resident::Pick alt;
+        for(int j=0;j<o.n;++j) {
+            if(!x[11*j] || o.choices[j].kind()!=Cut) continue;
+            int p=int(x[11*j+2])-1;
+            if(p>=0 && p<14 && exposed(p)!=risk)
+                alt.consider(j,shape[6*p],-shape[6*p+4]);
+        }
+        return alt.index;
+    }
     void observe(const Table& t,const Review& r,const wu_select::Pick& pick,
                  int a,int actor,int critic,const long long* x,const long long* outcomes,
                  int count,const float* shape,const float* risk,const wu_resident::Labels* labels,
                  const int* config,const Prediction* prediction,const wu_resident::RonFamilies* yaku,
-                 const unsigned char* safety,const long long* hands,int& keep) {
+                 const unsigned char* safety,const long long* hands,const float* pao,int& keep) {
         const Output& o=t.o;
         int s=o.turn,v=pick.tag==8?-o.version:o.version;
         reserve(pick,v);
@@ -940,6 +965,10 @@ struct Sampler {
                 }
             }
             if(r.rare) keep|=offer(Potential+r.rare-1,{v,0,a,r.alt});
+            if(cut && pao) {
+                int alt=pao_contrast(o,a,x,shape,pao);
+                if(alt>=0) keep|=offer(Pao,{v,0,a,alt});
+            }
         }
     }
     void settle(const Table& t,const int* flat) {
@@ -1053,7 +1082,7 @@ struct Sampler {
     int family(int k) {
         return k<FlatEnd?0:k<Potential?1:k<Weak?2:3;
     }
-    Root unusual() {
+    Root unusual(Result& out,int pao_rate) {
         int kinds[Types-Abort]={},groups[4]={},ids[Types-Abort],n=0;
         double weights[Types-Abort];
         bool weak=false;
@@ -1062,27 +1091,39 @@ struct Sampler {
             for(int j=0;j<st.ntypes;++j) {
                 int k=st.order[j];
                 if(k>=Abort && available(k,h)) {
-                    ++kinds[k-Abort]; found|=1<<family(k);
+                    ++kinds[k-Abort];
+                    if(k==Pao) continue;
+                    found|=1<<family(k);
                     if(k>=Weak && k<Sparse) weak=true;
                 }
             }
             for(int g=0;g<4;++g) groups[g]+=(found>>g)&1;
         }
+        auto& gen=stream(Abort);
+        int eligible=kinds[Pao-Abort];
+        if(eligible && !groups[0]) {
+            out.pao_eligible=1;
+            if(wu_select::uniform(gen)*16777216.0<pao_rate) {
+                int h=below(gen,eligible);
+                for(int i=0;i<st.hand;++i)
+                    if(available(Pao,i) && !h--) return select(Pao,i);
+                st.failed=3;return {};
+            }
+        }
         int mask=0;
         for(int j=0;j<st.ntypes;++j) {
             int k=st.order[j];
-            if(k<Abort || !kinds[k-Abort]) continue;
+            if(k<Abort || k==Pao || !kinds[k-Abort]) continue;
             int g=family(k);
             if(mask>>g&1) continue;
             mask|=1<<g;ids[n]=g;weights[n++]=1./sqrt(double(groups[g]));
         }
         if(!n) return {};
-        auto& gen=stream(Abort);
         int g=groups[0]?0:weighted(gen,ids,weights,n);
         n=0;
         for(int j=0;j<st.ntypes;++j) {
             int k=st.order[j];
-            if(k>=Abort && family(k)==g && kinds[k-Abort] && !(weak && k>=Sparse)) {
+            if(k>=Abort && k!=Pao && family(k)==g && kinds[k-Abort] && !(weak && k>=Sparse)) {
                 ids[n]=k;weights[n++]=1./sqrt(double(kinds[k-Abort]));
             }
         }
@@ -1090,7 +1131,7 @@ struct Sampler {
         for(int i=0;i<st.hand;++i) if(available(k,i) && !h--) return select(k,i);
         st.failed=3;return {};
     }
-    void resolve(Result& out) {
+    void resolve(Result& out,int pao_rate) {
         if(flags&PushFold) {
             // Reserve before outcome-based threat reviews. Reuse the old slot.
             auto& r=st.responses;
@@ -1110,7 +1151,7 @@ struct Sampler {
         if((flags&Split) && !(flags&PushFold) && available(Sacrifice)) out.sacrifice=select(Sacrifice);
         if((flags&Split) && available(Width)) out.width=select(Width);
         out.declaration=category(Quiet,(flags&Split)?Width:Revive);
-        if(flags&Rare) out.rare=unusual();
+        if(flags&Rare) out.rare=unusual(out,pao_rate);
         if((flags&Changes) && out.width.version) {
             Root* u=used();
             for(int j=1;j<=u->version;++j)
@@ -1123,8 +1164,9 @@ struct Sampler {
             }
             if(n) out.width=select(ids[below(stream(Revive),n)],0,false);
         }
-        for(int k=0;k<Types;++k) out.seen[k]=st.seen[k];
-        for(int k=Abort;k<Types;++k) out.hands[k-Abort]=st.hands[k-Abort];
+        for(int k=0;k<Pao;++k) out.seen[k]=st.seen[k];
+        for(int k=Abort;k<Pao;++k) out.hands[k-Abort]=st.hands[k-Abort];
+        out.pao_seen=st.seen[Pao];out.pao_hands=st.hands[Pao-Abort];
         out.doubles=st.doubles;out.failed=st.failed;
         if((flags&Predict) && st.readings.admitted) {
             auto& reads=st.readings;
@@ -1239,7 +1281,7 @@ extern "C" void wu_special_step(
     const wu_resident::Review* reviews,const wu_select::Pick* picks,
     const long long* choices,const long long* outcomes,const float* shape,const float* risk,
     const wu_resident::Labels* labels,const long long* actions,const long long* best,const wu_special::Prediction* prediction,
-    const wu_resident::RonFamilies* yaku,const unsigned char* safety,const long long* hands,
+    const wu_resident::RonFamilies* yaku,const unsigned char* safety,const long long* hands,const float* situation,
     wu_special::Page* pages,wu_special::Root* bank,wu_special::Root* rare,
     wu_wall::Wall* rng,const int* config,int* keep,
     int lanes,int budget,int cap,int width,int rows,int fields,int count) {
@@ -1256,7 +1298,8 @@ extern "C" void wu_special_step(
         (fields&1)?int(best[2*i]):-1,(fields&1)?int(best[2*i+1]):-1,
         choices+i*11*width,outcomes+i*232*rows,rows,shape+84*i,
         (fields&1)?risk+14*i:nullptr,(fields&2)?labels+i:nullptr,config,(fields&4)?prediction+i:nullptr,(fields&8)?yaku+i:nullptr,
-        (config[0]&PushFold)?safety+i*42:nullptr,(config[0]&PushFold)?hands+i*57*width:nullptr,keep[i]);
+        (config[0]&PushFold)?safety+i*42:nullptr,(config[0]&PushFold)?hands+i*57*width:nullptr,
+        config[9+2*lanes]?situation+98*i+14:nullptr,keep[i]);
 #ifndef __CUDACC_RTC__
     }
 #endif
@@ -1281,7 +1324,7 @@ extern "C" void wu_special_close(
     int slot=slots[i],lane=slot/2;
     Sampler b{*reinterpret_cast<State*>(pages+lane),bank,rare,rng,lane,lanes,budget,config[0],cap};
     b.settle(tables[slot],i<pending?flat+4*i:nullptr);
-    if(i>=pending) b.resolve(*reinterpret_cast<Result*>(reports+i-pending));
+    if(i>=pending) b.resolve(*reinterpret_cast<Result*>(reports+i-pending),config[9+2*lanes]);
 #ifndef __CUDACC_RTC__
     }
 #endif

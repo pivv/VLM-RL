@@ -38,7 +38,7 @@ NAMES = (
     + tuple("rare_" + x for x in RARE)
     + ("tactics_narrow",)
 )
-assert len(NAMES) == 44 and len(GOALS) == 7 and len(RARE) == 24
+assert len(NAMES) == 45 and len(GOALS) == 7 and RARE[-1] == "pao"
 
 
 READINGS = (
@@ -151,8 +151,10 @@ class Specialty:
         self.waits = {}
         self.guards = {}
         self.nominations = {}
-        config = np.zeros(9 + 2 * self.n, np.int32)
-        config[-1] = round(rate * (1 << 24))
+        self.pao_rate = next(iter(rare.values())).pao_rate if rare else 0
+        config = np.zeros(10 + 2 * self.n, np.int32)
+        config[-2] = round(rate * (1 << 24))
+        config[-1] = round(self.pao_rate * (1 << 24))
         config[0] = sum(
             1 << i
             for i, x in enumerate(
@@ -178,7 +180,7 @@ class Specialty:
         self.state = zeros(pool, self.n, 3072)
         self.bank = zeros(pool, self.n, 20, self.budget + 6, 6)
         self.capacity = 16
-        self.pools = zeros(pool, self.capacity, self.n, 24, self.budget + 6, 6)
+        self.pools = zeros(pool, self.capacity, self.n, len(RARE), self.budget + 6, 6)
         self.hands = Counter()
         self.references = defaultdict(dict)
 
@@ -196,6 +198,7 @@ class Specialty:
         ron_families=None,
         safety=None,
         candidates=None,
+        situation=None,
         *,
         risk,
         actions,
@@ -204,6 +207,8 @@ class Specialty:
             raise ValueError("invalid PRISM prediction layout")
         if ron_families is not None and ron_families.shape != (len(specs), 3, 14):
             raise ValueError("invalid PRISM ron family layout")
+        if self.pao_rate and (situation is None or situation.shape != (len(specs), 98)):
+            raise ValueError("missing public PRISM liability quotes")
         if self.push_fold and (
             safety is None
             or safety.shape != (len(specs), 14, 3)
@@ -231,6 +236,7 @@ class Specialty:
             ron_families if ron_families is not None else specs,
             safety if self.push_fold else specs,
             candidates if self.push_fold else specs,
+            situation if self.pao_rate else specs,
             self.state,
             self.bank,
             self.pools,
@@ -267,7 +273,7 @@ class Specialty:
             if delta is not None
             else slots.new_zeros((n, 4))
         )
-        out = zeros(self.pool, max(1, len(finished)), 154)
+        out = zeros(self.pool, max(1, len(finished)), 157)
         run(
             self.pool,
             "wu_special_close",
@@ -411,10 +417,14 @@ class Specialty:
             counts["rare.matches"] += 1
             if report[97]:
                 counts["rare.double_ron_hands"] += int(report[97])
-            for j, name in enumerate(RARE, 19):
+            for j, name in enumerate(RARE[:-1], 19):
                 if seen[j]:
                     counts["rare.candidates." + name] += int(seen[j])
                     counts["rare.hands." + name] += int(report[73 + j - 19])
+            if report[154]:
+                counts["rare.candidates.pao"] += int(report[154])
+                counts["rare.hands.pao"] += int(report[155])
+                counts["rare.pao_eligible"] += int(report[156])
             counts["rare.added" if rare else "rare.skipped"] += 1
             if rare:
                 counts["rare.group." + FAMILY[rare[0].kind[5:]]] += 1

@@ -100,11 +100,16 @@ def test_wrong_minimum_is_measured_even_if_policy_avoids_it():
 
 
 def test_retention_persists_and_protects_final_wins(monkeypatch):
+    monkeypatch.delenv("WU_PAO_PRISM_RATE", raising=False)
     for name in ("WU_PRISM_KEEP", "WU_PREDICTION_PRISM", "WU_PREDICTION_PRISM_RATE"):
         monkeypatch.delenv(name, raising=False)
     args = SimpleNamespace()
     default = prism.settings(args, {})
-    assert default == {"prism_keep": {}, "prediction_prism_rate": 0.5}
+    assert default == {
+        "prism_keep": {},
+        "prediction_prism_rate": 0.5,
+        "pao_prism_rate": 0.5,
+    }
     ftt = SimpleNamespace(ftt_model=True)
     assert prism.settings(ftt, {})["prism_keep"] == {"wait_switch": 0.5}
     assert prism.settings(ftt, default) == default

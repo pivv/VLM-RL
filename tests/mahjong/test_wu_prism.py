@@ -14,6 +14,7 @@ from experiments import mahjong_wu_prism as prism
 
 
 def test_ftt_migrates_defaults_only_once_and_preserves_tuning(monkeypatch):
+    monkeypatch.delenv("WU_PAO_PRISM_RATE", raising=False)
     for key in ("WU_PRISM_KEEP", "WU_PREDICTION_PRISM", "WU_PREDICTION_PRISM_RATE"):
         monkeypatch.delenv(key, raising=False)
 
@@ -25,6 +26,7 @@ def test_ftt_migrates_defaults_only_once_and_preserves_tuning(monkeypatch):
     expected = {
         "prism_keep": {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1},
         "prediction_prism_rate": 0.25,
+        "pao_prism_rate": 0.5,
         "prism_layout": "q2",
     }
     assert launch({}) == launch(old) == launch(expected) == expected
@@ -33,9 +35,17 @@ def test_ftt_migrates_defaults_only_once_and_preserves_tuning(monkeypatch):
     assert launch(tuned) == tuned
     assert launch(tuned, prism_preset="q2") == expected
     classic = launch(tuned, prism_preset="classic")
-    assert launch(classic) == classic == dict(old, prism_layout="classic")
+    assert (
+        launch(classic)
+        == classic
+        == dict(old, prism_layout="classic", pao_prism_rate=0.5)
+    )
     custom = dict(old, prediction_prism_rate=0)
-    assert launch(custom) == dict(custom, prism_layout="classic")
+    assert launch(custom) == dict(custom, prism_layout="classic", pao_prism_rate=0.5)
+    assert launch(launch(old, pao_prism_rate=0))["pao_prism_rate"] == 0
+    for rate in (-1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="pao-prism-rate"):
+            launch(old, pao_prism_rate=rate)
     with pytest.raises(ValueError, match="VRPO"):
         prism.settings(SimpleNamespace(prism_preset="q2"), {})
 

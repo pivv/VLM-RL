@@ -21,6 +21,7 @@ FAMILIES = {
         for reason in ("weak", "sparse")
         for goal in hand_forecast.SINGLE_GOALS
     ),
+    "liability": ("pao",),
 }
 FAMILY = {kind: group for group, kinds in FAMILIES.items() for kind in kinds}
 NEAR = 1  # structural shanten
@@ -121,9 +122,31 @@ def contrast(t, obs, played, proposal=None):
     return None
 
 
+def pao_contrast(t, obs, played):
+    """Compare two legal ordinary cuts using only the public liability quotes."""
+    if t.choices[played].kind != "discard" or obs.situation is None:
+        return None
+    quotes = obs.situation[14:].reshape(14, 3, 2)
+    risk = (quotes[:, :, 0] > 0).any(axis=1)
+    if not risk.any():
+        return None
+    actual = obs.choices[played, 2] - 1
+    if not 0 <= actual < 14:
+        return None
+    options = []
+    for i, c in enumerate(t.choices):
+        if c.kind != "discard" or not obs.choices[i, 0]:
+            continue
+        pos = obs.choices[i, 2] - 1
+        if 0 <= pos < 14 and risk[pos] != risk[actual]:
+            options.append((obs.shape[pos, 0], -obs.shape[pos, 4], i))
+    return min(options)[2] if options else None
+
+
 class RareReview:
-    def __init__(self, seed, budget):
+    def __init__(self, seed, budget, *, pao_rate=0.0):
         self.seed = seed
+        self.pao_rate = pao_rate
         self.rng = Random(f"wg-rare:{seed}")
         self.pending = {}
         self.source = None
@@ -190,6 +213,8 @@ class RareReview:
         if result := contrast(t, obs, played, proposal):
             tag, alt = result
             self.offer(tag, t, id(obs), (played, alt))
+        if self.pao_rate and (alt := pao_contrast(t, obs, played)) is not None:
+            self.offer("pao", t, id(obs), (played, alt))
 
     def settle(self, t, delta, utility, counts, *, flat=None):
         wins = [w for w in t.result["wins"] if w["kind"] == "ron"]
@@ -243,6 +268,16 @@ class RareReview:
                     eligible[hand] = rows
             if eligible:
                 free[FAMILY[kind]][kind] = eligible
+        # One draw per match after conflicts. A missed draw returns the slot
+        # to the original lottery, even if that lottery has no candidates.
+        liability = free.pop("liability", None)
+        if liability and "exception" not in free:
+            counts["rare.pao_eligible"] += 1
+            if self.rng.random() < self.pao_rate:
+                counts["rare.added"] += 1
+                counts["rare.group.liability"] += 1
+                hands = list(liability["pao"].values())
+                return [self.rng.choice(self.rng.choice(hands))]
         if not free:
             counts["rare.skipped"] += 1
             return []

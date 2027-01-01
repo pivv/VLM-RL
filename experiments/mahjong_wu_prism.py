@@ -14,6 +14,15 @@ EXTRA_GAP = "vrpo_policy_gap_extra"
 Q2_KEEP = {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1.0}
 
 
+def pao_rate(value=None):
+    if value is None:
+        value = os.getenv("WU_PAO_PRISM_RATE", "0.5")
+    value = float(value)
+    if not 0 <= value <= 1:
+        raise ValueError("--pao-prism-rate must be in [0, 1]")
+    return round(value * (1 << 24)) / (1 << 24)
+
+
 def response_weight(value=None):
     """Relative to the existing private prediction tasks, never the PPO reward."""
     if value is None:
@@ -103,6 +112,10 @@ def settings(args, previous, *, vrpo=False):
     if not 0 <= rate <= 1:
         raise ValueError("PRISM prediction sampling rate must be in [0, 1]")
     result = {"prism_keep": parse_keep(value), "prediction_prism_rate": rate}
+    pao = getattr(args, "pao_prism_rate", None)
+    if pao is None:
+        pao = previous.get("pao_prism_rate")
+    result["pao_prism_rate"] = pao_rate(pao)
     if vrpo:
         result["prism_layout"] = layout
     return result
@@ -155,6 +168,7 @@ def profile(row):
         bool(row.get("defense.response.matches")),
         row.get("prism_response_weight", session.get("prism_response_weight", 0)),
         tuple(session.get("rank_utility") or ()),
+        session.get("pao_prism_rate"),
     )
 
 
@@ -167,12 +181,13 @@ def allocation(layout):
 
 
 def summary(key):
-    actions, rate, overrides, standings, layout, push_fold, weight, utility = key
+    actions, rate, overrides, standings, layout, push_fold, weight, utility, pao = key
     extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
         f"{extra}오판 슬롯 {flag}  유지율 {overrides}  나 vs 상대 보조 ×{weight:g}"
+        + (f"  책임지불 추첨 {pao:.1%}" if pao is not None else "")
         + (f"  1~4위 보상 {scale.rank_points(utility)}천점" if utility else "")
     )
 
@@ -314,7 +329,9 @@ def show(rows, last, *, effect=None, compact=False):
         ):
             break
         selected.append(row)
-    actions, rate, _overrides, standings, _layout, push_fold, _weight, _utility = chosen
+    actions, rate, _overrides, standings, _layout, push_fold, _weight, _utility, pao = (
+        chosen
+    )
     period = f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회"
     print(period if compact else f"{period}  {summary(chosen)}")
     if _weight and not (compact and effect == "q"):
@@ -346,6 +363,7 @@ def show(rows, last, *, effect=None, compact=False):
                         "effect.",
                         "prism_kind.",
                         "prism_filtered.",
+                        "rare.",
                         "prediction_prism.",
                         "wait_switch.",
                         "standing.",
@@ -364,6 +382,14 @@ def show(rows, last, *, effect=None, compact=False):
     }
     total = sum(r.get("branch_steps", 0) for r in selected)
     roots = sum(c["branch_kind." + k] for k in names)
+    if pao and c["rare.matches"] and effect in (None, "brief", "compare"):
+        executed = c["branch_kind.rare_pao"]
+        fraction = f"{executed / roots:.2%}" if roots else "-"
+        print(
+            f"책임지불 위험  후보 {c['rare.candidates.pao']:,}타  "
+            f"추첨 대상 {c['rare.pao_eligible']:,}/{c['rare.matches']:,}반장  "
+            f"선정 {c['rare.group.liability']:,}  실행 {executed:,}지점 (전체 {fraction})"
+        )
     dedicated = {k for k in names if k.startswith("defense_")}
     recorded = {
         k

@@ -1014,6 +1014,7 @@ def watch(args, info):
             "prism_response_weight",
             "prism_keep",
             "prediction_prism_rate",
+            "pao_prism_rate",
         )
         stamp = {k: session[k] for k in fields if k in session}
         stamp["revision"] = info["revision"]
@@ -1031,6 +1032,7 @@ def watch(args, info):
                 "WU_PRISM_LAYOUT": session.get("prism_layout", "classic"),
                 "WU_RANK_PRISM": str(int(session.get("rank_prism", False))),
                 "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
+                "WU_PAO_PRISM_RATE": str(session.get("pao_prism_rate", 0.5)),
                 "WU_PREDICTION_PRISM": str(
                     int(session.get("prediction_prism_rate", 0.5) > 0)
                 ),
@@ -1186,6 +1188,9 @@ def train(args):
             print(
                 "일반 PRISM 반장당 상한  " + prism.allocation(sampling["prism_layout"])
             )
+        print(
+            f"희귀 PRISM  책임지불 위험·회피 타패 비교  예외 국면 우선 후 대상 반장 중 {sampling['pao_prism_rate']:.1%} 추첨"
+        )
         rank_prism = args.rank_prism
         if rank_prism is None:
             rank_prism = previous.get("rank_prism", args.ftt_model)
@@ -1656,6 +1661,11 @@ def _main():
                 "--prism-response-weight",
                 type=prism.response_weight,
                 help="normal placement training only, PRISM personal supervision multiplier (0 disables, default 0.1)",
+            )
+            cmd.add_argument(
+                "--pao-prism-rate",
+                type=prism.pao_rate,
+                help="probability of using the existing rare slot for a public liability contrast in eligible matches (0..1, default 0.5)",
             )
             cmd.add_argument(
                 "--prediction-prism-rate",

@@ -500,6 +500,9 @@ class Dispatch:
                         getattr(self.targets, "ron_families", None),
                         safety_rows,
                         hand_rows,
+                        array(inputs[10], torch.float32)
+                        if self.reservoir.special.pao_rate
+                        else None,
                     )
                 self.review = self.reservoir.advance(
                     self.specs,

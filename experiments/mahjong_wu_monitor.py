@@ -273,6 +273,7 @@ def settings(out, info, row, detail):
     add("후보", lambda s: s.get("prism_actions", "-"))
     add("슬롯 배분", lambda s: s.get("prism_layout", "-"))
     add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
+    add("책임지불 추첨", lambda s: _number(s.get("pao_prism_rate"), ".1%"))
     add(
         "나 vs 상대 보조",
         lambda s: (
