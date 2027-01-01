@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import combinations, groupby
+from itertools import chain, combinations, groupby, islice
 from pathlib import Path
 from threading import Event
 
@@ -385,7 +385,8 @@ def show(summary, last, detail=False):
     history(grouped, last)
     rows = {}
     details = {}
-    for row in grouped[latest]:
+    recent = islice((games for games in grouped.values() if games), last)
+    for row in chain.from_iterable(recent):
         ci = row.get("rank_gap_95")
         leader, verdict = matchup(row)
         label = f"{row['matches']:,}  {row['a']}−{row['b']}"
@@ -399,7 +400,7 @@ def show(summary, last, detail=False):
             "시드 쌍 95% CI": f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-",
             "제외 쌍": str(row.get("excluded_pairs", 0)),
         }
-        if detail:
+        if detail and row["matches"] == latest:
             fields = ("1위", "2위", "3위", "4위", "화료", "방총", "리치", "부로")
             for key, rates in zip(("a", "b"), row["rates"], strict=True):
                 details[f"{label}  {row[key]}"] = {
@@ -552,7 +553,7 @@ def main(argv=None):
         "--last",
         type=int,
         default=6,
-        help="number of completed checkpoints in the three-model history table (default 6)",
+        help="recent checkpoints for standings history and head-to-head comparisons (default 6)",
     )
     parser.add_argument(
         "--no-draw",

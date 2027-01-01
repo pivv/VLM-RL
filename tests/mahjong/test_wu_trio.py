@@ -347,9 +347,13 @@ def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
     text = capsys.readouterr().out
     assert "일반 누적" in text and "2,256,896" in text and "960" in text
     assert "2,457,600" in text and "192" in text
-    assert "2,457,600  prob−hybrid  prob" in text
+    comparisons, details = text.split("대결  모델", 1)
+    for matchup in ("prob−latent", "prob−hybrid", "latent−hybrid"):
+        assert f"2,457,600  {matchup}" in comparisons
+        assert f"2,256,896  {matchup}" in comparisons
+        assert f"2,457,600  {matchup}" in details
+    assert "2,256,896" not in details
     assert "2,256,896반장" not in text
-    assert "2,256,896" not in text.split("세 조합 완료분 누적")[1]
     trio.show(summary, last=1)
     short = capsys.readouterr().out
     assert "2,256,896" not in short
