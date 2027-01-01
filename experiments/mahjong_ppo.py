@@ -4360,7 +4360,7 @@ def compatible_resume(previous, config, *, completed=None):
         old["rank_utility"] = config["rank_utility"]
     if old.get("decision_tokens") and old.get("wu_tables"):
         if (
-            old.get("self_grp") == mahjong_grp.SELF_GRP
+            old.get("self_grp") in (mahjong_grp.SELF_GRP, mahjong_grp.WU_GAPS_GRP)
             and config.get("self_grp") == mahjong_grp.WU_SELF_GRP
         ):
             old["self_grp"] = config["self_grp"]
@@ -4769,6 +4769,8 @@ def main(argv=None, *, runtime=None):
     ):
         learner_session = json.loads(stamp)
         learner_session["grp_continual"] = bool(online and online.continual)
+        if online and online.continual:
+            learner_session["grp_inputs"] = online.config["inputs"]
         learner_session["rank_utility"] = list(policy.rank_utility)
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
     schedule_updates = args.schedule_updates or args.updates

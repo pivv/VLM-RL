@@ -136,6 +136,13 @@ def test_ftt_rank_reward_resume_preserves_weights_and_archived_utility(tmp_path)
 
     assert config["rank_only"] and config["grp_branches"]
     assert config["self_grp"] == grp.WU_SELF_GRP
+    assert config["self_grp"]["inputs"] == "global"
+    gaps = dict(config, self_grp=grp.WU_GAPS_GRP)
+    assert ppo.compatible_resume(gaps, config, completed=256)
+    assert not ppo.compatible_resume(config, gaps, completed=256)
+    assert not ppo.compatible_resume(
+        dict(gaps, self_grp=dict(grp.WU_GAPS_GRP, lr=0.01)), config, completed=256
+    )
     legacy = dict(config, self_grp=grp.SELF_GRP)
     assert ppo.compatible_resume(legacy, config, completed=256)
     assert not ppo.compatible_resume(config, legacy, completed=256)

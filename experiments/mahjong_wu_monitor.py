@@ -294,7 +294,15 @@ def settings(out, info, row, detail):
     if any("grp_continual" in s for s in sources.values()):
         add(
             "GRP 학습",
-            lambda s: "점수차·지속" if s.get("grp_continual") else "기존" if s else "-",
+            lambda s: (
+                "글로벌+4좌석 64×2"
+                if s.get("grp_inputs") == "global"
+                else "점수차·지속"
+                if s.get("grp_continual")
+                else "기존"
+                if s
+                else "-"
+            ),
         )
     if any(s.get("grp_paired_gate") for s in sources.values()):
         add("GRP 채택", lambda s: "2SE·단조성" if s.get("grp_paired_gate") else "-")
@@ -433,7 +441,11 @@ def _grp_summary(checks, normal, current, window):
         print("이전 저장본에서 이어받은 GRP  채택 회차 기록 없음")
     if "decision" not in latest:
         return
-    recent = [c for _, c in checks[-window:] if "decision" in c]
+    recent = [
+        c
+        for _, c in checks[-window:]
+        if "decision" in c and c["candidate_rmse"] is not None
+    ]
     print(
         f"최근 검증 {len(recent)}회 중 채택 {sum(c['accepted'] for c in recent)}회"
         f"  단조성 초과 {sum(c['decision'] == 'monotonicity' for c in recent)}회"
@@ -457,7 +469,7 @@ def _grp_decisions(checks, detail):
         return _number((c.get(key) or {}).get("rate"), ".3%")
 
     print(
-        "반장별 MSE 차이(후보−현역, 천점²)  2표준오차 초과 개선 시 채택 검토  3연속 악화 시 현역 복귀"
+        "반장별 MSE 차이(후보−현역, 천점²)  2표준오차 초과 개선 시 채택 검토  동일 구조에서 3연속 악화 시 현역 복귀"
     )
     print(
         "1천·4천·1만2천점 이동  받고 하락·내고 상승 합산  한도는 현역 위반률 ×1.5와 0.5% 중 큰 값"
@@ -597,15 +609,26 @@ def training(rows, info, section, detail, last, *, compact=False):
         continual = [(step, c) for step, c in checks if "candidate_trained" in c]
         if continual:
             latest = continual[-1][1]
+            models = {
+                "rank": "기존 순위",
+                "gaps": "점수차·남은 친 32×1",
+                "global": "글로벌+4좌석 64×2",
+                "progress": "진행도",
+            }
             source = (
-                ("점수차·남은 친" if current.get("inputs") == "gaps" else "기존 순위")
+                current.get("inputs", "rank")
                 if isinstance(current, dict)
-                else "진행도"
+                else "progress"
             )
+            candidate = latest.get("candidate_inputs", "gaps")
             print(
-                f"보상용 {source}  점수차 GRP 지속 학습 누적 {latest['candidate_trained'] + latest['train_matches']:,}반장"
+                f"보상용 {models[source]}  후보 {models[candidate]}  지속 학습 누적 {latest['candidate_trained'] + latest['train_matches']:,}반장"
                 f"  연속 미채택 {latest['rejected']}회"
             )
+            if candidate == "global" and source != candidate:
+                print(
+                    "새 구조 첫 채택 대기  기존 보상 유지  후보 초기화 없이 계속 학습"
+                )
             if "decision" not in latest:
                 print(
                     "새 반장 전체 검증 후 같은 표본 학습  후보 RMSE < 현역이면 교체  미채택 시에도 학습 유지"

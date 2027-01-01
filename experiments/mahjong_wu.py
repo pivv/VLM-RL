@@ -160,7 +160,8 @@ def preflight(args, mark=print):
     print("모델 폭  " + model_widths(config))
     if plan.wu_tables and plan.self_grp:
         print(
-            "GRP  점수차·남은 친  새 일반 반장 전체 검증 후 지속 학습  AdamW 상태 유지  채택 2SE·점수 단조성  3연속 악화 시 복귀"
+            "GRP 후보  글로벌 1·좌석 4  입력 2단 MLP  64×2층  좌석별 출력  "
+            "새 일반 반장 전체 검증 후 지속 학습  채택 2SE·점수 단조성  동일 구조에서 3연속 악화 시 복귀"
         )
     print(
         f"순위 보상  1~4위 {scale.rank_points(plan.rank_utility)}천점  순점수 가중치 0"
@@ -1353,6 +1354,7 @@ def train(args):
                 "prism_actions": prism_actions,
                 "rank_utility": info.get("rank_utility"),
                 "grp_continual": info["profile"] == "large",
+                "grp_inputs": "global" if info["profile"] == "large" else None,
                 "grp_paired_gate": info["profile"] == "large",
                 "all_seat_ranks": info.get("all_seat_ranks", False),
                 "rank_prism": rank_prism,

@@ -21,14 +21,16 @@ from vlm_rl.envs.mahjong.placement import BONUS
 PROGRESS = "progress"
 # Experimental S recipe. These values are also part of the resume contract.
 SELF_GRP = {"interval": 64, "window": 2048, "held": 32, "epochs": 20, "seed": 1223}
-# Large WU validates on each fresh cohort before learning from it once.
-WU_SELF_GRP = {
+# Preserve the exact previous recipe for checkpoint upgrades.
+WU_GAPS_GRP = {
     "inputs": "gaps",
     "interval": 64,
     "epochs": 1,
     "lr": 0.0002,
     "seed": 1223,
 }
+# Large WU validates on each fresh cohort before learning from it once.
+WU_SELF_GRP = {**WU_GAPS_GRP, "inputs": "global"}
 TRANSFER_POINTS = (1000, 4000, 12000)
 TRANSFER_TOLERANCE = 0.01
 PROBE_BOARDS = 4096
@@ -79,11 +81,33 @@ class GlobalReward(nn.Module):
         self.inputs = inputs
         self.register_buffer("orders", F.one_hot(torch.tensor(ORDERS) - 1, 4).float())
         self.register_buffer("bonus", torch.tensor(BONUS, dtype=torch.float))
-        self.project = nn.Linear({"rank": 15, "gaps": 16}[inputs], 32)
-        self.seats = nn.TransformerEncoderLayer(
-            32, 4, 64, dropout=0, activation="gelu", norm_first=True, batch_first=True
+        if inputs == "global":
+            width = 64
+            self.context = self._embed(5)
+            self.project = self._embed(11)
+            self.seats = nn.Sequential(self._block(width), self._block(width))
+        else:
+            # Keep the original state_dict keys and shapes for frozen judges.
+            width = 32
+            self.project = nn.Linear({"rank": 15, "gaps": 16}[inputs], width)
+            self.seats = self._block(width)
+        self.read = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 5))
+
+    @staticmethod
+    def _embed(features):
+        return nn.Sequential(nn.Linear(features, 64), nn.GELU(), nn.Linear(64, 64))
+
+    @staticmethod
+    def _block(width):
+        return nn.TransformerEncoderLayer(
+            width,
+            4,
+            2 * width,
+            dropout=0,
+            activation="gelu",
+            norm_first=True,
+            batch_first=True,
         )
-        self.read = nn.Sequential(nn.LayerNorm(32), nn.Linear(32, 5))
 
     def forward(self, boards):
         length, index, honba = boards[:, :3].float().unbind(1)
@@ -109,9 +133,8 @@ class GlobalReward(nn.Module):
         context = torch.stack(
             (length / 8, index / 8, (length - index) / 8, honba / 5, pot / 4000), -1
         )
-        x = torch.cat(
+        players = torch.cat(
             (
-                context[:, None].expand(-1, 4, -1),
                 ((scores - 25000) / 10000)[..., None],
                 (seat / 3)[None, :, None].expand(len(scores), -1, -1),
                 standing,
@@ -119,7 +142,15 @@ class GlobalReward(nn.Module):
             ),
             -1,
         )
-        y = self.read(self.seats(self.project(x)))
+        if self.inputs == "global":
+            table = self.context(context)[:, None]
+            tokens = torch.cat((table, self.project(players)), 1)
+            # Only seats vote on the 24 orders. Token zero exchanges context.
+            seats = self.seats(tokens)[:, 1:]
+        else:
+            x = torch.cat((context[:, None].expand(-1, 4, -1), players), -1)
+            seats = self.seats(self.project(x))
+        y = self.read(seats)
         logits = torch.einsum("bsr,ksr->bk", y[..., :4], self.orders)
         ranks = torch.einsum("bk,ksr->bsr", logits.softmax(-1), self.orders)
         delta = 10000 * y[..., 4]
@@ -351,7 +382,7 @@ class SelfGRP:
         self.utility = utility
         self.out = out
         self.config = config
-        self.continual = config.get("inputs") == "gaps"
+        self.continual = config.get("inputs") in ("gaps", "global")
         self.model = self.opt = None
         self.state = (
             state
@@ -409,25 +440,37 @@ class SelfGRP:
         if self.rows is not None:
             self.rows = self.rows[-sum(len(g["boundaries"]) for g in games) :]
 
-    def _learner(self, active):
+    def _learner(self, saved, compatible):
         if self.model is None:
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.config["seed"])
                 model = GlobalReward(self.config["inputs"]).to(self.device)
             opt = torch.optim.AdamW(model.parameters(), lr=self.config["lr"])
-            if saved := self.state.get("learner"):
+            if saved:
                 model.load_state_dict(saved["model"])
                 opt.load_state_dict(saved["optimizer"])
-            elif active is not None:
-                _warm_start(model, active)
+            elif compatible is not None:
+                _warm_start(model, compatible)
             self.model, self.opt = model, opt
         return self.model.eval(), self.opt
 
     def _continue(self, iteration, games, x, order, change, weights):
         state, cfg = self.state, self.config
         active = frozen(*self.source(), device=self.device) if state["active"] else None
-        model, opt = self._learner(active)
         saved = state.get("learner", {})
+        # Prior continual checkpoints stored a 32-wide gaps learner without a tag.
+        # Keep the old scoring file and pending matches through the one-time switch.
+        inputs = cfg["inputs"]
+        if saved and saved.get("inputs", "gaps") != inputs:
+            if inputs != "global" or saved.get("inputs", "gaps") != "gaps":
+                raise ValueError("incompatible WU GRP learner")
+            saved = {}
+        # A 32-wide evaluator cannot seed or restore a 64-wide candidate.
+        # Until its first promotion, train across cohorts without resetting it.
+        compatible = active
+        if inputs == "global" and active is not None and active.inputs != inputs:
+            compatible = None
+        model, opt = self._learner(saved, compatible)
         target = x.new_tensor(self.utility, dtype=torch.float32)[
             x.new_tensor(ORDERS)[order] - 1
         ]
@@ -472,12 +515,12 @@ class SelfGRP:
         rejected = saved.get("rejected", 0) + 1 if saved and not accepted else 0
         streak = (
             saved.get("worse_streak", 0) + 1
-            if decision == "worse" and active is not None
+            if decision == "worse" and compatible is not None
             else 0
         )
         rollback = None
         if streak >= ROLLBACK_STREAK:
-            _warm_start(model, active)
+            _warm_start(model, compatible)
             if "active_optimizer" in state:
                 # Optimizer.load_state_dict can share tensors on the same device.
                 opt.load_state_dict(deepcopy(state["active_optimizer"]))
@@ -511,7 +554,13 @@ class SelfGRP:
             "rollback": rollback,
             "rollbacks": rollbacks,
             "lr": opt.param_groups[0]["lr"],
-            "initial": "learner" if saved else active.inputs if active else "new",
+            "initial": "learner"
+            if saved
+            else compatible.inputs
+            if compatible
+            else "new",
+            "candidate_inputs": inputs,
+            "previous_inputs": active.inputs if active is not None else PROGRESS,
             "unavailable_matches": state["seen"] - state["last_fit"] - len(games),
         }
         # Keep scoring weights and their optimizer at the same pre-update step.
@@ -533,6 +582,7 @@ class SelfGRP:
             generator,
         )
         state["learner"] = {
+            "inputs": inputs,
             "model": model.state_dict(),
             "optimizer": opt.state_dict(),
             "matches": report["candidate_trained"] + len(games),

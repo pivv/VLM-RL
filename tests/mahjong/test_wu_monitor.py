@@ -943,6 +943,24 @@ def test_grp_continual_monitor_labels_active_and_candidate(tmp_path, capsys):
     output = capsys.readouterr().out
     for term in ("보상용 점수차·남은 친", "16,384반장", "22,000.0", "0.00%"):
         assert term in output
+    info["sessions"][0]["grp_inputs"] = "global"
+    row["grp_validation"].update(
+        candidate_inputs="global",
+        candidate_trained=0,
+        candidate_rmse=None,
+        accepted=False,
+        rejected=0,
+    )
+    monitor.settings(tmp_path, info, row, False)
+    monitor.training([row], info, "grp", False, 1)
+    output = capsys.readouterr().out
+    assert "보상용 점수차·남은 친 32×1  후보 글로벌+4좌석 64×2" in output
+    assert "새 구조 첫 채택 대기" in output
+    row["placement_source"]["inputs"] = "global"
+    row["grp_validation"].update(candidate_rmse=22000, accepted=True)
+    monitor.training([row], info, "grp", False, 1)
+    output = capsys.readouterr().out
+    assert "보상용 글로벌+4좌석 64×2" in output and "새 구조 첫 채택 대기" not in output
 
 
 def test_grp_monitor_retains_promotion_outside_window_and_distinguishes_rollback(

@@ -339,6 +339,66 @@ def test_wu_grp_score_gaps_dealer_schedule_and_smooth_ties():
     torch.testing.assert_close(pred.ranks.sum(1), torch.ones(len(x), 4))
 
 
+def test_wu_grp_global_context_and_seat_only_readout():
+    model = GlobalReward("global")
+    x = torch.tensor(
+        [
+            [8, 6, 1, 24000, 26000, 23000, 25000],
+            [8, 8, 2, 24000, 26000, 23000, 25000],
+        ]
+    )
+    inputs = {}
+
+    def capture(key):
+        def hook(_, args):
+            inputs[key] = args[0].detach()
+
+        return hook
+
+    for name in ("context", "project", "seats", "read"):
+        getattr(model, name).register_forward_pre_hook(capture(name))
+    pred = model(x)
+    assert len(model.seats) == 2
+    assert model.seats[0].self_attn.num_heads == 4
+    assert model.seats[0].linear1.out_features == 128
+    assert inputs["seats"].shape == (2, 5, 64)
+    assert inputs["read"].shape == (2, 4, 64)
+    torch.testing.assert_close(
+        inputs["context"],
+        torch.tensor(
+            [
+                [1.0, 0.75, 0.25, 0.2, 0.5],
+                [1.0, 1.0, 0.0, 0.4, 0.5],
+            ]
+        ),
+    )
+    seats = inputs["project"]
+    assert seats.shape == (2, 4, 11)
+    torch.testing.assert_close(
+        seats[0, 0],
+        torch.tensor([-0.1, 0.0, -0.2, 0.1, -0.1, 0.0, 2 / 3, 0.0, 0.0, 1.0, 0.0]),
+    )
+    assert (seats[:, :, 5] * 2).tolist() == [[0, 0, 1, 1], [1, 0, 0, 0]]
+    assert pred.order_logits.shape == (2, 24)
+    out = model.read(inputs["read"])
+    expected = torch.einsum("bsr,ksr->bk", out[..., :4], model.orders)
+    torch.testing.assert_close(pred.order_logits, expected)
+    for axis in (1, 2):
+        torch.testing.assert_close(pred.ranks.sum(axis), torch.ones(2, 4))
+    torch.testing.assert_close(
+        pred.score_change.sum(1), torch.full((2,), 2000.0), atol=0.01, rtol=0
+    )
+    pred.ranks[0, 0, 0].backward()
+    for module in (model.context, model.project, *model.seats):
+        assert all(
+            p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters()
+        )
+    # Same East 4 scoreboard, different scheduled end and remaining dealers.
+    model(torch.tensor([[n, 3, 0, 25000, 25000, 25000, 25000] for n in (4, 8)]))
+    assert inputs["context"][:, 0].tolist() == [0.5, 1.0]
+    assert (inputs["project"][:, :, 5] * 2).tolist() == [[0, 0, 0, 1], [1, 1, 1, 2]]
+
+
 def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monkeypatch):
     from experiments import mahjong_grp as grp
     from experiments import mahjong_recovery as recovery
@@ -350,6 +410,11 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monke
         judge.observe(
             {"start": "normal", "grp": [match(i) for i in range(first, first + n)]}
         )
+
+    def assert_same_learner(a, b):
+        left, right = dict(a.state["learner"]), dict(b.state["learner"])
+        assert left.pop("inputs") == right.pop("inputs") == "global"
+        torch.testing.assert_close(left, right, rtol=0, atol=0)
 
     rng = torch.get_rng_state()
     add(online, 0, 8192)
@@ -398,14 +463,12 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monke
     assert second["held_matches"] == second["train_matches"] == 64
     assert second["accepted"]
     frozen = grp.frozen(*online.source())
-    assert frozen.inputs == "gaps"
+    assert frozen.inputs == "global"
     torch.testing.assert_close(frozen.state_dict(), before, rtol=0, atol=0)
-    assert not torch.equal(frozen.project.weight, online.model.project.weight)
+    assert not torch.equal(frozen.project[0].weight, online.model.project[0].weight)
     assert second["candidate_probe"]["rate"] == 0
     assert int(online.state["active_optimizer"]["state"][0]["step"]) == 64
-    torch.testing.assert_close(
-        online.state["learner"], restored.state["learner"], rtol=0, atol=0
-    )
+    assert_same_learner(online, restored)
     assert torch.equal(torch.get_rng_state(), rng)
     assert restored.refresh(2) is None
     assert int(restored.state["learner"]["optimizer"]["state"][0]["step"]) == 65
@@ -419,7 +482,7 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monke
     assert third["rejected"] == 1
     assert restored.state["learner"]["matches"] == 8320
     assert int(restored.state["learner"]["optimizer"]["state"][0]["step"]) == 66
-    assert not torch.equal(restored.model.project.weight, frozen.project.weight)
+    assert not torch.equal(restored.model.project[0].weight, frozen.project[0].weight)
     recovery.commit(
         tmp_path,
         {"iteration": 3, "config": {"device": "cpu"}, "self_grp": restored.state},
@@ -434,12 +497,11 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monke
     for judge in (restored, next_run):
         add(judge, 8320, 64)
         judge.refresh(4)
-    torch.testing.assert_close(
-        next_run.state["learner"], restored.state["learner"], rtol=0, atol=0
-    )
+    assert_same_learner(next_run, restored)
 
 
-def test_wu_grp_old_active_kept_while_converting_pending_data(tmp_path):
+@pytest.mark.parametrize("inputs", ["gaps", "global"])
+def test_wu_grp_old_active_kept_while_converting_pending_data(tmp_path, inputs):
     from experiments import mahjong_grp as grp
 
     old = grp.SelfGRP(tmp_path, dict(grp.SELF_GRP, interval=8, window=8, held=2))
@@ -448,15 +510,74 @@ def test_wu_grp_old_active_kept_while_converting_pending_data(tmp_path):
     source = old.source()
     assert grp.frozen(*source).inputs == "rank"
     old.observe({"start": "normal", "grp": [match(i) for i in range(8, 72)]})
-    judge = grp.SelfGRP(tmp_path, grp.WU_SELF_GRP, old.state)
+    cfg = grp.WU_SELF_GRP if inputs == "global" else grp.WU_GAPS_GRP
+    judge = grp.SelfGRP(tmp_path, cfg, old.state)
     report = judge.refresh(2)
-    assert report["initial"] == "rank" and report["unavailable_matches"] == 56
+    assert report["initial"] == ("new" if inputs == "global" else "rank")
+    assert report["previous_inputs"] == "rank" and report["unavailable_matches"] == 56
     assert report["train_matches"] == 8 and report["candidate_rmse"] is None
-    assert judge.source() == source and judge.model.inputs == "gaps"
+    assert judge.source() == source and judge.model.inputs == inputs
     assert judge.state["learner"]["matches"] == 8
     assert not torch.equal(
         grp.frozen(*source).read[1].weight, judge.model.read[1].weight
     )
+
+
+def test_wu_global_upgrade_keeps_incumbent_and_trains_until_promotion(
+    tmp_path, monkeypatch
+):
+    from copy import deepcopy
+
+    from experiments import mahjong_grp as grp
+    from experiments import mahjong_recovery as recovery
+
+    def add(judge, step):
+        games = [match(step * 64 + i) for i in range(64)]
+        judge.observe({"start": "normal", "grp": games})
+
+    def resume(judge, step):
+        recovery.commit(
+            tmp_path,
+            {"iteration": step, "config": {"device": "cpu"}, "self_grp": judge.state},
+            False,
+        )
+        return grp.SelfGRP(
+            tmp_path, grp.WU_SELF_GRP, recovery.recover(tmp_path)["self_grp"]
+        )
+
+    old = grp.SelfGRP(tmp_path, grp.WU_GAPS_GRP)
+    add(old, 1)
+    old.refresh(1)
+    old._publish(old.model, {"iteration": 1})
+    old.state["active_optimizer"] = deepcopy(old.opt.state_dict())
+    old.state["learner"].pop("inputs")  # Untagged 32-wide recovery file.
+    old.state["learner"]["worse_streak"] = 2
+    add(old, 2)
+    source = old.source()
+    new = resume(old, 2)
+    first = new.refresh(3)
+    assert first["candidate_rmse"] is None and first["initial"] == "new"
+    assert first["previous_inputs"] == "gaps" and first["candidate_inputs"] == "global"
+    assert first["candidate_trained"] == 0 and first["train_matches"] == 64
+    assert new.source() == source
+    for step in range(4, 8):
+        add(new, step)
+        if step == 5:
+            new = resume(new, step)
+        with monkeypatch.context() as patch:
+            patch.setattr(grp, "_decision", lambda *_: "worse")
+            r = new.refresh(step)
+        assert new.source() == source and not r["rollback"]
+        assert r["candidate_trained"] == 64 * (step - 3)
+        assert int(new.opt.state_dict()["state"][0]["step"]) == step - 2
+    add(new, 8)
+    with monkeypatch.context() as patch:
+        patch.setattr(grp, "_decision", lambda *_: "accept")
+        assert new.refresh(8)["accepted"]
+    assert new.source() != source
+    assert grp.frozen(*new.source()).inputs == "global"
+    assert grp.frozen(*source).inputs == "gaps"
+    assert int(new.state["active_optimizer"]["state"][0]["step"]) == 5
 
 
 @pytest.mark.parametrize("points", [1000, 4000, 12000])
