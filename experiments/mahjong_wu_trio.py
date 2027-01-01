@@ -1,0 +1,427 @@
+"""Compare three WU runs at equal training budgets and backfill their arenas."""
+
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+from itertools import combinations
+from pathlib import Path
+from threading import Event
+
+from experiments import mahjong_wu_analysis as analysis
+from experiments import mahjong_wu_evaluation as arena
+from experiments import mahjong_wu_review as review
+from experiments.mahjong_wu_arena_report import forecast_folder
+from experiments.mahjong_wu_compare import arena_rates
+from experiments.mahjong_wu_display import print_table
+from experiments.rollout_pool import lock, lock_state
+from experiments.run_storage import digest, write_json
+
+NAMES = ("prob", "latent", "hybrid")
+DEFAULT_RUNS = tuple(Path(f"runs/wu-ftt-192-{name}") for name in NAMES)
+
+
+@dataclass(frozen=True)
+class Job:
+    label: str
+    log: Path
+    command: tuple
+    source: str = ""
+
+
+@lru_cache(maxsize=512)
+def model_hash(path, inode, size, modified):
+    return digest(path)
+
+
+def snapshots(out):
+    pointer = review.latest(out)
+    if not pointer:
+        return {}
+    step = review.read(pointer)["step"]
+    run = review.read(out / "run.json")
+    # A fork's zero-budget placeholder points to its parent, not this policy.
+    return {
+        stage.matches: stage
+        for stage in arena.plan_for_run(run, out)
+        if stage.step <= step
+        and stage.matches
+        and (stage.pairs or stage.model == "model.pt")
+    }
+
+
+def comparisons(args, runs, summary):
+    stages = {name: snapshots(out) for name, out in runs.items()}
+    summary["latest"] = {name: max(rows, default=0) for name, rows in stages.items()}
+    common = sorted(
+        set.intersection(*(set(rows) for rows in stages.values())), reverse=True
+    )
+    summary["common"] = common
+    for count in common:
+        models = {}
+        for name, out in runs.items():
+            stage = stages[name][count]
+            path = out / "models" / stage.model
+            if not path.is_file():
+                summary["warnings"].append(f"모델 대기  {path}")
+                break
+            st = path.stat()
+            models[name] = (
+                path,
+                model_hash(path, st.st_ino, st.st_size, st.st_mtime_ns),
+            )
+        if len(models) < 3:
+            continue
+        pairs = args.pairs or max(
+            max((n for _, n in rows[count].pairs), default=arena.INTERIM_GAMES // 2)
+            for rows in stages.values()
+        )
+        for a, b in combinations(runs, 2):
+            (first, sha), (second, other) = models[a], models[b]
+            tag = f"{a}-vs-{b}"
+            dest = args.out / str(count) / tag / f"{sha[:12]}-{other[:12]}-{args.start}"
+            result = dest / "comparison.json"
+            if result.exists():
+                row = review.read(result)
+                if (row["A"]["sha256"], row["B"]["sha256"]) != (sha, other):
+                    raise ValueError(f"대결 모델 불일치  {result}")
+                if arena.requested_pairs(row) >= pairs:
+                    path = dest / "behavior.json"
+                    behavior = review.read(path) if path.is_file() else {}
+                    summary["results"].append(
+                        dict(
+                            row,
+                            rates=[
+                                arena_rates(row[key], behavior.get(player, {}))
+                                for key, player in (("A", "ppo"), ("B", "past"))
+                            ],
+                            matches=count,
+                            a=a,
+                            b=b,
+                            steps=[stages[x][count].step for x in (a, b)],
+                            folder=str(dest),
+                        )
+                    )
+                    continue
+            yield Job(
+                f"{count:,}반장  {tag}  {pairs}쌍",
+                dest / "duel.log",
+                (
+                    "duel",
+                    first,
+                    second,
+                    "--pairs",
+                    pairs,
+                    "--start",
+                    args.start,
+                    "--arena-gpus",
+                    1,
+                    "--arena-tables",
+                    args.arena_tables,
+                    "--out",
+                    dest,
+                ),
+            )
+
+
+@lru_cache(maxsize=4096)
+def _ready(out, step, name, source, draw, inode, modified):
+    """Keep only a validity bit per report between polls."""
+    game = {"step": step, "opponent": name, "forecast_key": source}
+    cached = analysis.cached(out, game, draw=draw)
+    return bool(cached and not cached.get("missing"))
+
+
+def ready(out, game, draw):
+    path = forecast_folder(out, game) / ("draw-gate.json" if draw else "analysis.json")
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return False
+    return _ready(
+        out,
+        game["step"],
+        game["opponent"],
+        game["forecast_key"],
+        draw,
+        st.st_ino,
+        st.st_mtime_ns,
+    )
+
+
+def backfills(args, runs, summary):
+    # Interleave the runs by training budget, even with a large historical queue.
+    pending = []
+    for name, out in runs.items():
+        total = done = 0
+        if not review.latest(out):
+            continue
+        games, _ = analysis.completed(out)
+        for game in games:
+            if game["error"]:
+                continue
+            step, opponent = game["step"], game["opponent"]
+            for draw in (False, True) if args.draw else (False,):
+                total += 1
+                if ready(out, game, draw):
+                    done += 1
+                    continue
+                kind = "draw" if draw else "full"
+                log = (
+                    args.out
+                    / "backfill"
+                    / name
+                    / f"{step:04}"
+                    / f"{opponent}-{kind}.log"
+                )
+                job = Job(
+                    f"{name}  {opponent}@{step}  {kind}",
+                    log,
+                    (
+                        "arena-backfill",
+                        "--out",
+                        out,
+                        "--device",
+                        "cuda",
+                        "--gpus",
+                        1,
+                        "--batch",
+                        args.batch,
+                        "--step",
+                        step,
+                        "--opponent",
+                        opponent,
+                        *(("--draw-gate",) if draw else ()),
+                    ),
+                    game["forecast_key"],
+                )
+                pending.append((-(game.get("matches") or step), draw, job))
+        summary["backfill"][name] = [done, total]
+    return [job for _, _, job in sorted(pending, key=lambda item: item[:2])]
+
+
+def show(summary, last, detail=False):
+    print(
+        f"세 모델 대결  {summary['time']}  최근 아레나  "
+        + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
+    )
+    print(
+        "백필 완료/대상  "
+        + "  ".join(
+            f"{name} {done}/{total}"
+            for name, (done, total) in summary["backfill"].items()
+        )
+    )
+    for gpu, state in enumerate(summary["workers"]):
+        print(f"GPU {gpu}  {state}")
+    for warning in summary["warnings"][:5]:
+        print(warning)
+    if not summary["common"]:
+        print("세 모델의 같은 누적 반장 수에 저장된 아레나 모델 대기")
+    rows = {}
+    details = {}
+    for row in summary["results"]:
+        if row["matches"] not in summary["common"][:last]:
+            continue
+        ci = row.get("rank_gap_95")
+        label = f"{row['matches']:,}  {row['a']}−{row['b']}"
+        rows[label] = {
+            "저장 A/B": "/".join(map(str, row["steps"])),
+            "반장": str(row["pairs"] * 2),
+            "평균순위 A/B": f"{row['A']['avg_rank']:.3f}/{row['B']['avg_rank']:.3f}",
+            "A−B": f"{row['rank_gap']:+.3f}",
+            "시드 쌍 95% CI": f"[{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else "-",
+            "제외 쌍": str(row.get("excluded_pairs", 0)),
+        }
+        if detail:
+            fields = ("1위", "2위", "3위", "4위", "화료", "방총", "리치", "부로")
+            for key, rates in zip(("a", "b"), row["rates"], strict=True):
+                details[f"{label}  {row[key]}"] = {
+                    k: f"{v:.2%}" if v is not None else "-"
+                    for k, v in zip(fields, rates[1:], strict=True)
+                }
+    if rows:
+        print_table("일반 반장  A−B", rows)
+        print("전체 좌석 기준  순위 차이가 음수면 A 우세")
+        if details:
+            print_table("대결  모델", details)
+
+
+def launch(job, device):
+    job.log.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=device, PYTHON_BIN=sys.executable)
+    with job.log.open("ab") as log:
+        return subprocess.Popen(
+            [*arena.SCRIPT, *map(str, job.command)],
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def shutdown(process):
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+    except ProcessLookupError:
+        process.wait()
+
+
+def watch(args, devices, stop):
+    runs = dict(zip(NAMES, args.runs, strict=True))
+    active = {}
+    retry = {}
+    failed = False
+    try:
+        while not stop.is_set():
+            for i, (job, process) in list(active.items()):
+                code = process.poll()
+                if code is None:
+                    continue
+                del active[i]
+                # A successful replay can still lack a historical GRP. Give
+                # other opponents a turn before trying missing inputs again.
+                retry[job] = (
+                    float("inf")
+                    if args.once
+                    else time.monotonic() + (1800 if code else 3600)
+                )
+                failed |= bool(code)
+                print(f"GPU {i}  {job.label}  종료 {code}  {job.log}")
+            summary = {
+                "time": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+                "latest": {},
+                "common": [],
+                "results": [],
+                "backfill": {},
+                "workers": [],
+                "warnings": [],
+            }
+            pending = False
+            for i, scan in enumerate((comparisons, backfills)):
+                try:
+                    queue = list(scan(args, runs, summary))
+                    pending |= bool(queue)
+                    if i not in active and not stop.is_set():
+                        job = next(
+                            (j for j in queue if retry.get(j, 0) <= time.monotonic()),
+                            None,
+                        )
+                        if job:
+                            active[i] = job, launch(job, devices[i])
+                    state = f"미완료 {len(queue)}건"
+                    if queue and i not in active:
+                        state += f"  재시도 대기  {queue[0].log}"
+                except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                    failed = True
+                    state = f"조회·시작 실패  {exc}"
+                    summary["warnings"].append(state)
+                if i in active:
+                    job = active[i][0]
+                    state += f"  진행 {job.label}  {job.log}"
+                summary["workers"].append(("대결  " if i == 0 else "백필  ") + state)
+            write_json(args.out / "summary.json", summary)
+            show(summary, args.last, args.detail)
+            if args.once and not active:
+                return int(failed or pending or bool(summary["warnings"]))
+            until = time.monotonic() + args.interval
+            while not stop.wait(1) and time.monotonic() < until:
+                if any(p.poll() is not None for _, p in active.values()):
+                    break
+    finally:
+        for _, process in active.values():
+            shutdown(process)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        nargs=3,
+        default=DEFAULT_RUNS,
+        metavar=("PROB", "LATENT", "HYBRID"),
+    )
+    parser.add_argument("--out", type=Path, default=Path("runs/wu-trio"))
+    parser.add_argument(
+        "--pairs",
+        type=int,
+        help="pairs per matchup, default follows the arena schedule",
+    )
+    parser.add_argument("--start", type=int, default=1_001_070_000)
+    parser.add_argument("--arena-tables", type=int, default=256)
+    parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--interval", type=int, default=60)
+    parser.add_argument(
+        "--detail",
+        action="store_true",
+        help="include rank and play rates for both sides",
+    )
+    parser.add_argument(
+        "--last",
+        type=int,
+        default=3,
+        help="number of recent common checkpoints to print",
+    )
+    parser.add_argument(
+        "--no-draw",
+        dest="draw",
+        action="store_false",
+        help="omit the additional draw gate audit",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--once", action="store_true", help="drain the available work then exit"
+    )
+    mode.add_argument(
+        "--status", action="store_true", help="show the saved summary without a GPU"
+    )
+    args = parser.parse_args(argv)
+    if (
+        min(args.interval, args.last, args.arena_tables, args.batch) <= 0
+        or args.start < 0
+    ):
+        parser.error("positive counts and a nonnegative start seed required")
+    if args.pairs is not None and (args.pairs <= 0 or args.pairs % 4):
+        parser.error("--pairs must be a positive multiple of four for seat balance")
+    guard = args.out / "trio.lock"
+    if args.status:
+        if not (args.out / "summary.json").is_file():
+            parser.error(f"대결 집계 대기  {args.out}")
+        print(f"실행 잠금  {lock_state(guard)}  마지막 조회 기준")
+        show(review.read(args.out / "summary.json"), args.last, args.detail)
+        return 0
+    if len({path.resolve() for path in args.runs}) != 3:
+        parser.error("세 모델의 실행 폴더가 모두 달라야 합니다")
+    if (args.out / "run.json").exists():
+        parser.error("--out에는 세 모델 대결 전용 결과 폴더를 지정하세요")
+    for path in args.runs:
+        if not (path / "run.json").is_file():
+            parser.error(f"WU 실행 폴더 확인 필요  {path}")
+    import torch
+
+    visible = os.getenv("CUDA_VISIBLE_DEVICES")
+    devices = [item.strip() for item in visible.split(",")] if visible else ["0", "1"]
+    if torch.cuda.device_count() < 2 or len(set(devices[:2])) < 2:
+        parser.error("대결과 백필에 사용할 GPU 두 장이 필요합니다")
+    args.out.mkdir(parents=True, exist_ok=True)
+    stop = Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    with lock(guard, wait=False):
+        return watch(args, devices, stop)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
