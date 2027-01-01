@@ -38,8 +38,13 @@ def without_rank_predictions(tensor):
 
 
 def _restore_prob_columns(model, key, value, target):
-    columns = wu_latent.columns(model, key.removesuffix(".weight"), target.size(1))
     out = value.new_zeros(target.shape)
+    if key == "actions.outcomes.belief.weight":
+        # The first three latent columns have been folded into extra. All
+        # five predictor-dependent fields start with zero weights and moments.
+        out[:, 5:] = value[:, 3:]
+        return out
+    columns = wu_latent.columns(model, key.removesuffix(".weight"), target.size(1))
     out[:, columns] = value
     return out
 
@@ -119,6 +124,13 @@ def convert(saved, out, *, actor_placement=True, public_latent=False, hybrid=Fal
     if hybrid:
         if before.get("public_latent"):
             added = wu_latent.DROPPED
+            # DrawBelief.oracle in the latent Actor and OutcomeReader.extra
+            # both use hit_within on the same visible improving copies. Keep
+            # their summed contribution and extra's existing Adam history.
+            # Hybrid belief instead uses opponent-adjusted draw probabilities.
+            extra = weights["actions.outcomes.extra.weight"].clone()
+            extra[:, -3:] += weights["actions.outcomes.belief.weight"][:, :3]
+            weights["actions.outcomes.extra.weight"] = extra
             for name in wu_latent.INPUTS:
                 key = name + ".weight"
                 weights[key] = _restore_prob_columns(model, key, weights[key], new[key])

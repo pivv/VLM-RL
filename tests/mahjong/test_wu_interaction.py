@@ -609,6 +609,8 @@ def test_latent_preview_reuses_history_and_matches_recomputation():
 
 @pytest.mark.parametrize("parent", ["prob", "latent"])
 def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, parent):
+    from unittest.mock import patch
+
     from experiments.mahjong_wu_fork import convert
 
     from .test_preview_reuse import views
@@ -618,7 +620,8 @@ def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, paren
         flags.append("--public-latent")
     cfg = ppo.training_config(build(setup("--ftt-model", *flags)))
     model = mixed.policy_from_config(cfg).eval()
-    obs = [deal(READY, [31]).observation, *views(0), *views(1)]
+    # Exercise independent greedy previews on a unique riichi cut.
+    obs = [deal(READY, [30]).observation, *views(0)[:-1], *views(1)]
     optimizer = SettlementAdam(model.parameters())
     # Exercise retained columns and emulate the older two-column draw switches.
     for key, p in model.named_parameters():
@@ -629,6 +632,8 @@ def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, paren
                 "actor_passage.",
                 "actor_latent.",
                 "actor_interaction.",
+                "actions.outcomes.belief.",
+                "actions.outcomes.extra.",
             )
         ) or key.endswith(".draw_encoder.switch.weight"):
             p.grad = torch.randn_like(p)
@@ -657,9 +662,46 @@ def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, paren
     opt.load_state_dict(saved["optimizer"])
     for param, state in opt.state.items():
         assert state["exp_avg"].shape == param.shape == state["exp_avg_sq"].shape
+    old = model.actions.outcomes
+    new = child.actions.outcomes
+    if parent == "latent":
+        torch.testing.assert_close(
+            new.extra.weight[:, -3:],
+            old.extra.weight[:, -3:] + old.belief.weight[:, :3],
+        )
+        for prev, now in (
+            (old.belief.weight, new.belief.weight),
+            *(
+                (optimizer.state[old.belief.weight][k], opt.state[new.belief.weight][k])
+                for k in ("exp_avg", "exp_avg_sq")
+            ),
+        ):
+            assert not now[:, :5].count_nonzero()
+            torch.testing.assert_close(now[:, 5:], prev[:, 3:])
+    else:
+        torch.testing.assert_close(new.extra.weight, old.extra.weight)
+        torch.testing.assert_close(new.belief.weight, old.belief.weight)
     inputs = child._inputs(obs)
     after = child(inputs, predictions=True, action_values=True)
     torch.testing.assert_close(after, before, rtol=2e-5, atol=2e-5)
+    # Drawing another white dragon gives a tied hand cut and tsumogiri.
+    # Compare the preview logits before argmax, then replay the same proposed
+    # cut in both policies so rounding cannot change the second-stage input.
+    tied = [deal(READY, [31]).observation]
+    with torch.no_grad():
+        with patch.object(model, "preview_choices", wraps=model.preview_choices) as a:
+            replay = tuple(model._inputs(tied))
+        with patch.object(child, "preview_choices", wraps=child.preview_choices) as b:
+            child._inputs(tied)
+        torch.testing.assert_close(
+            a.call_args.args[1], b.call_args.args[1], rtol=2e-5, atol=2e-5
+        )
+        torch.testing.assert_close(
+            child(replay, predictions=True, action_values=True),
+            model(replay, predictions=True, action_values=True),
+            rtol=2e-5,
+            atol=2e-5,
+        )
     logits = read(child, tuple(inputs))[0]
     logits[inputs[2][..., 0] > 0].square().sum().backward()
     for layer in (
