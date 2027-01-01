@@ -362,6 +362,7 @@ def test_ftt_resume_keeps_first_arena_cutover_across_restarts(tmp_path, monkeypa
         wu.main()
         run = review.read(path)
         assert run["arena_legacy_through"] == 399
+        assert run["sessions"][-1]["trio_interval"] == 40_960
         assert run["wu_arena_align_from"] == 2_457_600
         assert run["schedule"][:399] == old["schedule"][:399]
         assert len(run["schedule"]) == len(old["schedule"]) + 1

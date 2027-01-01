@@ -276,18 +276,24 @@ class Runtime:
         started = time.perf_counter()
         state["rollout_shards"] = self.opts.shards
         cfg = state["config"]
-        name = None
+        arena_name = None
         if cfg.get("wu_tables"):
-            from experiments.mahjong_wu_evaluation import checkpoint_name
-
-            name = checkpoint_name(
-                cfg["wu_tables"],
-                cfg.get("wu_drills", 1),
-                state["iteration"],
-                **scale.plan_options(cfg),
+            from experiments.mahjong_wu_evaluation import (
+                checkpoint_name,
+                trio_checkpoints,
             )
+
+            tables, drills = cfg["wu_tables"], cfg.get("wu_drills", 1)
+            step = state["iteration"]
+            options = scale.plan_options(cfg)
+            arena_name = checkpoint_name(tables, drills, step, **options)
+            name = arena_name
+            if not name:
+                trio = trio_checkpoints(tables, drills, **options).get(step)
+                if trio:
+                    name = trio.model
             if name:
-                # Only a committed manifest makes this file visible to pack.
+                # Readers only use exports up to the latest committed iteration.
                 folder = out / "models"
                 folder.mkdir(exist_ok=True)
                 with atomic(folder / name) as stream:
@@ -305,7 +311,9 @@ class Runtime:
                     )
                 )
 
-        recovery.commit(out, state, league, before_publish=saved, retain_grp=bool(name))
+        recovery.commit(
+            out, state, league, before_publish=saved, retain_grp=bool(arena_name)
+        )
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
     def prefetch(self, args, index, games):

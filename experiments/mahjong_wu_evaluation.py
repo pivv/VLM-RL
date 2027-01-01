@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import pairwise
 from statistics import median
 from threading import Event, Thread
 
@@ -184,6 +185,19 @@ def checkpoint_name(
         ),
         None,
     )
+
+
+@lru_cache(maxsize=8)
+def trio_checkpoints(tables, multiplier, **options):
+    """First normal update crossing each trio boundary. Arena files take precedence."""
+    if not long_arena(options.get("matches"), options.get("eval_through")):
+        return {}
+    counts = scale.match_counts(tables, multiplier, **options)
+    return {
+        step: Stage(step, count, f"trio-{step:04}-{count}.pt", ())
+        for step, (before, count) in enumerate(pairwise((0, *counts)), 1)
+        if before // scale.TRIO_INTERVAL < count // scale.TRIO_INTERVAL
+    }
 
 
 def suite_for(out):

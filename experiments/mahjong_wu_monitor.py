@@ -278,6 +278,10 @@ def settings(out, info, row, detail):
 
     add("코드", lambda s: (s.get("revision") or "-")[:8])
     add("GPU 수", lambda s: str(len(s["gpus"])) if "gpus" in s else "-")
+    add(
+        "trio 직접 저장",
+        lambda s: f"{s['trio_interval']:,}반장" if s.get("trio_interval") else "-",
+    )
     add("PPO 순전파 상한", lambda s: _number(s.get("ppo_microbatch"), ","))
     add("1~4위 보상(천점)", lambda s: scale.rank_points(s.get("rank_utility")))
     add("순위 PRISM", _rank_setting)
@@ -303,12 +307,17 @@ def settings(out, info, row, detail):
             lambda s, k=key: _number(s.get("prism_keep", {}).get(k), ".1%"),
         )
     display.print_table("설정", table)
+    noise = ("event_mask", "event_noise", "event_shuffle")
+    brief_noise = (
+        not detail and launch.get("normal_ppo") and all(info.get(k) == 0 for k in noise)
+    )
     if launch.get("normal_ppo"):
         print(
             f"최근 실행  일반 PPO {launch['normal_ppo']}  DDP {'켬' if launch.get('ddp') else '끔'}"
             f"  PRISM 분기 상한 {_number(launch.get('prism_batch'), ',')}"
+            + ("  Actor 교란 끔" if brief_noise else "")
         )
-    if all(k in info for k in ("event_mask", "event_noise", "event_shuffle")):
+    if not brief_noise and all(k in info for k in noise):
         print(
             f"Actor 교란  가림 {info['event_mask']:.1%}  확신도 {info['event_noise']:.1%}  대기 교환 {info['event_shuffle']:.1%}"
         )

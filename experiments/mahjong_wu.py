@@ -313,6 +313,10 @@ def preflight(args, mark=print):
             config["arena_legacy_through"] = saved.get(
                 "arena_legacy_through", completed
             )
+            print(
+                f"trio 대결용 모델  일반 {scale.TRIO_INTERVAL:,}반장마다 직접 저장  "
+                "정규 아레나와 겹치면 같은 파일 사용"
+            )
 
         if verbose:
             scale.describe(
@@ -1010,6 +1014,7 @@ def watch(args, info):
         fields = (
             "start_unix",
             "gpus",
+            "trio_interval",
             "collection",
             "ppo_microbatch",
             "practice_minibatch",
@@ -1315,6 +1320,9 @@ def train(args):
                 "pause_matches": info.get("pause_matches"),
                 "revision": info["revision"],
                 "gpus": info["gpus"],
+                "trio_interval": scale.TRIO_INTERVAL
+                if "arena_legacy_through" in info
+                else None,
                 "ppo_microbatch": info.get("ppo_microbatch"),
                 **{k: info[k] for k in (*options.LIMITS, "wu_packing") if k in info},
                 "normal_ppo": info.get("normal_ppo"),

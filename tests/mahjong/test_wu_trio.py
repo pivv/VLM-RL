@@ -587,6 +587,83 @@ def test_compact_duels_preserve_counts_and_pin_the_open_cycle(
         assert side["hands"] == trio.review.read(out / "behavior.json")[player]["hands"]
 
 
+def test_learner_exports_survive_without_a_trio_worker(args):
+    import torch
+
+    from experiments import mahjong_fleet as fleet
+
+    args.every = trio.series.INTERVAL
+    for out in args.runs:
+        cfg = dict(trio.review.read(out / "run.json"), device="cpu", wu_tables=8192)
+        runtime = fleet.Runtime(SimpleNamespace(out=out, shards=8, until=None))
+        for step in (414, 419, 420, 421):
+            state = {
+                "iteration": step,
+                "config": cfg,
+                "policy": {"a": torch.tensor(step)},
+                "optimizer": {"step": step},
+            }
+            runtime.commit(out, state, league=step == 420)
+        models = out / "models"
+        assert not (out / "commit-0419.json").exists()
+        assert not (out / "recovery-0419.pt").exists()
+        assert (out / "step-0420.pt").is_file()
+        assert [p.name for p in models.glob("trio-*.pt")] == ["trio-0419-2498560.pt"]
+        for name, step in (("arena-0414.pt", 414), ("trio-0419-2498560.pt", 419)):
+            saved = torch.load(models / name, weights_only=True)
+            assert (
+                set(saved) == {"config", "policy"}
+                and saved["policy"]["a"].item() == step
+            )
+
+    jobs, summary = compare(args)
+    assert summary["common"] == [2_498_560, 2_457_600, 2_256_896]
+    assert jobs[0].command[1] == args.runs[0] / "models/trio-0419-2498560.pt"
+    assert not (args.out / "snapshots").exists()
+    args.every = 204_800
+    assert compare(args)[1]["common"] == [2_457_600, 2_256_896]
+
+
+def test_trio_ignores_export_until_training_commit(args):
+    from experiments import mahjong_fleet as fleet
+
+    out = args.runs[0]
+    cfg = dict(trio.review.read(out / "run.json"), device="cpu", wu_tables=8192)
+    runtime = fleet.Runtime(SimpleNamespace(out=out, shards=8, until=None))
+    state = {"iteration": 394, "config": cfg, "policy": {}}
+    cache = args.out / "snapshots" / "prob"
+
+    def pending(timing):
+        assert (out / "models/trio-0394-2297856.pt").is_file()
+        assert 2_297_856 not in trio.snapshots(out, cache, [])
+
+    runtime.commit(out, state, False, before_publish=pending)
+    assert trio.snapshots(out, cache, [])[2_297_856].model == "trio-0394-2297856.pt"
+    assert not cache.exists()
+
+
+def test_trio_boundaries_share_the_arena_clock(args):
+    scale = trio.arena.scale
+    cfg = trio.review.read(args.runs[0] / "run.json")
+    assert not trio.arena.trio_checkpoints(8192, 1, matches=204_800)
+    assert trio.series.INTERVAL * 5 == trio.arena.INTERIM_INTERVAL == 204_800
+    for packing in ("0x4x8", "0x4x8,399x4x3"):
+        options = scale.plan_options(dict(cfg, wu_packing=packing))
+        stages = trio.arena.trio_checkpoints(8192, 1, **options)
+        jobs = scale.plan(8192, 1, **options)
+        assert all(jobs[i - 1].task == "normal" for i in stages)
+        assert [s.matches for s in stages.values() if s.matches >= 2_457_600] == list(
+            range(2_457_600, 18_000_000, 40_960)
+        )
+        for arena in trio.arena.stages(8192, 1, **options):
+            if arena.pairs and arena.matches >= 2_457_600:
+                assert stages[arena.step].matches == arena.matches
+        if packing == "0x4x8":
+            assert stages[394].matches == 2_297_856
+            assert stages[414].matches == 2_457_600
+            assert stages[439].matches == 2_662_400
+
+
 def test_pin_intermediate_policy_before_other_runs_catch_up(args):
     import torch
 

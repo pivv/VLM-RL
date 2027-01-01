@@ -9,7 +9,7 @@ from experiments import mahjong_wu_scale as scale
 from experiments.mahjong_wu_compare import arena_rates
 from experiments.run_storage import atomic, digest
 
-INTERVAL = arena.INTERIM_INTERVAL // 5
+INTERVAL = scale.TRIO_INTERVAL
 
 
 def capture(out, pointer, path, step, matches):
@@ -45,19 +45,20 @@ def intermediate(out, cache, run, step, stages, warnings):
     fork = run.get("fork") or {}
     identity = (out.name, run.get("started"), fork.get("sha256"), fork.get("step"))
     cache = cache / hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
-    counts = scale.match_counts(
+    checkpoints = arena.trio_checkpoints(
         scale.schedule_tables(run),
         run.get("drill_multiplier") or 1,
         **scale.plan_options(run),
     )
-    for index in range(max(2, fork.get("step", 0) + 1), step + 1):
-        count = counts[index - 1]
-        if (
-            count in stages
-            or count < arena.INTERIM_INTERVAL
-            or count // INTERVAL == counts[index - 2] // INTERVAL
-        ):
+    for index, stage in checkpoints.items():
+        count = stage.matches
+        if not fork.get("step", 0) < index <= step or count in stages:
             continue
+        if (out / "models" / stage.model).is_file():
+            stages[count] = stage
+            continue
+        # Older learners only exported regular arenas. Preserve any policy
+        # already pinned by trio, or recover it while the original still exists.
         path = cache / f"{index:04}-{count}.pt"
         if not path.is_file():
             # The trainer retains only two recent recovery files. Older league
