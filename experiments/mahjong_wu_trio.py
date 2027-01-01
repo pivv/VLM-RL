@@ -361,8 +361,9 @@ def show(summary, last, detail=False):
     grouped = {count: [] for count in summary["common"]}
     for row in summary["results"]:
         grouped[row["matches"]].append(row)
-    for count in summary["common"][:last]:
-        standings(count, grouped[count])
+    latest = next(iter(grouped), None)
+    if latest is not None:
+        standings(latest, grouped[latest])
     print(
         f"세 모델 대결  {summary['time']}  최근 대결용 저장본  "
         + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
@@ -378,14 +379,13 @@ def show(summary, last, detail=False):
         print(f"GPU {gpu}  {state}")
     for warning in summary["warnings"][:5]:
         print(warning)
-    if not summary["common"]:
+    if latest is None:
         print("세 모델의 같은 누적 반장 수에 저장된 모델 대기")
-    history(grouped, max(last, 6))
+        return
+    history(grouped, last)
     rows = {}
     details = {}
-    for row in summary["results"]:
-        if row["matches"] not in summary["common"][:last]:
-            continue
+    for row in grouped[latest]:
         ci = row.get("rank_gap_95")
         leader, verdict = matchup(row)
         label = f"{row['matches']:,}  {row['a']}−{row['b']}"
@@ -546,13 +546,13 @@ def main(argv=None):
     parser.add_argument(
         "--detail",
         action="store_true",
-        help="include rank and play rates for both sides",
+        help="include rank and play rates for both sides at the latest common checkpoint only",
     )
     parser.add_argument(
         "--last",
         type=int,
-        default=1,
-        help="recent checkpoints for head-to-head detail (history shows at least six if available)",
+        default=6,
+        help="number of completed checkpoints in the three-model history table (default 6)",
     )
     parser.add_argument(
         "--no-draw",

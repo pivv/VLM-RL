@@ -342,12 +342,18 @@ def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
     for job in compare(args)[0]:
         complete_duel(job)
     _, updated = compare(args)
-    trio.show(dict(updated, time="now", workers=[], backfill={}), last=1)
+    summary = dict(updated, time="now", workers=[], backfill={})
+    trio.show(summary, last=3, detail=True)
     text = capsys.readouterr().out
     assert "일반 누적" in text and "2,256,896" in text and "960" in text
     assert "2,457,600" in text and "192" in text
-    assert "2,457,600  prob−hybrid" in text
-    assert "2,256,896  prob−hybrid" not in text
+    assert "2,457,600  prob−hybrid  prob" in text
+    assert "2,256,896반장" not in text
+    assert "2,256,896" not in text.split("세 조합 완료분 누적")[1]
+    trio.show(summary, last=1)
+    short = capsys.readouterr().out
+    assert "2,256,896" not in short
+    assert "2,457,600  prob−hybrid" in short and "부로" not in short
 
 
 def test_compact_duels_preserve_counts_and_pin_the_open_cycle(args, monkeypatch):
