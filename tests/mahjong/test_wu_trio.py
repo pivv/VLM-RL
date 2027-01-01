@@ -198,6 +198,8 @@ def test_two_workers_reuse_and_follow_new_results(args, monkeypatch):
         text=True,
     )
     assert "prob−hybrid" in saved and "32.00%" in saved and "-0.200" in saved
+    assert saved.startswith("2,256,896반장 3/3 완료 두 상대 평균순위 1위 prob 2.400")
+    assert "표본 선두" in saved and "판정" in saved
     # A retry invalidates just that opponent's two analyses.
     trio.arena.journal(
         args.runs[0],
@@ -282,3 +284,57 @@ def test_polling_picks_up_next_commit_without_restart(args, monkeypatch):
         "arena-0414.pt"
     ] * 3
     assert len(trio.review.read(args.out / "summary.json")["results"]) == 6
+
+
+@pytest.mark.parametrize(
+    "gap,ci,expected",
+    [
+        (-0.09375, [-0.328, 0.141], ("prob", "우열 미정")),
+        (-0.09, [-0.17, -0.01], ("prob", "우세")),
+        (0.09, [0.01, 0.17], ("latent", "우세")),
+        (0.09, [0.0, 0.17], ("latent", "우열 미정")),
+        (0, [-0.1, 0.1], ("동률", "우열 미정")),
+        (0.09, None, ("latent", "CI 없음")),
+    ],
+)
+def test_matchup_lead_and_uncertainty(gap, ci, expected):
+    row = {"a": "prob", "b": "latent", "rank_gap": gap, "rank_gap_95": ci}
+    assert trio.matchup(row) == expected
+
+
+def test_partial_standings_and_equal_opponent_weight(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "160")
+    games = [
+        {
+            "a": "prob",
+            "b": "latent",
+            "pairs": 32,
+            "A": {"avg_rank": 2.453125},
+            "B": {"avg_rank": 2.546875},
+            "rank_gap": -0.09375,
+            "rank_gap_95": [-0.328, 0.141],
+        },
+        {
+            "a": "prob",
+            "b": "hybrid",
+            "pairs": 16,
+            "A": {"avg_rank": 2.625},
+            "B": {"avg_rank": 2.375},
+            "rank_gap": 0.25,
+            "rank_gap_95": [0.01, 0.5],
+        },
+        {
+            "a": "latent",
+            "b": "hybrid",
+            "pairs": 32,
+            "A": {"avg_rank": 2.53125},
+            "B": {"avg_rank": 2.46875},
+        },
+    ]
+    trio.standings(2_256_896, games[:2])
+    text = capsys.readouterr().out
+    assert "prob 0.094 앞섬 (우열 미정)" in text
+    assert "hybrid 0.250 앞섬 (우세)" in text
+    assert "1위" not in text
+    trio.standings(2_256_896, games)
+    assert "1위 hybrid 2.422 | 공동 2위 prob·latent 2.539" in capsys.readouterr().out

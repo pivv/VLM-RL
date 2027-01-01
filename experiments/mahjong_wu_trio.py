@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import combinations
+from itertools import combinations, groupby
 from pathlib import Path
 from threading import Event
 
@@ -17,7 +17,7 @@ from experiments import mahjong_wu_evaluation as arena
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_arena_report import forecast_folder
 from experiments.mahjong_wu_compare import arena_rates
-from experiments.mahjong_wu_display import print_table
+from experiments.mahjong_wu_display import print_table, watch_line
 from experiments.rollout_pool import lock, lock_state
 from experiments.run_storage import digest, write_json
 
@@ -204,7 +204,52 @@ def backfills(args, runs, summary):
     return [job for _, _, job in sorted(pending, key=lambda item: item[:2])]
 
 
+def matchup(row):
+    """The saved gap is A minus B. Smaller ranks are better."""
+    gap = row["rank_gap"]
+    leader = row["a"] if gap < 0 else row["b"] if gap > 0 else "동률"
+    ci = row.get("rank_gap_95")
+    if not ci:
+        return leader, "CI 없음"
+    clear = (gap < 0 and ci[1] < 0) or (gap > 0 and ci[0] > 0)
+    return leader, "우세" if clear else "우열 미정"
+
+
+def standings(count, games):
+    prefix = f"{count:,}반장  {len(games)}/3 완료"
+    if not games:
+        print(f"{prefix}  대결 결과 대기")
+        return
+    if len(games) < 3:
+        for row in games:
+            leader, verdict = matchup(row)
+            gap = abs(row["rank_gap"])
+            result = f"{leader} {gap:.3f} 앞섬" if gap else "동률"
+            watch_line(
+                f"{prefix}  {row['a']} vs {row['b']}  평균순위 {result} ({verdict})"
+            )
+        return
+
+    # Give each opponent equal weight even if a duel excluded some seed pairs.
+    scores = {name: [] for name in NAMES}
+    for row in games:
+        for side in ("a", "b"):
+            scores[row[side]].append(row[side.upper()]["avg_rank"])
+    means = {name: sum(values) / 2 for name, values in scores.items()}
+    order = sorted(NAMES, key=means.get)
+    places = []
+    rank = 1
+    for mean, tied in groupby(order, key=means.get):
+        names = list(tied)
+        label = "공동 " if len(names) > 1 else ""
+        places.append(f"{label}{rank}위 {'·'.join(names)} {mean:.3f}")
+        rank += len(names)
+    watch_line(f"{prefix}  두 상대 평균순위  " + "  |  ".join(places))
+
+
 def show(summary, last, detail=False):
+    for count in summary["common"][:last]:
+        standings(count, [r for r in summary["results"] if r["matches"] == count])
     print(
         f"세 모델 대결  {summary['time']}  최근 아레나  "
         + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
@@ -228,8 +273,11 @@ def show(summary, last, detail=False):
         if row["matches"] not in summary["common"][:last]:
             continue
         ci = row.get("rank_gap_95")
+        leader, verdict = matchup(row)
         label = f"{row['matches']:,}  {row['a']}−{row['b']}"
         rows[label] = {
+            "표본 선두": leader,
+            "판정": verdict,
             "저장 A/B": "/".join(map(str, row["steps"])),
             "반장": str(row["pairs"] * 2),
             "평균순위 A/B": f"{row['A']['avg_rank']:.3f}/{row['B']['avg_rank']:.3f}",
@@ -246,7 +294,7 @@ def show(summary, last, detail=False):
                 }
     if rows:
         print_table("일반 반장  A−B", rows)
-        print("전체 좌석 기준  순위 차이가 음수면 A 우세")
+        print("평균순위는 낮을수록 좋음. 대결별 95% CI가 0을 벗어나면 우세로 표시.")
         if details:
             print_table("대결  모델", details)
 
@@ -399,8 +447,8 @@ def main(argv=None):
     if args.status:
         if not (args.out / "summary.json").is_file():
             parser.error(f"대결 집계 대기  {args.out}")
-        print(f"실행 잠금  {lock_state(guard)}  마지막 조회 기준")
         show(review.read(args.out / "summary.json"), args.last, args.detail)
+        print(f"실행 잠금  {lock_state(guard)}  마지막 조회 기준")
         return 0
     if len({path.resolve() for path in args.runs}) != 3:
         parser.error("세 모델의 실행 폴더가 모두 달라야 합니다")
