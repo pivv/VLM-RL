@@ -371,15 +371,22 @@ def _selfplay_column(r, *, compact=False):
     moves = [r.get("riichi.facing." + k, 0) for k in DECISIONS[2:]]
     offers = r.get("riichi.ankan.offers")
     taken = r.get("riichi.ankan.taken", 0)
+    ankan = (
+        "미기록"
+        if offers is None
+        else "기회 0"
+        if offers == 0
+        else _percent(taken, offers)
+    )
     values = {
         "화료율": _percent(r.get("wins", 0), seats),
         "방총률": _percent(r.get("dealt_in", 0), seats),
         "리치율(좌석·국)": _percent(r.get("actions.riichi", 0), seats),
+        "리치 후 안깡 선택률": ankan,
         "유국 텐파이율": _percent(r.get("tenpai", 0), r.get("draw_seats")),
         "치 선택률": _percent(r.get("actions.chi", 0), r.get("offers.chi")),
         "퐁 선택률": _percent(r.get("actions.pon", 0), r.get("offers.pon")),
         **decision_rates(r, detail=not compact, selfplay=True),
-        "리치 후 안깡 선택률": "기회 0" if offers == 0 else _percent(taken, offers),
         "선언패 방총률": _percent(direct, declared),
         "선언 통과 후 방총률": _percent(r.get("riichi.later", 0), declared - direct),
         "상대 리치 안전패 선택": _percent(sum(moves[2:]), sum(moves)),
@@ -415,6 +422,7 @@ def show_selfplay(rows, *, compact=False):
         f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
         f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
     )
+    measured = sum("riichi.ankan.offers" in r for r in rows)
     for i in range(0, len(rows), 5):
         columns = {
             f"{r['iteration']}회": _selfplay_column(r, compact=compact)
@@ -422,6 +430,8 @@ def show_selfplay(rows, *, compact=False):
         }
         if len(rows) > 1 and i + 5 >= len(rows):
             columns["합산"] = _selfplay_column(totals, compact=compact)
+            if 0 < measured < len(rows):
+                columns["합산"]["리치 후 안깡 선택률"] = "-"
         print_table(
             "항목",
             {
@@ -429,11 +439,13 @@ def show_selfplay(rows, *, compact=False):
                 for label in next(iter(columns.values()))
             },
         )
-    measured = sum("riichi.ankan.offers" in r for r in rows)
     if not measured:
-        watch_line(
-            "보류 후 같은 패 리치·리치 후 안깡은 수집기 재개 후 새 일반 갱신부터 집계"
-        )
+        revision = (rows[-1].get("learner_session") or {}).get("revision")
+        if revision:
+            watch_line(
+                f"마지막 일반 저장 {rows[-1]['iteration']}회  학습 코드 {revision[:8]}"
+            )
+        watch_line("같은 패 리치·리치 후 안깡은 새 수집기로 첫 일반 갱신 저장 후 표시")
     if compact:
         return
     watch_line(

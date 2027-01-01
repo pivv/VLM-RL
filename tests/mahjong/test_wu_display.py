@@ -787,6 +787,26 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
         }
 
     rows = [row(i) for i in range(1, 6)]
+    legacy = [
+        {
+            k: v
+            for k, v in r.items()
+            if not k.startswith(("riichi.hold.", "riichi.ankan."))
+        }
+        for r in rows
+    ]
+    legacy[-1]["learner_session"] = {"revision": "aa86d042b0d2"}
+    monitor.training(legacy, {}, "actor", False, None, compact=True)
+    output = capsys.readouterr().out
+    assert len(monitor.pages(output, 80, 24)) == 1
+    text = " ".join(output.replace("|", " ").split())
+    assert "리치 후 안깡 선택률 " + " ".join(["미기록"] * 6) in text
+    assert "마지막 일반 저장 425회 학습 코드 aa86d042" in text
+    assert (
+        text.index("리치율(좌석·국)")
+        < text.index("리치 후 안깡 선택률")
+        < text.index("유국 텐파이율")
+    )
     monitor.training(rows, {}, "actor", False, None, compact=True)
     output = capsys.readouterr().out
     assert len(monitor.pages(output, 80, 24)) == 1
@@ -794,17 +814,12 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     assert "보류 후 같은 손패 리치 50.0% 25.0% 16.7% 12.5% 10.0% 16.7%" in text
     assert "보류 후 같은 타패 리치 10.0% 5.0% 3.3% 2.5% 2.0% 3.3%" in text
     assert "리치 후 안깡 선택률 100.0% 50.0% 33.3% 25.0% 20.0% 33.3%" in text
-    legacy = {
-        k: v
-        for k, v in rows[0].items()
-        if not k.startswith(("riichi.hold.", "riichi.ankan."))
-    }
     rows[1]["riichi.ankan.taken"] = 0
-    monitor.training([legacy, rows[1]], {}, "actor", True, None)
+    monitor.training([legacy[0], rows[1]], {}, "actor", True, None)
     text = " ".join(capsys.readouterr().out.replace("|", " ").split())
     assert "첫 보류 후 선언율 80.0% 40.0% 53.3%" in text
     assert "보류 후 같은 대기 리치 - 30.0% -" in text
-    assert "리치 후 안깡 선택률 - 0.0% -" in text
+    assert "리치 후 안깡 선택률 미기록 0.0% -" in text
     assert "리치 후 안깡 기회 - 2 -" in text
     assert "리치 후 안깡 실행 - 0 -" in text
     rows[1]["riichi.ankan.offers"] = 0
