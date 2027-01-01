@@ -20,7 +20,7 @@ def _expand(plans, mass, out, n, BLOCK: tl.constexpr):
     # Fields 0:26 are 11 goal bits, 9 route bits, gain and 5 flags.
     bits = (basic & 2047) | ((routes & 511) << 11) | ((flags & 31) << 21)
     value = ((bits[:, None] >> col[None, :]) & 1).to(tl.float32)
-    value = tl.where(col[None, :] == 20, gain[:, None] * (1.0 / 32), value)
+    value = tl.where(col[None, :] == 20, (gain[:, None] & 127) * (1.0 / 32), value)
     # A kan replacement draw reuses the first three shorts for score sums
     # and win counts. Match the two rounded FP32 divisions in draw_features.
     replacement = (flags & 64) != 0

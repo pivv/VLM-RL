@@ -166,6 +166,12 @@ def route(choices, outcomes, width, risks, plans, ends, branches, ippatsu):
     return risks, indices, plans, slots, branches, ippatsu
 
 
+def _upgrade_switch(module, state, prefix, *args):
+    key = prefix + "switch.weight"
+    if key in state and state[key].size(1) == 2:
+        state[key] = nn.functional.pad(state[key], (0, 4))
+
+
 class DrawEncoder(nn.Module):
     """Each contextual decision gates its own 34 possible draws."""
 
@@ -183,6 +189,14 @@ class DrawEncoder(nn.Module):
         nn.init.zeros_(self.query.weight)
         nn.init.zeros_(self.query.bias)
         nn.init.constant_(self.query.bias[-1:], -3.0)
+
+    def enable_prices(self):
+        # Extend the existing two wait-change columns once. No extra projection.
+        self.switch.weight = nn.Parameter(
+            nn.functional.pad(self.switch.weight.detach(), (0, 4))
+        )
+        self.switch.in_features = 6
+        self.register_load_state_dict_pre_hook(_upgrade_switch)
 
     def weights(self, tokens, faces, mass):
         q = self.query(nn.functional.layer_norm(tokens, (tokens.size(-1),)))
@@ -205,9 +219,11 @@ class DrawEncoder(nn.Module):
         x = self.project(x) + self.face
         if hasattr(self, "switch"):
             flags = plans[..., 3]
-            x = x + self.switch(
-                torch.stack(((flags & 128) != 0, (flags & 256) != 0), -1).to(x.dtype)
-            )
+            changes = torch.stack(((flags & 128) != 0, (flags & 256) != 0), -1)
+            if self.switch.in_features == 6:
+                values, fraction = draw_recovery.price_features(plans, state)
+                changes = torch.cat((changes, values, fraction.expand_as(values)), -1)
+            x = x + self.switch(changes.to(x.dtype))
         if passage is not None:
             # Present evidence can inform the gate, never the future draw mass.
             x = x + passage[:, None]

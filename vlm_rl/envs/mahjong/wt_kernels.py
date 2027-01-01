@@ -18,6 +18,7 @@ from .wu_cubin import _ok
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
+TOKEN_FIELDS = 634 + 4 * 34 * 2 + 1  # wt::Tokens, including transient price variants
 NAMES = (
     "wt_local",
     "wt_finish",
@@ -25,6 +26,7 @@ NAMES = (
     "wt_future",
     "wt_safety",
     "wt_tokens",
+    "wu_draw_forecast",
     "wu_discard",
     "wu_turns",
     "wu_quotes",
@@ -167,7 +169,7 @@ def _output_views(buffer, n, total, lanes):
     shapes = (
         (torch.int64, (n, 22)),
         (torch.int64, (n, 34, 2)),
-        (torch.int16, (n, 634)),
+        (torch.int16, (n, TOKEN_FIELDS)),
         (torch.int8, (total, 35, 9)),
         (torch.uint8, (lanes, 5, 34)),
     )
@@ -181,7 +183,7 @@ def _output_views(buffer, n, total, lanes):
 
 
 def _output_bytes(n, total, lanes):
-    return n * (8 * (22 + 34 * 2) + 2 * 634) + total * 35 * 9 + lanes * 5 * 34
+    return n * (8 * (22 + 34 * 2) + 2 * TOKEN_FIELDS) + total * 35 * 9 + lanes * 5 * 34
 
 
 # These CUDA functions take one additional nullable pointer. The ordinary
@@ -193,6 +195,7 @@ _MASKED = {
     "wt_future",
     "wt_extra",
     "wt_tokens",
+    "wu_draw_forecast",
     "wu_discard",
     "wu_labels",
 }
@@ -366,11 +369,25 @@ def run(
         result = np.empty((n, 22), np.int64)
         draws = np.zeros((n, 34, 105), np.int64)
         extra = np.empty((total, 35, 9), np.int8)
-        tokens = np.zeros((n, 634), np.int16)
+        tokens = np.zeros((n, TOKEN_FIELDS), np.int16)
         safety = np.empty((lanes, 5, 34), np.uint8)
         args = (rows, *targets(), result, draws, extra, tokens, history, safety)
         if _host()(*(x.ctypes.data for x in args), n, total, stride, lanes):
             raise ValueError("invalid WT structural input")
+        if discard is not None:
+            price = _module().wu_draw_forecast
+            price.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 3
+            price.restype = None
+            sources = (
+                discard.views,
+                discard.events,
+                rows,
+                result,
+                history,
+                draws,
+                tokens,
+            )
+            price(*(x.ctypes.data for x in sources), discard.stride, stride, n)
         if deferred:
 
             def finish_cpu():
@@ -417,7 +434,7 @@ def run(
     if discard is not None:
         if profile:
             timer.mark(hands, "token_kernel")
-        discard.cuda(launch, hands, safety, tokens, extra)
+        discard.cuda(launch, hands, safety, tokens, extra, result, events, draws)
     quotes.copy_(draws[:, :, 103:105])
     if profile:
         timer.mark(hands, "wu_assembly" if discard is not None else "token_kernel")

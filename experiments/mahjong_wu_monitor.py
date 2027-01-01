@@ -229,7 +229,9 @@ def settings(out, info, row, detail):
         print(
             "네 좌석 공개 상호작용 1층  "
             + (
-                "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
+                "Actor prob + latent  확률과 잠재표현 입력"
+                if info.get("public_hybrid")
+                else "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
                 if info.get("public_latent")
                 else "Actor 네 좌석 확률 입력"
             )

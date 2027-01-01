@@ -515,6 +515,29 @@ def test_fork_interaction_to_latent_freezes_placement(
     assert ppo.compatible_resume(saved["config"], new_cfg, completed=1)
     m = mixed.policy_from_config(new_cfg)
     assert m.actor_placement and m.public_latent
+    if actor_rank:
+        for parent, mode in ((control, "prob"), (dst, "latent")):
+            hybrid = tmp_path / f"hybrid-{mode}"
+            fork(parent, hybrid, hybrid=True)
+            branch = review.read(hybrid / "run.json")
+            assert branch["fork"]["input"] == mode
+            assert branch["fork"]["placement"]["sha256"] == digest(
+                hybrid / "models/placement.pt"
+            )
+            assert evaluation.plan_for_run(branch, hybrid) == plan
+            restored = options.settings(
+                cli("--critic-mode", "vrpo", "--practice-pack", "4", "--ftt-model"),
+                2,
+                branch,
+                completed=1,
+            )
+            resumed = ppo.training_config(build(restored))
+            resumed["out"] = str(hybrid)
+            snapshot = recovery.recover(hybrid)
+            assert ppo.compatible_resume(snapshot["config"], resumed, completed=1)
+            combined = mixed.policy_from_config(resumed)
+            assert combined.public_hybrid and combined.actor_placement
+            combined.load_state_dict(snapshot["policy"], strict=True)
     torch.testing.assert_close(
         saved["policy"]["placement_head.readout.weight"],
         base["policy"]["placement_head.readout.weight"],
@@ -582,3 +605,73 @@ def test_latent_preview_reuses_history_and_matches_recomputation():
     torch.testing.assert_close(
         cached, m(tuple(x), predictions=True, action_values=True)
     )
+
+
+@pytest.mark.parametrize("parent", ["prob", "latent"])
+def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, parent):
+    from experiments.mahjong_wu_fork import convert
+
+    from .test_preview_reuse import views
+
+    flags = ["--public-interaction", "--actor-placement"]
+    if parent == "latent":
+        flags.append("--public-latent")
+    cfg = ppo.training_config(build(setup("--ftt-model", *flags)))
+    model = mixed.policy_from_config(cfg).eval()
+    obs = [deal(READY, [31]).observation, *views(0), *views(1)]
+    optimizer = SettlementAdam(model.parameters())
+    # Exercise retained columns and emulate the older two-column draw switches.
+    for key, p in model.named_parameters():
+        if key.startswith(
+            (
+                "actor_decision.",
+                "actor_table.river.",
+                "actor_passage.",
+                "actor_latent.",
+                "actor_interaction.",
+            )
+        ) or key.endswith(".draw_encoder.switch.weight"):
+            p.grad = torch.randn_like(p)
+    optimizer.step()
+    saved = {
+        "config": cfg,
+        "optimizer": optimizer.state_dict(),
+        "policy": model.state_dict(),
+    }
+    for i, (key, p) in enumerate(model.named_parameters()):
+        if key.endswith(".draw_encoder.switch.weight"):
+            p.data[:, 2:].zero_()
+            saved["policy"][key] = p.detach()[:, :2].clone()
+            for k in ("exp_avg", "exp_avg_sq"):
+                saved["optimizer"]["state"][i][k] = saved["optimizer"]["state"][i][k][
+                    :, :2
+                ]
+    with torch.no_grad():
+        before = model(model._inputs(obs), predictions=True, action_values=True)
+    convert(saved, tmp_path, hybrid=True)
+    child = mixed.policy_from_config(saved["config"]).eval()
+    child.load_state_dict(saved["policy"], strict=True)
+    assert child.public_hybrid and child.public_latent and not child.latent_only
+    assert child.actor_interaction and child.actor_latent
+    opt = SettlementAdam(child.parameters())
+    opt.load_state_dict(saved["optimizer"])
+    for param, state in opt.state.items():
+        assert state["exp_avg"].shape == param.shape == state["exp_avg_sq"].shape
+    inputs = child._inputs(obs)
+    after = child(inputs, predictions=True, action_values=True)
+    torch.testing.assert_close(after, before, rtol=2e-5, atol=2e-5)
+    logits = read(child, tuple(inputs))[0]
+    logits[inputs[2][..., 0] > 0].square().sum().backward()
+    for layer in (
+        child.actor_latent.faces,
+        child.actor_interaction,
+        child.actor_table.prediction,
+    ):
+        if parent == "latent" and layer is child.actor_table.prediction:
+            continue
+        assert layer.weight.grad.abs().sum() > 0
+    for key, param in child.named_parameters():
+        if vrpo._opponent_predictor(key):
+            assert param.grad is None, key
+    assert child.actions.draw_encoder.switch.weight.grad[:, 2:].abs().sum() > 0
+    opt.step()

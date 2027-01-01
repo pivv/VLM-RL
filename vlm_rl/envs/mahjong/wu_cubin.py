@@ -218,6 +218,9 @@ using namespace cuda::std;
         .replace('#include "wu_discard.hpp"', (ROOT / "wu_discard.hpp").read_text())
         .replace('#include "wu_turn.hpp"', (ROOT / "wu_turn.hpp").read_text())
         .replace('#include "wu_quotes.hpp"', (ROOT / "wu_quotes.hpp").read_text())
+        .replace(
+            '#include "wu_draw_prices.hpp"', (ROOT / "wu_draw_prices.hpp").read_text()
+        )
         .replace('#include "wu_wall.hpp"', (ROOT / "wu_wall.hpp").read_text())
         .replace('#include "wu_resident.hpp"', (ROOT / "wu_resident.hpp").read_text())
         .replace('#include "wu_link.hpp"', (ROOT / "wu_link.hpp").read_text())

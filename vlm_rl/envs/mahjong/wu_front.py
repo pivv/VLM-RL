@@ -132,7 +132,9 @@ class Front:
         result = hands.new_empty((n, 22), dtype=torch.int64)
         draws = hands.new_zeros((n, 34, 105), dtype=torch.int64)
         extra = self.extra = hands.new_empty((total, 35, 9), dtype=torch.int8)
-        tokens = self.tokens = hands.new_zeros((n, 634), dtype=torch.int16)
+        tokens = self.tokens = hands.new_zeros(
+            (n, wt_kernels.TOKEN_FIELDS), dtype=torch.int16
+        )
         launch("wt_local", n * 40, hands, *tables, groups, live=live)
         launch("wt_finish", (n + 31) // 32, hands, groups, result, n, live=live)
         launch("wt_future", n, hands, result, draws, live=live)
@@ -146,6 +148,21 @@ class Front:
             extra,
             draws,
             tokens,
+            n,
+            live=live,
+        )
+        launch(
+            "wu_draw_forecast",
+            n,
+            self.views,
+            self.events,
+            hands,
+            result,
+            self.history,
+            draws,
+            tokens,
+            stride,
+            stride + 5,
             n,
             live=live,
         )

@@ -120,7 +120,7 @@ def _compare_front_outputs(model, resident, reference):
                     first.opponents, second.opponents, rtol=1e-5, atol=1e-5
                 )
                 # The resident bank can have extra zero-padded quotes.
-                if not model.public_latent:
+                if not model.latent_only:
                     torch.testing.assert_close(
                         first.visibility[:, : second.visibility.size(1)],
                         second.visibility,

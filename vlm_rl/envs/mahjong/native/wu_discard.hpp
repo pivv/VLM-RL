@@ -54,6 +54,34 @@ inline int dora(int indicator) {
     return f==30 ? 27 : f==33 ? 31 : f+1;
 }
 
+// Keep the original 34 x 4 replay layout. Low bits contain the original
+// goal masks (11/9), width gain (7) and flags (9). Each score uses 14 bits.
+// Never attach a score to the standing reference or replacement draws.
+inline void add_prices(const View& v,const Event* moves,const Tokens& src,int cut,
+                       int16_t* plan,const int* meld=nullptr,int size=0) {
+    if(src.outcome[15]>1) return;
+    int key=cut>=0 && face(cut,v.game)>34;
+    if(src.red_meld) {
+        if(!meld && v.moves) {
+            const Event& last=moves[v.moves-1];
+            if(last.seat==v.seat && (last.kind==5 || last.kind==6)) {
+                meld=last.tiles;size=last.size;
+            }
+        }
+        for(int i=0;i<size;++i)
+            if(meld[i]==src.red_meld) key|=2;
+    }
+    for(int d=0;d<34;++d) {
+        const auto* p=src.draw_price[key][d];
+        unsigned int bits=unsigned(p[0]) | (unsigned(p[1])<<14);
+        auto* row=plan+4*d;
+        row[0]|=(bits&31)<<11;
+        row[1]|=((bits>>5)&127)<<9;
+        row[2]|=((bits>>12)&511)<<7;
+        row[3]|=(bits>>21)<<9;
+    }
+}
+
 // Reuse the same structural work as a discard, with the appropriate
 // alternative for keeping a closed hand, opening it or drawing a replacement.
 inline bool reply(const View& v, const Event* moves, const ReplyJob& r,
@@ -122,6 +150,7 @@ inline bool reply(const View& v, const Event* moves, const ReplyJob& r,
         plan[m*4+b]=value;
         if (pass && f==34) out.reference[m][b]=b==3 ? value & ~32 : value;
     }
+    add_prices(v,moves,src,r.cut,plan,r.tiles,r.size);
     return true;
 }
 
@@ -249,6 +278,7 @@ inline void assemble(const View& v, const Event* moves, const Hand* hands,
                 out.reference[m][b]=value;
             }
         }
+        add_prices(v,moves,src,tile,plan+1);
     }
     // Preserve every non-ready cut even if another choice needs exact
     // pricing. Its one-based parent ID indexes the original legal list.

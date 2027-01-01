@@ -147,7 +147,7 @@ class View:
         shifts = 5 + 2 * self.order[:, None, None]
         bits = (flags[..., None] >> shifts) & 3
         updated = (
-            (flags & 31)
+            (flags & ~(63 << 5))  # keep the packed price above the suit bits
             | (bits[..., 0] << 5)
             | (bits[..., 1] << 7)
             | (bits[..., 2] << 9)

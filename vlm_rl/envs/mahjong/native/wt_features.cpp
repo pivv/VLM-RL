@@ -307,8 +307,11 @@ struct Tokens {
     // For near-ready hands, reduce 34x34 continuations on device. The
     // reference hand and the planned discard differ in furiten evidence.
     int16_t changes[3][6+34*2];
+    // Scratch only. Physical red choices share a structural job but can
+    // discard a red five (bit 0) and/or fix one in a new meld (bit 1).
+    int16_t draw_price[4][34][2], red_meld;
 };
-static_assert(sizeof(Tokens) == 634 * sizeof(int16_t));
+static_assert(sizeof(Tokens) == (634+4*34*2+1) * sizeof(int16_t));
 
 inline void width(const Hand& h, Bits mask, int16_t* dest) {
     for (int f = 0; f < 34; ++f) if ((mask >> f) & 1) {
@@ -533,6 +536,7 @@ extern "C" int wt_batch(const Hand* h, const int* offsets, const Bits* goals, Bi
 #include "wu_discard.hpp"
 #include "wu_turn.hpp"
 #include "wu_quotes.hpp"
+#include "wu_draw_prices.hpp"
 #include "wu_wall.hpp"
 #include "wu_table.hpp"
 

@@ -59,6 +59,23 @@ def upgrade(policy, saved):
     group["params"] = [ids[k] for k in order if k not in extra_names]
 
 
+def upgrade_draw_prices(policy, saved):
+    """The legacy wait-switch weights and Adam clocks occupy the first two columns."""
+    optimizer = saved["optimizer"]
+    (group,) = optimizer["param_groups"]
+    for (name, param), idx in zip(
+        policy.named_parameters(), group["params"], strict=True
+    ):
+        if not name.endswith(".draw_encoder.switch.weight") or param.size(1) != 6:
+            continue
+        base = saved["policy"][name]
+        if base.size(1) == 2:
+            tail = base.new_zeros(base.size(0), 4)
+            saved["policy"][name] = torch.cat((base, tail), 1)
+            if state := optimizer["state"].get(idx):
+                optimizer["state"][idx] = _moments(base, tail, state, {})
+
+
 def upgrade_rival_shape(policy, saved):
     """Append output rows and Actor columns without changing parameter IDs."""
     from vlm_rl.envs.mahjong import rival_shape as rs

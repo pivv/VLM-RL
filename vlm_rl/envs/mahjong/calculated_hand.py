@@ -187,7 +187,7 @@ def _draw_changes(plans, slots, unseen, scale):
     flags = plans[..., 3]
     checked = ((flags & 3) == 3) & ((flags & draw_recovery.RINSHAN) == 0)
     mass = checked * unseen[:, None]
-    gain = plans[..., 2].clamp_min(0)
+    gain = plans[..., 2] & 127
     wider = (mass * (gain > 0)).sum(-1)
     changes = torch.stack(
         (

@@ -82,6 +82,7 @@ def policy_from_config(cfg):
                 "public_interaction",
                 "actor_placement",
                 "public_latent",
+                "public_hybrid",
                 "opponent_style",
                 "action_outcomes",
                 "oracle_draws",

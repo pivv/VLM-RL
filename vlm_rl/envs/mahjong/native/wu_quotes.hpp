@@ -292,6 +292,7 @@ inline void detail(const View& v, const Context& c, const Cut& q, const Event* m
             r.reference[m][j]=val;
         }
     }
+    add_prices(v,moves,src,q.cut,&r.plan[0][0],discard?nullptr:q.tiles,discard?0:q.size);
 }
 
 // One warp per decision. Any riichi/dama subtraction reads the projections

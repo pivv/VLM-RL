@@ -48,6 +48,7 @@ LEGACY_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
     "public_latent": False,
+    "public_hybrid": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -79,6 +80,7 @@ VRPO_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
     "public_latent": False,
+    "public_hybrid": False,
     "reader_passage": False,
     "reader_discard_sources": False,
     "reader_all_rivers": False,
@@ -253,6 +255,7 @@ def evidence_options(parser):
             "public_latent",
             "use public hidden states instead of explicit Actor predictions",
         ),
+        ("public_hybrid", "combine probability inputs and public hidden states"),
         ("pair_hands", "one separately masked view of our hand per rival"),
         ("pair_input_mlp", "adapt private hand and matchup tokens before attention"),
         (
@@ -620,6 +623,8 @@ def settings(args, count, saved=None, *, completed=0):
     if evidence["pair_melds"] and not evidence["pair_hands"]:
         raise ValueError("--pair-melds requires --pair-hands")
     public = evidence["public_interaction"]
+    if evidence["public_hybrid"] and not evidence["public_latent"]:
+        raise ValueError("--public-hybrid requires --public-latent")
     if evidence["public_latent"] and not evidence["actor_placement"]:
         raise ValueError(
             "--public-latent requires --actor-placement and --public-interaction"

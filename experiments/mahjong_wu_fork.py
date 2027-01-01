@@ -11,7 +11,7 @@ import torch
 from experiments import mahjong_grp, mahjong_replay_pages
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_mixed import policy_from_config
-from experiments.mahjong_wu_adam import _moments
+from experiments.mahjong_wu_adam import _moments, upgrade_draw_prices
 from experiments.mahjong_wu_args import PRIVATE_OPTIONS
 from experiments.run_storage import digest, write_json
 from vlm_rl.envs.mahjong import calculated_hand as calc
@@ -37,7 +37,14 @@ def without_rank_predictions(tensor):
     return torch.cat((tensor[:, :start], tensor[:, stop:]), dim=1)
 
 
-def convert(saved, out, *, actor_placement=True, public_latent=False):
+def _restore_prob_columns(model, key, value, target):
+    columns = wu_latent.columns(model, key.removesuffix(".weight"), target.size(1))
+    out = value.new_zeros(target.shape)
+    out[:, columns] = value
+    return out
+
+
+def convert(saved, out, *, actor_placement=True, public_latent=False, hybrid=False):
     before = saved["config"]
     public = before.get("public_interaction", False)
     if (
@@ -45,21 +52,30 @@ def convert(saved, out, *, actor_placement=True, public_latent=False):
         or before.get("league_size")
         or not before.get("placement_outcomes")
         or not (public or before.get("pair_hands"))
-        or before.get("public_latent")
+        or (before.get("public_latent") and not hybrid)
+        or before.get("public_hybrid")
         or (public_latent and not public)
-        or (before.get("actor_placement") and not public_latent)
+        or (
+            hybrid
+            and not (public and before.get("actor_placement") and actor_placement)
+        )
+        or (before.get("actor_placement") and not (public_latent or hybrid))
         or (public and not actor_placement)
     ):
         raise ValueError(
-            "expected an FTT interaction checkpoint for --public-latent"
+            "expected an FTT prob or latent checkpoint with Actor ranks for --hybrid"
+            if hybrid
+            else "expected an FTT interaction checkpoint for --public-latent"
             if public_latent
             else "expected an FTT placement checkpoint with the old rank inputs"
         )
     cfg = {k: v for k, v in before.items() if k not in PRIVATE_OPTIONS}
     cfg.update(public_interaction=True, out=str(out))
     new_head = actor_placement and not before.get("actor_placement")
-    if public_latent:
+    if public_latent or hybrid:
         cfg["public_latent"] = True
+    if hybrid:
+        cfg["public_hybrid"] = True
     if actor_placement:
         cfg["actor_placement"] = True
     with torch.random.fork_rng(devices=[]):
@@ -70,6 +86,13 @@ def convert(saved, out, *, actor_placement=True, public_latent=False):
 
     # Adam uses positional indices. Keep histories by parameter name even
     # when removing a whole branch changes the order of the later modules.
+    if public:
+        # Keep the archived parent and any sibling control byte-for-byte intact.
+        saved["policy"] = dict(saved["policy"])
+        saved["optimizer"] = dict(
+            saved["optimizer"], state=dict(saved["optimizer"]["state"])
+        )
+        upgrade_draw_prices(old, saved)
     optimizer = saved["optimizer"]
     (group,) = optimizer["param_groups"]
     ids = dict(zip(dict(old.named_parameters()), group["params"], strict=True))
@@ -93,7 +116,31 @@ def convert(saved, out, *, actor_placement=True, public_latent=False):
                 for k, v in moments[key].items()
             }
     added = ADDED
-    if public_latent:
+    if hybrid:
+        if before.get("public_latent"):
+            added = wu_latent.DROPPED
+            for name in wu_latent.INPUTS:
+                key = name + ".weight"
+                weights[key] = _restore_prob_columns(model, key, weights[key], new[key])
+                if key in moments:
+                    moments[key] = {
+                        k: _restore_prob_columns(model, key, v, new[key])
+                        if k in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+                        else v
+                        for k, v in moments[key].items()
+                    }
+        else:
+            added = ("actor_latent.",)
+        for key in new.keys() - weights.keys():
+            if not key.startswith(added):
+                raise ValueError(f"unexpected new hybrid parameter {key}")
+            # Only the first projection of each new input starts at zero.
+            # A second zero projection in series would block both gradients.
+            if key == "actor_table.prediction.weight":
+                torch.nn.init.eye_(new[key])
+            else:
+                new[key].zero_()
+    elif public_latent:
         removed += wu_latent.DROPPED
         added += ("actor_latent.",)
         for name in wu_latent.INPUTS:
@@ -124,6 +171,10 @@ def convert(saved, out, *, actor_placement=True, public_latent=False):
             "actor_passage.weight": weights["actor_passage.weight"].size(1),
             "placement_option.weight": calc.placement_width(0),
         }
+    if not public:
+        for key in new:
+            if key.endswith(".draw_encoder.switch.weight") and key in weights:
+                prefix[key] = weights[key].size(1)
     for key, target in new.items():
         if new_head and key.startswith("placement_head."):
             # The old head read a different space, including the win quotes.
@@ -230,11 +281,20 @@ def fork(
     *,
     actor_placement=True,
     public_latent=False,
+    hybrid=False,
     placement_source=None,
     control_out=None,
     control_for=None,
     train_observer=None,
 ):
+    if hybrid and (
+        public_latent
+        or control_for
+        or control_out
+        or train_observer
+        or not actor_placement
+    ):
+        raise ValueError("use --hybrid with --from and a fresh --out")
     if train_observer is not None and (not public_latent or control_for is not None):
         raise ValueError("fine-tuning requires a latent source run")
     origin = None
@@ -251,6 +311,7 @@ def fork(
         origin = latent.get("fork")
         if not (
             latent.get("public_latent")
+            and not latent.get("public_hybrid")
             and latent.get("public_interaction")
             and latent.get("actor_placement")
             and origin
@@ -316,7 +377,11 @@ def fork(
             _probability_control(saved, out)
         else:
             convert(
-                saved, out, actor_placement=actor_placement, public_latent=public_latent
+                saved,
+                out,
+                actor_placement=actor_placement,
+                public_latent=public_latent,
+                hybrid=hybrid,
             )
         torch.save(original, models / "fork-original.pt")
         for i, name in review.snapshots(original["config"]).items():
@@ -353,14 +418,19 @@ def fork(
         run.update(
             public_interaction=True,
             actor_placement=actor_placement,
-            public_latent=public_latent,
+            public_latent=public_latent or hybrid,
+            public_hybrid=saved["config"].get("public_hybrid", False),
             fork=origin
             or {"step": step, "source": str(source), "sha256": pointer["sha256"]},
         )
         if origin is None and parent:
             run["fork"]["parent"] = parent
-        reference = parent if train_observer is not None else origin
-        if reference and "placement" in reference:
+        if hybrid:
+            run["fork"]["input"] = (
+                "latent" if original["config"].get("public_latent") else "prob"
+            )
+        reference = parent if train_observer is not None or hybrid else origin
+        if reference and "placement" in reference and placement_source is None:
             run["fork"]["placement"] = reference["placement"]
             target = models / "placement.pt"
             shutil.copyfile((control_for or source) / "models" / "placement.pt", target)
@@ -400,6 +470,10 @@ def fork(
     elif control_for is not None or control_out is not None:
         print(
             f"확률 입력 대조군  {control_out or out}  공통 원본 {pointer['sha256'][:12]}  순위 보조 양쪽 동일"
+        )
+    if hybrid:
+        print(
+            f"Actor {run['fork']['input']} → prob + latent  새 입력의 초기 기여 0  기존 학습 이력 유지"
         )
     if baseline := run["fork"].get("placement"):
         print(

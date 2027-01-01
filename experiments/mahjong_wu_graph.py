@@ -195,7 +195,7 @@ def fill(buffers, inputs):
 def visibility(model, batch):
     # The native 21-column WU input ABI uses no historical hand memory.
     state, tokens, choices = batch[:3]
-    if getattr(model, "public_latent", False):
+    if getattr(model, "latent_only", False):
         # Latent models do not run the separate visibility pass.
         return state.new_empty(len(state), batch[7].size(1), 0)
     return model._visibility(state, tokens, choices, None, batch[5], batch[7])

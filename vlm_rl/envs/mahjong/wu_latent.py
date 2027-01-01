@@ -1,4 +1,4 @@
-"""Public observer to Actor. Only hidden states cross this boundary."""
+"""Public hidden states for the latent and combined Actors."""
 
 import torch
 from torch import nn
@@ -100,14 +100,15 @@ def trim(model, name, value):
 
 
 def install(model, width):
-    """Build a compact factual input path, with no dormant probability adapters."""
-    for prefix in DROPPED:
-        parent, _, key = prefix[:-1].rpartition(".")
-        setattr(model.get_submodule(parent), key, None)
-    for name in INPUTS:
-        layer = model.get_submodule(name)
-        layer.weight = nn.Parameter(trim(model, name, layer.weight.detach()))
-        layer.in_features = layer.weight.size(1)
-    model.actor_decoder.forecast.facts_only = True
+    """Attach latent projections, trimming probability inputs only in latent-only runs."""
+    if model.latent_only:
+        for prefix in DROPPED:
+            parent, _, key = prefix[:-1].rpartition(".")
+            setattr(model.get_submodule(parent), key, None)
+        for name in INPUTS:
+            layer = model.get_submodule(name)
+            layer.weight = nn.Parameter(trim(model, name, layer.weight.detach()))
+            layer.in_features = layer.weight.size(1)
+        model.actor_decoder.forecast.facts_only = True
     model.opponents.tiles.export_latents = True
     model.actor_latent = PublicInput(width)

@@ -34,7 +34,7 @@ def _face_parts(codes):
     return (
         bits(0, len(prospects.GOALS)),
         bits(1, len(er.FAMILIES)),
-        codes[..., 2:3] / 32,
+        (codes[..., 2:3] & 127) / 32,
         bits(3, 5),
     )
 
@@ -114,6 +114,88 @@ def normalized(packed, unseen):
         ),
         -1,
     )
+
+
+def price_features(plans, state):
+    """Gross prices in 8,000 units and shares of unseen copies improving each.
+
+    Use the public denominator even for the Critic. Its private stock already
+    controls the prior in DrawEncoder. Suit ordering matches the plans here.
+    """
+    import torch
+
+    x, y, z, flags = plans.unbind(-1)
+    ron = ((x >> 11) & 31) | (((y >> 9) & 127) << 5) | ((z & 384) << 5)
+    tsumo = ((z >> 9) & 127) | (((flags >> 9) & 127) << 7)
+    codes = torch.stack((ron, tsumo), -1)
+    codes = codes.masked_fill((flags & RINSHAN)[..., None] != 0, 0)
+    sums = (codes & 2047).float()
+    sums = torch.where(sums > 1920, (sums - 1920) * 160, sums)
+    left = (4 - 4 * state[:, None, 54:88, None].float()).clamp(0, 4)
+    values = sums / (80 * left.clamp_min(1))
+    gains = (codes >> 11).sum(-2, keepdim=True, dtype=torch.float32)
+    fraction = gains / left.sum(-2, keepdim=True).clamp_min(1)
+    return values, fraction
+
+
+def price_plan(plan, obs, hand, melds, thrown, seen, visible, shanten, useful):
+    """Scalar fallback for incomplete imports and the native reference check."""
+    import ctypes
+
+    from . import wt_kernels
+    from .constants import AKADORAS
+    from .rules import rules_for
+    from .scoring import Scoring
+    from .yaku_distance import _counts
+
+    if shanten > 1:
+        return
+    cards = set(hand)
+    fixed = {t for _, tiles in melds for t in tiles}
+    packed = er.pack_melds(melds)
+    cut = next((t // 4 for t in thrown), -1)
+    closed = all(k == "ankan" for k, _ in melds)
+    h = np.array(
+        (
+            *_counts(cards),
+            *_counts(fixed),
+            (obs.seat - obs.dealer) % 4,
+            obs.round_index // 4,
+            closed or not (obs.game_type & 4),
+            any(k == "chi" for k, _ in melds),
+            len(cards),
+            len(packed),
+            *packed,
+            *([65535] * (4 - len(packed))),
+            rules_for(obs.rules).double_yakuman,
+            *visible,
+            0,
+            cut,
+        ),
+        np.int32,
+    )
+    reds = set() if obs.game_type & 2 else set(AKADORAS)
+    dora = np.bincount(
+        [Scoring.compute_dora_tile_type(t) for t in obs.indicators], minlength=34
+    )
+    held = cards | fixed
+    only = sum(1 << (t // 36) for t in reds & cards if h[t // 4] == 1)
+    bonus = np.array(
+        (
+            *dora,
+            sum(dora[t // 4] for t in held) + len(held & reds),
+            sum(1 << (t // 36) for t in reds - seen),
+            only,
+        ),
+        np.int32,
+    )
+    status = ((shanten + 1) << 34) | int(useful)
+    river = sum(1 << f for f in {t // 4 for t in obs.seats[obs.seat].discards})
+    fn = wt_kernels._module().wu_draw_single
+    ptr = ctypes.c_void_p
+    fn.argtypes = [ptr, ptr, ctypes.c_uint64, ctypes.c_uint64, ptr]
+    fn.restype = None
+    fn(h.ctypes.data, bonus.ctypes.data, status, river, plan.ctypes.data)
 
 
 class Recovery:

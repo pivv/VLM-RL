@@ -174,7 +174,9 @@ def preflight(args, mark=print):
         print(
             "공개 상호작용 1층  네 좌석 · 12방향 공수와 방총 · 3타 내 보유패 방출  "
             + (
-                "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
+                "Actor 공개 예측 확률 + 잠재표현 입력"
+                if plan.public_hybrid
+                else "Actor 공개 토큰 잠재표현 입력  확률 입력 끔"
                 if plan.public_latent
                 else "Actor 네 좌석 확률 입력"
             )
@@ -227,7 +229,7 @@ def preflight(args, mark=print):
         )
     if plan.action_outcomes:
         print("선택 유형별 론·방총·쯔모 확률과 타점·역전, 상대 리치·다마·부로 반응")
-    if plan.meld_visibility and not plan.public_latent:
+    if plan.meld_visibility and (not plan.public_latent or plan.public_hybrid):
         print("치·퐁 후 공개 텐파이와 대기 예측 사용")
     if plan.canonical_suits:
         print(
@@ -252,7 +254,15 @@ def preflight(args, mark=print):
             f"상대 예측기 LR ×{plan.wu_predictor_lr_factor:g}  비리치 대기·미확인 론 ×{plan.wu_defense_weight or 1:g}  "
             f"손패 내 미확인패 론 순위 손실 ×{plan.wu_ron_pair_weight:g}  손패 토큰 보정 {plan.hand_ron}"
         )
-    if plan.public_latent:
+    if plan.public_interaction:
+        print(
+            "Actor·Critic 34종 쯔모 후 최대 론·쯔모 타점과 상승 장수 비율  적5 실물별 가중"
+        )
+    if plan.public_hybrid:
+        print(
+            "Actor prob + latent  기존 확률 입력 모두 유지  공개 토큰마다 잠재표현 합산"
+        )
+    elif plan.public_latent:
         print(
             "Actor 판·좌석·도라표시패·버림패·부로·34패  사실 2단 + 잠재표현 1단  손패·행동은 사실과 계산 전망"
         )
@@ -1392,6 +1402,12 @@ def _main():
         help="replace probability inputs on an existing interaction run",
     )
     branch.add_argument(
+        "--hybrid",
+        "--prob-latent",
+        action="store_true",
+        help="fork prob + latent from either an existing prob or latent WU run",
+    )
+    branch.add_argument(
         "--control-out",
         type=Path,
         help="also fork a probability-input control from the same checkpoint (sibling of --out)",
@@ -1702,6 +1718,7 @@ def _main():
             args.out,
             actor_placement=args.actor_placement,
             public_latent=args.public_latent,
+            hybrid=args.hybrid,
             placement_source=args.placement,
             control_out=args.control_out,
             control_for=args.control_for,

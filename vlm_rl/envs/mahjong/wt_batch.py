@@ -346,7 +346,7 @@ def _prepare(
     cache.outcomes = tokens[:, :232]
     cache.widths = tokens[:, 232:276].reshape(-1, 11, 4)
     cache.faces = tokens[:, 276:412].reshape(-1, 34, 4)
-    cache.changes = tokens[:, 412:].reshape(-1, 3, 74)
+    cache.changes = tokens[:, 412:634].reshape(-1, 3, 74)
     fallback_cuts = {}
     if discard is not None and discard.remap is not None:
         fallback_cuts = {
@@ -428,7 +428,9 @@ def discard_outcomes(obs, choices, draw_faces, choice_draws, ippatsu_quotes):
     indices = [ids[f] for f in faces]
     rows = batch.outcomes[indices]
     shanten = rows[:, yd.SHANTEN]
-    if np.any(shanten <= 0):
+    # Scalar fallback for incomplete native snapshots. Price near hands
+    # from the physical options in yaku_distance, never a face-only cache.
+    if np.any(shanten <= 1):
         return None
     parent = actions + 1
     rows[:, yd.PARENT] = parent

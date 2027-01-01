@@ -311,7 +311,7 @@ def features(
         from . import draw_belief, safety
 
         if draw_recovery:
-            from .draw_recovery import BASIC, FIELDS, Recovery
+            from .draw_recovery import BASIC, FIELDS, Recovery, price_plan
 
             offset = EXTENDED_END + draw_belief.PACKED
             recovery = None
@@ -666,6 +666,9 @@ def features(
                     # table unchanged even when the same draw was discarded.
                     plan[:, 3] |= (((improving >> np.arange(34)) & 1) * 32).astype(
                         np.int16
+                    )
+                    price_plan(
+                        plan, obs, hand, melds, thrown, seen, visible, s, improving
                     )
                 if choice.kind == "discard":
                     forecast[:BASIC] = 0

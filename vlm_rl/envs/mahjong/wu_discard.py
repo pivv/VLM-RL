@@ -337,7 +337,7 @@ class Discards:
         self.pricing = self.price_bank(np.flatnonzero(flags == 0))
         self.pricing.cpu(module, self, hands, safety, tokens, extra)
 
-    def cuda(self, launch, hands, safety, tokens, extra):
+    def cuda(self, launch, hands, safety, tokens, extra, result, history, draws):
         import torch
 
         device = hands.device
@@ -349,6 +349,20 @@ class Discards:
             self.event_device = torch.from_numpy(self.events).to(
                 device, non_blocking=True
             )
+        launch(
+            "wu_draw_forecast",
+            len(tokens),
+            self.view_device,
+            self.event_device,
+            hands,
+            result,
+            history,
+            draws,
+            tokens,
+            self.stride,
+            history.size(1),
+            len(tokens),
+        )
         launch(
             "wu_discard",
             (self.size + 31) // 32,
@@ -574,7 +588,9 @@ class Discards:
         reference = row.draw_faces
         if obs.drawn and cuts.get(0) == obs.hand[-1] and obs.choices[0].kind == "pass":
             reference = plans[0, 1:].reshape(34, 4).copy()
-            reference[:, 3] &= ~32
+            # Standing draws carry structural fields, without the action's
+            # future price bits or its declaration flag.
+            reference &= (2047, 511, 127, 511 & ~32)
         return replace(
             row,
             draw_faces=reference,

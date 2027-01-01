@@ -4302,6 +4302,8 @@ def upgrade_opponent_style(policy, saved):
     if policy.meld_visibility and not saved["config"].get("meld_visibility"):
         prefixes += ("actor_meld_visibility.",)
     if not prefixes:
+        if policy.public_interaction:
+            mahjong_wu_adam.upgrade_draw_prices(policy, saved)
         return
     names = [name for name, _ in policy.named_parameters()]
     new = {name for name in names if name.startswith(prefixes)}
@@ -4319,6 +4321,8 @@ def upgrade_opponent_style(policy, saved):
     group["params"] = [next(fresh if name in new else ids) for name in names]
     initial = policy.state_dict()
     params.update({name: initial[name] for name in new})
+    if policy.public_interaction:
+        mahjong_wu_adam.upgrade_draw_prices(policy, saved)
 
 
 def compatible_resume(previous, config, *, completed=None):
@@ -4605,6 +4609,7 @@ def main(argv=None, *, runtime=None):
         public_interaction=args.public_interaction,
         actor_placement=args.actor_placement,
         public_latent=args.public_latent,
+        public_hybrid=args.public_hybrid,
         opponent_style=args.opponent_style,
         action_outcomes=args.action_outcomes,
         oracle_draws=args.oracle_draws,
