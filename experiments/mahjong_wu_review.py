@@ -301,15 +301,14 @@ def pack(out):
         write_json(stage / "config.json", cfg)
         write_json(stage / "summary.json", summary(rows, cfg["updates"]))
         run = read(out / "run.json")
-        if cfg.get("wu_tables") and run.get("wu_packing", "") != cfg.get(
-            "wu_packing", ""
-        ):
+        from experiments.mahjong_wu_scale import collection_changed, from_config
+
+        if cfg.get("wu_tables") and collection_changed(run, cfg):
             # A new collection plan may have been requested after this last
             # checkpoint. Export the schedule the checkpoint actually used.
-            from experiments.mahjong_wu_scale import from_config
-
             run.update(
                 wu_packing=cfg.get("wu_packing", ""),
+                wu_arena_align_from=cfg.get("wu_arena_align_from"),
                 schedule=[j.task for j in from_config(cfg)],
             )
         write_json(stage / "run.json", run)

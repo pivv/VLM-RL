@@ -225,6 +225,10 @@ def settings(out, info, row, detail):
             f"  {evaluation.LARGE_INTERVAL:,}마다 {evaluation.INTERIM_GAMES}반장"
             + (f"  {cutoff}회까지 기존 일정" if cutoff else "")
         )
+        if info.get("wu_arena_align_from"):
+            print(
+                f"아레나 수집 경계  일반 {info['wu_arena_align_from']:,}반장부터 목표와 일치"
+            )
     if info.get("wu_predictor_lr_factor") == 0:
         entry = info.get("fork", {}).get("tenhou", {})
         print(

@@ -74,17 +74,17 @@ def test_ftt_server_preset_and_staged_resume():
     for step, matches, games in (
         (155, 409_600, 64),
         (233, 1_024_000, 256),
-        (364, 2_052_096, 256),
-        (389, 2_256_896, 64),
-        (414, 2_461_696, 64),
-        (439, 2_666_496, 64),
-        (464, 2_871_296, 64),
-        (489, 3_076_096, 256),
-        (514, 3_280_896, 64),
-        (739, 5_124_096, 256),
-        (1364, 10_244_096, 256),
-        (2239, 17_412_096, 256),
-        (2289, 17_821_696, 64),
+        (364, 2_048_000, 256),
+        (389, 2_252_800, 64),
+        (414, 2_457_600, 64),
+        (439, 2_662_400, 64),
+        (464, 2_867_200, 64),
+        (489, 3_072_000, 256),
+        (514, 3_276_800, 64),
+        (739, 5_120_000, 256),
+        (1364, 10_240_000, 256),
+        (2239, 17_408_000, 256),
+        (2289, 17_817_600, 64),
     ):
         opponents = ", ".join(
             f"{name} {games}반장"
@@ -103,7 +103,7 @@ def test_ftt_server_preset_and_staged_resume():
     assert scale.stop_at(jobs, 204800) == (129, 204800)
     assert scale.stop_at(jobs, 2_000_000) == (357, 2_000_000)
     assert jobs[357].offset == 2_000_000
-    assert len(jobs) == 2311
+    assert len(jobs) == 2312
     assert scale.totals(jobs) == {"matches": 18_000_000, "practice_rounds": 960_000}
     assert "리치 판단 96,000국 (연습의 10.0%)" in plan
     assert [j.size for j in jobs if j.task == "riichi_drill"] == [9_600] * 5
@@ -354,13 +354,17 @@ def test_ftt_resume_keeps_first_arena_cutover_across_restarts(tmp_path, monkeypa
     path = out / "run.json"
     old = review.read(path)
     assert old.pop("arena_legacy_through") == 0
+    assert old.pop("wu_arena_align_from") == 2_048_000
+    old["schedule"] = [j.task for j in scale.from_config(vars(build(old)))]
     write_json(path, old)
     for step in (399, 490):
         write_json(out / f"commit-{step:04}.json", {"step": step})
         wu.main()
         run = review.read(path)
         assert run["arena_legacy_through"] == 399
-        assert run["schedule"] == old["schedule"]
+        assert run["wu_arena_align_from"] == 2_457_600
+        assert run["schedule"][:399] == old["schedule"][:399]
+        assert len(run["schedule"]) == len(old["schedule"]) + 1
         assert [s.step for s in arena.plan_for_run(run, out) if 350 < s.step < 500] == [
             357,
             389,
@@ -788,9 +792,54 @@ def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
             )
     legacy = dict(cfg, wu_predictor_lr_factor=1)
     legacy.pop("wu_eval_through")
+    legacy.pop("wu_arena_align_from")
     legacy.pop("wu_riichi_drill")
     legacy.pop("schedule")
     resumed = options.settings(args, 8, legacy, completed=124)
     assert resumed["wu_predictor_lr_factor"] == 1
     assert resumed["wu_eval_through"] is None
     assert len(scale.from_config(vars(build(resumed)))) == 2297
+
+
+@pytest.mark.parametrize("completed,target", [(399, 2_457_600), (414, 2_662_400)])
+def test_align_only_future_arenas_preserving_all_wall_seeds(completed, target):
+    args = cli(
+        "--elastic-gpus",
+        "--practice-pack",
+        "4",
+        "--critic-mode",
+        "vrpo",
+        "--wu-matches",
+        "18000000",
+        "--ftt-model",
+        "--tables-per-gpu",
+        "1024",
+    )
+    previous = options.settings(args, 8)
+    previous.pop("wu_arena_align_from")
+    first = build(previous)
+    original = ppo.training_config(first)
+    prior = scale.from_config(original)
+    previous["schedule"] = [j.task for j in prior]
+    for n in (8, 3):
+        run = options.settings(args, n, previous, completed=completed)
+        assert run["wu_arena_align_from"] == target
+        current = build(run)
+        cfg = ppo.training_config(current)
+        jobs = scale.from_config(cfg)
+        assert ppo.compatible_resume(original, cfg, completed=completed)
+        assert prior[:completed] == jobs[:completed]
+        assert scale.totals(jobs) == scale.totals(prior)
+        at, actual = scale.stop_at(jobs, target)
+        assert actual == target
+        if n == 8:
+            assert jobs[at - 1].size == 4096
+            assert all(j.size == 8192 for j in jobs[at:-1])
+            assert jobs[-1].size == 2176
+            assert not ppo.compatible_resume(original, cfg, completed=at)
+        start = ppo.collection_seed(first, prior[completed], completed + 1)
+        end = ppo.collection_seed(first, prior[-1], len(prior)) + prior[-1].size
+        for i, job in enumerate(jobs[completed:], completed + 1):
+            assert ppo.collection_seed(current, job, i) == start
+            start += job.size
+        assert start == end

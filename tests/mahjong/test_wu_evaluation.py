@@ -87,14 +87,15 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
 
 
 @pytest.mark.parametrize("packing", ["0x4x8", "0x4x8,150x4x2", "0x4x8,399x4x3"])
-def test_every_fifth_arena_uses_larger_budget_without_collection_splits(packing):
-    options = (packing, 18_000_000, "spiral", 2_000_000, "2x")
+def test_every_fifth_arena_uses_larger_budget_at_exact_count(packing):
+    options = (packing, 18_000_000, "spiral", 2_000_000, "2x", 2_048_000)
     jobs = ev.scale.plan(8192, 1, *options)
     stages = ev.stages(8192, 1, "standard", *options)
     assert len({s.step for s in stages}) == len(stages)
     targets = range(204_800, 18_000_000, 204_800)
     expected = [ev.scale.stop_at(jobs, n) for n in targets]
     checks = [s for s in stages if s.matches >= 204_800 and s.pairs]
+    assert [s.matches for s in checks] == list(targets)
     assert [(s.step, s.matches) for s in checks] == expected
     opponents = ("previous", "mahjax", "epsilon", "miai-c")
     for i, stage in enumerate(checks, 1):
@@ -119,9 +120,11 @@ def test_arena_restart_keeps_old_snapshots_and_uses_absolute_fork_clock(tmp_path
     write_json(tmp_path / "commit-0399.json", {"step": 399})
     before_launch = ev.plan_for_run(run, tmp_path)
     run["arena_legacy_through"] = 399
+    run["wu_arena_align_from"] = 2_457_600
     write_json(tmp_path / "commit-0490.json", {"step": 490})
     stages = ev.plan_for_run(run, tmp_path)
-    assert stages == before_launch
+    assert stages[:6] == before_launch[:6]
+    assert before_launch[6].matches == 2_461_696
     assert [(s.step, dict(s.pairs)["previous"] * 2) for s in stages[1:10]] == [
         (285, 64),
         (311, 64),
@@ -147,7 +150,7 @@ def test_arena_restart_keeps_old_snapshots_and_uses_absolute_fork_clock(tmp_path
             )
     assert ev.arena_status(tmp_path, run, 399)["next"] == (
         414,
-        2_461_696,
+        2_457_600,
         "previous",
         64,
     )

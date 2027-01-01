@@ -36,6 +36,7 @@ SCHEDULE_KEYS = (
     "wu_lr_horizon",
     "wu_matches",
     "wu_eval_through",
+    "wu_arena_align_from",
     "wu_curriculum",
     "wu_riichi_drill",
     "wu_predictor_lr_factor",
@@ -50,6 +51,11 @@ def rank_points(utility):
 
 
 def schedule_options(parser):
+    parser.add_argument(
+        "--wu-arena-align-from",
+        type=int,
+        help="first exact arena boundary after the original schedule",
+    )
     parser.add_argument(
         "--wu-predictor-lr-factor",
         type=float,
@@ -154,6 +160,7 @@ def schedule_config(args, mode, saved=None, completed=0):
         "wu_lr": lr,
         "wu_matches": matches,
         "wu_eval_through": setting("wu_eval_through", None),
+        "wu_arena_align_from": setting("wu_arena_align_from", None),
         "wu_curriculum": curriculum,
         "wu_riichi_drill": drill,
         "wu_lr_horizon": horizon,
@@ -186,8 +193,36 @@ def schedule_tables(run):
     )
 
 
+def _aligned_blocks(blocks, tables, matches, target):
+    """Repack only the uninterrupted normal tail. Keep absolute seed positions."""
+    for base in blocks:
+        if base.task != "normal" or base.offset + base.size < target:
+            yield base
+            continue
+        yield replace(base, size=target - base.offset)
+        for start in range(target, matches, MATCHES):
+            end = min(start + MATCHES, matches)
+            for offset in range(start, end, tables):
+                advance, skip = divmod(offset - base.offset, tables)
+                yield replace(
+                    base,
+                    size=min(tables, end - offset),
+                    offset=offset,
+                    clock=base.clock + advance,
+                    seed_offset=skip,
+                )
+        return
+
+
 def _elastic_plan(
-    tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+    tables,
+    multiplier,
+    packing,
+    matches,
+    curriculum,
+    eval_through,
+    riichi_drill,
+    align_from,
 ):
     """Split immutable full-node jobs only at uncommitted collection boundaries."""
     changes = {}
@@ -203,9 +238,12 @@ def _elastic_plan(
     if 0 not in changes or tables % 2048:
         raise ValueError("expected a full-node WU schedule and an initial GPU count")
     jobs = []
-    for base in plan(
+    blocks = plan(
         tables, multiplier, "0x4", matches, curriculum, riichi_drill=riichi_drill
-    ):
+    )
+    if align_from is not None:
+        blocks = _aligned_blocks(blocks, tables, matches, align_from)
+    for base in blocks:
         used = 0
         while used < base.size:
             if len(jobs) in changes:
@@ -226,13 +264,21 @@ def _elastic_plan(
                 if base.task == "riichi_drill":
                     limit -= limit % 24
             size = min(base.size - used, limit)
+            seed_offset = base.seed_offset + used
+            if base.extra:
+                seed_offset += used // 2
+            clock = base.clock
+            if base.task == "normal":
+                advance, seed_offset = divmod(seed_offset, tables)
+                clock += advance
             jobs.append(
                 replace(
                     base,
                     offset=offset,
                     size=size,
                     extra=size // 2 if base.extra else 0,
-                    seed_offset=used + (used // 2 if base.extra else 0),
+                    clock=clock,
+                    seed_offset=seed_offset,
                 )
             )
             used += size
@@ -250,6 +296,7 @@ def plan(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
 ):
     """Interleave drills in proportion to their old frequency within each phase.
 
@@ -271,9 +318,24 @@ def plan(
         raise ValueError(
             "--wu-eval-through requires elastic GPUs and a multiple of 8 from 204800 to --wu-matches"
         )
+    if align_from is not None and not (
+        elastic
+        and eval_through == FTT_FIRST_GOAL
+        and matches == MAHJAX_MATCHES
+        and eval_through < align_from < matches
+        and align_from % MATCHES == 0
+    ):
+        raise ValueError("invalid WU arena alignment boundary")
     if elastic:
         return _elastic_plan(
-            tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+            tables,
+            multiplier,
+            packing,
+            matches,
+            curriculum,
+            eval_through,
+            riichi_drill,
+            align_from,
         )
     # Each spiral pass gets one fifth of every exercise. Keep the original
     # normal budgets so checkpoints are comparable by actual matches played.
@@ -378,12 +440,19 @@ def repack(packing, completed, factor, workers=None):
     return ",".join(entries)
 
 
+def collection_changed(old, new):
+    return old.get("wu_packing", "") != new.get("wu_packing", "") or old.get(
+        "wu_arena_align_from"
+    ) != new.get("wu_arena_align_from")
+
+
 def plan_options(cfg):
     return {
         "packing": cfg.get("wu_packing", ""),
         "matches": cfg.get("wu_matches", MATCHES),
         "curriculum": cfg.get("wu_curriculum", "phased"),
         "eval_through": cfg.get("wu_eval_through"),
+        "align_from": cfg.get("wu_arena_align_from"),
         "riichi_drill": cfg.get("wu_riichi_drill") or "wide",
     }
 
@@ -452,10 +521,18 @@ def match_counts(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
 ):
     """Cumulative real games at each update. Drills never advance the LR clock."""
     jobs = plan(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     seen = 0
     progress = []
@@ -475,9 +552,17 @@ def match_progress(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
 ):
     counts = match_counts(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     return tuple(n / matches if n > counts[0] else 0.0 for n in counts)
 
@@ -627,6 +712,7 @@ def describe(
     riichi_drill="wide",
     origin=None,
     legacy_through=0,
+    align_from=None,
 ):
     from experiments.mahjong_wu_evaluation import (
         FINAL_GAMES,
@@ -636,7 +722,14 @@ def describe(
     )
 
     jobs = plan(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     until = len(jobs)
     if until_matches is not None:
@@ -662,6 +755,7 @@ def describe(
         curriculum,
         eval_through,
         riichi_drill,
+        align_from,
         legacy_through=legacy_through,
     )
     for stage in fork_plan(schedule, origin):
@@ -675,7 +769,14 @@ def describe(
             f"최종 아레나  일반 {matches:,}반장  상대당 기본 {FINAL_GAMES:,}반장  별도 시드"
         )
     for step, filename in milestones(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     ).items():
         print(f"저장 {step}회  일반 {totals(jobs[:step])['matches']:,}반장  {filename}")
 
@@ -689,9 +790,17 @@ def milestones(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
 ):
     jobs = plan(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     return {
         sum(x.phase <= end for x in jobs): name

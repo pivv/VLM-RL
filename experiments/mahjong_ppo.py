@@ -4204,6 +4204,7 @@ def training_config(args):
         "wu_defense_weight": None,
         "wu_matches": None,
         "wu_eval_through": None,
+        "wu_arena_align_from": None,
         "wu_curriculum": None,
         "wu_riichi_drill": None,
         "wu_drills": 1,
@@ -4350,7 +4351,11 @@ def compatible_resume(previous, config, *, completed=None):
         for key in UPGRADES:
             if config.get(key):
                 old[key] = True
-    if old.get("wu_packing", "") != config.get("wu_packing", ""):
+    if wu.collection_changed(old, config):
+        if old.get("wu_arena_align_from") and old["wu_arena_align_from"] != config.get(
+            "wu_arena_align_from"
+        ):
+            return False
         if bool(wu.elastic_workers(old.get("wu_packing", ""))) != bool(
             wu.elastic_workers(config.get("wu_packing", ""))
         ):
@@ -4368,6 +4373,8 @@ def compatible_resume(previous, config, *, completed=None):
             if any(cfg.get(k, 0) != v for k, v in wu.plan_fields(jobs).items()):
                 return False
         old.update(wu.plan_fields(later))
+        if config.get("wu_arena_align_from"):
+            old["wu_arena_align_from"] = config["wu_arena_align_from"]
         old.pop("wu_packing", None)
         if config.get("wu_packing"):
             old["wu_packing"] = config["wu_packing"]

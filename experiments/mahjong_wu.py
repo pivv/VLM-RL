@@ -1267,7 +1267,7 @@ def train(args):
         if meta.exists():
             pointer = review.latest(out)
             done = review.read(pointer)["step"] if pointer else 0
-            repacked = old.get("wu_packing", "") != info.get("wu_packing", "")
+            repacked = scale.collection_changed(old, info)
             if (
                 old["device"] != info["device"]
                 or (old["schedule"] != info["schedule"] and not repacked)

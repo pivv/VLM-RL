@@ -63,16 +63,31 @@ def stages(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
     *,
     legacy_through=0,
 ):
     if not tables:
         return ()
     plan = scale.plan(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     files = scale.milestones(
-        tables, multiplier, packing, matches, curriculum, eval_through, riichi_drill
+        tables,
+        multiplier,
+        packing,
+        matches,
+        curriculum,
+        eval_through,
+        riichi_drill,
+        align_from,
     )
     extended = long_arena(matches, eval_through)
     rows = []
@@ -150,6 +165,7 @@ def checkpoint_name(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    align_from=None,
 ):
     return next(
         (
@@ -162,6 +178,7 @@ def checkpoint_name(
                 curriculum=curriculum,
                 eval_through=eval_through,
                 riichi_drill=riichi_drill,
+                align_from=align_from,
             )
             if s.step == step
         ),

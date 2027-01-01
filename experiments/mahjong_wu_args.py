@@ -786,6 +786,23 @@ def settings(args, count, saved=None, *, completed=0):
         ):
             packing = repack(packing, completed, factor, count if elastic else None)
         config["wu_packing"] = packing
+        if (
+            elastic
+            and config["wu_matches"] == scale.MAHJAX_MATCHES
+            and config["wu_eval_through"] == scale.FTT_FIRST_GOAL
+            and config["wu_arena_align_from"] is None
+        ):
+            played = scale.FTT_FIRST_GOAL
+            if completed:
+                counts = scale.match_counts(
+                    scale.schedule_tables(config),
+                    config["drill_multiplier"],
+                    **scale.plan_options(config),
+                )
+                played = max(played, counts[completed - 1])
+            target = (played // scale.MATCHES + 1) * scale.MATCHES
+            if target < config["wu_matches"]:
+                config["wu_arena_align_from"] = target
         for key, choices in LIMITS.items():
             value = getattr(args, key, None)
             if value is None:
