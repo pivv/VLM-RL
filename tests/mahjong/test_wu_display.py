@@ -757,6 +757,63 @@ def test_selfplay_summary_handles_unrecorded_choices(capsys):
     assert "상대 리치 있음 선언율" not in view
 
 
+def test_actor_delayed_riichi_and_ankan_window(out, capsys):
+    def row(i):
+        return {
+            "iteration": 420 + i,
+            "start": "normal",
+            "matches": 8192,
+            "seat_rounds": 300000,
+            "wins": 53000,
+            "dealt_in": 27000,
+            "draw_seats": 40000,
+            "offers.chi": 1000,
+            "offers.pon": 500,
+            "offers.riichi": 113000,
+            "actions.riichi": 73000,
+            "riichi.choice.closed.declare.offers": 73000,
+            "riichi.choice.reach.hold.offers": 20000,
+            "riichi.choice.reach.other.offers": 20000,
+            "riichi.first": 90000,
+            "riichi.choice.reach.hold.first": 1000 * i,
+            "riichi.choice.reach.hold.redeclaration": 800,
+            "riichi.hold.same_hand": 500,
+            "riichi.hold.same_discard": 100,
+            "riichi.hold.same_wait": 600,
+            "riichi.declared": 73000,
+            "riichi.ankan.offers": i,
+            "riichi.ankan.taken": 1,
+            "riichi.facing.fold": 100,
+        }
+
+    rows = [row(i) for i in range(1, 6)]
+    monitor.training(rows, {}, "actor", False, None, compact=True)
+    output = capsys.readouterr().out
+    assert len(monitor.pages(output, 80, 24)) == 1
+    text = " ".join(output.replace("|", " ").split())
+    assert "보류 후 같은 손패 리치 50.0% 25.0% 16.7% 12.5% 10.0% 16.7%" in text
+    assert "보류 후 같은 타패 리치 10.0% 5.0% 3.3% 2.5% 2.0% 3.3%" in text
+    assert "리치 후 안깡 선택률 100.0% 50.0% 33.3% 25.0% 20.0% 33.3%" in text
+    legacy = {
+        k: v
+        for k, v in rows[0].items()
+        if not k.startswith(("riichi.hold.", "riichi.ankan."))
+    }
+    rows[1]["riichi.ankan.taken"] = 0
+    monitor.training([legacy, rows[1]], {}, "actor", True, None)
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "첫 보류 후 선언율 80.0% 40.0% 53.3%" in text
+    assert "보류 후 같은 대기 리치 - 30.0% -" in text
+    assert "리치 후 안깡 선택률 - 0.0% -" in text
+    assert "리치 후 안깡 기회 - 2 -" in text
+    assert "리치 후 안깡 실행 - 0 -" in text
+    rows[1]["riichi.ankan.offers"] = 0
+    display.show_selfplay([rows[1]], compact=True)
+    assert "리치 후 안깡 선택률 기회 0" in " ".join(
+        capsys.readouterr().out.replace("|", " ").split()
+    )
+
+
 def test_response_status_pools_only_committed_normal_measurements(
     out, monkeypatch, capsys
 ):

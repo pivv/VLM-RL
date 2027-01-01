@@ -11,7 +11,7 @@ from experiments.mahjong_yaku_drills import CATALOGUE, exercise
 from play.mahjong.table import Table
 from vlm_rl.envs.mahjong import wt_batch, wu_table, wu_turn, wu_wall
 
-from .test_riichi_kan import added_kan, after_riichi, deal
+from .test_riichi_kan import READY, added_kan, after_riichi, deal
 
 
 @pytest.fixture(
@@ -171,6 +171,55 @@ def test_initial_draw_selects_highest_fu_for_equal_yakuman(device, monkeypatch):
     monkeypatch.setattr(Table, "play", advance)
     a, _, _ = exercise(8621 + CATALOGUE.index(38), 169, 38)
     assert a.observation.win.fu == 30
+
+
+@pytest.mark.parametrize(
+    "second,change,kan", [(21, False, True), (21, True, False), (20, True, True)]
+)
+def test_selfplay_hold_and_post_riichi_ankan(monkeypatch, second, change, kan):
+    from experiments import mahjong_ppo as ppo
+
+    from .test_t_inputs import policy
+
+    # Hold on red dragon, hold again on the next turn, then declare.
+    # Changing 12s to 24s preserves the 3s wait. Changing to 23s does not.
+    # South can kan 9s before riichi and must not enter the post-riichi counts.
+    draws = [33, 26, 30, 29, second, 32, 30, 29, 33 if change else 28, 32, 30, 29, 27]
+    south = [26, 26, 26, 0, 3, 6, 8, 9, 12, 15, 18, 22, 24]
+    opening = deal(READY, draws, south)._state.game.mahjong_tiles
+    walls = [opening]
+
+    def rig(wall, rng):
+        if walls:
+            wall[:] = walls.pop()
+
+    def choose(v):
+        me = v.seats[v.seat]
+        if v.choices[0].kind == "pass":
+            return int(kan and me.reached and v.choices[1].kind == "ankan")
+        kind, tile = "discard", v.hand[-1]
+        if v.seat == v.round_index == v.honba == 0:
+            if len(me.discards) == 1 and change:
+                tile = next(t for t in v.hand if t // 4 == 18)
+            if len(me.discards) == 2:
+                kind = "riichi"
+        return next(
+            i for i, c in enumerate(v.choices) if c.kind == kind and c.tiles == (tile,)
+        )
+
+    def predict(model, obs, *args):
+        return [(choose(v), 0.0, 0.0, None) for v in obs]
+
+    monkeypatch.setattr(ppo, "transform_wall", lambda *args: rig)
+    monkeypatch.setattr(ppo, "encode_batch", lambda model, obs, **kw: list(obs))
+    with wt_batch.feature_backend("cpu"):
+        _, stats = ppo.play(policy("WU"), [1279], predict=predict)
+    assert stats["riichi.choice.closed.hold.redeclaration"] == 1
+    assert stats["riichi.hold.same_wait"] == int(second == 21)
+    assert stats["riichi.hold.same_hand"] == int(not change)
+    assert stats["riichi.hold.same_discard"] == int(change)
+    assert stats["offers.ankan"] > stats["riichi.ankan.offers"] == 1
+    assert stats["riichi.ankan.taken"] == int(kan)
 
 
 def test_wu_ppo_and_prism_use_resident_transitions(monkeypatch):

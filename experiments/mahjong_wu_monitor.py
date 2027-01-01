@@ -917,7 +917,11 @@ def read_section(args, section, cache):
         section,
         args.detail,
         args.last,
-        compact=getattr(args, "grouped", False) and not args.detail,
+        compact=not args.detail
+        and (
+            getattr(args, "grouped", False)
+            or (section == "actor" and getattr(args, "watch", False))
+        ),
     )
     if section == "response" and args.detail and (args.out / "tenhou.json").is_file():
         display.show_tenhou(review.read(args.out / "tenhou.json")["checks"])

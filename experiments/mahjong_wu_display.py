@@ -308,7 +308,7 @@ def _percent(n, d):
     return f"{n / d:.1%}" if d else "-"
 
 
-def decision_rates(r, *, detail=False):
+def decision_rates(r, *, detail=False, selfplay=False):
     """Use identical offer denominators for arena and training decisions."""
 
     def counts(groups):
@@ -343,9 +343,19 @@ def decision_rates(r, *, detail=False):
             for g in ("closed", "open", "reach")
         )
 
-    values["첫 보류 후 선언율"] = (
-        _percent(first_hold("redeclaration"), first_hold("first")) if known else "-"
-    )
+    holds = first_hold("first") if known else None
+    values["첫 보류 후 선언율"] = _percent(first_hold("redeclaration"), holds)
+    if selfplay:
+        for field, label in (
+            ("same_hand", "보류 후 같은 손패 리치"),
+            ("same_discard", "보류 후 같은 타패 리치"),
+            ("same_wait", "보류 후 같은 대기 리치"),
+        ):
+            if detail or field != "same_wait":
+                value = r.get("riichi.hold." + field)
+                values[label] = _percent(value, holds) if value is not None else "-"
+        if detail:
+            values["첫 기회 보류 건수"] = f"{holds:,}" if holds is not None else "-"
     for label, choices in (("상대 리치 없음", quiet), ("상대 리치 있음", reach)):
         total = sum(choices) if known else 0
         values[label + " 선언율"] = _percent(choices[0], total)
@@ -359,18 +369,25 @@ def _selfplay_column(r, *, compact=False):
     declared = r.get("riichi.declared", 0)
     direct = r.get("riichi.direct", 0)
     moves = [r.get("riichi.facing." + k, 0) for k in DECISIONS[2:]]
-    return {
+    offers = r.get("riichi.ankan.offers")
+    taken = r.get("riichi.ankan.taken", 0)
+    values = {
         "화료율": _percent(r.get("wins", 0), seats),
         "방총률": _percent(r.get("dealt_in", 0), seats),
         "리치율(좌석·국)": _percent(r.get("actions.riichi", 0), seats),
         "유국 텐파이율": _percent(r.get("tenpai", 0), r.get("draw_seats")),
         "치 선택률": _percent(r.get("actions.chi", 0), r.get("offers.chi")),
         "퐁 선택률": _percent(r.get("actions.pon", 0), r.get("offers.pon")),
-        **decision_rates(r, detail=not compact),
+        **decision_rates(r, detail=not compact, selfplay=True),
+        "리치 후 안깡 선택률": "기회 0" if offers == 0 else _percent(taken, offers),
         "선언패 방총률": _percent(direct, declared),
         "선언 통과 후 방총률": _percent(r.get("riichi.later", 0), declared - direct),
         "상대 리치 안전패 선택": _percent(sum(moves[2:]), sum(moves)),
     }
+    if not compact:
+        values["리치 후 안깡 기회"] = f"{offers:,}" if offers is not None else "-"
+        values["리치 후 안깡 실행"] = f"{taken:,}" if offers is not None else "-"
+    return values
 
 
 def show_selfplay(rows, *, compact=False):
@@ -388,6 +405,12 @@ def show_selfplay(rows, *, compact=False):
             }
         )
     totals = review.totals(rows) | dict(totals)
+    # Do not divide new counters by a window that also includes legacy hands.
+    for key in tuple(totals):
+        if key.startswith(("riichi.hold.", "riichi.ankan.")) and any(
+            key not in r for r in rows
+        ):
+            del totals[key]
     watch_line(
         f"자기대국 일반 {rows[0]['iteration']}~{rows[-1]['iteration']}회 중 {len(rows)}회"
         f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
@@ -406,10 +429,29 @@ def show_selfplay(rows, *, compact=False):
                 for label in next(iter(columns.values()))
             },
         )
+    measured = sum("riichi.ankan.offers" in r for r in rows)
+    if not measured:
+        watch_line(
+            "보류 후 같은 패 리치·리치 후 안깡은 수집기 재개 후 새 일반 갱신부터 집계"
+        )
+    if compact:
+        return
     watch_line(
         "보류는 리치 가능 패로 미선언. 안전패 선택은 공통 안전패·미확인패 동시 보유 시."
     )
-    if not compact and (summary := predictor_summary(rows)):
+    if measured:
+        if measured < len(rows):
+            watch_line(
+                f"새 항목 기록 {measured}/{len(rows)}회. 이전 회차와 섞인 합산은 -로 표시."
+            )
+        watch_line(
+            "보류 후 비율은 좌석별 첫 기회 보류 전체 기준. 이후 선언과 비교하며 항목 간 중복 가능."
+        )
+        watch_line(
+            "손패는 타패 직후 구성(적패 구분), 타패는 버린 패종(적패 통합), 대기는 대기 패종 집합."
+        )
+        watch_line("리치 후 안깡은 본인 리치 뒤 안깡이 가능했던 차례 중 실행 비율.")
+    if summary := predictor_summary(rows):
         watch_line("학습 표본  " + "  ".join(summary))
 
 

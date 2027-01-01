@@ -104,6 +104,16 @@ def _player(row, i):
     return p
 
 
+def tenpai_signature(row, seat):
+    """Concealed tiles and structural waits in an already reported post-cut row."""
+    start = 40 + 28 * seat
+    hand = row[start + 1 : start + 1 + row[start]]
+    reds = () if row[25] & 2 else AKADORAS
+    # Copies of a face are interchangeable, except for a red five.
+    tiles = tuple(sorted((tile // 4, tile in reds) for tile in hand))
+    return tiles, tuple(row[start + 15 : start + 17])
+
+
 class LabelView(Calls, Scoring):
     """Private training targets and public score quotes. No transition API."""
 

@@ -131,12 +131,33 @@ def log_metrics(path, row):
     print(summary, flush=True)
 
 
+def _riichi_offer(counts, decisions, table, choice, after):
+    """Anchor comparisons to this seat's first riichi opportunity in the hand."""
+    seat = table.turn
+    prefix = record_riichi_choice(counts, table.observation, choice)
+    declared = choice.kind == "riichi"
+    if seat not in decisions:
+        held = None
+        if prefix.endswith(".hold."):
+            held = wu_table.tenpai_signature(after, seat)
+        decisions[seat] = (declared, declared, prefix, len(table.log), held)
+    elif declared:
+        first, _, original, index, held = decisions[seat]
+        if held is not None:
+            hand, waits = wu_table.tenpai_signature(after, seat)
+            counts["riichi.hold.same_hand"] += int(hand == held[0])
+            counts["riichi.hold.same_wait"] += int(waits == held[1])
+            tile = table.log[index]["tiles"][0]
+            counts["riichi.hold.same_discard"] += int(tile // 4 == choice.tiles[0] // 4)
+        decisions[seat] = (first, True, original, index, held)
+
+
 def _riichi_settlement(counts, decisions, log, wins, *, exercise=None):
     """One entry per learner who had a choice. Multiple ron claims share a payer."""
     payer = next((w["from"] for w in wins if "from" in w), None)
     for seat, (first, declared, *context) in decisions.items():
         if context:
-            prefix, index = context
+            prefix, index = context[:2]
             counts[prefix + "first"] += 1
             if declared and not first:
                 counts[prefix + "redeclaration"] += 1
@@ -479,6 +500,11 @@ def play(
     rounds = defaultdict(partial(hand_forecast.RoundLabels, turn_forecasts=turns))
     forecast_rows = {}
     counts = Counter()
+    if riichi_choices is not None and start == "normal":
+        # Retain measured zeros so old checkpoints can be shown as unmeasured.
+        counts["riichi.hold.same_hand"] = counts["riichi.hold.same_wait"] = 0
+        counts["riichi.hold.same_discard"] = 0
+        counts["riichi.ankan.offers"] = counts["riichi.ankan.taken"] = 0
     results = []
     boundaries = defaultdict(list)
     hand_start = defaultdict(int)
@@ -1773,23 +1799,21 @@ def play(
                             counts["offers." + kind] += 1
                             if kind == "riichi" and riichi_choices is not None:
                                 offered = riichi_choices.setdefault(key, {})
-                                now = c.kind == "riichi"
-                                previous = offered.get(seat)
                                 if start == "normal":
-                                    choice_prefix = record_riichi_choice(
-                                        counts, t.observation, c
-                                    )
-                                if previous:
-                                    offered[seat] = (previous[0], now, *previous[2:])
-                                elif start == "normal":
-                                    offered[seat] = (
-                                        now,
-                                        now,
-                                        choice_prefix,
-                                        len(t.log),
+                                    _riichi_offer(
+                                        counts, offered, t, c, transitions[id(t)]
                                     )
                                 else:
-                                    offered[seat] = (now, now)
+                                    now = c.kind == "riichi"
+                                    offered[seat] = (offered.get(seat, (now,))[0], now)
+                            elif (
+                                kind == "ankan"
+                                and riichi_choices is not None
+                                and start == "normal"
+                                and t.observation.seats[seat].reached
+                            ):
+                                counts["riichi.ankan.offers"] += 1
+                                counts["riichi.ankan.taken"] += int(c.kind == "ankan")
                     if training and learner and len(t.choices) > 1:
                         paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                         if flow is not None and rollout_cache is None:
