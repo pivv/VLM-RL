@@ -158,6 +158,10 @@ def preflight(args, mark=print):
     )
     plan = ppo.parse_args(command[4:] + options.flags(config))[1]
     print("모델 폭  " + model_widths(config))
+    if plan.wu_tables and plan.self_grp:
+        print(
+            "GRP  점수차·남은 친  새 일반 반장 전체 검증 후 지속 학습  AdamW 상태 유지"
+        )
     print(
         f"순위 보상  1~4위 {scale.rank_points(plan.rank_utility)}천점  순점수 가중치 0"
     )
@@ -724,8 +728,13 @@ def show_stats(rows, info):
                 print(f"  수집 {i}  {key}  {row['seconds']:.1f}초  {line}")
     g = stats["last_grp"]
     if g:
+        candidate = (
+            f"{g['candidate_rmse']:.1f}"
+            if g["candidate_rmse"] is not None
+            else "첫 학습"
+        )
         print(
-            f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {g['candidate_rmse']:.1f}  채택 {g['accepted']}"
+            f"  GRP {g['normal_matches']}반장 시점  RMSE 기존 {g['previous_rmse']:.1f} / 후보 {candidate}  채택 {g['accepted']}"
         )
     if (
         eta := display.remaining(
@@ -1343,6 +1352,7 @@ def train(args):
                 "prism_refill_parts": refill_parts,
                 "prism_actions": prism_actions,
                 "rank_utility": info.get("rank_utility"),
+                "grp_continual": info["profile"] == "large",
                 "all_seat_ranks": info.get("all_seat_ranks", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
@@ -1818,6 +1828,10 @@ def _main():
         config = options.settings(args, args.gpus or 2)
         print(config)
         print("모델 폭  " + model_widths(config))
+        if config["profile"] == "large":
+            print(
+                "GRP  점수차·남은 친  새 일반 반장 전체 검증 후 지속 학습  AdamW 상태 유지"
+            )
         print(
             f"순위 보상  1~4위 {scale.rank_points(scale.WU_UTILITY)}천점  순점수 가중치 0"
         )

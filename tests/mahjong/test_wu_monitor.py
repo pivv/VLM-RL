@@ -892,3 +892,54 @@ def test_draw_gate_choice_rule_and_independent_cache(tmp_path, capsys):
         fields.pop("masked_tv")
     analysis.render([row], "draw", detail=True)
     assert "--refresh" in capsys.readouterr().out
+
+
+def test_grp_continual_monitor_labels_active_and_candidate(tmp_path, capsys):
+    info = {"sessions": [{"grp_continual": True}], "public_interaction": True}
+    row = {
+        "iteration": 401,
+        "start": "normal",
+        "learner_session": {"grp_continual": True},
+        "placement_source": {"file": "old-grp.pt"},
+        "grp_validation": {
+            "iteration": 565,
+            "normal_matches": 2304000,
+            "train_matches": 8192,
+            "held_matches": 8192,
+            "held_boards": 84000,
+            "candidate_trained": 0,
+            "progress_rmse": 24000,
+            "previous_rmse": 23000,
+            "candidate_rmse": None,
+            "accepted": False,
+            "rejected": 0,
+            "unavailable_matches": 6144,
+            "climbs": 80,
+            "previous_drops": 16,
+            "candidate_drops": None,
+        },
+    }
+    monitor.settings(tmp_path, info, row, False)
+    monitor.training([row], info, "grp", False, 1)
+    output = capsys.readouterr().out
+    for term in (
+        "점수차·지속",
+        "보상용 기존 순위",
+        "첫 학습",
+        "20.00%",
+        "6,144",
+        "8,192반장",
+    ):
+        assert term in output
+    row["grp_validation"].update(
+        candidate_trained=8192,
+        candidate_rmse=22000,
+        candidate_drops=0,
+        accepted=True,
+        unavailable_matches=0,
+    )
+    row["placement_source"] = {"file": "new-grp.pt", "inputs": "gaps"}
+    monitor.training([row], info, "grp", False, 1)
+    output = capsys.readouterr().out
+    for term in ("보상용 점수차·남은 친", "16,384반장", "22,000.0", "0.00%"):
+        assert term in output

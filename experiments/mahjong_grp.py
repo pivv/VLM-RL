@@ -20,6 +20,14 @@ from vlm_rl.envs.mahjong.placement import BONUS
 PROGRESS = "progress"
 # Experimental S recipe. These values are also part of the resume contract.
 SELF_GRP = {"interval": 64, "window": 2048, "held": 32, "epochs": 20, "seed": 1223}
+# Large WU validates on each fresh cohort before learning from it once.
+WU_SELF_GRP = {
+    "inputs": "gaps",
+    "interval": 64,
+    "epochs": 1,
+    "lr": 0.0002,
+    "seed": 1223,
+}
 
 
 def archive(out, data):
@@ -61,11 +69,12 @@ class GlobalReward(nn.Module):
     At match end use the engine settlement directly. No action or PPO inputs.
     """
 
-    def __init__(self):
+    def __init__(self, inputs="rank"):
         super().__init__()
+        self.inputs = inputs
         self.register_buffer("orders", F.one_hot(torch.tensor(ORDERS) - 1, 4).float())
         self.register_buffer("bonus", torch.tensor(BONUS, dtype=torch.float))
-        self.project = nn.Linear(15, 32)
+        self.project = nn.Linear({"rank": 15, "gaps": 16}[inputs], 32)
         self.seats = nn.TransformerEncoderLayer(
             32, 4, 64, dropout=0, activation="gelu", norm_first=True, batch_first=True
         )
@@ -76,7 +85,22 @@ class GlobalReward(nn.Module):
         scores = boards[:, 3:].float()
         pot = 100000 - scores.sum(1)
         seat = torch.arange(4, device=boards.device)
-        rank = (-scores).argsort(stable=True).argsort()
+        distance = (seat - index.long()[:, None]) % 4
+        if self.inputs == "rank":
+            standing = F.one_hot((-scores).argsort(stable=True).argsort(), 4)
+        else:
+            # Dealer turns on the regular schedule, including the current hand.
+            # In extensions only the current dealer is guaranteed a turn.
+            left = (length - index).long()[:, None].clamp_min(1)
+            turns = ((left - distance + 3) // 4).clamp_min(0)
+            standing = torch.stack(
+                (
+                    *((scores - scores.roll(-k, 1)) / 10000 for k in (1, 2, 3)),
+                    turns / 2,
+                    distance / 3,
+                ),
+                -1,
+            )
         context = torch.stack(
             (length / 8, index / 8, (length - index) / 8, honba / 5, pot / 4000), -1
         )
@@ -85,8 +109,8 @@ class GlobalReward(nn.Module):
                 context[:, None].expand(-1, 4, -1),
                 ((scores - 25000) / 10000)[..., None],
                 (seat / 3)[None, :, None].expand(len(scores), -1, -1),
-                F.one_hot(rank, 4),
-                F.one_hot((seat - index.long()[:, None]) % 4, 4),
+                standing,
+                F.one_hot(distance, 4),
             ),
             -1,
         )
@@ -111,7 +135,7 @@ def frozen_bytes(data, digest, *, device="cpu"):
         raise ValueError("GRP checkpoint changed during training")
     state = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     with torch.random.fork_rng(devices=[]):
-        model = GlobalReward()
+        model = GlobalReward(state.get("inputs", "rank"))
     model.load_state_dict(state["model"])
     return model.eval().requires_grad_(False).to(device)
 
@@ -166,6 +190,11 @@ def fit(boards, orders, change, weight, test, epochs, *, generator=None):
     model = GlobalReward().to(boards.device)
     opt = torch.optim.AdamW(model.parameters(), lr=0.002)
     ix = (~test).nonzero().flatten()
+    return _update(model, opt, boards, orders, change, weight, ix, epochs, generator)
+
+
+def _update(model, opt, boards, orders, change, weight, ix, epochs, generator):
+    model.train()
     for _ in range(epochs):
         shuffle = torch.randperm(len(ix), device=ix.device, generator=generator)
         for batch in ix[shuffle].split(256):
@@ -223,6 +252,39 @@ def train(games, epochs, seed):
     return model, metrics
 
 
+def _warm_start(model, active):
+    """Copy the accepted evaluator without mutating the frozen worker cache."""
+    weights = active.state_dict()
+    if active.inputs == "rank" and model.inputs == "gaps":
+        # Replace the old one-hot contribution with its four-seat mean.
+        # Keep context, score, initial seat, dealer and the full trunk intact.
+        old = weights["project.weight"]
+        weights["project.bias"] = weights["project.bias"] + old[:, 7:11].mean(1)
+        weights["project.weight"] = torch.cat(
+            (old[:, :7], old.new_zeros(len(old), 5), old[:, 11:]), 1
+        )
+    model.load_state_dict(weights)
+
+
+def _climbs(x):
+    """Same legal +1,000 transfers as arena grp, restricted to rank gains."""
+    scores = x[:, 3:]
+    # Unique keys preserve initial East priority on ties. The receiver gains
+    # 1,000 against everyone and a further 1,000 against the paying seat.
+    keys = 4 * scores - torch.arange(4, device=x.device)
+    gap = keys[:, None, :] - keys[:, :, None]
+    passed = (gap > 0) & (gap < 4000)
+    climbs = passed.any(-1, keepdim=True) | ((gap > 0) & (gap < 8000))
+    legal = (gap != 0) & (scores[:, None, :] >= 1000)
+    legal &= ((x[:, 1, None] < x[:, 0, None]) | (scores + 1000 < 30000))[:, :, None]
+    i, receiver, payer = (legal & climbs).nonzero(as_tuple=True)
+    changed = x[i]
+    row = torch.arange(len(i), device=x.device)
+    changed[row, 3 + receiver] += 1000
+    changed[row, 3 + payer] -= 1000
+    return i, receiver, changed
+
+
 class SelfGRP:
     """One rank potential per collection batch, trained on past normal matches.
 
@@ -237,6 +299,8 @@ class SelfGRP:
         self.utility = utility
         self.out = out
         self.config = config
+        self.continual = config.get("inputs") == "gaps"
+        self.model = self.opt = None
         self.state = (
             state
             if state is not None
@@ -288,9 +352,117 @@ class SelfGRP:
             self.rows = None
         games.extend(new)
         self.state["seen"] += len(new)
-        del games[: -self.config["window"]]
+        if not self.continual:
+            del games[: -self.config["window"]]
         if self.rows is not None:
             self.rows = self.rows[-sum(len(g["boundaries"]) for g in games) :]
+
+    def _learner(self, active):
+        if self.model is None:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(self.config["seed"])
+                model = GlobalReward(self.config["inputs"]).to(self.device)
+            opt = torch.optim.AdamW(model.parameters(), lr=self.config["lr"])
+            if saved := self.state.get("learner"):
+                model.load_state_dict(saved["model"])
+                opt.load_state_dict(saved["optimizer"])
+            elif active is not None:
+                _warm_start(model, active)
+            self.model, self.opt = model, opt
+        return self.model.eval(), self.opt
+
+    def _continue(self, iteration, games, x, order, change, weights):
+        state, cfg = self.state, self.config
+        active = frozen(*self.source(), device=self.device) if state["active"] else None
+        model, opt = self._learner(active)
+        saved = state.get("learner", {})
+        target = x.new_tensor(self.utility, dtype=torch.float32)[
+            x.new_tensor(ORDERS)[order] - 1
+        ]
+        i, receiver, changed = _climbs(x)
+        lengths = x.new_tensor([len(g["boundaries"]) for g in games])
+
+        def assess(judge):
+            def expected(boards):
+                return torch.cat(
+                    [placement(judge, b, self.utility) for b in boards.split(8192)]
+                )
+
+            pred = expected(x)
+            error = (pred.double() - target).square().mean(1)
+            # A hanchan has a single final outcome. Keep its seats and hands
+            # together when pairing errors, including repeated dealer turns.
+            mse = torch.segment_reduce(error, "mean", lengths=lengths)
+            drops = 0
+            if len(i) and judge != PROGRESS:
+                after = expected(changed).gather(1, receiver[:, None]).flatten()
+                drops = int(((after - pred[i, receiver]) < -0.01).sum())
+            return mse, drops
+
+        baseline, _ = assess(PROGRESS)
+        old_mse, old_drops = assess(active) if active is not None else (baseline, None)
+        previous = float(old_mse.mean().sqrt())
+        # An untrained or just-converted model must first see a training cohort.
+        candidate = drops = mean_delta = se = None
+        if saved:
+            new_mse, drops = assess(model)
+            candidate = float(new_mse.mean().sqrt())
+            delta = (new_mse - old_mse) / 1e6  # squared thousands of points
+            mean_delta = float(delta.mean())
+            if len(delta) > 1:
+                se = float(delta.std() / len(delta) ** 0.5)
+        accepted = candidate is not None and candidate < previous
+        rejected = saved.get("rejected", 0) + 1 if saved and not accepted else 0
+        report = {
+            "iteration": iteration,
+            "normal_matches": state["seen"],
+            "train_matches": len(games),
+            "held_matches": len(games),
+            "held_boards": len(x),
+            "progress_rmse": float(baseline.mean().sqrt()),
+            "previous_rmse": previous,
+            "candidate_rmse": candidate,
+            "paired_mse_delta": mean_delta,
+            "paired_mse_se": se,
+            "accepted": accepted,
+            "rejected": rejected,
+            "candidate_trained": saved.get("matches", 0),
+            "climbs": len(i),
+            "previous_drops": old_drops,
+            "candidate_drops": drops,
+            "initial": "learner" if saved else active.inputs if active else "new",
+            "unavailable_matches": state["seen"] - state["last_fit"] - len(games),
+        }
+        # Publish the exact pre-update weights. The learner continues even
+        # after rejection, independently of the immutable scoring checkpoint.
+        if report["accepted"]:
+            self._publish(model, report)
+        generator = torch.Generator(device=self.device).manual_seed(
+            cfg["seed"] + state["seen"]
+        )
+        _update(
+            model,
+            opt,
+            x,
+            order,
+            change,
+            weights,
+            torch.arange(len(x), device=self.device),
+            cfg["epochs"],
+            generator,
+        )
+        state["learner"] = {
+            "model": model.state_dict(),
+            "optimizer": opt.state_dict(),
+            "matches": report["candidate_trained"] + len(games),
+            "rejected": rejected,
+        }
+        state["last_fit"] = state["seen"]
+        # practice_contexts samples the last 64 matches. These rows are never
+        # evaluated or fitted again, including across a recovery checkpoint.
+        del state["games"][:-64]
+        self.rows = None
+        return report
 
     def refresh(self, iteration):
         """Validate on the newest untouched walls before collecting iteration."""
@@ -298,14 +470,23 @@ class SelfGRP:
         if state["seen"] - state["last_fit"] < cfg["interval"]:
             return None
         games = state["games"]
+        if self.continual:
+            # A legacy recovery file can contain only the final 2,048 matches.
+            fresh = state["seen"] - state["last_fit"]
+            if not games or ("learner" in state and len(games) < fresh):
+                raise ValueError("missing pending WU GRP matches")
+            games = games[-fresh:]
         if len({g["seed"] for g in games}) != len(games):
             raise ValueError("self GRP requires distinct training wall seeds")
         if self.rows is not None:
-            x, order, change, walls, weights = device_examples(self.rows)
+            rows = self.rows[-sum(len(g["boundaries"]) for g in games) :]
+            x, order, change, walls, weights = device_examples(rows)
         else:
             x, order, change, walls, weights = (
                 row.to(self.device) for row in examples(games)
             )
+        if self.continual:
+            return self._continue(iteration, games, x, order, change, weights)
         held = torch.isin(
             walls,
             torch.tensor(
@@ -349,26 +530,31 @@ class SelfGRP:
             "accepted": candidate < min(baseline, previous),
         }
         if report["accepted"]:
-            # WU can split one schedule step across an arena boundary or GPUs.
-            # Each fit consumes more matches even when the step is unchanged.
-            path = self.out / f"grp-{iteration:04}-{state['seen']}.pt"
-            tmp = path.with_suffix(".tmp")
-            torch.save(
-                {
-                    "model": {k: v.cpu() for k, v in model.state_dict().items()},
-                    "metrics": report,
-                    "config": cfg,
-                    "utility": self.utility,
-                },
-                tmp,
-            )
-            tmp.replace(path)
-            state["active"] = {
-                "file": path.name,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            }
+            self._publish(model, report)
         state["last_fit"] = state["seen"]
         return report
+
+    def _publish(self, model, report):
+        # WU can split one schedule step across an arena boundary or GPUs.
+        path = self.out / f"grp-{report['iteration']:04}-{self.state['seen']}.pt"
+        tmp = path.with_suffix(".tmp")
+        metadata = {"inputs": model.inputs} if self.continual else {}
+        torch.save(
+            {
+                "model": {k: v.cpu() for k, v in model.state_dict().items()},
+                "metrics": report,
+                "config": self.config,
+                "utility": self.utility,
+                **metadata,
+            },
+            tmp,
+        )
+        tmp.replace(path)
+        self.state["active"] = {
+            "file": path.name,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            **metadata,
+        }
 
 
 def main():

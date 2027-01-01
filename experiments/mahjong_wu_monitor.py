@@ -291,6 +291,11 @@ def settings(out, info, row, detail):
     )
     add("PPO 순전파 상한", lambda s: _number(s.get("ppo_microbatch"), ","))
     add("1~4위 보상(천점)", lambda s: scale.rank_points(s.get("rank_utility")))
+    if any("grp_continual" in s for s in sources.values()):
+        add(
+            "GRP 학습",
+            lambda s: "점수차·지속" if s.get("grp_continual") else "기존" if s else "-",
+        )
     if info.get("actor_placement"):
         add(
             "순위 보조 대상",
@@ -313,14 +318,15 @@ def settings(out, info, row, detail):
     )
     add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
     add("책임지불 추첨", lambda s: _number(s.get("pao_prism_rate"), ".1%"))
-    add(
-        "나 vs 상대 보조",
-        lambda s: (
-            f"×{s['prism_response_weight']:g}"
-            if s.get("prism_response_weight") is not None
-            else "-"
-        ),
-    )
+    if detail or not info.get("public_interaction"):
+        add(
+            "나 vs 상대 보조",
+            lambda s: (
+                f"×{s['prism_response_weight']:g}"
+                if s.get("prism_response_weight") is not None
+                else "-"
+            ),
+        )
     for key, name in (
         ("defense_sacrifice", "공수판단"),
         ("hand_change", "손패변화"),
@@ -478,6 +484,23 @@ def training(rows, info, section, detail, last, *, compact=False):
             checks = checks[-1:]
         elif not detail or last:
             checks = checks[-window:]
+        continual = [(step, c) for step, c in checks if "candidate_trained" in c]
+        if continual:
+            latest = continual[-1][1]
+            source = (
+                ("점수차·남은 친" if current.get("inputs") == "gaps" else "기존 순위")
+                if isinstance(current, dict)
+                else "진행도"
+            )
+            print(
+                f"보상용 {source}  점수차 GRP 지속 학습 누적 {latest['candidate_trained'] + latest['train_matches']:,}반장"
+                f"  연속 미채택 {latest['rejected']}회"
+            )
+            print(
+                "새 반장 전체 검증 후 같은 표본 학습  후보 RMSE < 현역이면 교체  미채택 시에도 학습 유지"
+            )
+            if missing := sum(c.get("unavailable_matches", 0) for _, c in continual):
+                print(f"이전 저장본에 남지 않은 {missing:,}반장은 제외")
         display.print_table(
             "저장",
             {
@@ -488,13 +511,42 @@ def training(rows, info, section, detail, last, *, compact=False):
                     "검증": f"{c['held_matches']:,}",
                     "점수판": f"{c['held_boards']:,}",
                     "진행도": f"{c['progress_rmse']:,.1f}",
-                    "이전": f"{c['previous_rmse']:,.1f}",
-                    "후보": f"{c['candidate_rmse']:,.1f}",
-                    "채택": "예" if c["accepted"] else "유지",
+                    "현역": f"{c['previous_rmse']:,.1f}",
+                    "후보": _number(c["candidate_rmse"], ",.1f"),
+                    "채택": "첫 학습"
+                    if c["candidate_rmse"] is None
+                    else "예"
+                    if c["accepted"]
+                    else "유지",
                 }
                 for step, c in checks
             },
         )
+        if continual:
+            print("반장별 MSE 차이(후보−현역, 천점²)와 표준오차  음수면 후보 우세")
+            print("타가에게서 1,000점 받아 순위 상승 시 기대 보상 하락률  네 좌석 기준")
+
+            def rate(c, key):
+                return (
+                    f"{c[key] / c['climbs']:.2%}"
+                    if c["climbs"] and c[key] is not None
+                    else "-"
+                )
+
+            display.print_table(
+                "저장",
+                {
+                    str(step): {
+                        "학습 전 누적": f"{c['candidate_trained']:,}",
+                        "MSE 차이": _number(c.get("paired_mse_delta"), "+.3f"),
+                        "표준오차": _number(c.get("paired_mse_se"), ".3f"),
+                        "순위 상승": f"{c['climbs']:,}",
+                        "이전 하락": rate(c, "previous_drops"),
+                        "후보 하락": rate(c, "candidate_drops"),
+                    }
+                    for step, c in continual
+                },
+            )
         return
     if section in ("learning", "q", "rank"):
         keys = {

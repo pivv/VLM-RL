@@ -4121,7 +4121,9 @@ def training_config(args):
     config = vars(args) | {"out": str(args.out)}
     del config["resume"]
     if config.pop("self_grp"):
-        config["self_grp"] = mahjong_grp.SELF_GRP.copy()
+        config["self_grp"] = (
+            mahjong_grp.WU_SELF_GRP if config.get("wu_tables") else mahjong_grp.SELF_GRP
+        ).copy()
     for k, default in {
         **LEGACY_EVIDENCE,
         **dict.fromkeys(EVENT_RATES, 0.0),
@@ -4357,6 +4359,11 @@ def compatible_resume(previous, config, *, completed=None):
     ):
         old["rank_utility"] = config["rank_utility"]
     if old.get("decision_tokens") and old.get("wu_tables"):
+        if (
+            old.get("self_grp") == mahjong_grp.SELF_GRP
+            and config.get("self_grp") == mahjong_grp.WU_SELF_GRP
+        ):
+            old["self_grp"] = config["self_grp"]
         if config.get("wu_riichi_drill") == "mixed":
             old.setdefault("wu_riichi_drill", "mixed")
         for key in EVENT_RATES:
@@ -4761,6 +4768,7 @@ def main(argv=None, *, runtime=None):
         and (stamp := os.getenv("WU_LEARNER_SESSION"))
     ):
         learner_session = json.loads(stamp)
+        learner_session["grp_continual"] = bool(online and online.continual)
         learner_session["rank_utility"] = list(policy.rank_utility)
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
     schedule_updates = args.schedule_updates or args.updates

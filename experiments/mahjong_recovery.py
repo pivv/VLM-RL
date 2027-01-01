@@ -167,7 +167,8 @@ def recover_first_update(out):
         or saved.keys() != initial.keys()
         or grp["active"]
         or grp["seen"] != cfg["batch"]
-        or len(grp["games"]) != min(grp["seen"], cfg["self_grp"]["window"])
+        or len(grp["games"])
+        != min(grp["seen"], cfg["self_grp"].get("window", grp["seen"]))
         or not saved["optimizer"]["state"]
         or saved["policy"].keys() != initial["policy"].keys()
     ):

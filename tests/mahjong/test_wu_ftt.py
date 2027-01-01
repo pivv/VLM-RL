@@ -132,7 +132,15 @@ def test_ftt_rank_reward_resume_preserves_weights_and_archived_utility(tmp_path)
         + ["--out", str(tmp_path)]
     )
     config = ppo.training_config(ppo.parse_args(cmd)[1])
+    from experiments import mahjong_grp as grp
+
     assert config["rank_only"] and config["grp_branches"]
+    assert config["self_grp"] == grp.WU_SELF_GRP
+    legacy = dict(config, self_grp=grp.SELF_GRP)
+    assert ppo.compatible_resume(legacy, config, completed=256)
+    assert not ppo.compatible_resume(config, legacy, completed=256)
+    changed = dict(config, self_grp=dict(grp.WU_SELF_GRP, lr=0.01))
+    assert not ppo.compatible_resume(config, changed, completed=256)
     assert config["rank_utility"] == [30000, 15000, 0, -45000]
     old = dict(config, rank_utility=recipe.S_UTILITY)
     assert ppo.compatible_resume(old, config, completed=256)

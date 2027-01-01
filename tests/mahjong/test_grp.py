@@ -298,3 +298,201 @@ def test_s_branch_gap_charges_full_or_progress_weighted_fourth(terminal):
         rank_utility=S_UTILITY,
     )
     assert labels["branch", 7].gap == (-25000 if terminal else -12500)
+
+
+def test_wu_grp_score_gaps_dealer_schedule_and_smooth_ties():
+    from experiments import mahjong_grp as grp
+
+    legacy = GlobalReward()
+    model = GlobalReward("gaps")
+    grp._warm_start(model, legacy)
+    torch.testing.assert_close(
+        model.project.weight[:, :7], legacy.project.weight[:, :7]
+    )
+    torch.testing.assert_close(
+        model.project.weight[:, -4:], legacy.project.weight[:, -4:]
+    )
+    assert not model.project.weight[:, 7:12].count_nonzero()
+    torch.testing.assert_close(model.read[1].weight, legacy.read[1].weight)
+    x = torch.tensor(
+        [
+            [8, 1, 0, 24000, 26000, 23000, 27000],
+            [8, 6, 0, 25000, 25000, 25000, 25000],
+            [8, 8, 0, 25000, 25000, 25000, 25000],
+            [8, 6, 0, 25001, 24999, 25000, 25000],
+            [8, 6, 0, 24999, 25001, 25000, 25000],
+        ]
+    )
+    inputs = []
+    model.project.register_forward_pre_hook(lambda _, args: inputs.append(args[0]))
+    pred = model(x)
+    (features,) = inputs
+    torch.testing.assert_close(features[0, 0, 7:10], torch.tensor([-0.2, 0.1, -0.3]))
+    torch.testing.assert_close(features[0, 3, 7:10], torch.tensor([0.3, 0.1, 0.4]))
+    assert (features[:3, :, 10] * 2).tolist() == [
+        [1, 2, 2, 2],
+        [0, 0, 1, 1],
+        [1, 0, 0, 0],
+    ]
+    assert (features[1, :, 11] * 3).tolist() == [2, 3, 0, 1]
+    torch.testing.assert_close(features[1], (features[3] + features[4]) / 2)
+    torch.testing.assert_close(pred.ranks.sum(1), torch.ones(len(x), 4))
+
+
+def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path):
+    from experiments import mahjong_grp as grp
+    from experiments import mahjong_recovery as recovery
+    from experiments.mahjong_wu_scale import WU_UTILITY
+
+    online = grp.SelfGRP(tmp_path, grp.WU_SELF_GRP, utility=WU_UTILITY)
+
+    def add(judge, first, n):
+        judge.observe(
+            {"start": "normal", "grp": [match(i) for i in range(first, first + n)]}
+        )
+
+    rng = torch.get_rng_state()
+    add(online, 0, 8192)
+    first = online.refresh(1)
+    assert first["candidate_rmse"] is None and not first["accepted"]
+    assert first["train_matches"] == first["held_matches"] == 8192
+    assert first["held_boards"] == 16384
+    assert int(online.state["learner"]["optimizer"]["state"][0]["step"]) == 64
+    add(online, 8192, 64)
+    recovery.commit(
+        tmp_path,
+        {"iteration": 1, "config": {"device": "cpu"}, "self_grp": online.state},
+        False,
+    )
+    restored = grp.SelfGRP(
+        tmp_path,
+        grp.WU_SELF_GRP,
+        recovery.recover(tmp_path)["self_grp"],
+        utility=WU_UTILITY,
+    )
+    before = {k: v.clone() for k, v in online.model.state_dict().items()}
+    second = online.refresh(2)
+    assert second["candidate_trained"] == 8192
+    assert second["held_matches"] == second["train_matches"] == 64
+    assert second["accepted"]
+    frozen = grp.frozen(*online.source())
+    assert frozen.inputs == "gaps"
+    torch.testing.assert_close(frozen.state_dict(), before, rtol=0, atol=0)
+    assert not torch.equal(frozen.project.weight, online.model.project.weight)
+    assert restored.refresh(2) == second
+    torch.testing.assert_close(
+        online.state["learner"], restored.state["learner"], rtol=0, atol=0
+    )
+    assert torch.equal(torch.get_rng_state(), rng)
+    assert restored.refresh(2) is None
+    assert int(restored.state["learner"]["optimizer"]["state"][0]["step"]) == 65
+    # Force a tie with the active model. The unpromoted learner must still advance.
+    restored.model.load_state_dict(frozen.state_dict())
+    source = restored.source()
+    add(restored, 8256, 64)
+    third = restored.refresh(3)
+    assert not third["accepted"] and third["candidate_rmse"] == third["previous_rmse"]
+    assert restored.source() == source
+    assert third["rejected"] == 1
+    assert restored.state["learner"]["matches"] == 8320
+    assert int(restored.state["learner"]["optimizer"]["state"][0]["step"]) == 66
+    assert not torch.equal(restored.model.project.weight, frozen.project.weight)
+    recovery.commit(
+        tmp_path,
+        {"iteration": 3, "config": {"device": "cpu"}, "self_grp": restored.state},
+        False,
+    )
+    next_run = grp.SelfGRP(
+        tmp_path,
+        grp.WU_SELF_GRP,
+        recovery.recover(tmp_path)["self_grp"],
+        utility=WU_UTILITY,
+    )
+    for judge in (restored, next_run):
+        add(judge, 8320, 64)
+        judge.refresh(4)
+    torch.testing.assert_close(
+        next_run.state["learner"], restored.state["learner"], rtol=0, atol=0
+    )
+
+
+def test_wu_grp_old_active_kept_while_converting_pending_data(tmp_path):
+    from experiments import mahjong_grp as grp
+
+    old = grp.SelfGRP(tmp_path, dict(grp.SELF_GRP, interval=8, window=8, held=2))
+    old.observe({"start": "normal", "grp": [match(i) for i in range(8)]})
+    assert old.refresh(1)["accepted"]
+    source = old.source()
+    assert grp.frozen(*source).inputs == "rank"
+    old.observe({"start": "normal", "grp": [match(i) for i in range(8, 72)]})
+    judge = grp.SelfGRP(tmp_path, grp.WU_SELF_GRP, old.state)
+    report = judge.refresh(2)
+    assert report["initial"] == "rank" and report["unavailable_matches"] == 56
+    assert report["train_matches"] == 8 and report["candidate_rmse"] is None
+    assert judge.source() == source and judge.model.inputs == "gaps"
+    assert judge.state["learner"]["matches"] == 8
+    assert not torch.equal(
+        grp.frozen(*source).read[1].weight, judge.model.read[1].weight
+    )
+
+
+def test_wu_grp_score_transfers_match_arena():
+    from experiments import mahjong_grp as grp
+    from experiments import mahjong_wu_grp_audit as audit
+    from experiments.mahjong_wu_scale import WU_UTILITY
+
+    x = torch.tensor(
+        [
+            [8, 4, 0, 20600, 24400, 31400, 21600],
+            [8, 2, 1, 25000, 25000, 25000, 25000],
+            [8, 8, 1, 29800, 29700, 29000, 11500],
+            [8, 7, 0, 500, 24000, 24500, 51000],
+        ]
+    )
+    model = GlobalReward("gaps").eval()
+    with torch.no_grad():
+        pred = model(x).ranks.numpy()
+        summary = audit._monotonicity(
+            model, x.numpy(), torch.ones(len(x), 4, dtype=torch.bool).numpy(), pred
+        )["groups"]["본인 순위 상승"]
+    row, seat, boards = grp._climbs(x)
+    pred = grp.placement(model, x, WU_UTILITY)[row, seat]
+    after = grp.placement(model, boards, WU_UTILITY)[torch.arange(len(boards)), seat]
+    assert len(row) == summary["n"]
+    assert int((after - pred < -0.01).sum()) == summary["drops"]
+
+
+def test_continual_grp_weights_each_match_equally_and_only_compares_incumbent(
+    tmp_path, monkeypatch
+):
+    from experiments import mahjong_grp as grp
+    from experiments.mahjong_wu_scale import WU_UTILITY
+
+    online = grp.SelfGRP(tmp_path, grp.WU_SELF_GRP, utility=WU_UTILITY)
+    online.observe({"start": "normal", "grp": [match(i) for i in range(64)]})
+    online.refresh(1)
+    online._publish(online.model, {"iteration": 1})
+    original = grp.frozen(*online.source(), device=torch.device("cpu"))
+    truth = torch.tensor([15000.0, 0.0, 30000.0, -45000.0])
+
+    def predict(model, x, utility):
+        # The shorter matches contribute as much as the longer ones.
+        if model == grp.PROGRESS:
+            return truth.expand(len(x), 4)
+        if model is original:
+            return (truth + 800).expand(len(x), 4)
+        return truth + 1000 * (x[:, 1, None] == 3)
+
+    monkeypatch.setattr(grp, "placement", predict)
+    games = [match(i) for i in range(64, 128)]
+    for g in games[:32]:
+        g["boundaries"] = g["boundaries"][:1]
+    for g in games[32:]:
+        g["boundaries"] = g["boundaries"][1:] * 3
+    online.observe({"start": "normal", "grp": games})
+    r = online.refresh(2)
+    assert r["progress_rmse"] == 0 and r["previous_rmse"] == 800
+    assert r["candidate_rmse"] == pytest.approx(1000 / 2**0.5)
+    assert r["paired_mse_delta"] == pytest.approx(-0.14)
+    assert r["paired_mse_se"] == pytest.approx(0.5 / 63**0.5)
+    assert r["accepted"]
