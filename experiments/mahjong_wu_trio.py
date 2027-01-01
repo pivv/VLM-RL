@@ -15,6 +15,7 @@ from threading import Event
 from experiments import mahjong_wu_analysis as analysis
 from experiments import mahjong_wu_evaluation as arena
 from experiments import mahjong_wu_review as review
+from experiments import mahjong_wu_trio_series as series
 from experiments.mahjong_wu_arena_report import forecast_folder
 from experiments.mahjong_wu_compare import arena_rates
 from experiments.mahjong_wu_display import print_table, watch_line
@@ -31,36 +32,152 @@ class Job:
     log: Path
     command: tuple
     source: str = ""
+    compact: bool = False
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=2048)
 def model_hash(path, inode, size, modified):
     return digest(path)
 
 
-def snapshots(out):
+def snapshots(out, cache, warnings):
     pointer = review.latest(out)
     if not pointer:
         return {}
     step = review.read(pointer)["step"]
     run = review.read(out / "run.json")
     # A fork's zero-budget placeholder points to its parent, not this policy.
-    return {
+    stages = {
         stage.matches: stage
         for stage in arena.plan_for_run(run, out)
         if stage.step <= step
         and stage.matches
         and (stage.pairs or stage.model == "model.pt")
     }
+    if cache is not None:
+        series.intermediate(out, cache, run, step, stages, warnings)
+    return stages
+
+
+def block(args, count, models, folder, start, pairs, cycle):
+    """The first cycle uses existing duel directories, subsequent cycles are disjoint."""
+    rows, jobs = [], []
+    for a, b in combinations(models, 2):
+        (first, sha, sa), (second, other, sb) = models[a], models[b]
+        tag = f"{a}-vs-{b}"
+        dest = (
+            args.out / str(count) / tag / f"{sha[:12]}-{other[:12]}-{start}"
+            if cycle == 1
+            else folder / str(start) / tag
+        )
+        result = dest / "comparison.json"
+        if result.exists():
+            row = review.read(result)
+            if (row["A"]["sha256"], row["B"]["sha256"]) != (sha, other):
+                raise ValueError(f"대결 모델 불일치  {result}")
+            if arena.requested_pairs(row) >= pairs:
+                path = dest / "behavior.json"
+                behavior = review.read(path) if path.is_file() else {}
+                rows.append(
+                    dict(
+                        row,
+                        rates=[
+                            list(arena_rates(row[key], behavior.get(player, {})))
+                            for key, player in (("A", "ppo"), ("B", "past"))
+                        ],
+                        matches=count,
+                        a=a,
+                        b=b,
+                        steps=[sa.step, sb.step],
+                        folder=str(dest),
+                    )
+                )
+                continue
+        jobs.append(
+            Job(
+                f"{count:,}반장  {cycle}바퀴째  {tag}  {pairs}쌍",
+                dest / "duel.log",
+                (
+                    "duel",
+                    first,
+                    second,
+                    "--pairs",
+                    pairs,
+                    "--start",
+                    start,
+                    "--arena-gpus",
+                    1,
+                    "--arena-tables",
+                    args.arena_tables,
+                    "--out",
+                    dest,
+                ),
+                compact=cycle > 1,
+            )
+        )
+    return rows, jobs
+
+
+def cycle_jobs(args, count, models, latest, summary):
+    identity = "-".join(sha[:12] for _, sha, _ in models.values())
+    folder = args.out / str(count) / f"series-{identity}-{args.start}"
+    state = folder / "totals.json"
+    total = review.read(state) if state.exists() else None
+    initial = max(
+        max((n for _, n in stage.pairs), default=arena.INTERIM_GAMES // 2)
+        for _, _, stage in models.values()
+    )
+    while True:
+        cycle = total["cycles"] + 1 if total else 1
+        start = total["next_seed"] if total else args.start
+        plan = folder / str(start) / "pairs.json"
+        continuing = plan.parent.is_dir()
+        if total and not continuing and (not latest or args.once):
+            jobs = []
+            break
+        pairs = args.pairs or (initial if not total else arena.INTERIM_GAMES // 2)
+        if plan.is_file():
+            pairs = review.read(plan)["pairs"]
+        rows, jobs = block(args, count, models, folder, start, pairs, cycle)
+        if jobs:
+            if not total:
+                summary["results"].extend(rows)
+            break
+        if total:
+            rows = [
+                series.combine(old, new, args.start, start)
+                for old, new in zip(total["rows"], rows, strict=True)
+            ]
+        # Commit all matchups together. A restart sees the previous total or the
+        # entire new cycle, never a mixture of different seed counts.
+        offset = max(arena.requested_pairs(r) for r in rows)
+        total = {"cycles": cycle, "next_seed": args.start + offset, "rows": rows}
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(state, total)
+    if total:
+        summary["results"].extend(
+            dict(row, cycles=total["cycles"]) for row in total["rows"]
+        )
+    # Finish an open cycle before switching to a newer checkpoint. Give every
+    # historical checkpoint a first pass before repeating the newest one.
+    started = len(jobs) < 3 or any(j.log.exists() for j in jobs)
+    priority = 0 if started else 1 if not total else 2
+    return priority, jobs
 
 
 def comparisons(args, runs, summary):
-    stages = {name: snapshots(out) for name, out in runs.items()}
+    cache = args.out / "snapshots" if args.every == series.INTERVAL else None
+    stages = {
+        name: snapshots(out, cache / name if cache else None, summary["warnings"])
+        for name, out in runs.items()
+    }
     summary["latest"] = {name: max(rows, default=0) for name, rows in stages.items()}
     common = sorted(
         set.intersection(*(set(rows) for rows in stages.values())), reverse=True
     )
     summary["common"] = common
+    queues = [[], [], []]
+    latest = True
     for count in common:
         models = {}
         for name, out in runs.items():
@@ -73,59 +190,19 @@ def comparisons(args, runs, summary):
             models[name] = (
                 path,
                 model_hash(path, st.st_ino, st.st_size, st.st_mtime_ns),
+                stage,
             )
         if len(models) < 3:
             continue
-        pairs = args.pairs or max(
-            max((n for _, n in rows[count].pairs), default=arena.INTERIM_GAMES // 2)
-            for rows in stages.values()
-        )
-        for a, b in combinations(runs, 2):
-            (first, sha), (second, other) = models[a], models[b]
-            tag = f"{a}-vs-{b}"
-            dest = args.out / str(count) / tag / f"{sha[:12]}-{other[:12]}-{args.start}"
-            result = dest / "comparison.json"
-            if result.exists():
-                row = review.read(result)
-                if (row["A"]["sha256"], row["B"]["sha256"]) != (sha, other):
-                    raise ValueError(f"대결 모델 불일치  {result}")
-                if arena.requested_pairs(row) >= pairs:
-                    path = dest / "behavior.json"
-                    behavior = review.read(path) if path.is_file() else {}
-                    summary["results"].append(
-                        dict(
-                            row,
-                            rates=[
-                                arena_rates(row[key], behavior.get(player, {}))
-                                for key, player in (("A", "ppo"), ("B", "past"))
-                            ],
-                            matches=count,
-                            a=a,
-                            b=b,
-                            steps=[stages[x][count].step for x in (a, b)],
-                            folder=str(dest),
-                        )
-                    )
-                    continue
-            yield Job(
-                f"{count:,}반장  {tag}  {pairs}쌍",
-                dest / "duel.log",
-                (
-                    "duel",
-                    first,
-                    second,
-                    "--pairs",
-                    pairs,
-                    "--start",
-                    args.start,
-                    "--arena-gpus",
-                    1,
-                    "--arena-tables",
-                    args.arena_tables,
-                    "--out",
-                    dest,
-                ),
-            )
+        try:
+            priority, jobs = cycle_jobs(args, count, models, latest, summary)
+        except (OSError, ValueError, KeyError) as exc:
+            summary["warnings"].append(f"대결 집계 보류  {count:,}반장  {exc}")
+            continue
+        latest = False
+        queues[priority].extend(jobs)
+    for tasks in queues:
+        yield from tasks
 
 
 @lru_cache(maxsize=4096)
@@ -215,6 +292,18 @@ def matchup(row):
     return leader, "우세" if clear else "우열 미정"
 
 
+def averages(games, metric):
+    """Give each opponent equal weight even if a duel excluded some seed pairs."""
+    scores = {name: [] for name in NAMES}
+    for row in games:
+        for side in ("a", "b"):
+            scores[row[side]].append(row[side.upper()].get(metric))
+    return {
+        name: sum(values) / 2 if len(values) == 2 and None not in values else None
+        for name, values in scores.items()
+    }
+
+
 def standings(count, games):
     prefix = f"{count:,}반장  {len(games)}/3 완료"
     if not games:
@@ -230,12 +319,7 @@ def standings(count, games):
             )
         return
 
-    # Give each opponent equal weight even if a duel excluded some seed pairs.
-    scores = {name: [] for name in NAMES}
-    for row in games:
-        for side in ("a", "b"):
-            scores[row[side]].append(row[side.upper()]["avg_rank"])
-    means = {name: sum(values) / 2 for name, values in scores.items()}
+    means = averages(games, "avg_rank")
     order = sorted(NAMES, key=means.get)
     places = []
     rank = 1
@@ -247,11 +331,40 @@ def standings(count, games):
     watch_line(f"{prefix}  두 상대 평균순위  " + "  |  ".join(places))
 
 
+def history(grouped, limit):
+    rows = {}
+    for count, games in grouped.items():
+        if len(games) != 3:
+            continue
+        ranks = averages(games, "avg_rank")
+        points = averages(games, "net_score")
+        best = min(ranks.values())
+        row = {
+            "바퀴": f"{games[0].get('cycles', 1):,}",
+            "총 반장": f"{sum(r['pairs'] for r in games) * 2:,}",
+            "순위 선두": "·".join(name for name in NAMES if ranks[name] == best),
+        }
+        for name in NAMES:
+            score = f"{points[name]:+,.0f}" if points[name] is not None else "-"
+            row[f"{name} 순위/순점"] = f"{ranks[name]:.3f}/{score}"
+        rows[f"{count:,}"] = row
+        if len(rows) == limit:
+            break
+    if rows:
+        print_table("일반 누적", rows)
+        print(
+            "세 조합 완료분 누적. 두 상대 동일 비중, 순점은 25,000점 대비 좌석당 평균."
+        )
+
+
 def show(summary, last, detail=False):
+    grouped = {count: [] for count in summary["common"]}
+    for row in summary["results"]:
+        grouped[row["matches"]].append(row)
     for count in summary["common"][:last]:
-        standings(count, [r for r in summary["results"] if r["matches"] == count])
+        standings(count, grouped[count])
     print(
-        f"세 모델 대결  {summary['time']}  최근 아레나  "
+        f"세 모델 대결  {summary['time']}  최근 대결용 저장본  "
         + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
     )
     print(
@@ -266,7 +379,8 @@ def show(summary, last, detail=False):
     for warning in summary["warnings"][:5]:
         print(warning)
     if not summary["common"]:
-        print("세 모델의 같은 누적 반장 수에 저장된 아레나 모델 대기")
+        print("세 모델의 같은 누적 반장 수에 저장된 모델 대기")
+    history(grouped, max(last, 6))
     rows = {}
     details = {}
     for row in summary["results"]:
@@ -294,7 +408,9 @@ def show(summary, last, detail=False):
                 }
     if rows:
         print_table("일반 반장  A−B", rows)
-        print("평균순위는 낮을수록 좋음. 대결별 95% CI가 0을 벗어나면 우세로 표시.")
+        print(
+            "평균순위는 낮을수록 좋음. 대결별 95% CI가 0을 벗어나면 우세로 표시. 반복 조회 보정 없음."
+        )
         if details:
             print_table("대결  모델", details)
 
@@ -302,6 +418,12 @@ def show(summary, last, detail=False):
 def launch(job, device):
     job.log.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=device, PYTHON_BIN=sys.executable)
+    if job.compact:
+        write_json(
+            job.log.parent.parent / "pairs.json",
+            {"pairs": job.command[job.command.index("--pairs") + 1]},
+        )
+        env.update(WU_ARENA_SCORES="0", WU_ARENA_SUMMARY_ONLY="1")
     with job.log.open("ab") as log:
         return subprocess.Popen(
             [*arena.SCRIPT, *map(str, job.command)],
@@ -332,6 +454,9 @@ def watch(args, devices, stop):
     failed = False
     try:
         while not stop.is_set():
+            retry = {
+                job: until for job, until in retry.items() if until > time.monotonic()
+            }
             for i, (job, process) in list(active.items()):
                 code = process.poll()
                 if code is None:
@@ -405,7 +530,14 @@ def main(argv=None):
     parser.add_argument(
         "--pairs",
         type=int,
-        help="pairs per matchup, default follows the arena schedule",
+        help="pairs per matchup per cycle (default arena budget first, 128 thereafter)",
+    )
+    parser.add_argument(
+        "--every",
+        type=int,
+        choices=(series.INTERVAL, arena.INTERIM_INTERVAL),
+        default=series.INTERVAL,
+        help="target training interval for trio snapshots (default 40960)",
     )
     parser.add_argument("--start", type=int, default=1_001_070_000)
     parser.add_argument("--arena-tables", type=int, default=256)
@@ -419,8 +551,8 @@ def main(argv=None):
     parser.add_argument(
         "--last",
         type=int,
-        default=3,
-        help="number of recent common checkpoints to print",
+        default=1,
+        help="recent checkpoints for head-to-head detail (history shows at least six if available)",
     )
     parser.add_argument(
         "--no-draw",

@@ -541,7 +541,9 @@ def main(argv=None):
             def publish(job, data):
                 observed = data.pop("behavior")
                 entries = data.pop("wu_scores", None)
-                dump(file(job), data)
+                # Supplemental trio cycles only need verified totals and per-seed ranks.
+                if os.getenv("WU_ARENA_SUMMARY_ONLY") != "1":
+                    dump(file(job), data)
                 if entries:
                     from experiments.mahjong_wu_scores import save
 

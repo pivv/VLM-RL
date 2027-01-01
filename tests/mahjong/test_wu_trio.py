@@ -52,6 +52,7 @@ def args(tmp_path):
         arena_tables=256,
         batch=128,
         interval=60,
+        every=204800,
         last=3,
         detail=True,
         once=True,
@@ -99,22 +100,37 @@ def complete_duel(job):
     _, a, b, _, n, *_ = job.command
     job.log.parent.mkdir(parents=True, exist_ok=True)
     write_json(
+        job.log.parent / "paired.json",
+        {
+            "seeds": [
+                {"seed": job.command[6] + i, "ranks": [1 if i < n // 2 else 2, 2]}
+                for i in range(n)
+            ]
+        },
+    )
+    write_json(
         job.log.parent / "comparison.json",
         {
             "A": {
                 "sha256": digest(a),
-                "avg_rank": 2.4,
+                "avg_rank": 2.375,
+                "net_score": 500,
+                "agari": 21,
+                "deal_in": 9,
                 "hands": 100,
-                "ranks": [50, 30, 30, 18],
+                "ranks": [n + n // 2, n // 2, n, n],
             },
             "B": {
                 "sha256": digest(b),
-                "avg_rank": 2.6,
+                "avg_rank": 2.625,
+                "net_score": -500,
+                "agari": 17,
+                "deal_in": 11,
                 "hands": 100,
-                "ranks": [14, 34, 34, 46],
+                "ranks": [n // 2, n + n // 2, n, n],
             },
             "pairs": n,
-            "rank_gap": -0.2,
+            "rank_gap": -0.25,
             "rank_gap_95": [-0.3, -0.1],
         },
     )
@@ -197,8 +213,9 @@ def test_two_workers_reuse_and_follow_new_results(args, monkeypatch):
         ],
         text=True,
     )
-    assert "prob−hybrid" in saved and "32.00%" in saved and "-0.200" in saved
-    assert saved.startswith("2,256,896반장 3/3 완료 두 상대 평균순위 1위 prob 2.400")
+    assert "prob−hybrid" in saved and "32.00%" in saved and "-0.250" in saved
+    assert saved.startswith("2,256,896반장 3/3 완료 두 상대 평균순위 1위 prob 2.375")
+    assert "2.375/+500" in saved and "2.625/-500" in saved
     assert "표본 선두" in saved and "판정" in saved
     # A retry invalidates just that opponent's two analyses.
     trio.arena.journal(
@@ -272,18 +289,157 @@ def test_polling_picks_up_next_commit_without_restart(args, monkeypatch):
             if self.scans == 4:
                 for out in args.runs:
                     commit(out, 414)
+            if self.scans == 9:
+                args.once = True
             return True
 
         def is_set(self):
-            return self.scans >= 8
+            return self.scans >= 10
 
     monkeypatch.setattr(trio, "launch", launch)
     assert trio.watch(args, ["0", "1"], UntilSecondRound()) == 0
-    assert len(started) == 6
-    assert [job.command[1].name for job in started] == ["arena-0389.pt"] * 3 + [
+    assert len(started) == 9
+    assert [job.command[1].name for job in started] == ["arena-0389.pt"] * 6 + [
         "arena-0414.pt"
     ] * 3
-    assert len(trio.review.read(args.out / "summary.json")["results"]) == 6
+    assert [job.command[6] - args.start for job in started] == [0] * 3 + [32] * 3 + [
+        0
+    ] * 3
+    rows = trio.review.read(args.out / "summary.json")["results"]
+    assert [(r["pairs"], r["cycles"]) for r in rows] == [(32, 1)] * 3 + [(160, 2)] * 3
+
+
+def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
+    args.once = False
+    for job in compare(args)[0]:
+        complete_duel(job)
+    second, first = compare(args)
+    assert len(second) == 3 and all(
+        job.compact and job.command[4] == 128 for job in second
+    )
+    complete_duel(second[0])
+    remaining, partial = compare(args)
+    assert remaining == second[1:]
+    assert partial["results"] == first["results"]
+    args.once = True
+    assert compare(args)[0] == remaining
+    for job in remaining:
+        complete_duel(job)
+    jobs, summary = compare(args)
+    assert jobs == []
+    for row in summary["results"]:
+        assert row["pairs"] == 160 and row["cycles"] == 2
+        assert row["gap_histogram"] == [0, 0, 80, 80, 0, 0, 0]
+        assert row["rank_gap_95"][0] < -0.25 < row["rank_gap_95"][1] < 0
+        assert row["A"]["seats"] == 640
+        assert row["rates"][0][-1] == 0.32
+    args.once = False
+    third, restarted = compare(args)
+    assert restarted["results"] == summary["results"]
+    assert [job.command[6] for job in third] == [args.start + 160] * 3
+    for out in args.runs:
+        commit(out, 414)
+    for job in compare(args)[0]:
+        complete_duel(job)
+    _, updated = compare(args)
+    trio.show(dict(updated, time="now", workers=[], backfill={}), last=1)
+    text = capsys.readouterr().out
+    assert "일반 누적" in text and "2,256,896" in text and "960" in text
+    assert "2,457,600" in text and "192" in text
+    assert "2,457,600  prob−hybrid" in text
+    assert "2,256,896  prob−hybrid" not in text
+
+
+def test_compact_duels_preserve_counts_and_pin_the_open_cycle(args, monkeypatch):
+    import torch
+
+    from experiments import mahjong_arena as arena
+    from experiments import mahjong_arena_batch as batch
+
+    for job in compare(args)[0]:
+        complete_duel(job)
+    args.once = False
+    args.pairs = 4
+    job = compare(args)[0][0]
+    monkeypatch.setattr(
+        trio.arena,
+        "SCRIPT",
+        ["bash", "-c", 'echo "$WU_ARENA_SUMMARY_ONLY $WU_ARENA_SCORES"', "wu"],
+    )
+    assert trio.launch(job, "0").wait(timeout=5) == 0
+    assert job.log.read_text().strip() == "1 0"
+    args.pairs = 8
+    assert [j.command[4] for j in compare(args)[0]] == [4] * 3
+
+    monkeypatch.setattr(arena, "load", lambda _: torch.nn.Identity())
+    monkeypatch.setattr(batch, "decisions", lambda p, tables: [0] * len(tables))
+    monkeypatch.setenv("WU_ARENA_SUMMARY_ONLY", "1")
+    out = job.log.parent
+    arena.main(
+        [
+            "past",
+            "--checkpoint",
+            str(job.command[1]),
+            "--previous",
+            str(job.command[2]),
+            "--games",
+            "2",
+            "--start",
+            str(job.command[6]),
+            "--arena-tables",
+            "4",
+            "--out",
+            str(out),
+        ]
+    )
+    assert not list(out.glob("*-ppo.json")) and not list(out.glob("*-past.json"))
+    assert trio.review.read(out / "paired.json")["pairs"] == 2
+    for player in ("ppo", "past"):
+        side = trio.review.read(out / "all_seats.json")[player]
+        assert side["seats"] == 8
+        assert side["hands"] == trio.review.read(out / "behavior.json")[player]["hands"]
+
+
+def test_pin_intermediate_policy_before_other_runs_catch_up(args):
+    import torch
+
+    args.every = trio.series.INTERVAL
+    assert args.every == 40_960
+    for index, out in enumerate(args.runs):
+        cfg = dict(trio.review.read(out / "run.json"), wu_tables=8192, wu_drills=1)
+        path = out / "recovery-0394.pt"
+        torch.save(
+            {
+                "config": cfg,
+                "iteration": 394,
+                "policy": {"a": torch.ones(1)},
+                "optimizer": {},
+            },
+            path,
+        )
+        pointer = out / "commit-0394.json"
+        meta = {"step": 394, "file": path.name, "sha256": digest(path)}
+        commit(out, 395)
+        if index == 2:
+            write_json(pointer, dict(meta, sha256="wrong"))
+            _, waiting = compare(args)
+            assert waiting["common"] == [2_256_896]
+            assert "SHA-256" in waiting["warnings"][0]
+        write_json(pointer, meta)
+        jobs, summary = compare(args)
+        assert summary["warnings"] == []
+        assert summary["latest"][out.name] == 2_297_856
+        if index < 2:
+            assert len(jobs) == 3
+        pointer.unlink()
+        path.unlink()
+    jobs, summary = compare(args)
+    assert summary["common"] == [2_297_856, 2_256_896]
+    assert [job.command[4] for job in jobs] == [128] * 3 + [32] * 3
+    model = torch.load(jobs[0].command[1], weights_only=True)
+    assert set(model) == {"config", "policy"} and model["policy"]["a"].item() == 1
+    args.every = 204_800
+    assert compare(args)[1]["common"] == [2_256_896]
 
 
 @pytest.mark.parametrize(
