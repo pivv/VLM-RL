@@ -868,6 +868,13 @@ def play(
     }.get(actions_mode, wu_contrasts.HINTS)
     hints = defaultdict(dict)
     keep_rates = {}
+    review_ankan = (
+        use_wu
+        and start == "normal"
+        and bool(selectors)
+        and prism_selection
+        and paired_walls
+    )
     q2 = central and prism_selection and os.getenv("WU_PRISM_LAYOUT") == "q2"
     if start == "normal" and selectors and os.getenv("WU_PRISM_KEEP"):
         keep_rates = mahjong_wu_prism.parse_keep(os.environ["WU_PRISM_KEEP"])
@@ -959,6 +966,8 @@ def play(
         if training and learner and len(t.choices) > 1:
             if time_selection:
                 started = thread_time_ns()
+            if review_ankan and t.choices[1].kind == "ankan":
+                selectors[seed].offer_riichi_ankan(t, o, a)
             if central and selectors and reviews is not None:
                 stop = len(reviews[lane]) - (hint_width if wide else 0)
                 _offer_q(oracle_picks[seed], seed, id(o), t, a, reviews[lane], stop, q2)
@@ -1292,6 +1301,8 @@ def play(
             if q2:
                 # Do not displace a wait, placement, defense or predictor review.
                 _nominate_q(selected[seed], seed, picks, review_counts, extra=True)
+            if review_ankan:
+                selectors[seed].add_riichi_ankan(selected[seed], review_counts)
             if start == "normal":
                 # Distinct nominated decisions, before retention and rollout budget.
                 for group in selected[seed]:

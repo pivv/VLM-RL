@@ -465,6 +465,12 @@ def preflight(args, mark=print):
         workers=count,
         **config,
         rank_utility=plan.rank_utility,
+        riichi_ankan_prism=bool(
+            plan.prism_selection
+            and plan.branches_per_match
+            and plan.paired_wall_from
+            and not plan.no_normal_prism
+        ),
         schedule=schedule,
         goals=goals,
         pause_matches=pause,
@@ -1045,6 +1051,7 @@ def watch(args, info):
             "prism_keep",
             "prediction_prism_rate",
             "pao_prism_rate",
+            "riichi_ankan_prism",
         )
         stamp = {k: session[k] for k in fields if k in session}
         stamp["revision"] = info["revision"]
@@ -1276,6 +1283,11 @@ def train(args):
             print("일반 대국 PRISM 오판 검토 꺼짐")
         with progress.preflight(out, args.interval, verbose=args.verbose) as mark:
             info = preflight(args, mark)
+        if info.get("riichi_ankan_prism"):
+            print(
+                "일반 PRISM  리치 후 안깡·패스 비교  공통 패산 적용 후 반장당 최대 1지점  "
+                f"유지율 {sampling['prism_keep'].get('riichi_ankan', 1):.1%}"
+            )
         if info.get("public_interaction"):
             if getattr(args, "prism_response_weight", None):
                 raise ValueError(
@@ -1367,6 +1379,7 @@ def train(args):
                 "joint_ranks": info.get("joint_ranks", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
+                "riichi_ankan_prism": info.get("riichi_ankan_prism", False),
                 **sampling,
             }
         )

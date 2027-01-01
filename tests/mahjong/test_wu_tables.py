@@ -222,6 +222,61 @@ def test_selfplay_hold_and_post_riichi_ankan(monkeypatch, second, change, kan):
     assert stats["riichi.ankan.taken"] == int(kan)
 
 
+@pytest.mark.parametrize("kan", [False, True])
+def test_riichi_ankan_prism_compares_both_arms(monkeypatch, kan):
+    from experiments import mahjong_ppo as ppo
+    from vlm_rl.envs.mahjong.policy import KINDS
+
+    from .test_t_inputs import policy
+
+    # East can kan on the draw following its declaration. Rig only the live
+    # opening. Both branch actions must still use the real paired trial code.
+    walls = [deal(READY, [33, 32, 30, 29, 27, 15, 20])._state.game.mahjong_tiles]
+    labels = {}
+
+    def rig(wall, rng):
+        if walls:
+            wall[:] = walls.pop()
+
+    def choose(o):
+        kind = KINDS[o.offer]
+        if kind != "discard":
+            return int(kind == "tsumo" or (kan and kind == "ankan"))
+        # Cut the drawn tile and declare if possible.
+        return max(
+            o.choices[:, 0].nonzero()[0],
+            key=lambda i: (o.choices[i, 2], o.choices[i, 1]),
+        )
+
+    def predict(model, obs, *args, actor_only=False):
+        return [(int(choose(o)), 0.0, 0.0, None) for o in obs]
+
+    monkeypatch.setattr(ppo, "transform_wall", lambda *args: rig)
+    with wt_batch.feature_backend("cpu"):
+        _, stats = ppo.play(
+            policy("WU"),
+            [1279],
+            predict=predict,
+            supervision=labels,
+            branches_per_match=1,
+            prism_selection=True,
+            paired_walls=True,
+            branch_repeats=2,
+        )
+    assert stats["riichi.ankan.matches"] == stats["riichi.ankan.eligible"] == 1
+    assert (
+        stats["prism_selected.riichi_ankan"] == stats["branch_kind.riichi_ankan"] == 1
+    )
+    assert stats["prism_kind.riichi_ankan.trials"] == 4
+    assert stats["prism_kind.riichi_ankan.steps"] > 0
+    (pair,) = [p for p in labels.values() if getattr(p, "kind", "") == "riichi_ankan"]
+    assert (pair.played, pair.alternative) == (int(kan), int(not kan))
+    assert len(pair.trial_gaps) == 2 and not pair.additional
+    delta = -pair.gap if kan else pair.gap
+    assert stats["riichi.ankan.gap"] == delta > 0
+    assert stats["riichi.ankan.better.kan"] == 1
+
+
 def test_wu_ppo_and_prism_use_resident_transitions(monkeypatch):
     from experiments import mahjong_ppo
     from vlm_rl.envs.mahjong import latency

@@ -257,6 +257,8 @@ class RareReview:
 
     def extra(self, used, counts):
         counts["rare.matches"] += 1
+        if self.pao_rate:
+            counts["rare.pao_matches"] += int(self.seen["pao"] > 0)
         free = defaultdict(dict)
         for kind, hands in self.pools.items():
             counts["rare.candidates." + kind] += self.seen[kind]

@@ -257,10 +257,11 @@ class Standing:
         ] += 1
 
 
-def show_rounds(counts):
+def show_rounds(counts, *, compact=False):
+    sep = " " if compact else "  "
     print(
         "국별 실행  "
-        + "  ".join(
+        + sep.join(
             f"{label} {sum(counts[f'standing.{stage}.{r}.n'] for r in range(1, 5)):,}"
             for stage, label in ROUNDS.items()
         )

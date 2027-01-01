@@ -195,6 +195,42 @@ class Selector:
         self.prism = prism
         self.finals = []
         self.required = False
+        self.riichi_ankan = None
+        self.riichi_ankan_seen = 0
+
+    def offer_riichi_ankan(self, table, encoded, played):
+        """Uniformly keep one optional closed kan across all reached seats."""
+        if (
+            len(table.choices) != 2
+            or table.choices[0].kind != "pass"
+            or table.choices[1].kind != "ankan"
+            or not table.observation.seats[table.turn].reached
+        ):
+            return
+        # Neither the ordinary reservoir nor the live policy shares this stream.
+        self.riichi_ankan_seen += 1
+        rng = Random(f"wu-riichi-ankan:{self.seed}:{self.riichi_ankan_seen}")
+        if rng.randrange(self.riichi_ankan_seen) == 0:
+            self.riichi_ankan = Root(
+                self.seed,
+                id(encoded),
+                "riichi_ankan",
+                (played, 1 - played),
+                fork_table(table),
+                rng.getrandbits(64),
+            )
+
+    def add_riichi_ankan(self, groups, counts):
+        """Preserve all existing nominations, including an identical Q pair."""
+        counts["riichi.ankan.matches"] += 1
+        root, self.riichi_ankan = self.riichi_ankan, None
+        if root is None:
+            return
+        counts["riichi.ankan.eligible"] += 1
+        if any(r.obs_id == root.obs_id for group in groups for r in group):
+            counts["riichi.ankan.collision"] += 1
+            return
+        groups[0].append(root)
 
     def apply_pick(self, table, encoded, played, decision):
         """Bind a native selection to a replay observation and immutable fork."""
@@ -979,6 +1015,12 @@ def trial_batches(
             counts["branch_wall_trials"] += len(trials)
             counts["branch_wall_reversals"] += int(min(trials) < 0 < max(trials))
         counts["branch_kind." + root.kind] += 1
+        if root.kind == "riichi_ankan":
+            # Pair gaps are alternative minus played. Pass is action zero.
+            delta = gap if first.played == 0 else -gap
+            outcome = "kan" if delta > 0 else "pass" if delta < 0 else "tie"
+            counts["riichi.ankan.better." + outcome] += 1
+            counts["riichi.ankan.gap"] += delta
         if root.sampling:
             from vlm_rl.envs.mahjong.wu_contrasts import account
 

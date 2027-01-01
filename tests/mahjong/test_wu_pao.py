@@ -99,6 +99,7 @@ def test_public_liability_native_matches_reference(model, rate):
             )
         assert counts == reference
         assert counts["rare.added"] == n
+        assert counts["rare.pao_matches"] == (n // 2 if rate else 0)
         assert counts["rare.pao_eligible"] == (n // 2 if rate else 0)
         if rate == 0.5:
             assert 0 < counts["rare.group.liability"] < n // 2
@@ -116,6 +117,7 @@ def test_liability_respects_exceptions_collisions_and_one_slot():
         counts = Counter()
         (root,) = sample.extra(used, counts)
         assert root.kind == "rare_" + wanted
+        assert counts["rare.pao_matches"] == 1
         assert counts["rare.pao_eligible"] == int(wanted == "pao")
 
 

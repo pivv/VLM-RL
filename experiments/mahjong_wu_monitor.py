@@ -322,16 +322,26 @@ def settings(out, info, row, detail):
             ),
         )
     add("순위 PRISM", _rank_setting)
-    add("후보", lambda s: s.get("prism_actions", "-"))
     add(
-        "슬롯 배분·보충",
+        "후보·슬롯 배분·보충",
         lambda s: (
-            s.get("prism_layout", "-")
+            f"{s.get('prism_actions', '-')} · {s.get('prism_layout', '-')}"
             + (f" · 1/{s['prism_refill_parts']}" if "prism_refill_parts" in s else "")
         ),
     )
     add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
     add("책임지불 추첨", lambda s: _number(s.get("pao_prism_rate"), ".1%"))
+    if any("riichi_ankan_prism" in s for s in sources.values()):
+        add(
+            "리치 후 안깡 유지",
+            lambda s: (
+                _number(s.get("prism_keep", {}).get("riichi_ankan", 1), ".1%")
+                if s.get("riichi_ankan_prism")
+                else "끔"
+                if "riichi_ankan_prism" in s
+                else "-"
+            ),
+        )
     if detail or not info.get("public_interaction"):
         add(
             "나 vs 상대 보조",

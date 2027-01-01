@@ -91,6 +91,86 @@ def test_group_retention_covers_width_and_changes_with_individual_overrides():
     assert prism.slot(prism.EXTRA_GAP) == "Q대조"
 
 
+def test_post_riichi_ankan_reservoir_and_collision():
+    choices = [SimpleNamespace(kind=k) for k in ("pass", "ankan")]
+    seat = SimpleNamespace(reached=False)
+    table = SimpleNamespace(
+        turn=0, choices=choices, observation=SimpleNamespace(seats=[seat])
+    )
+    obs = [object() for _ in range(4)]
+    selector = ppo.cf.Selector(55, 1, prism=True)
+    state = selector.rng.getstate()
+    selector.offer_riichi_ankan(table, obs[0], 0)
+    assert selector.riichi_ankan is None
+    seat.reached = True
+    for i, o in enumerate(obs):
+        selector.offer_riichi_ankan(table, o, i % 2)
+    assert selector.rng.getstate() == state
+    root = selector.riichi_ankan
+    assert root.table is not table and root.obs_id in set(map(id, obs))
+    counts = Counter()
+    groups = ([], [])
+    selector.add_riichi_ankan(groups, counts)
+    assert groups == ([root], [])
+    assert counts["riichi.ankan.eligible"] == counts["riichi.ankan.matches"] == 1
+    assert prism.slot(root.kind) == "리치 후 안깡"
+    assert prism.slot("ankan") == "기본"
+    assert prism.retain(groups, prism.parse_keep("riichi_ankan=0"), counts) == ([], [])
+    selector = ppo.cf.Selector(56, 1, prism=True)
+    selector.offer_riichi_ankan(table, obs[0], 1)
+    existing = SimpleNamespace(obs_id=id(obs[0]), kind=prism.EXTRA_GAP)
+    groups = ([], [existing])
+    selector.add_riichi_ankan(groups, counts)
+    assert groups == ([], [existing]) and selector.riichi_ankan is None
+    assert counts["riichi.ankan.collision"] == 1
+
+
+def test_kan_and_liability_monitor_separates_occurrence_from_sampling(capsys):
+    old = {
+        "iteration": 423,
+        "start": "normal",
+        "matches": 8192,
+        "learner_session": {"pao_prism_rate": 0.5},
+        "rare.matches": 8192,
+        "riichi.ankan.offers": 1234,
+    }
+    new = {
+        **old,
+        "iteration": 424,
+        "matches": 1000,
+        "branch_steps": 20000,
+        "rare.matches": 1000,
+        "rare.pao_matches": 100,
+        "rare.pao_eligible": 50,
+        "rare.group.liability": 25,
+        "branch_kind.rare_pao": 25,
+        "prism_kind.rare_pao.steps": 80,
+        "riichi.ankan.matches": 1000,
+        "riichi.ankan.offers": 90,
+        "riichi.ankan.taken": 75,
+        "riichi.ankan.eligible": 80,
+        "riichi.ankan.collision": 3,
+        "prism_selected.riichi_ankan": 77,
+        "branch_kind.riichi_ankan": 76,
+        "prism_kind.riichi_ankan.steps": 110,
+        "riichi.ankan.better.kan": 30,
+        "riichi.ankan.better.pass": 20,
+        "riichi.ankan.better.tie": 26,
+        "riichi.ankan.gap": -7600,
+    }
+    prism.show([old, new], 10, effect="brief")
+    text = capsys.readouterr().out
+    assert "424~424" in text and "후보 발생 100/1,000반장 (10.00%)" in text
+    assert "추첨 대상 5.00%  실행 2.50%  분기 비용 0.40%" in text
+    assert "기회 90회  대상 80/1,000반장 (8.00%)" in text
+    assert "실행 76  비용 0.55%" in text and "기존 슬롯 중복 3" in text
+    assert "안깡 우세 30  패스 우세 20  동률 26  안깡−패스 평균 -100.0점" in text
+    prism.show([old, new], 10, effect="brief", compact=True)
+    text = capsys.readouterr().out
+    assert "리치 후 안깡" in text and "0.55%" in text and "0.40%" in text
+    assert "안깡 우세" not in text
+
+
 @pytest.mark.parametrize("seed", [3, 4, 5])
 def test_extra_q_uses_best_distinct_gap_after_rotation(monkeypatch, seed):
     monkeypatch.setattr(ppo.cf, "fork_table", lambda table: table)

@@ -198,6 +198,7 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     old.pop("rank_utility")
     launch["trio_interval"] = 40_960
     launch["all_seat_ranks"] = True
+    launch["riichi_ankan_prism"] = True
     info = {"sessions": [old], "event_mask": 0, "event_noise": 0, "event_shuffle": 0}
     write_json(tmp_path / "run.json", info)
     first = monitor.snapshot(args, "settings", cache)
@@ -231,6 +232,7 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     assert all(s in restart for s in ("다른 실행", "켬 v5", "켬 v6", "일반 1회"))
     assert "서1국 14" not in restart
     assert restart.count("+30/+15/0/-45") == 1
+    assert "리치 후 안깡 유지" in restart
 
     write_json(tmp_path / "commit-0003.json", {"step": 3})
     text = monitor.snapshot(args, "settings", cache)

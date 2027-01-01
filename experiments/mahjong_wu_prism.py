@@ -55,6 +55,7 @@ def parse_keep(value):
         "ron",
         "yao9",
         "ankan",
+        "riichi_ankan",
         "chakan",
         "tsumo",
     }
@@ -169,6 +170,7 @@ def profile(row):
         row.get("prism_response_weight", session.get("prism_response_weight", 0)),
         tuple(session.get("rank_utility") or ()),
         session.get("pao_prism_rate"),
+        "riichi.ankan.matches" in row,
     )
 
 
@@ -181,13 +183,25 @@ def allocation(layout):
 
 
 def summary(key):
-    actions, rate, overrides, standings, layout, push_fold, weight, utility, pao = key
+    (
+        actions,
+        rate,
+        overrides,
+        standings,
+        layout,
+        push_fold,
+        weight,
+        utility,
+        pao,
+        ankan,
+    ) = key
     extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
         f"{extra}오판 슬롯 {flag}  유지율 {overrides}  나 vs 상대 보조 ×{weight:g}"
         + (f"  책임지불 추첨 {pao:.1%}" if pao is not None else "")
+        + ("  리치 후 안깡 최대 1지점" if ankan else "")
         + (f"  1~4위 보상 {scale.rank_points(utility)}천점" if utility else "")
     )
 
@@ -252,6 +266,8 @@ def slot(kind):
 
     if kind in KINDS:
         return "순위"
+    if kind == "riichi_ankan":
+        return "리치 후 안깡"
     for prefix, label in (
         ("defense_mix_", "수비혼합"),
         ("defense_sacrifice", "공격포기"),
@@ -311,6 +327,66 @@ def show_exposure(counts, *, compact=False):
             )
 
 
+def _show_rare_decisions(rows, c, total, roots, pao, compact):
+    """Count each eligible match once, even with several decisions or seats."""
+
+    def cost(kind):
+        key = f"prism_kind.{kind}.steps"
+        if not total or any(
+            r.get("branch_kind." + kind) and key not in r for r in rows
+        ):
+            return "-"
+        return f"{c[key] / total:.2%}"
+
+    def frequency(n, matches):
+        if compact:
+            return f"{n:,}반장({n / matches:.2%})"
+        return f"{n:,}/{matches:,}반장 ({n / matches:.2%})"
+
+    if pao and (matches := c["rare.matches"]):
+        executed = c["branch_kind.rare_pao"]
+        eligible = c["rare.pao_eligible"]
+        measured = all("rare.pao_matches" in r for r in rows)
+        if compact:
+            raw = f"후보 {c['rare.pao_matches'] / matches:.2%}  " if measured else ""
+            print(
+                f"책임지불 위험  {raw}대상 {frequency(eligible, matches)}  "
+                f"실행 {executed:,}  비용 {cost('rare_pao')}"
+            )
+        else:
+            fraction = f"{executed / roots:.2%}" if roots else "-"
+            print(
+                f"책임지불 위험  후보 {c['rare.candidates.pao']:,}타  "
+                f"추첨 대상 {eligible:,}/{matches:,}반장  "
+                f"선정 {c['rare.group.liability']:,}  실행 {executed:,}지점 (전체 {fraction})"
+            )
+            raw = frequency(c["rare.pao_matches"], matches) if measured else "미기록"
+            print(
+                f"  후보 발생 {raw}  추첨 대상 {eligible / matches:.2%}  "
+                f"실행 {executed / matches:.2%}  분기 비용 {cost('rare_pao')}  실제 지불 건수와 구분"
+            )
+    if matches := c["riichi.ankan.matches"]:
+        executed = c["branch_kind.riichi_ankan"]
+        print(
+            f"리치 후 안깡  기회 {c['riichi.ankan.offers']:,}회  "
+            f"대상 {frequency(c['riichi.ankan.eligible'], matches)}  "
+            f"실행 {executed:,}  비용 {cost('riichi_ankan')}"
+        )
+        if not compact:
+            print(
+                f"  본 대국 안깡 {c['riichi.ankan.taken']:,}회  기존 슬롯 중복 {c['riichi.ankan.collision']:,}  "
+                f"추가 선정 {c['prism_selected.riichi_ankan']:,}  실행 {executed / matches:.2%}"
+            )
+            if executed:
+                print(
+                    f"  추가 분기 첫 국 정산  안깡 우세 {c['riichi.ankan.better.kan']:,}  "
+                    f"패스 우세 {c['riichi.ankan.better.pass']:,}  동률 {c['riichi.ankan.better.tie']:,}  "
+                    f"안깡−패스 평균 {c['riichi.ankan.gap'] / executed:+,.1f}점"
+                )
+    elif pao and c["rare.matches"]:
+        print("리치 후 안깡  전용 분기 미기록 · 새 수집기로 일반 갱신 저장 후 표시")
+
+
 def show(rows, last, *, effect=None, compact=False):
     """Compare only consecutive updates with the same sampling and rewards."""
     normal = [r for r in rows if r["start"] == "normal"]
@@ -329,9 +405,18 @@ def show(rows, last, *, effect=None, compact=False):
         ):
             break
         selected.append(row)
-    actions, rate, _overrides, standings, _layout, push_fold, _weight, _utility, pao = (
-        chosen
-    )
+    (
+        actions,
+        rate,
+        _overrides,
+        standings,
+        _layout,
+        push_fold,
+        _weight,
+        _utility,
+        pao,
+        _ankan,
+    ) = chosen
     period = f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회"
     print(period if compact else f"{period}  {summary(chosen)}")
     if _weight and not (compact and effect == "q"):
@@ -364,6 +449,7 @@ def show(rows, last, *, effect=None, compact=False):
                         "prism_kind.",
                         "prism_filtered.",
                         "rare.",
+                        "riichi.ankan.",
                         "prediction_prism.",
                         "wait_switch.",
                         "standing.",
@@ -382,14 +468,8 @@ def show(rows, last, *, effect=None, compact=False):
     }
     total = sum(r.get("branch_steps", 0) for r in selected)
     roots = sum(c["branch_kind." + k] for k in names)
-    if pao and c["rare.matches"] and effect in (None, "brief", "compare"):
-        executed = c["branch_kind.rare_pao"]
-        fraction = f"{executed / roots:.2%}" if roots else "-"
-        print(
-            f"책임지불 위험  후보 {c['rare.candidates.pao']:,}타  "
-            f"추첨 대상 {c['rare.pao_eligible']:,}/{c['rare.matches']:,}반장  "
-            f"선정 {c['rare.group.liability']:,}  실행 {executed:,}지점 (전체 {fraction})"
-        )
+    if effect in (None, "brief", "compare"):
+        _show_rare_decisions(selected, c, total, roots, pao, compact)
     dedicated = {k for k in names if k.startswith("defense_")}
     recorded = {
         k
@@ -413,7 +493,7 @@ def show(rows, last, *, effect=None, compact=False):
     ):
         from experiments.mahjong_wu_standings import show_rounds
 
-        show_rounds(c)
+        show_rounds(c, compact=compact)
     if effect in (None, "compare", "q"):
         show_exposure(c, compact=compact)
     if effect is not None:
