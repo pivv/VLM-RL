@@ -1,5 +1,6 @@
 """Public interaction labels, information boundary and placement migration."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import numpy as np
@@ -133,6 +134,7 @@ def test_native_held_release_physical_copy_and_direction():
     events[-1, 109] = 39
     events[2, 103] = 2
     events[1, 17:21] = [0, 1, 2, 3]
+    events[-1, 13:17] = [3, 0, 1, 2]
     events[-1, 21:25] = [2, 1, 0, 3]
     truth = np.full((len(events), wu_link.WIDTH), -1, np.int16)
     truth[1, wu_link.INTERACTION] = 1
@@ -143,6 +145,8 @@ def test_native_held_release_physical_copy_and_direction():
     wu_resident.run(pool, "wu_resolve", 1, cursor, events, truth)
     # Source 0 is at offset 1 from seat 3. Tile 5 shares a face with tile 4,
     # but it was not in the hand. Tile 9 is discarded after the horizon.
+    assert truth[1, wu_link.RIVAL_FINAL].tolist() == [3, 0, 1]
+    assert truth[1, wu_link.RIVAL_HAND].tolist() == [2, 1, 0]
     assert row[1, 3:6].tolist() == [2, 34, 8]
     assert row[1, 12:17].tolist() == [2, 1, 1, 39, 1]
     assert row[2, 6] == -1
@@ -296,7 +300,7 @@ def test_native_declaration_deals_in_before_a_reply():
 def test_actor_rank_output_uses_action_rows_and_trains_only_actor():
     model, x = sample()
     assert model.actor_placement
-    assert model.placement_head.readout.weight.shape == (8, 192)
+    assert model.placement_head.readout.weight.shape == (32, 192)
     assert not hasattr(model, "placement_state")
     assert not hasattr(model, "placement_option")
     logs = []
@@ -317,11 +321,28 @@ def test_actor_rank_output_uses_action_rows_and_trains_only_actor():
             forecast.placement_features[..., start : start + 4][valid],
             scores[valid].softmax(-1),
         )
-    loss = sum(
-        placement.rank_loss(z, torch.tensor([0, 0]), torch.tensor([2, 1]))
-        for z in (forecast.rank_logits, forecast.hand_rank_logits)
+    assert forecast.rival_rank_logits.shape == (*valid.shape, 3, 2, 4)
+    linked = torch.full((2, wu_link.WIDTH), -1, dtype=torch.int16)
+    linked[:, wu_link.RIVAL_FINAL] = torch.tensor([[1, 0, 3], [2, 3, 0]])
+    linked[:, wu_link.RIVAL_HAND] = torch.tensor([[2, 1, 0], [2, 3, 1]])
+    loss, metrics = placement.dual_loss(
+        forecast,
+        torch.tensor([0, 0]),
+        torch.tensor([2, 1]),
+        torch.tensor([3, 0]),
+        None,
+        linked,
+        None,
+        (),
+    )
+    for when in ("hand", "final"):
+        mean = sum(metrics[f"seat{i}_{when}_rank_nll"] for i in (1, 2, 3)) / 3
+        torch.testing.assert_close(metrics[f"rival_{when}_rank_nll"], mean)
+    torch.testing.assert_close(
+        loss, sum(v for k, v in metrics.items() if not k.startswith("seat")) / 4
     )
     loss.backward()
+    assert model.placement_head.readout.weight.grad.abs().sum(1).gt(0).all()
     assert model.placement_head.readout.weight.grad.abs().sum() > 0
     assert model.encoder.layers[0].linear1.weight.grad.abs().sum() > 0
     for name, param in model.named_parameters():
@@ -717,3 +738,52 @@ def test_hybrid_fork_keeps_parent_outputs_and_trains_both_inputs(tmp_path, paren
             assert param.grad is None, key
     assert child.actions.draw_encoder.switch.weight.grad[:, 2:].abs().sum() > 0
     opt.step()
+
+
+@pytest.mark.parametrize(
+    "switches", [(), ("--public-latent",), ("--public-latent", "--public-hybrid")]
+)
+def test_all_seat_rank_resume_keeps_actor_and_adam_history(switches):
+    run = setup("--ftt-model", "--public-interaction", "--no-all-seat-ranks", *switches)
+    run.pop("all_seat_ranks")
+    before = ppo.training_config(build(run))
+    assert "all_seat_ranks" not in before
+    old = mixed.policy_from_config(before).eval()
+    head = old.placement_head.readout
+    assert head.out_features == 8
+    opt = SettlementAdam(old.parameters(), lr=0.001)
+    for _ in range(3):
+        for p in head.parameters():
+            p.grad = torch.ones_like(p)
+        opt.step()
+    saved = dict(
+        config=before, policy=old.state_dict(), optimizer=deepcopy(opt.state_dict())
+    )
+    after = options.settings(cli("--ftt-model"), 2, run, completed=399)
+    cfg = ppo.training_config(build(after))
+    assert cfg["all_seat_ranks"] and ppo.compatible_resume(before, cfg, completed=399)
+    model = mixed.policy_from_config(cfg).eval()
+    ppo.upgrade_opponent_style(model, saved)
+    model.load_state_dict(saved["policy"])
+    migrated = SettlementAdam(model.parameters(), lr=0.001)
+    migrated.load_state_dict(saved["optimizer"])
+    updated = model.placement_head.readout
+    for a, b in zip(head.parameters(), updated.parameters(), strict=True):
+        torch.testing.assert_close(a, b[:8])
+        assert not b[8:].any()
+        for key in ("exp_avg", "exp_avg_sq"):
+            torch.testing.assert_close(opt.state[a][key], migrated.state[b][key][:8])
+            assert not migrated.state[b][key][8:].any()
+        b.grad = torch.ones_like(b)
+    opt.step()
+    migrated.step()
+    for a, b in zip(head.parameters(), updated.parameters(), strict=True):
+        torch.testing.assert_close(a, b[:8])
+        torch.testing.assert_close(b[8:], torch.full_like(b[8:], -0.001))
+    x = model._inputs([deal(READY, [31]).observation])
+    with torch.no_grad():
+        before_logits, _, prev = old(x, actor_only=True, forecast_predictions=True)
+        after_logits, _, new = model(x, actor_only=True, forecast_predictions=True)
+    torch.testing.assert_close(before_logits, after_logits)
+    torch.testing.assert_close(prev.placement_features, new.placement_features)
+    assert prev.rival_rank_logits is None and new.rival_rank_logits is not None

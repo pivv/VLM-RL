@@ -212,7 +212,7 @@ def preflight(args, mark=print):
         from vlm_rl.envs.mahjong import placement
 
         print(
-            f"Actor 끝단 순위 보조  손실 ×{plan.opponent_aux * placement.ACTOR_LOSS_FACTOR:g}  "
+            f"Actor 끝단 순위 보조  {'네 좌석' if plan.all_seat_ranks else '내 좌석'}  손실 ×{plan.opponent_aux * placement.ACTOR_LOSS_FACTOR:g}  "
             "순위 확률 입력 끔  Actor·Critic 정산 전망 유지"
         )
     elif plan.public_interaction:
@@ -1343,6 +1343,7 @@ def train(args):
                 "prism_refill_parts": refill_parts,
                 "prism_actions": prism_actions,
                 "rank_utility": info.get("rank_utility"),
+                "all_seat_ranks": info.get("all_seat_ranks", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
                 **sampling,

@@ -97,6 +97,8 @@ def test_wait_for_equal_budgets_and_use_all_three_pairs(args):
     (args.runs[-1] / "models/arena-0489.pt").unlink()
     jobs, summary = compare(args)
     assert len(jobs) == 12 and "0489" in summary["warnings"][0]
+    assert summary["common"][0] == 2_867_200
+    assert summary["next_snapshot"]["last_missing"]["models"] == ["hybrid"]
 
 
 def complete_duel(job):
@@ -781,3 +783,26 @@ def test_dan_ci_keeps_shared_seeds_and_upgrades_previous_totals(args):
         r.pop("dan_gap_95")
     write_json(path, data)
     assert compare(args)[1]["results"] == rows
+
+
+def test_next_common_snapshot_reports_missing_legacy_exports(args, capsys):
+    args.every = trio.series.INTERVAL
+    for run in args.runs:
+        middle = run.name == "latent"
+        commit(run, 409 if middle else 399)
+        path = "trio-0409-2420736.pt" if middle else "trio-0399-2338816.pt"
+        (run / "models" / path).touch()
+    _, summary = compare(args)
+    assert summary["common"] == [2_256_896]
+    pending = summary["next_snapshot"]
+    assert pending["matches"] == 2_420_736
+    assert pending["last_missing"] == {"matches": 2_379_776, "models": ["latent"]}
+    assert pending["steps"]["prob"] == (399, 409)
+    trio.show(dict(summary, time="now", workers=[], backfill={}), 1)
+    text = capsys.readouterr().out
+    assert "latent 409회 확보" in text and "prob 399→409회" in text
+    for run in args.runs:
+        commit(run, 414)
+    _, summary = compare(args)
+    assert summary["common"][0] == 2_457_600
+    assert summary["next_snapshot"]["matches"] == 2_498_560

@@ -157,7 +157,8 @@ def placement(fields, choices):
 def observed(logits, linked):
     from . import wu_link
 
-    data = linked[:, wu_link.INTERACTION :]
+    # The interaction block also ends older Tenhou rows without rival ranks.
+    data = linked[:, -wu_link.INTERACTION_WIDTH :]
     mode = data[:, 0].long()
     z = logits[
         torch.arange(len(mode), device=mode.device), :, mode.clamp_min(0)

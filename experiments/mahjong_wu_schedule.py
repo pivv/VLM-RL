@@ -784,6 +784,7 @@ class TrialSchedule:
         deferred=False,
         with_cost=False,
         rank_labels=False,
+        all_seat_ranks=False,
     ):
         """Evaluate full native settlement rows and transfer only paired metrics."""
         r = self.states[:, :39].index_select(0, self.slot)
@@ -854,11 +855,13 @@ class TrialSchedule:
             # Preserve exact seat order on ties, including repeated hands.
             first = (r[:, 1] - r[:, 0]) % 4
             tie = (torch.arange(4, device=r.device) - first[:, None]) % 4
-            ours = scores[self.rows, seats, None]
-            ahead = (scores > ours) | (
-                (scores == ours) & (tie < tie[self.rows, seats, None])
-            )
-            code = ahead.sum(1) + 4 * (r[:, 24] != 0)
+            # Smaller seat offset breaks score ties. Encode in the same
+            # low three bits as legacy trials, followed by 3 clockwise ranks.
+            order = (scores * 4 - tie).argsort(descending=True).argsort()
+            code = order[self.rows, seats] + 4 * (r[:, 24] != 0)
+            if all_seat_ranks:
+                for j in (1, 2, 3):
+                    code |= order[self.rows, (seats + j) % 4] << (2 * j + 1)
             # Only alternatives need new labels. The actual action already
             # has both ranks from the original match.
             alt = (

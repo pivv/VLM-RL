@@ -459,10 +459,15 @@ def rebuild(args, game, source, checkpoint):
             judge, _ = checkpoint.grps[step]
         else:
             judge, _ = rank.evaluator(args.out, step, sources=checkpoint.grp_sources)
-        if judge is None:
+        old = row["placement"]
+        keep_grp = "GRP" in old["groups"]["전체"]["baseline"] and (
+            judge is None or judge == rank.grp.PROGRESS
+        )
+        hand = old["groups"]["전체"].get("hand_end")
+        if keep_grp:
             print(f"{step}회 {name}  국 전후 비교용 당시 GRP 없음", flush=True)
             done = False
-        else:
+        if not keep_grp or (hand and "current_top1" not in hand):
             options.audit = jobs[0][1].parent.parent
             options.step = step
             try:
@@ -477,6 +482,13 @@ def rebuild(args, game, source, checkpoint):
             except MissingCheckpoint:
                 done = False
             else:
+                if keep_grp:
+                    # Rank persistence needs only the archived moves. Preserve
+                    # any validated GRP measurements if its file was rotated.
+                    for key, group in reports[name]["groups"].items():
+                        if key in old["groups"] and "hand_end" in group:
+                            old["groups"][key]["hand_end"] = group["hand_end"]
+                    reports[name] = old
                 row["placement"] = reports[name]
                 _, row["sections"]["rank"] = capture(placement.display, reports)
                 write_json(path, row)

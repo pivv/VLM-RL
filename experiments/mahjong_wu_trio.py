@@ -58,23 +58,45 @@ def model_hash(path, inode, size, modified):
     return digest(path)
 
 
-def snapshots(out, cache, warnings):
+def snapshots(out, cache, warnings, *, upcoming=None):
     pointer = review.latest(out)
     if not pointer:
         return {}
     step = review.read(pointer)["step"]
     run = review.read(out / "run.json")
     # A fork's zero-budget placeholder points to its parent, not this policy.
-    stages = {
+    plan = {
         stage.matches: stage
         for stage in arena.plan_for_run(run, out)
-        if stage.step <= step
-        and stage.matches
-        and (stage.pairs or stage.model == "model.pt")
+        if stage.matches and (stage.pairs or stage.model == "model.pt")
     }
+    stages = {k: v for k, v in plan.items() if v.step <= step}
     if cache is not None:
-        series.intermediate(out, cache, run, step, stages, warnings)
+        series.intermediate(out, cache, run, step, stages, warnings, plan=plan)
+    if upcoming is not None:
+        upcoming.update({k: (step, v.step) for k, v in plan.items()})
     return stages
+
+
+def next_snapshot(plans, stages, latest):
+    """Skip budgets already passed without a retained model on at least one run."""
+    common = set.intersection(*(set(p) for p in plans.values()))
+    missing = {}
+    for count in sorted(c for c in common if c > latest):
+        skipped = [
+            name
+            for name, p in plans.items()
+            if p[count][0] >= p[count][1] and count not in stages[name]
+        ]
+        if skipped:
+            missing = {"matches": count, "models": skipped}
+            continue
+        return {
+            "matches": count,
+            "last_missing": missing,
+            "steps": {name: p[count] for name, p in plans.items()},
+        }
+    return None
 
 
 def block(args, count, models, folder, start, pairs, cycle):
@@ -213,15 +235,30 @@ def cycle_jobs(args, count, models, latest, summary):
 
 def comparisons(args, runs, summary):
     cache = args.out / "snapshots" if args.every == series.INTERVAL else None
+    plans = {name: {} for name in runs}
     stages = {
-        name: snapshots(out, cache / name if cache else None, summary["warnings"])
+        name: snapshots(
+            out,
+            cache / name if cache else None,
+            summary["warnings"],
+            upcoming=plans[name],
+        )
         for name, out in runs.items()
     }
+    scheduled = set.intersection(*(set(rows) for rows in stages.values()))
+    for name, rows in stages.items():
+        for count in sorted(rows, reverse=True):
+            path = runs[name] / "models" / rows[count].model
+            if not path.is_file():
+                del rows[count]
+                if count in scheduled:
+                    summary["warnings"].append(f"모델 대기  {path}")
     summary["latest"] = {name: max(rows, default=0) for name, rows in stages.items()}
     common = sorted(
         set.intersection(*(set(rows) for rows in stages.values())), reverse=True
     )
     summary["common"] = common
+    summary["next_snapshot"] = next_snapshot(plans, stages, common[0] if common else 0)
     queues = [[], [], []]
     latest = True
     for count in common:
@@ -229,10 +266,11 @@ def comparisons(args, runs, summary):
         for name, out in runs.items():
             stage = stages[name][count]
             path = out / "models" / stage.model
-            if not path.is_file():
+            try:
+                st = path.stat()
+            except FileNotFoundError:
                 summary["warnings"].append(f"모델 대기  {path}")
                 break
-            st = path.stat()
             models[name] = (
                 path,
                 model_hash(path, st.st_ino, st.st_size, st.st_mtime_ns),
@@ -442,6 +480,19 @@ def show(summary, last, detail=False):
         f"세 모델 대결  {summary['time']}  최근 대결용 저장본  "
         + "  ".join(f"{name} {count:,}" for name, count in summary["latest"].items())
     )
+    if pending := summary.get("next_snapshot"):
+        status = "  ".join(
+            f"{name} "
+            + (f"{target}회 확보" if step >= target else f"{step}→{target}회")
+            for name, (step, target) in pending["steps"].items()
+        )
+        print(
+            f"다음 공통 저장 후보  {pending['matches']:,}반장  {status}  세 모델 확보 후 진행 중인 바퀴를 마치면 전환"
+        )
+        if missing := pending["last_missing"]:
+            print(
+                f"최근 공통 저장 불가  {missing['matches']:,}반장  {', '.join(missing['models'])} 저장본 없음"
+            )
     print(
         "백필 완료/대상  "
         + "  ".join(

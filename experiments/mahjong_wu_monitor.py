@@ -249,7 +249,14 @@ def settings(out, info, row, detail):
             + "  개인 예측 PRISM 보조 끔"
         )
         if info.get("actor_placement"):
-            print("Actor 끝단 순위 보조  국 정산·반장 최종 1~4위  순위 확률 입력 끔")
+            seats = (
+                "네 좌석 (내 자리 50% · 상대 세 자리 합계 50%)"
+                if info.get("all_seat_ranks")
+                else "내 좌석"
+            )
+            print(
+                f"Actor 끝단 순위 보조  {seats}  국 정산·반장 최종 1~4위  순위 확률 입력 끔"
+            )
         if origin := info.get("fork"):
             checksum = origin.get("sha256", "")[:12]
             print(
@@ -284,6 +291,17 @@ def settings(out, info, row, detail):
     )
     add("PPO 순전파 상한", lambda s: _number(s.get("ppo_microbatch"), ","))
     add("1~4위 보상(천점)", lambda s: scale.rank_points(s.get("rank_utility")))
+    if info.get("actor_placement"):
+        add(
+            "순위 보조 대상",
+            lambda s: (
+                "네 좌석"
+                if s.get("all_seat_ranks")
+                else "내 좌석"
+                if "all_seat_ranks" in s
+                else "-"
+            ),
+        )
     add("순위 PRISM", _rank_setting)
     add("후보", lambda s: s.get("prism_actions", "-"))
     add(
@@ -510,6 +528,16 @@ def training(rows, info, section, detail, last, *, compact=False):
                 start = info.get("fork", {}).get("step", 0)
                 recent = [r for r in recent if r["iteration"] > start]
                 print("Actor 끝단 순위 보조  순위 확률 입력 끔  분기 이후 일반 갱신")
+                if info.get("all_seat_ranks") or any(
+                    "rival_final_rank_nll" in r for r in recent
+                ):
+                    keys = {
+                        "final_rank_nll": "내 최종 NLL",
+                        "hand_rank_nll": "내 정산 NLL",
+                        "rival_final_rank_nll": "상대 최종 NLL",
+                        "rival_hand_rank_nll": "상대 정산 NLL",
+                        "aux_rank_nll": "순위 손실",
+                    }
             print(
                 "실제 행동과 PRISM 순위 표본의 학습 손실. 실전 확률 검증은 arena rank."
             )
@@ -524,6 +552,28 @@ def training(rows, info, section, detail, last, *, compact=False):
         )
         if not any(r.get(k) is not None for r in recent for k in keys):
             print("해당 학습 지표 없음")
+        if (
+            section == "rank"
+            and detail
+            and any("seat1_final_rank_nll" in r for r in recent)
+        ):
+            display.print_table(
+                "저장·NLL",
+                {
+                    f"{r['iteration']} {title}": {
+                        seat: _number(r.get(f"{prefix}{head}_rank_nll"), ".5g")
+                        for seat, prefix in (
+                            ("본인", ""),
+                            ("하가", "seat1_"),
+                            ("대면", "seat2_"),
+                            ("상가", "seat3_"),
+                        )
+                    }
+                    for r in recent
+                    if "seat1_final_rank_nll" in r
+                    for head, title in (("hand", "국 정산"), ("final", "반장 최종"))
+                },
+            )
         if section == "learning" and detail:
             wu.show_stats(rows, info)
         if section == "q":

@@ -1324,6 +1324,7 @@ def play(
         and getattr(policy, "placement_outcomes", False)
         and not getattr(policy, "public_interaction", False)
         and response_weight() > 0,
+        "all_seat_ranks": getattr(policy, "all_seat_ranks", False),
         "rank_labels": track_forecast
         and getattr(policy, "placement_outcomes", False)
         and start == "normal",
@@ -1903,8 +1904,15 @@ def play(
                         for s in tracked:
                             steps = paths[seed, s]
                             rank = placement.index(scores, s)
+                            if getattr(policy, "all_seat_ranks", False):
+                                rivals = tuple(
+                                    placement.index(scores, (s + j) % 4)
+                                    for j in (1, 2, 3)
+                                )
                             for step in steps[hand_start[seed, s] :]:
                                 supervision["hand_rank", id(step.obs)] = rank
+                                if getattr(policy, "all_seat_ranks", False):
+                                    supervision["rival_hand", id(step.obs)] = rivals
                             hand_start[seed, s] = len(steps)
                     counts["seat_rounds"] += len(tracked)
                     if result["draw"] in ("exhaustive", "nm"):
@@ -2029,8 +2037,16 @@ def play(
                                 and policy.rank_forecast
                                 and not use_linked
                             ):
+                                if getattr(policy, "all_seat_ranks", False):
+                                    rivals = tuple(
+                                        order.index((s + j) % 4) for j in (1, 2, 3)
+                                    )
                                 for step in steps:
                                     supervision["rank", id(step.obs)] = order.index(s)
+                                    if getattr(policy, "all_seat_ranks", False):
+                                        supervision["rival_final", id(step.obs)] = (
+                                            rivals
+                                        )
                             if steps and not round_rewards and not device_pay:
                                 steps[-1] = replace(
                                     steps[-1], reward=points[s] / POINT_SCALE
@@ -3056,27 +3072,20 @@ def _optimize(
                                     trials = rank_trials.index_select(
                                         0, rank_index.index_select(0, ix)
                                     )
-                                final = placement.rank_loss(
-                                    estimates.rank_logits,
-                                    selected,
-                                    ranks,
-                                    trials,
-                                    final=True,
+                                auxiliary["rank_nll"], rank_metrics = (
+                                    placement.dual_loss(
+                                        estimates,
+                                        selected,
+                                        ranks,
+                                        hand_ranks,
+                                        trials,
+                                        linked,
+                                        supervision,
+                                        obs if linked is None else (),
+                                    )
                                 )
-                                settled = placement.rank_loss(
-                                    estimates.hand_rank_logits,
-                                    selected,
-                                    hand_ranks,
-                                    trials,
-                                )
-                                # Keep the existing total placement coefficient.
-                                auxiliary["rank_nll"] = (final + settled) * 0.5
-                                metrics["final_rank_nll"] += (
-                                    len(ix) / n * final.detach()
-                                )
-                                metrics["hand_rank_nll"] += (
-                                    len(ix) / n * settled.detach()
-                                )
+                                for key, nll in rank_metrics.items():
+                                    metrics[key] += len(ix) / n * nll.detach()
                             else:
                                 chosen = estimates.rank_logits[
                                     torch.arange(len(ix), device=device), selected
@@ -4310,6 +4319,8 @@ def upgrade_opponent_style(policy, saved):
         )
     if policy.meld_visibility and not saved["config"].get("meld_visibility"):
         prefixes += ("actor_meld_visibility.",)
+    if policy.all_seat_ranks and not saved["config"].get("all_seat_ranks"):
+        mahjong_wu_adam.upgrade_ranks(policy, saved)
     if not prefixes:
         if policy.public_interaction:
             mahjong_wu_adam.upgrade_draw_prices(policy, saved)
@@ -4623,6 +4634,7 @@ def main(argv=None, *, runtime=None):
         canonical_suits=args.canonical_suits,
         public_interaction=args.public_interaction,
         actor_placement=args.actor_placement,
+        all_seat_ranks=args.all_seat_ranks,
         public_latent=args.public_latent,
         public_hybrid=args.public_hybrid,
         opponent_style=args.opponent_style,
@@ -4750,6 +4762,7 @@ def main(argv=None, *, runtime=None):
     ):
         learner_session = json.loads(stamp)
         learner_session["rank_utility"] = list(policy.rank_utility)
+        learner_session["all_seat_ranks"] = policy.all_seat_ranks
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):

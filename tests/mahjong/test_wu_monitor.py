@@ -138,6 +138,23 @@ def test_monitor_no_model_committed_only(tmp_path):
     assert "텐파이" in text and "new_metric" not in text and "\033" not in text
 
 
+def test_rank_monitor_shows_own_and_rivals_after_upgrade(capsys):
+    row = dict(iteration=400, start="normal", final_rank_nll=1.15, hand_rank_nll=0.71)
+    four = dict(row, iteration=401, rival_hand_rank_nll=0.85, rival_final_rank_nll=1.22)
+    info = dict(actor_placement=True, all_seat_ranks=True)
+    monitor.training([row, four], info, "rank", False, 2)
+    table = capsys.readouterr().out
+    assert "상대 최종 NLL" in table and "내 정산 NLL" in table
+    assert "1.22" in table and "0.85" in table
+    assert "-" in next(line for line in table.splitlines() if "400" in line)
+    for i, value in enumerate((1.28, 1.22, 1.16), 1):
+        four[f"seat{i}_final_rank_nll"] = value
+        four[f"seat{i}_hand_rank_nll"] = 0.85
+    monitor.training([row, four], info, "rank", True, 2)
+    detail = capsys.readouterr().out
+    assert all(word in detail for word in ("본인", "하가", "대면", "상가", "1.28"))
+
+
 def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkeypatch):
     monkeypatch.setenv("COLUMNS", "80")
     args = SimpleNamespace(view="train", out=tmp_path, detail=False)
@@ -167,6 +184,7 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     old = dict(launch, start_unix=100, revision="old", rank_prism_version=5)
     old.pop("rank_utility")
     launch["trio_interval"] = 40_960
+    launch["all_seat_ranks"] = True
     info = {"sessions": [old], "event_mask": 0, "event_noise": 0, "event_shuffle": 0}
     write_json(tmp_path / "run.json", info)
     first = monitor.snapshot(args, "settings", cache)
@@ -206,6 +224,10 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     assert len(monitor.pages(text, 80, 24)) == 1
     assert text.count("+30/+15/0/-45") == 2
     assert text.count("40,960반장") == 2
+    info.update(actor_placement=True, all_seat_ranks=True, sessions=[old, launch])
+    write_json(tmp_path / "run.json", info)
+    seats = monitor.snapshot(args, "settings", cache)
+    assert "순위 보조 대상" in seats and seats.count("네 좌석") == 2
     for term in (
         "일반 3회",
         "저장 확인",

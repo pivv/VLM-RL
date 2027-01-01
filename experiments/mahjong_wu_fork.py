@@ -83,6 +83,8 @@ def convert(saved, out, *, actor_placement=True, public_latent=False, hybrid=Fal
         cfg["public_hybrid"] = True
     if actor_placement:
         cfg["actor_placement"] = True
+        if new_head:
+            cfg["all_seat_ranks"] = True
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(before.get("seed", 1222))
         old = policy_from_config(before)
@@ -430,6 +432,7 @@ def fork(
         run.update(
             public_interaction=True,
             actor_placement=actor_placement,
+            all_seat_ranks=saved["config"].get("all_seat_ranks", False),
             public_latent=public_latent or hybrid,
             public_hybrid=saved["config"].get("public_hybrid", False),
             fork=origin

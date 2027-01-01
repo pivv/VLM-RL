@@ -317,6 +317,9 @@ class View:
         )
         self.calculated_hand = getattr(p, "calculated_hand", False)
         self.independent_hand = getattr(p, "independent_hand", False)
+        self.placement_outcomes = getattr(p, "placement_outcomes", False)
+        self.public_interaction = getattr(p, "public_interaction", False)
+        self.all_seat_ranks = getattr(p, "all_seat_ranks", False)
         for key in (
             "structured_aux",
             "public_players",
@@ -358,6 +361,8 @@ def keys(obs):
         ("rank", id(obs)),
         ("risk_error", id(obs)),
         ("hand_rank", id(obs)),
+        ("rival_final", id(obs)),
+        ("rival_hand", id(obs)),
     )
 
 

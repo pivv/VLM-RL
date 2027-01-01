@@ -50,9 +50,11 @@ def test_masked_copies_use_first_equivalent_preserving_red_drawn_and_declaration
     ]
 
 
-@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize(
+    "dual,all_seats", [(False, False), (True, False), (True, True)]
+)
 def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats(
-    dual, tmp_path, monkeypatch, capsys
+    dual, all_seats, tmp_path, monkeypatch, capsys
 ):
     folder = tmp_path / "arena-progress" / "0176" / "mahjax"
     folder.mkdir(parents=True)
@@ -129,12 +131,21 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
         features[:, 0, 9:13] = [0.1, 0.7, 0.1, 0.1]
         features[:, 1, 9:13] = [0.1, 0.1, 0.1, 0.7]
         features[2, 1, placement.EXACT] = 1
+        extra = {}
+        if all_seats:
+            logits = np.zeros((4, 2, 3, 2, 4))
+            for j in range(3):
+                other = (seat + 1 + j) % 4
+                logits[..., j, 0, match["ranks"][other] - 1] = 5
+                logits[..., j, 1, placement.index(scores, other)] = 5
+            extra["forecast.rival_rank_logits"] = logits
         audit.pack(
             tmp_path / "audit-0176" / "mahjax" / (stem + ".npz"),
             meta=audit.encoded(meta),
             positions=audit.encoded(positions),
             greedy=np.array([1, 0, 1, 1]),
             **{"forecast.placement_features": features},
+            **extra,
         )
     monkeypatch.setattr(
         rank, "evaluator", lambda *_: (grp.GlobalReward().eval(), "grp-test.pt")
@@ -175,9 +186,33 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
     assert "GRP" in groups["전체"]["baseline"]
     assert groups["전체"]["baseline"]["현재 순위"]["brier4"] == 0.5
     assert ("hand_end" in groups["전체"]) == dual
+    assert ("rivals" in info) == all_seats
+    if all_seats:
+        assert info["rivals"]["hand_end"]["n"] == 12
+        assert info["rivals"]["hand_end"]["top1"] == 1
+        assert info["rivals"]["final"]["top1"] == 1
+    assert bounds["post_rank_top1"] == bounds["current_top1"] == 0
     if dual:
         assert groups["전체"]["hand_end"]["brier4"] == pytest.approx(0.09)
         assert groups["전체"]["hand_end"]["current_brier4"] == 0
+        assert groups["전체"]["hand_end"]["current_top1"] == 1
+        assert groups["전체"]["hand_end"]["top1"] == 0.5
+        from experiments import mahjong_wu_analysis as analysis
+
+        record = {"placement": info, "opponent": "mahjax", "step": 176}
+        assert not analysis.needs_boundaries(record)
+        analysis.render([record], "rank")
+        output = capsys.readouterr().out
+        assert "국 시작 유지" in output and "국 후 GRP" in output and "-50.00" in output
+        assert ("mahjax@176 상대" in output) == all_seats
+        if all_seats:
+            analysis.rank_boundaries([record], True)
+            detail = capsys.readouterr().out
+            for label in ("하가", "대면", "상가"):
+                assert "mahjax@176 " + label in detail
+                assert info["relative_seats"][label]["hand_end"]["n"] == 4
+        del groups["전체"]["hand_end"]["current_top1"]
+        assert analysis.needs_boundaries(record)
     monkeypatch.setattr(sys, "argv", ["rank-audit", "--from-report", str(report)])
     rank.main()
     output = capsys.readouterr().out
@@ -400,3 +435,27 @@ def test_reward_accuracy_weights_each_hand_once(capsys):
         [{"opponent": "mahjax", "step": 3, "placement": {"reward": reward}}], False
     )
     assert "MSE 감소" in capsys.readouterr().out
+
+
+def test_four_seat_rank_trials_preserve_ties_and_terminal_mask():
+    scores = [220, 230, 220, 200]
+    code = placement.trial_code(scores, 2, 1, False, True)
+    assert code & 7 == 1
+    assert [(code >> shift) & 3 for shift in (3, 5, 7)] == [3, 2, 0]
+    trials = torch.tensor([[[1, code], [2, code | 4], [3, 4], [0, code | 4], [-1, -1]]])
+    scores = torch.randn(1, 4, 4, 4, requires_grad=True)
+    targets = torch.tensor([[0, 1, 2, 3]])
+    for final in (False, True):
+        loss = placement.rank_loss(
+            scores, torch.tensor([0]), targets, trials, final=final
+        )
+        for j, place in enumerate((1, 3, 2, 0)):
+            costs = -scores[0, :, j].log_softmax(-1)
+            expected = [costs[2, place]]
+            if not final:
+                expected.append(costs[1, place])
+            if j == 0:
+                expected.append(costs[3, 0])
+            torch.testing.assert_close(
+                loss[j], (costs[0, j] + torch.stack(expected).mean()) / 2
+            )

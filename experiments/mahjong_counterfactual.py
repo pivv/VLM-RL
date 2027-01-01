@@ -49,7 +49,7 @@ class Comparison:
     additional: tuple["Comparison", ...] = ()
     audit: dict | None = None
     effect_tags: tuple[str, ...] = ()
-    rank_trials: tuple[int, ...] = ()  # alternative seat rank (0..3), +4 at match end
+    rank_trials: tuple[int, ...] = ()  # placement.trial_code, one per wall
 
     response_trials: bytes = b""  # root only, [wall, physical action, private outcome]
 
@@ -536,6 +536,7 @@ def trial_batches(
     rollin=None,
     joined=False,
     rank_labels=False,
+    all_seat_ranks=False,
     response_labels=False,
 ):
     """Run every arm to settlement, batching by frozen model across tables.
@@ -683,9 +684,12 @@ def trial_batches(
                         final_slots[t.slot // 2] = t.slot
                     if rank_labels and arm:
                         start = (t.board.oya - t.board.current_round) % 4
-                        rank = placement.index(t.scores(), seat, start)
-                        settled[index, arm, trial] = rank + 4 * (
-                            t.result["points"] is not None
+                        settled[index, arm, trial] = placement.trial_code(
+                            t.scores(),
+                            seat,
+                            start,
+                            t.result["points"] is not None,
+                            all_seat_ranks,
                         )
                     totals[index][arm] += t.result["delta"][seat]
                     scores[index][trial][arm] = t.result["delta"][seat]
@@ -871,6 +875,7 @@ def trial_batches(
             deferred=True,
             with_cost=True,
             rank_labels=rank_labels,
+            all_seat_ranks=all_seat_ranks,
         )
         if ready is not None:
             # Permit another PRISM wave or a live tick to run while the small
@@ -913,7 +918,9 @@ def trial_batches(
         outcomes = outcomes.numpy()
     if rank_labels:
         counts["prism_hand_rank_trials"] += len(ranks) * repeats
-        counts["prism_final_rank_trials"] += sum(x >= 4 for row in ranks for x in row)
+        counts["prism_final_rank_trials"] += sum(
+            bool(x & 4) for row in ranks for x in row
+        )
     counts["branch_steps"] += steps
     counts["branch_rollouts"] += sum(len(r.actions) for r in roots) * repeats
     counts["branch_pairs"] += len(roots)

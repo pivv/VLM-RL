@@ -6,8 +6,11 @@ import torch
 from . import event_forecast, wu_resident, yaku_distance
 
 HAND_RANK = event_forecast.LABELS.stop + 47
-INTERACTION = HAND_RANK + 1
-WIDTH = INTERACTION + 1 + 4 * 24
+RIVAL_FINAL = slice(HAND_RANK + 1, HAND_RANK + 4)
+RIVAL_HAND = slice(RIVAL_FINAL.stop, RIVAL_FINAL.stop + 3)
+INTERACTION = RIVAL_HAND.stop
+INTERACTION_WIDTH = 1 + 4 * 24
+WIDTH = INTERACTION + INTERACTION_WIDTH
 
 
 class Timeline:
@@ -151,6 +154,12 @@ def validate(data, paths, supervision):
         assert row[823] == supervision.get(("rank", key), -1)
         if ("hand_rank", key) in supervision:
             assert row[HAND_RANK] == supervision["hand_rank", key]
+        for label, columns in (
+            ("rival_final", RIVAL_FINAL),
+            ("rival_hand", RIVAL_HAND),
+        ):
+            if (label, key) in supervision:
+                np.testing.assert_array_equal(row[columns], supervision[label, key])
         t = supervision.get(("forecast", key))
         assert row[1199] == int(t is not None)
         if t is None:

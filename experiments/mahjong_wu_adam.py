@@ -76,6 +76,23 @@ def upgrade_draw_prices(policy, saved):
                 optimizer["state"][idx] = _moments(base, tail, state, {})
 
 
+def upgrade_ranks(policy, saved):
+    """Retain the two own-seat classifiers and start the six new ones uniformly."""
+    weights = saved["policy"]
+    params = dict(policy.named_parameters())
+    (group,) = saved["optimizer"]["param_groups"]
+    ids = dict(zip((k for k in params if k in weights), group["params"], strict=True))
+    states = saved["optimizer"]["state"]
+    for key in ("placement_head.readout.weight", "placement_head.readout.bias"):
+        base = weights[key]
+        if base.size(0) != 8 or params[key].size(0) != 32:
+            raise ValueError(f"unexpected WU placement shape for {key}")
+        tail = base.new_zeros(24, *base.shape[1:])
+        weights[key] = torch.cat((base, tail))
+        if state := states.get(ids[key]):
+            states[ids[key]] = _moments(base, tail, state, {}, dim=0)
+
+
 def upgrade_rival_shape(policy, saved):
     """Append output rows and Actor columns without changing parameter IDs."""
     from vlm_rl.envs.mahjong import rival_shape as rs

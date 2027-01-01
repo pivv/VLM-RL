@@ -43,10 +43,12 @@ UPGRADES = (
     "rival_settlement",
     "pair_input_mlp",
     "rival_shape",
+    "all_seat_ranks",
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
+    "all_seat_ranks": False,
     "public_latent": False,
     "public_hybrid": False,
     "reader_passage": False,
@@ -79,6 +81,7 @@ LEGACY_EVIDENCE = {
 VRPO_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
+    "all_seat_ranks": False,
     "public_latent": False,
     "public_hybrid": False,
     "reader_passage": False,
@@ -124,6 +127,10 @@ def evidence_settings(args, mode, saved=None):
         ):
             raise ValueError(f"changing {key} requires a new run")
         evidence[key] = prior if value is None else value
+    if evidence["actor_placement"] and getattr(args, "all_seat_ranks", None) is None:
+        evidence["all_seat_ranks"] = True
+    if evidence["all_seat_ranks"] and not evidence["actor_placement"]:
+        raise ValueError("--all-seat-ranks requires --actor-placement")
     if (
         not saved
         and not evidence["meld_yaku"]
@@ -251,6 +258,7 @@ def evidence_options(parser):
             "actor_placement",
             "read rank predictions from final Actor tokens in public WU",
         ),
+        ("all_seat_ranks", "predict hand-end and final ranks for all four seats"),
         (
             "public_latent",
             "use public hidden states instead of explicit Actor predictions",

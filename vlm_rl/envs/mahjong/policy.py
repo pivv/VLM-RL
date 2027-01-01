@@ -588,6 +588,7 @@ class MahjongPolicy(DiscreteActorCritic):
         pair_melds=False,
         placement_outcomes=False,
         actor_placement=False,
+        all_seat_ranks=False,
         public_latent=False,
         public_hybrid=False,
         early_faces=False,
@@ -1224,7 +1225,11 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
                 if actor_placement:
                     self.placement_head = placement.RankForecast(
-                        width, self.rank_utility, hand_end=True, actor=True
+                        width,
+                        self.rank_utility,
+                        hand_end=True,
+                        actor=True,
+                        all_seats=all_seat_ranks,
                     )
                 else:
                     self.placement_head = private.ranks
@@ -1738,7 +1743,10 @@ class MahjongPolicy(DiscreteActorCritic):
         self.public_latent = public_latent
         self.public_hybrid = public_hybrid
         self.latent_only = public_latent and not public_hybrid
+        if all_seat_ranks and not actor_placement:
+            raise ValueError("all_seat_ranks requires actor_placement")
         self.actor_placement = actor_placement
+        self.all_seat_ranks = all_seat_ranks
         self.public_interaction = public_interaction
         if public_interaction:
             reader = self.opponents.tiles
@@ -4140,9 +4148,14 @@ class MahjongPolicy(DiscreteActorCritic):
             logits_by_rank, ranks = self.placement_head(
                 decisions.action_rows(h, c), quotes, c[..., 0] != 0
             )
-            final, settled = logits_by_rank.split(4, -1)
+            final, settled = logits_by_rank[..., :8].split(4, -1)
             forecast = forecast._replace(
-                rank_logits=final, hand_rank_logits=settled, placement_features=ranks
+                rank_logits=final,
+                hand_rank_logits=settled,
+                placement_features=ranks,
+                rival_rank_logits=logits_by_rank[..., 8:].unflatten(-1, (3, 2, 4))
+                if self.all_seat_ranks
+                else None,
             )
             if observer_only:
                 return extra_logits, public_logits, counts, seat_wait, forecast

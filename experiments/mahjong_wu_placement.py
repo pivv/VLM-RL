@@ -43,7 +43,11 @@ def cached(path, job, moves):
         # Replay before resolving a masked duplicate in such a record.
         if (~values.any(axis=1)).any():
             return None
-        return values, a["greedy"][rows], choices, selected
+        rivals = None
+        if "forecast.rival_rank_logits" in a:
+            raw = a["forecast.rival_rank_logits"][rows, selected]
+            rivals = torch.as_tensor(raw).float().softmax(-1).numpy()
+        return values, a["greedy"][rows], choices, selected, rivals
 
 
 def representative(view, index):
@@ -90,7 +94,7 @@ def replay(data, moves, model, batch):
         representative(view, move["index"])
         for view, move in zip(views, moves.values(), strict=True)
     ]
-    rows, greedy = [], []
+    rows, greedy, rivals = [], [], []
     with wt_batch.feature_backend("cpu"):
         for start in range(0, len(views), batch):
             part = views[start : start + batch]
@@ -103,12 +107,23 @@ def replay(data, moves, model, batch):
             rows.append(
                 features[ix, selected[start : start + len(part)]].float().cpu().numpy()
             )
+            if forecast.rival_rank_logits is not None:
+                raw = forecast.rival_rank_logits[
+                    ix, selected[start : start + len(part)]
+                ]
+                rivals.append(raw.float().softmax(-1).cpu().numpy())
             greedy.extend(
                 choose_greedy(v.choices, scores[: len(v.choices)], model)
                 for v, scores in zip(part, logits.float().cpu(), strict=True)
             )
     choices = [[[c.kind, *map(int, c.tiles)] for c in v.choices] for v in views]
-    return np.concatenate(rows), greedy, choices, selected
+    return (
+        np.concatenate(rows),
+        greedy,
+        choices,
+        selected,
+        np.concatenate(rivals) if rivals else None,
+    )
 
 
 def scoreboards(match):
@@ -148,7 +163,11 @@ def reward_accuracy(rows, judge):
 
 def extract(data, moves, forecasts):
     match = data["match"]
-    rows, greedy, choices, selected = forecasts
+    rows, greedy, choices, selected, rivals = forecasts
+    if rivals is not None and (
+        rivals.shape != (len(rows), 3, 2, 4) or not np.isfinite(rivals).all()
+    ):
+        raise ValueError(f"상대 순위 확률 오류  {match['seed']}")
     probs = rows[:, placement.WIDTH : placement.WIDTH + 4].astype(float)
     mass = probs.sum(-1)
     if (probs < 0).any() or not np.allclose(mass, 1, atol=0.005):
@@ -163,6 +182,14 @@ def extract(data, moves, forecasts):
         hand_probs /= mass
     seen = set()
     boards = list(scoreboards(match))
+    if rivals is not None:
+        final = np.asarray(match["ranks"]) - 1
+        settled = np.asarray(
+            [
+                [placement.index(h["scores"], s) for s in range(4)]
+                for h in match["rounds"]
+            ]
+        )
     for i, move in enumerate(moves.values()):
         if choices[i][move["index"]] != move["action"]:
             raise ValueError("순위 예측과 실제 행동 불일치")
@@ -200,6 +227,7 @@ def extract(data, moves, forecasts):
             if hand_probs is not None
             else None,
             after,
+            (final, settled[deal], rivals[i]) if rivals is not None else None,
         )
 
 
@@ -230,7 +258,7 @@ def paired_interval(seeds, differences):
     return np.quantile(delta, [0.025, 0.975]).tolist()
 
 
-def boundaries(seeds, seats, y, before, action, after, judge):
+def boundaries(seeds, seats, y, before, action, after, judge, current=None):
     """One common set of actions. Never reveal a terminal result to the GRP."""
     ix = np.array([i for i, board in enumerate(after) if board is not None], dtype=int)
     if not len(ix):
@@ -247,6 +275,11 @@ def boundaries(seeds, seats, y, before, action, after, judge):
             metrics(pred, truth),
             rmse=float(np.sqrt(np.mean((pred @ utility - utility[truth]) ** 2))),
         )
+    # Compare both rank-persistence baselines with the same final outcome.
+    post_order = (-boards[:, 3:]).argsort(kind="stable").argsort()
+    report["post_rank_top1"] = float((post_order[inv, seats[ix]] == truth).mean())
+    if current is not None:
+        report["current_top1"] = float((current[ix] == truth).mean())
     for key in ("action", "before"):
         report[key]["after_delta4_ci"] = paired_interval(
             seeds[ix], errors["after"] - errors[key]
@@ -254,9 +287,19 @@ def boundaries(seeds, seats, y, before, action, after, judge):
     return report
 
 
+def hand_accuracy(pred, truth, current, seeds):
+    result = metrics(pred, truth)
+    baseline = metrics(current, truth)
+    result["current_top1"] = baseline["top1"]
+    result["current_brier4"] = baseline["brier4"]
+    hit = (pred.argmax(1) == truth).astype(float)
+    result["gain_ci"] = paired_interval(seeds, hit - (current.argmax(1) == truth))
+    return result
+
+
 @torch.inference_mode()
 def summarize(observations, judge):
-    seeds, boards, seats, y, p, tags, matched, hand, after = zip(
+    seeds, boards, seats, y, p, tags, matched, hand, after, rivals = zip(
         *observations, strict=True
     )
     has_hand = np.array([row is not None for row in hand])
@@ -295,16 +338,51 @@ def summarize(observations, judge):
         if has_hand[ix].any():
             indices = np.asarray(ix)[has_hand[ix]]
             truth, pred = zip(*(hand[i] for i in indices), strict=True)
-            row["hand_end"] = metrics(np.asarray(pred), np.asarray(truth))
-            row["hand_end"]["current_brier4"] = metrics(
-                baseline["현재 순위"][indices], np.asarray(truth)
-            )["brier4"]
+            row["hand_end"] = hand_accuracy(
+                np.asarray(pred),
+                np.asarray(truth),
+                baseline["현재 순위"][indices],
+                seeds[indices],
+            )
         result[key] = row
     report = {"groups": result, "matched": int(sum(matched)), "pairs": len(set(seeds))}
     if "GRP" in baseline:
         report["boundaries"] = boundaries(
-            seeds, seats, y, baseline["GRP"], p, after, judge
+            seeds,
+            seats,
+            y,
+            baseline["GRP"],
+            p,
+            after,
+            judge,
+            current=baseline["현재 순위"].argmax(1),
         )
+    if any(v is not None for v in rivals):
+        if any(v is None for v in rivals):
+            raise ValueError("같은 대결에 내 좌석과 네 좌석 순위 기록이 섞여 있습니다")
+        final, settled, pred = (np.asarray(x) for x in zip(*rivals, strict=True))
+        other = (seats[:, None] + np.arange(1, 4)) % 4
+        indices = np.arange(len(seats))[:, None], other
+        now = estimates["현재 순위"].numpy()[inv[:, None], other]
+        truth, end = final[indices], settled[indices]
+
+        def rival_scores(cols):
+            scores = pred[:, cols].reshape(-1, 2, 4)
+            base = now[:, cols].reshape(-1, 4)
+            target = truth[:, cols].ravel()
+            outcome = metrics(scores[:, 0], target)
+            outcome["current_top1"] = float((base.argmax(1) == target).mean())
+            return {
+                "final": outcome,
+                "hand_end": hand_accuracy(
+                    scores[:, 1], end[:, cols].ravel(), base, seeds.repeat(len(cols))
+                ),
+            }
+
+        report["rivals"] = rival_scores([0, 1, 2])
+        report["relative_seats"] = {
+            label: rival_scores([i]) for i, label in enumerate(("하가", "대면", "상가"))
+        }
     return report
 
 
@@ -379,6 +457,20 @@ def display(reports):
             print(
                 f"국 정산 직후 순위  {h['n']:,}건  적중률 {h['top1']:.1%}  NLL {h['nll']:.3f}  4위 Brier {h['brier4']:.4f}  국 시작 순위 {h['current_brier4']:.4f}"
             )
+            if "current_top1" in h:
+                print(
+                    f"국 정산 적중  국 시작 순위 유지 {h['current_top1']:.1%}  WU {h['top1']:.1%}  차이 {100 * (h['top1'] - h['current_top1']):+.2f}%p"
+                )
+        if b := report.get("boundaries"):
+            print(
+                f"반장 최종 적중  마지막 국 제외 {b['action']['n']:,}건  국 전 GRP {b['before']['top1']:.1%}  WU {b['action']['top1']:.1%}  국 후 GRP {b['after']['top1']:.1%}"
+            )
+        if r := report.get("rivals"):
+            for key, label in (("hand_end", "국 정산"), ("final", "반장 최종")):
+                v = r[key]
+                print(
+                    f"상대 세 자리 {label}  {v['n']:,}건  국 시작 순위 유지 {v['current_top1']:.1%}  WU {v['top1']:.1%}  NLL {v['nll']:.3f}  4위 Brier {v['brier4']:.4f}"
+                )
         ci = base["delta4_ci"]
         if ci:
             print(

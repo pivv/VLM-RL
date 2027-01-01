@@ -37,8 +37,13 @@ SECTIONS = (
 
 def needs_boundaries(row):
     placement = row.get("placement", {})
-    base = placement.get("groups", {}).get("전체", {}).get("baseline", {})
-    return "GRP" in base and "boundaries" not in placement
+    group = placement.get("groups", {}).get("전체", {})
+    if "hand_end" in group and "current_top1" not in group["hand_end"]:
+        return True
+    if "GRP" not in group.get("baseline", {}):
+        return False
+    bounds = placement.get("boundaries")
+    return bounds is None or (bool(bounds) and "post_rank_top1" not in bounds)
 
 
 def needs_public(row, run):
@@ -202,8 +207,8 @@ def _compact(row, section, detail=False, *, grouped=False):
             fields["WU−GRP 95% CI"] = _interval(
                 grp.get("delta4_ci") if grp else None, 4
             )
-            hand = r.get("hand_end")
-            fields["국 정산 적중"] = f"{hand['top1']:.1%}" if hand else "-"
+            current = r["baseline"].get("현재 순위", {}).get("top1")
+            fields["국 시작 유지"] = f"{current:.1%}" if current is not None else "-"
             yield "", fields
     elif section == "grp":
         for wu in (True, False):
@@ -470,8 +475,31 @@ def render(rows, section, detail=False, *, grouped=False):
 
 def rank_boundaries(rows, detail):
     table, full, rewards = {}, {}, {}
+    hands, final = {}, {}
     for row in rows:
         name = f"{row['opponent']}@{row['step']}"
+        report = row.get("placement", {})
+        own = report.get("groups", {}).get("전체", {})
+        seats = {"": own, " 상대": report.get("rivals", {})}
+        if detail:
+            seats.update(
+                {f" {k}": v for k, v in report.get("relative_seats", {}).items()}
+            )
+        for suffix, group in seats.items():
+            if not (h := group.get("hand_end")):
+                continue
+            base = h.get("current_top1")
+            ci = h.get("gain_ci")
+            hands[name + suffix] = {
+                "표본": f"{h['n']:,}",
+                "국 시작 유지": f"{base:.1%}" if base is not None else "-",
+                "WU": f"{h['top1']:.1%}",
+                "차이(%p)": f"{100 * (h['top1'] - base):+.2f}"
+                if base is not None
+                else "-",
+                "시드 쌍 95% CI": _interval([100 * x for x in ci] if ci else None, 2),
+                "최종 WU": f"{group.get('final', group)['top1']:.1%}",
+            }
         if r := row.get("placement", {}).get("reward"):
             rewards[name] = {
                 "좌석·국": f"{r['n']:,}",
@@ -483,6 +511,16 @@ def rank_boundaries(rows, detail):
         b = row.get("placement", {}).get("boundaries")
         if not b:
             continue
+        final[name] = {
+            "행동": f"{b['before']['n']:,}",
+            "국 전 순위": f"{b['current_top1']:.1%}" if "current_top1" in b else "-",
+            "국 전 GRP": f"{b['before']['top1']:.1%}",
+            "행동 WU": f"{b['action']['top1']:.1%}",
+            "국 후 순위": f"{b['post_rank_top1']:.1%}"
+            if "post_rank_top1" in b
+            else "-",
+            "국 후 GRP": f"{b['after']['top1']:.1%}",
+        }
         table[name] = {
             "행동": f"{b['before']['n']:,}",
             **{
@@ -508,6 +546,16 @@ def rank_boundaries(rows, detail):
                 "4분류 Brier": f"{v['brier']:.4f}",
                 "보상 RMSE": f"{v['rmse']:.3f}",
             }
+    if hands:
+        print("국 정산 순위 적중 · 차이는 WU−국 시작 유지 · 마지막 열은 반장 최종 적중")
+        if any(r.get("placement", {}).get("rivals") for r in rows):
+            print("기본은 행동자, 상대는 같은 행동에서 나머지 세 자리를 각각 평가")
+        print_table("대상", hands)
+    if final:
+        print(
+            "반장 최종 순위 적중 · 마지막 국 제외 · 같은 행동에서 국 전후 순위 유지와 GRP 비교"
+        )
+        print_table("대상", final)
     if rewards:
         print(
             "최종 순위 보상 예측 · WU 좌석당 국별 1건 · 마지막 국 제외 · MSE 감소가 양수면 국 후 GRP 개선"
@@ -523,8 +571,8 @@ def rank_boundaries(rows, detail):
                 "최종 순위 보상 RMSE는 +30/+15/0/−45 기준. 국 후 GRP는 다음 국 시작 점수판 사용."
             )
             print_table("대상", full)
-    elif any(needs_boundaries(r) for r in rows):
-        print("국 전후 GRP 비교 대기 · arena-backfill로 기존 자료 갱신")
+    if any(needs_boundaries(r) for r in rows):
+        print("국 정산 기준·국 전후 GRP 비교 대기 · arena-backfill로 기존 자료 갱신")
 
 
 def public_results(rows, section, detail):

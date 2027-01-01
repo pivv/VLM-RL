@@ -251,6 +251,21 @@ def test_branch_arms_final_and_continuation(utility):
         rank_labels=True,
     )
     assert report[0, 4] == 7  # tie resolved by initial dealer order
+    from vlm_rl.envs.mahjong import placement
+
+    _, full = flow.outcomes(
+        None,
+        False,
+        grp.BONUS,
+        1,
+        counts,
+        deferred=True,
+        with_cost=True,
+        rank_labels=True,
+        all_seat_ranks=True,
+    )
+    assert full[0, 4] == placement.trial_code([250] * 4, 0, 1, True, True)
+    assert int(full[0, 4]) & 7 == 7
 
 
 def test_trial_routes_keep_wall_indices_when_forced_and_sampled_arms_mix():

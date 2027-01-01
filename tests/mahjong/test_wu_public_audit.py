@@ -179,7 +179,7 @@ def test_backfill_upgrades_legacy_reports_once(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     run = {"public_interaction": True}
     write_json(tmp_path / "run.json", run)
-    ranks = {"groups": {"전체": {"baseline": {"GRP": {}}}}}
+    ranks = {"groups": {"전체": {"baseline": {"GRP": {}}, "hand_end": {"top1": 0.72}}}}
     row = {
         **game,
         "version": analysis.VERSION,
@@ -204,7 +204,17 @@ def test_backfill_upgrades_legacy_reports_once(tmp_path, monkeypatch):
     monkeypatch.setattr(
         placement,
         "evaluate",
-        lambda *a, **kw: {"epsilon": {**ranks, "boundaries": {"after": {}}}},
+        lambda *a, **kw: {
+            "epsilon": {
+                "groups": {
+                    "전체": {
+                        "baseline": {"GRP": {}},
+                        "hand_end": {"top1": 0.72, "current_top1": 0.68},
+                    }
+                },
+                "boundaries": {"after": {}, "post_rank_top1": 0.53},
+            }
+        },
     )
     monkeypatch.setattr(placement, "display", lambda r: print("rank"))
     monkeypatch.setattr(
@@ -214,3 +224,14 @@ def test_backfill_upgrades_legacy_reports_once(tmp_path, monkeypatch):
     assert trio.ready(tmp_path, game, False, True)
     assert backfill.rebuild(args, game, {}, ckpt)
     assert calls == [1]
+
+    # A rotated GRP cannot prevent computing the rank-persistence baseline.
+    row["public"] = {}
+    row["placement"]["boundaries"] = {"after": {"top1": 0.55}}
+    write_json(folder / "analysis.json", row)
+    ckpt.grps[123] = (None, "당시 GRP 없음")
+    assert not backfill.rebuild(args, game, {}, ckpt)
+    kept = analysis.cached(tmp_path, game)["placement"]
+    assert kept["groups"]["전체"]["hand_end"]["current_top1"] == 0.68
+    assert kept["boundaries"]["after"]["top1"] == 0.55
+    assert not trio.ready(tmp_path, game, False, True)

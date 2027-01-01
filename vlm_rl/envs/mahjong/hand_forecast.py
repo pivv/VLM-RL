@@ -502,6 +502,8 @@ class Prediction(NamedTuple):
     overtake: torch.Tensor | None = None
     calibration_mask: torch.Tensor | None = None
     hand_rank_logits: torch.Tensor | None = None
+    # Clockwise from the acting seat, then final/hand-end, then 1st through 4th.
+    rival_rank_logits: torch.Tensor | None = None
 
 
 def evidence(rows, candidates):

@@ -38,7 +38,7 @@ def capture(out, pointer, path, step, matches):
     print(f"대결 모델 확보  {out.name}  {step}회  {matches:,}반장  {path}")
 
 
-def intermediate(out, cache, run, step, stages, warnings):
+def intermediate(out, cache, run, step, stages, warnings, *, plan=None):
     """Poll each run independently. Slow peers may reach the same count much later."""
     if not arena.long_arena(run.get("wu_matches"), run.get("wu_eval_through")):
         return
@@ -52,7 +52,11 @@ def intermediate(out, cache, run, step, stages, warnings):
     )
     for index, stage in checkpoints.items():
         count = stage.matches
-        if not fork.get("step", 0) < index <= step or count in stages:
+        if index <= fork.get("step", 0):
+            continue
+        if plan is not None:
+            plan.setdefault(count, stage)
+        if index > step or count in stages:
             continue
         if (out / "models" / stage.model).is_file():
             stages[count] = stage
