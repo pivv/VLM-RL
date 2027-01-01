@@ -238,7 +238,7 @@ def _ok(result, operation="NVRTC"):
     return out[0] if out else None
 
 
-def compile_cubin(arch, report=None, *, publish=False):
+def compile_cubin(arch, report=None, *, publish=False, suffix=b""):
     """Build native code for this GPU. Avoid a driver-side PTX JIT/version dependency."""
     from importlib.metadata import PackageNotFoundError, distribution
 
@@ -248,7 +248,7 @@ def compile_cubin(arch, report=None, *, publish=False):
         b"--device-as-default-execution-space",
         f"--gpu-architecture=sm_{arch}".encode(),
     ]
-    source = _source().encode()
+    source = _source().encode() + suffix
     folder = cache_dir()
     receipt = _receipt(folder, arch, source, options)
     pinned = _image_path(folder, arch, source, options, CPU_BUILD)

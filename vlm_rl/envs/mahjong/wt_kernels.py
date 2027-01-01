@@ -87,7 +87,7 @@ def targets():
 
 
 @cache
-def _module():
+def _module(source=KERNEL):
     report("CPU 피처 C++ 컴파일")
     with tempfile.TemporaryDirectory(prefix="wt-compat-") as tmp:
         path = Path(tmp) / "batch.so"
@@ -101,7 +101,7 @@ def _module():
                 "-fPIC",
                 "-I",
                 ROOT,
-                KERNEL,
+                source,
                 DP.with_suffix(".cpp"),
                 "-o",
                 path,
@@ -112,8 +112,8 @@ def _module():
 
 
 @cache
-def _host():
-    fn = _module().wt_batch
+def _host(source=None):
+    fn = (_module(source) if source else _module()).wt_batch
     fn.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int] * 4
     fn.restype = ctypes.c_int
     return fn
@@ -125,7 +125,7 @@ def compile_cubin(arch):
 
 
 @cache
-def _gpu(device):
+def _gpu(device, extension=None):
     import torch
     from cuda.bindings import driver
 
@@ -133,7 +133,15 @@ def _gpu(device):
     tables = [torch.from_numpy(x).to(device) for x in targets()]
     major, minor = torch.cuda.get_device_capability(device)
     arch = major * 10 + minor
-    image = compile_cubin(arch)
+    names = NAMES
+    if extension:
+        name, path = extension
+        names = (*names, name)
+        image = wu_cubin.compile_cubin(
+            arch, _trace.get(), suffix=b"\n" + path.read_bytes()
+        )
+    else:
+        image = compile_cubin(arch)
     report(f"CUDA 모듈 로드  sm_{arch}")
     module = _ok(
         driver.cuModuleLoadData(image), f"cuModuleLoadData(sm_{arch}, cuda:{device})"
@@ -143,7 +151,7 @@ def _gpu(device):
             driver.cuModuleGetFunction(module, name.encode()),
             f"cuModuleGetFunction({name})",
         )
-        for name in NAMES
+        for name in names
     }
     return tables, functions
 
@@ -190,12 +198,12 @@ _MASKED = {
 }
 
 
-def _launcher():
+def _launcher(extension=None):
     import torch
     from cuda.bindings import driver
 
     index = torch.cuda.current_device()
-    tables, funcs = _gpu(index)
+    tables, funcs = _gpu(index, extension) if extension else _gpu(index)
     stream = torch.cuda.current_stream().cuda_stream
 
     def launch(name, grid, *args, live=None):

@@ -233,6 +233,36 @@ def prefetch_inputs(model, dispatch):
 
 
 @latency.timed("restore")
+def _pack(after, before, public_rows):
+    jobs = after + before
+    rows = np.array(
+        [
+            (
+                *h,
+                *fixed,
+                seat,
+                wind,
+                simple,
+                chi,
+                sum(h),
+                len(m),
+                *m,
+                *([65535] * (4 - len(m))),
+                double,
+                *visible,
+                lane,
+                cut,
+            )
+            for h, m, seat, wind, fixed, simple, chi, _, double, visible, lane, cut in jobs
+        ],
+        dtype=np.int32,
+    )
+    history = np.zeros((len(public_rows), max(map(len, public_rows))), dtype=np.int64)
+    for i, row in enumerate(public_rows):
+        history[i, : len(row)] = row
+    return jobs, rows, history
+
+
 def _prepare(
     observations,
     device,
@@ -300,33 +330,7 @@ def _prepare(
     after, before, public_rows = _requests(observations, cache)
     if not after:
         return cache
-    jobs = after + before
-    rows = np.array(
-        [
-            (
-                *h,
-                *fixed,
-                seat,
-                wind,
-                simple,
-                chi,
-                sum(h),
-                len(m),
-                *m,
-                *([65535] * (4 - len(m))),
-                double,
-                *visible,
-                lane,
-                cut,
-            )
-            for h, m, seat, wind, fixed, simple, chi, _, double, visible, lane, cut in jobs
-        ],
-        dtype=np.int32,
-    )
-    history = np.zeros((len(public_rows), max(map(len, public_rows))), dtype=np.int64)
-    for i, row in enumerate(public_rows):
-        history[i, : len(row)] = row
-
+    jobs, rows, history = _pack(after, before, public_rows)
     discard = Discards(observations, cache, jobs, len(after), utility) if wu else None
     results, draws, (extra, tokens, safety) = wt_kernels.run(
         rows, len(after), device, history, *([discard] if wu else [])
