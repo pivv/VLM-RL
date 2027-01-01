@@ -46,6 +46,15 @@ def needs_boundaries(row):
     return bounds is None or (bool(bounds) and "post_rank_top1" not in bounds)
 
 
+def needs_grp_audit(row):
+    source = row.get("grp_source")
+    return (
+        source not in (None, "progress", "당시 GRP 없음")
+        and source not in row.get("missing", ())
+        and "grp_audit" not in row
+    )
+
+
 def needs_public(row, run):
     return run.get("public_interaction") and row.get("audit") and "public" not in row
 
@@ -430,6 +439,8 @@ def render(rows, section, detail=False, *, grouped=False):
         return public_results(rows, section, detail)
     if section == "rank":
         rank_boundaries(rows, detail)
+    if section == "grp":
+        grp_checks(rows, detail)
     if section == "overview":
         overview(rows)
         show_missing(rows)
@@ -471,6 +482,104 @@ def render(rows, section, detail=False, *, grouped=False):
         print_table("대상", table)
     else:
         print("해당 측정 기록 없음")
+
+
+def grp_checks(rows, detail):
+    accuracy, cases, gaps, transfers, dealer = {}, {}, {}, {}, {}
+    examples = []
+    for row in rows:
+        name = f"{row['opponent']}@{row['step']}"
+        audit = row.get("grp_audit")
+        if not audit:
+            continue
+        for key, label in (("before", "국 전"), ("after", "국 후")):
+            x = audit[key]
+            target = f"{name} {label}"
+            accuracy[target] = {
+                "좌석·국": f"{x['n']:,}",
+                "순위 유지": f"{x['current']:.2%}",
+                "최빈": f"{x['mode']:.2%}",
+                "기대순 정렬": f"{x['sorted']:.2%}",
+                "정렬−유지(%p)": f"{100 * (x['sorted'] - x['current']):+.2f}",
+            }
+            cases[target] = {
+                "최빈≠유지": f"{x['mode_changed']:,}",
+                "최빈만 적중": f"{x['mode_wins']:,}",
+                "유지만 적중": f"{x['mode_losses']:,}",
+                **{
+                    heading: _interval([100 * d for d in x[k]] if x[k] else None, 2)
+                    for k, heading in (
+                        ("mode_ci", "최빈−유지 CI"),
+                        ("sorted_ci", "정렬−유지 CI"),
+                    )
+                },
+            }
+        pairs = audit["pairs"]
+        for gap, g in pairs["gaps"].items():
+            if detail or gap == "전체":
+                gaps[f"{name} {gap}"] = {
+                    "쌍": f"{g['n']:,}",
+                    "기대순 역전": _pct(g["expected_reversals"], g["n"]),
+                    "역전 예측": f"{g['p']:.2%}",
+                    "실측": f"{g['actual']:.2%}",
+                }
+        if d := pairs["dealer"]:
+            dealer[name] = {
+                "쌍": f"{d['n']:,}",
+                "친 남음": f"{d['with']:.3f}",
+                "친 종료": f"{d['without']:.3f}",
+                "차이": f"{d['with'] - d['without']:+.3f}",
+            }
+        test = audit["transfer"]
+        for group, t in test.get("groups", {}).items():
+            if detail or group == "전체":
+                transfers[f"{name} {group}"] = {
+                    "검사": f"{t['n']:,}",
+                    "하락": f"{t['drops']:,}",
+                    "보상 하락률": _pct(t["drops"], t["n"]),
+                    "기대순위 악화": _pct(t["worse_rank"], t["n"]),
+                    "평균 Δ점": f"{t['mean']:+,.1f}",
+                    "최소 Δ점": f"{t['min']:+,.1f}",
+                }
+        if detail and (w := test.get("worst")):
+            _, index, honba, *scores = w["board"]
+            seats = "동남서북"
+            examples.append(
+                f"{name}  {round_label(index)} {honba}본장  기가부터 {'/'.join(map(str, scores))}  "
+                f"{seats[w['donor']]}→{seats[w['receiver']]}  기대 보상 {w['before']:+,.1f} → {w['after']:+,.1f}점"
+            )
+    if accuracy:
+        print(
+            "반장 최종 순위 적중 · 마지막 국 제외 · WU 좌석당 국별 1건 · 최빈은 자리별, 기대순은 네 자리 정렬"
+        )
+        print_table("대상", accuracy)
+        if detail:
+            print(
+                "최빈과 유지가 다를 때 적중 수 · 적중률 차이는 전체 기준 시드 쌍 95% CI (%p)"
+            )
+            print_table("대상", cases)
+    if transfers:
+        print(
+            "국 후 타가 한 명에게서 WU로 1,000점 이동 · 공탁 고정 · 순위 기대 보상 하락이 0.01점 초과인 경우 집계"
+        )
+        print_table("대상", transfers)
+        if examples:
+            print("최대 하락 사례 · 자리는 기가 기준")
+            for example in examples:
+                print(example)
+    if gaps:
+        print(
+            "국 후 점수차 · 네 자리 중 동점 제외 · 기대순 역전은 하위자의 기대 순위가 더 좋은 비율"
+        )
+        print("역전 예측은 24가지 순위 조합에서 하위자가 앞서서 끝날 확률의 평균")
+        print_table("대상", gaps)
+    if detail and dealer:
+        print(
+            "남장 두 자리 점수 교환 · 같은 낮은 점수의 기대 순위 · 현재 친 포함, 자리와 친 순서의 복합 효과"
+        )
+        print_table("대상", dealer)
+    if any(needs_grp_audit(row) for row in rows):
+        print("GRP 기대 순위·점수 검증 대기 · arena-backfill로 기존 자료 갱신")
 
 
 def rank_boundaries(rows, detail):

@@ -440,7 +440,8 @@ def rebuild(args, game, source, checkpoint):
     run = review.read(args.out / "run.json")
     public = analysis.needs_public(row, run)
     boundaries = analysis.needs_boundaries(row)
-    if not (public or boundaries):
+    check_grp = analysis.needs_grp_audit(row)
+    if not (public or boundaries or check_grp):
         return done
     options, jobs, folder, digest = paired_jobs(args, game, source)
     path = report.forecast_folder(args.out, game) / "analysis.json"
@@ -454,11 +455,25 @@ def rebuild(args, game, source, checkpoint):
 
     # Upgrade old summaries in place. No rerun of the oracle, draw gate
     # or predictor when the match archives already contain the readings.
-    if boundaries:
+    if boundaries or check_grp:
         if step in checkpoint.grps:
             judge, _ = checkpoint.grps[step]
         else:
             judge, _ = rank.evaluator(args.out, step, sources=checkpoint.grp_sources)
+    if check_grp:
+        from experiments import mahjong_wu_grp_audit
+
+        if judge is None or judge == rank.grp.PROGRESS:
+            print(f"{step}회 {name}  순위·점수 검증용 당시 GRP 없음", flush=True)
+            done = False
+        else:
+            print(f"{step}회 {name}  GRP 순위·점수 단조성 검증", flush=True)
+            matches = (
+                (data["match"], owners) for data, owners in map(rank.read_game, jobs)
+            )
+            row["grp_audit"] = mahjong_wu_grp_audit.evaluate(matches, judge)
+            write_json(path, row)
+    if boundaries:
         old = row["placement"]
         keep_grp = "GRP" in old["groups"]["전체"]["baseline"] and (
             judge is None or judge == rank.grp.PROGRESS
