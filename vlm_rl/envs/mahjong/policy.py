@@ -589,6 +589,7 @@ class MahjongPolicy(DiscreteActorCritic):
         placement_outcomes=False,
         actor_placement=False,
         all_seat_ranks=False,
+        joint_ranks=False,
         public_latent=False,
         public_hybrid=False,
         early_faces=False,
@@ -1230,6 +1231,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         hand_end=True,
                         actor=True,
                         all_seats=all_seat_ranks,
+                        joint=joint_ranks,
                     )
                 else:
                     self.placement_head = private.ranks
@@ -1745,8 +1747,11 @@ class MahjongPolicy(DiscreteActorCritic):
         self.latent_only = public_latent and not public_hybrid
         if all_seat_ranks and not actor_placement:
             raise ValueError("all_seat_ranks requires actor_placement")
+        if joint_ranks and not all_seat_ranks:
+            raise ValueError("joint_ranks requires all_seat_ranks")
         self.actor_placement = actor_placement
         self.all_seat_ranks = all_seat_ranks
+        self.joint_ranks = joint_ranks
         self.public_interaction = public_interaction
         if public_interaction:
             reader = self.opponents.tiles
@@ -4145,9 +4150,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     )
         if self.actor_placement and (forecast_predictions or observer_only):
             # A leaf on the Actor graph. Rollouts without forecasts skip it.
-            logits_by_rank, ranks = self.placement_head(
+            head = self.placement_head(
                 decisions.action_rows(h, c), quotes, c[..., 0] != 0
             )
+            logits_by_rank, ranks = head[:2]
             final, settled = logits_by_rank[..., :8].split(4, -1)
             forecast = forecast._replace(
                 rank_logits=final,
@@ -4156,6 +4162,7 @@ class MahjongPolicy(DiscreteActorCritic):
                 rival_rank_logits=logits_by_rank[..., 8:].unflatten(-1, (3, 2, 4))
                 if self.all_seat_ranks
                 else None,
+                rank_order_logits=head[2] if self.joint_ranks else None,
             )
             if observer_only:
                 return extra_logits, public_logits, counts, seat_wait, forecast

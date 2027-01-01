@@ -1,5 +1,7 @@
 """Public win quotes and a per-action distribution over the four final ranks."""
 
+from itertools import permutations
+
 import numpy as np
 import torch
 from torch import nn
@@ -16,6 +18,16 @@ FEATURES = WIDTH + 6  # quote, four probabilities, mean and variance
 # A shared Actor now receives this loss too. Scale the existing auxiliary
 # coefficient, leaving the unscaled NLL available for comparisons.
 ACTOR_LOSS_FACTOR = 0.1
+ORDERS = tuple(permutations(range(1, 5)))
+
+
+def order_logits(scores, orders):
+    """One logit per permutation, with one contribution from each seat."""
+    return torch.einsum("...sr,ksr->...k", scores, orders)
+
+
+def rank_marginals(logits, orders):
+    return torch.einsum("...k,ksr->...sr", logits.softmax(-1), orders)
 
 
 def index(scores, seat, initial_dealer=0):
@@ -67,7 +79,14 @@ class RankForecast(nn.Module):
     """One shared per-option projection for final and optionally hand-end ranks."""
 
     def __init__(
-        self, width, utility=BONUS, *, hand_end=False, actor=False, all_seats=False
+        self,
+        width,
+        utility=BONUS,
+        *,
+        hand_end=False,
+        actor=False,
+        all_seats=False,
+        joint=False,
     ):
         super().__init__()
         self.actor = actor
@@ -76,6 +95,17 @@ class RankForecast(nn.Module):
         )
         if all_seats and not (actor and hand_end):
             raise ValueError("four-seat ranks require the dual Actor head")
+        if joint and not all_seats:
+            raise ValueError("joint ranks require all four seats")
+        if joint:
+            # Derived, so old 32-output checkpoints and Adam states load as-is.
+            self.register_buffer(
+                "orders",
+                nn.functional.one_hot(torch.tensor(ORDERS) - 1, 4).float(),
+                persistent=False,
+            )
+        else:
+            self.orders = None
         self.readout = nn.Linear(
             width if actor else width + WIDTH, 32 if all_seats else 8 if hand_end else 4
         )
@@ -94,6 +124,18 @@ class RankForecast(nn.Module):
         exact = (rank[..., None] == torch.arange(4, device=rank.device)).to(
             tokens.dtype
         )
+        joint = None
+        if self.orders is not None:
+            # [action, seat, horizon, rank] -> [action, horizon, order].
+            # Train on unconditioned scores. The public terminal quote is
+            # only a display override, and must not feed the training label.
+            with torch.autocast(device_type=logits.device.type, enabled=False):
+                votes = logits.float().unflatten(-1, (4, 2, 4)).transpose(-3, -2)
+                joint = order_logits(votes, self.orders.float())
+                probs = rank_marginals(joint.detach(), self.orders.float())
+                # Keep the archived seat-logit interface for per-seat NLL and
+                # the arena. Softmax of log marginals recovers the same table.
+                logits = probs.transpose(-3, -2).flatten(-3).clamp_min(1e-30).log()
         # Keep the quote and the two own-rank distributions at legacy offsets.
         # A known own win does not determine the order of all rivals.
         scores = logits[..., :8].detach().unflatten(-1, (-1, 4)).softmax(-1)
@@ -105,7 +147,10 @@ class RankForecast(nn.Module):
         if logits.size(-1) >= 8:
             # Keep the archived final-rank probabilities and moments at their old offsets.
             features = torch.cat((features, probs[..., 1, :]), -1)
-        return logits, features.masked_fill(~valid[..., None], 0)
+        features = features.masked_fill(~valid[..., None], 0)
+        if joint is not None:
+            return logits, features, joint
+        return logits, features
 
 
 def trial_code(scores, seat, initial, terminal, all_seats):
@@ -117,16 +162,8 @@ def trial_code(scores, seat, initial, terminal, all_seats):
     return code
 
 
-def rank_loss(logits, chosen, targets, alternatives=None, *, final=False):
-    """NLL per seat, or a scalar for a legacy own-seat head.
-
-    Each real decision contributes once. Split its weight equally between
-    the played action and the mean of valid alternative trials when present.
-    No outcome of an unfinished match stands in for its final placement.
-    """
-    single = logits.ndim == 3
-    if single:
-        logits, targets = logits.unsqueeze(2), targets[:, None]
+def _rank_labels(chosen, targets, alternatives, final):
+    """No outcome of an unfinished trial stands in for its final placement."""
     actions, labels = chosen[:, None], targets[:, None]
     if alternatives is not None:
         options, code = alternatives.long().unbind(-1)
@@ -135,26 +172,54 @@ def rank_loss(logits, chosen, targets, alternatives=None, *, final=False):
             valid &= (code & 4) != 0
         actions = torch.cat((actions, options.clamp_min(0)), 1)
         trial = (code & 3).masked_fill(~valid, -1).unsqueeze(-1)
-        if not single:
+        if targets.size(-1) == 4:
             # Three different ranks cannot all be zero. Codes 0..7 are
             # historical trials with no rival information.
             other = torch.stack([code >> n for n in (3, 5, 7)], -1) & 3
             other = other.masked_fill(~(valid & (code >= 8))[..., None], -1)
             trial = torch.cat((trial, other), -1)
         labels = torch.cat((labels, trial), 1)
-    valid = labels >= 0
-    batch = torch.arange(len(logits), device=logits.device)[:, None]
-    scores = logits[batch, actions].float()
-    loss = (
-        nn.functional.cross_entropy(
-            scores.reshape(-1, 4), labels.flatten().clamp_min(0), reduction="none"
-        ).view_as(labels)
-        * valid
-    )
+    return actions, labels
+
+
+def _rank_average(loss, valid):
+    """Weight the played action and the mean of valid PRISM alternatives equally."""
+    loss = loss * valid
     count = valid[:, 1:].sum(1)
     alt = loss[:, 1:].sum(1) / count.clamp_min(1)
     per_step = (loss[:, 0] + alt) / (valid[:, 0].long() + (count > 0)).clamp_min(1)
-    nll = per_step.sum(0) / valid.any(1).sum(0).clamp_min(1)
+    return per_step.sum(0) / valid.any(1).sum(0).clamp_min(1)
+
+
+def _order_nll(scores, labels):
+    """Cross-entropy on one of 24 orders, marginalizing missing seat labels."""
+    from . import wu_fast
+
+    orders = wu_fast.constant(scores, ORDERS, dtype=torch.long) - 1
+    known = labels >= 0
+    match = ((labels[..., None, :] == orders) | ~known[..., None, :]).all(-1)
+    valid = known.any(-1) & match.any(-1)
+    # With four observed seats exactly one permutation matches. Legacy
+    # own-only trials sum over the six compatible permutations instead.
+    log_p = scores.float().log_softmax(-1)
+    log_p = log_p.masked_fill(valid[..., None] & ~match, -torch.inf)
+    return _rank_average(-torch.logsumexp(log_p, -1), valid)
+
+
+def rank_loss(logits, chosen, targets, alternatives=None, *, final=False, joint=None):
+    """NLL per seat, optionally paired with the four-seat order objective."""
+    single = logits.ndim == 3
+    if single:
+        logits, targets = logits.unsqueeze(2), targets[:, None]
+    actions, labels = _rank_labels(chosen, targets, alternatives, final)
+    batch = torch.arange(len(logits), device=logits.device)[:, None]
+    scores = logits[batch, actions].float()
+    loss = nn.functional.cross_entropy(
+        scores.reshape(-1, 4), labels.flatten().clamp_min(0), reduction="none"
+    ).view_as(labels)
+    nll = _rank_average(loss, labels >= 0)
+    if joint is not None:
+        return nll, _order_nll(joint[batch, actions], labels)
     return nll[0] if single else nll
 
 
@@ -163,6 +228,7 @@ def dual_loss(estimates, selected, ranks, hand_ranks, trials, linked, supervisio
     from . import wu_link
 
     rivals = estimates.rival_rank_logits
+    joint = estimates.rank_order_logits
     losses = []
     metrics = {}
     for i, (name, scores, own, columns) in enumerate(
@@ -182,7 +248,13 @@ def dual_loss(estimates, selected, ranks, hand_ranks, trials, linked, supervisio
             )
             own = torch.cat((own[:, None], targets), 1)
             scores = torch.cat((scores.unsqueeze(2), rivals[..., i, :]), 2)
-        nll = rank_loss(scores, selected, own, trials, final=i == 0).view(-1)
+        if joint is None:
+            nll = rank_loss(scores, selected, own, trials, final=i == 0).view(-1)
+        else:
+            nll, order_nll = rank_loss(
+                scores, selected, own, trials, final=i == 0, joint=joint[..., i, :]
+            )
+            metrics[f"order_{name}_rank_nll"] = order_nll
         metrics[name + "_rank_nll"] = nll[0]
         if rivals is None:
             losses.append(nll[0])
@@ -191,7 +263,7 @@ def dual_loss(estimates, selected, ranks, hand_ranks, trials, linked, supervisio
             metrics["rival_" + name + "_rank_nll"] = other
             for seat in (1, 2, 3):
                 metrics[f"seat{seat}_{name}_rank_nll"] = nll[seat]
-            losses.append((nll[0] + other) * 0.5)
+            losses.append(order_nll if joint is not None else (nll[0] + other) * 0.5)
     return (losses[0] + losses[1]) * 0.5, metrics
 
 

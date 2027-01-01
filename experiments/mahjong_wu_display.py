@@ -336,17 +336,16 @@ def decision_rates(r, *, detail=False):
     values["첫 기회 선언율"] = _percent(
         r.get("riichi.first_declared", 0), r.get("riichi.first")
     )
-    if detail:
 
-        def first_hold(field):
-            return sum(
-                r.get(f"riichi.choice.{g}.hold.{field}", 0)
-                for g in ("closed", "open", "reach")
-            )
-
-        values["첫 보류 후 선언율"] = (
-            _percent(first_hold("redeclaration"), first_hold("first")) if known else "-"
+    def first_hold(field):
+        return sum(
+            r.get(f"riichi.choice.{g}.hold.{field}", 0)
+            for g in ("closed", "open", "reach")
         )
+
+    values["첫 보류 후 선언율"] = (
+        _percent(first_hold("redeclaration"), first_hold("first")) if known else "-"
+    )
     for label, choices in (("상대 리치 없음", quiet), ("상대 리치 있음", reach)):
         total = sum(choices) if known else 0
         values[label + " 선언율"] = _percent(choices[0], total)

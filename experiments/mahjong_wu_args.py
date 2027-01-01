@@ -44,11 +44,13 @@ UPGRADES = (
     "pair_input_mlp",
     "rival_shape",
     "all_seat_ranks",
+    "joint_ranks",
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
     "all_seat_ranks": False,
+    "joint_ranks": False,
     "public_latent": False,
     "public_hybrid": False,
     "reader_passage": False,
@@ -82,6 +84,7 @@ VRPO_EVIDENCE = {
     "public_interaction": False,
     "actor_placement": False,
     "all_seat_ranks": False,
+    "joint_ranks": False,
     "public_latent": False,
     "public_hybrid": False,
     "reader_passage": False,
@@ -131,6 +134,10 @@ def evidence_settings(args, mode, saved=None):
         evidence["all_seat_ranks"] = True
     if evidence["all_seat_ranks"] and not evidence["actor_placement"]:
         raise ValueError("--all-seat-ranks requires --actor-placement")
+    if evidence["all_seat_ranks"] and getattr(args, "joint_ranks", None) is None:
+        evidence["joint_ranks"] = True
+    if evidence["joint_ranks"] and not evidence["all_seat_ranks"]:
+        raise ValueError("--joint-ranks requires --all-seat-ranks")
     if (
         not saved
         and not evidence["meld_yaku"]
@@ -259,6 +266,7 @@ def evidence_options(parser):
             "read rank predictions from final Actor tokens in public WU",
         ),
         ("all_seat_ranks", "predict hand-end and final ranks for all four seats"),
+        ("joint_ranks", "train both Actor rank forecasts on the same 24 orders as GRP"),
         (
             "public_latent",
             "use public hidden states instead of explicit Actor predictions",

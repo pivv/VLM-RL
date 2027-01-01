@@ -4642,6 +4642,7 @@ def main(argv=None, *, runtime=None):
         public_interaction=args.public_interaction,
         actor_placement=args.actor_placement,
         all_seat_ranks=args.all_seat_ranks,
+        joint_ranks=args.joint_ranks,
         public_latent=args.public_latent,
         public_hybrid=args.public_hybrid,
         opponent_style=args.opponent_style,
@@ -4773,6 +4774,7 @@ def main(argv=None, *, runtime=None):
             learner_session["grp_inputs"] = online.config["inputs"]
         learner_session["rank_utility"] = list(policy.rank_utility)
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
+        learner_session["joint_ranks"] = policy.joint_ranks
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):

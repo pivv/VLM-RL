@@ -139,9 +139,14 @@ def test_monitor_no_model_committed_only(tmp_path):
 
 
 def test_rank_monitor_shows_own_and_rivals_after_upgrade(capsys):
-    row = dict(iteration=400, start="normal", final_rank_nll=1.15, hand_rank_nll=0.71)
+    row = {
+        "iteration": 400,
+        "start": "normal",
+        "final_rank_nll": 1.15,
+        "hand_rank_nll": 0.71,
+    }
     four = dict(row, iteration=401, rival_hand_rank_nll=0.85, rival_final_rank_nll=1.22)
-    info = dict(actor_placement=True, all_seat_ranks=True)
+    info = {"actor_placement": True, "all_seat_ranks": True}
     monitor.training([row, four], info, "rank", False, 2)
     table = capsys.readouterr().out
     assert "상대 최종 NLL" in table and "내 정산 NLL" in table
@@ -153,6 +158,14 @@ def test_rank_monitor_shows_own_and_rivals_after_upgrade(capsys):
     monitor.training([row, four], info, "rank", True, 2)
     detail = capsys.readouterr().out
     assert all(word in detail for word in ("본인", "하가", "대면", "상가", "1.28"))
+    joint = dict(
+        four, iteration=402, order_final_rank_nll=2.78, order_hand_rank_nll=1.62
+    )
+    monitor.training([four, joint], dict(info, joint_ranks=True), "rank", False, 2)
+    table = capsys.readouterr().out
+    assert "24조합 최종" in table and "24조합 정산" in table
+    assert "2.78" in table and "1.62" in table
+    assert "-" in next(line for line in table.splitlines() if "401" in line)
 
 
 def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkeypatch):

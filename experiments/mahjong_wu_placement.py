@@ -47,7 +47,10 @@ def cached(path, job, moves):
         if "forecast.rival_rank_logits" in a:
             raw = a["forecast.rival_rank_logits"][rows, selected]
             rivals = torch.as_tensor(raw).float().softmax(-1).numpy()
-        return values, a["greedy"][rows], choices, selected, rivals
+        orders = None
+        if "forecast.rank_order_logits" in a:
+            orders = a["forecast.rank_order_logits"][rows, selected, 0]
+        return values, a["greedy"][rows], choices, selected, rivals, orders
 
 
 def representative(view, index):
@@ -94,7 +97,7 @@ def replay(data, moves, model, batch):
         representative(view, move["index"])
         for view, move in zip(views, moves.values(), strict=True)
     ]
-    rows, greedy, rivals = [], [], []
+    rows, greedy, rivals, orders = [], [], [], []
     with wt_batch.feature_backend("cpu"):
         for start in range(0, len(views), batch):
             part = views[start : start + batch]
@@ -112,6 +115,11 @@ def replay(data, moves, model, batch):
                     ix, selected[start : start + len(part)]
                 ]
                 rivals.append(raw.float().softmax(-1).cpu().numpy())
+            if forecast.rank_order_logits is not None:
+                raw = forecast.rank_order_logits[
+                    ix, selected[start : start + len(part)], 0
+                ]
+                orders.append(raw.float().cpu().numpy())
             greedy.extend(
                 choose_greedy(v.choices, scores[: len(v.choices)], model)
                 for v, scores in zip(part, logits.float().cpu(), strict=True)
@@ -123,6 +131,7 @@ def replay(data, moves, model, batch):
         choices,
         selected,
         np.concatenate(rivals) if rivals else None,
+        np.concatenate(orders) if orders else None,
     )
 
 
@@ -163,7 +172,16 @@ def reward_accuracy(rows, judge):
 
 def extract(data, moves, forecasts):
     match = data["match"]
-    rows, greedy, choices, selected, rivals = forecasts
+    rows, greedy, choices, selected, rivals, orders = forecasts
+    if orders is not None:
+        if orders.shape != (len(rows), 24) or not np.isfinite(orders).all():
+            raise ValueError(f"순위 조합 로짓 오류  {match['seed']}")
+        # Actor rows start at the acting seat. GRP rows start at initial East.
+        ranks = list(match["ranks"])
+        targets = [
+            placement.ORDERS.index(tuple(ranks[k:] + ranks[:k])) for k in range(4)
+        ]
+        order_nll = -torch.as_tensor(orders).double().log_softmax(-1).numpy()
     if rivals is not None and (
         rivals.shape != (len(rows), 3, 2, 4) or not np.isfinite(rivals).all()
     ):
@@ -228,6 +246,7 @@ def extract(data, moves, forecasts):
             else None,
             after,
             (final, settled[deal], rivals[i]) if rivals is not None else None,
+            (targets[0], order_nll[i, targets[seat]]) if orders is not None else None,
         )
 
 
@@ -265,17 +284,32 @@ def paired_interval(seeds, differences):
     return np.quantile(delta, [0.025, 0.975]).tolist()
 
 
-def boundaries(seeds, seats, y, before, action, after, judge, current=None):
+def boundaries(seeds, seats, y, before, action, after, judge, current=None, joint=None):
     """One common set of actions. Never reveal a terminal result to the GRP."""
     ix = np.array([i for i, board in enumerate(after) if board is not None], dtype=int)
     if not len(ix):
         return {}
     boards, inv = np.unique([after[i] for i in ix], axis=0, return_inverse=True)
-    post = judge(torch.as_tensor(boards)).ranks.numpy()[inv, seats[ix]].astype(float)
+    settled = judge(torch.as_tensor(boards))
+    post = settled.ranks.numpy()[inv, seats[ix]].astype(float)
     truth = y[ix]
     utility = np.asarray(WU_UTILITY) / 1000
     errors = {}
     report = {}
+    if joint is not None:
+        pre, pre_indices, targets, actor_nll = joint
+        targets = targets[ix]
+        a = -pre.double().log_softmax(-1).numpy()[pre_indices[ix], targets]
+        b = -settled.order_logits.double().log_softmax(-1).numpy()[inv, targets]
+        p = actor_nll[ix]
+        report["orders"] = {
+            "n": len(ix),
+            "before": float(a.mean()),
+            "action": float(p.mean()),
+            "after": float(b.mean()),
+            "action_minus_before_ci": paired_interval(seeds[ix], p - a),
+            "after_minus_action_ci": paired_interval(seeds[ix], b - p),
+        }
     for key, pred in (("before", before[ix]), ("action", action[ix]), ("after", post)):
         errors[key] = (pred[:, 3] - (truth == 3)) ** 2
         report[key] = dict(
@@ -306,7 +340,7 @@ def hand_accuracy(pred, truth, current, seeds):
 
 @torch.inference_mode()
 def summarize(observations, judge):
-    seeds, boards, seats, y, p, tags, matched, hand, after, rivals = zip(
+    seeds, boards, seats, y, p, tags, matched, hand, after, rivals, orders = zip(
         *observations, strict=True
     )
     has_hand = np.array([row is not None for row in hand])
@@ -318,8 +352,15 @@ def summarize(observations, judge):
         "현재 순위": torch.eye(4)[current],
         "진행도": torch.stack([grp.proxy(x, u.tolist())[1] for u in torch.eye(4)], -1),
     }
+    joint = None
     if judge is not None and judge != grp.PROGRESS:
-        estimates["GRP"] = judge(x).ranks
+        prediction = judge(x)
+        estimates["GRP"] = prediction.ranks
+        if any(o is not None for o in orders):
+            if any(o is None for o in orders):
+                raise ValueError("한 대결에 좌석별 순위와 24조합 기록이 섞여 있습니다")
+            targets, nll = zip(*orders, strict=True)
+            joint = prediction.order_logits, inv, np.asarray(targets), np.asarray(nll)
     baseline = {k: v.numpy()[inv, seats].astype(float) for k, v in estimates.items()}
     groups = defaultdict(list)
     for i, names in enumerate(tags):
@@ -363,6 +404,7 @@ def summarize(observations, judge):
             after,
             judge,
             current=baseline["현재 순위"].argmax(1),
+            joint=joint,
         )
     if any(v is not None for v in rivals):
         if any(v is None for v in rivals):
@@ -469,6 +511,10 @@ def display(reports):
                     f"국 정산 적중  국 시작 순위 유지 {h['current_top1']:.1%}  WU {h['top1']:.1%}  차이 {100 * (h['top1'] - h['current_top1']):+.2f}%p"
                 )
         if b := report.get("boundaries"):
+            if order := b.get("orders"):
+                print(
+                    f"반장 최종 24조합 NLL  마지막 국 제외 {order['n']:,}건  국 전 GRP {order['before']:.4f}  WU {order['action']:.4f}  국 후 GRP {order['after']:.4f}"
+                )
             print(
                 f"반장 최종 적중  마지막 국 제외 {b['action']['n']:,}건  국 전 GRP {b['before']['top1']:.1%}  WU {b['action']['top1']:.1%}  국 후 GRP {b['after']['top1']:.1%}"
             )

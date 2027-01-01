@@ -51,10 +51,16 @@ def test_masked_copies_use_first_equivalent_preserving_red_drawn_and_declaration
 
 
 @pytest.mark.parametrize(
-    "dual,all_seats", [(False, False), (True, False), (True, True)]
+    "dual,all_seats,joint",
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, True, True),
+    ],
 )
 def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats(
-    dual, all_seats, tmp_path, monkeypatch, capsys
+    dual, all_seats, joint, tmp_path, monkeypatch, capsys
 ):
     folder = tmp_path / "arena-progress" / "0176" / "mahjax"
     folder.mkdir(parents=True)
@@ -139,6 +145,11 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
                 logits[..., j, 0, match["ranks"][other] - 1] = 5
                 logits[..., j, 1, placement.index(scores, other)] = 5
             extra["forecast.rival_rank_logits"] = logits
+        if joint:
+            order = match["ranks"][seat:] + match["ranks"][:seat]
+            votes = np.zeros((4, 2, 2, 24))
+            votes[0, 1, 0, placement.ORDERS.index(tuple(order))] = 8
+            extra["forecast.rank_order_logits"] = votes
         audit.pack(
             tmp_path / "audit-0176" / "mahjax" / (stem + ".npz"),
             meta=audit.encoded(meta),
@@ -174,6 +185,11 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
     assert info["reward"]["n"] == 8  # 2 nonterminal hands × (1 + 3 WU seats)
     assert info["reward"]["mse_gain_ci"] is None
     bounds = info["boundaries"]
+    assert ("orders" in bounds) == joint
+    if joint:
+        assert bounds["orders"]["n"] == 2
+        assert bounds["orders"]["action"] == pytest.approx(np.log1p(23 * np.exp(-8)))
+        assert bounds["orders"]["action_minus_before_ci"] is None
     assert [bounds[k]["n"] for k in ("before", "action", "after")] == [2, 2, 2]
     assert bounds["action"]["brier4"] == pytest.approx((0.3**2 + 0.7**2) / 2)
     assert bounds["before"]["after_delta4_ci"] is None
@@ -205,6 +221,7 @@ def test_rank_report_from_archive_matches_actual_move_excludes_exact_and_repeats
         output = capsys.readouterr().out
         assert "국 시작 유지" in output and "국 후 GRP" in output and "-50.00" in output
         assert ("mahjax@176 상대" in output) == all_seats
+        assert ("24조합" in output) == joint
         if all_seats:
             analysis.rank_boundaries([record], True)
             detail = capsys.readouterr().out
@@ -459,3 +476,55 @@ def test_four_seat_rank_trials_preserve_ties_and_terminal_mask():
             torch.testing.assert_close(
                 loss[j], (costs[0, j] + torch.stack(expected).mean()) / 2
             )
+
+
+def test_order_loss_tracks_rivals_masks_unfinished_and_marginalizes_old_trials():
+    code = placement.trial_code([220, 230, 220, 200], 2, 1, False, True)
+    # An unfinished trial, a terminal trial, a legacy own-only trial, the
+    # played action repeated in PRISM, and empty padding.
+    trials = torch.tensor([[[1, code], [2, code | 4], [3, 4], [0, code | 4], [-1, -1]]])
+    targets = torch.tensor([[0, 1, 2, 3]])
+    logits = torch.arange(96, dtype=torch.float).view(1, 4, 24).div(10).requires_grad_()
+    scores = torch.zeros(1, 4, 4, 4)
+    costs = -logits[0].log_softmax(-1)
+    trial_index = placement.ORDERS.index((2, 4, 3, 1))
+    for final in (False, True):
+        _, loss = placement.rank_loss(
+            scores, torch.tensor([0]), targets, trials, final=final, joint=logits
+        )
+        alternatives = [costs[2, trial_index], -torch.logsumexp(-costs[3, :6], 0)]
+        if not final:
+            alternatives.append(costs[1, trial_index])
+        expected = (costs[0, 0] + torch.stack(alternatives).mean()) / 2
+        torch.testing.assert_close(loss, expected)
+        (grad,) = torch.autograd.grad(loss, logits)
+        assert grad.isfinite().all()
+        assert bool(grad[0, 1].any()) == (not final)
+    # Swapping two rivals leaves the acting seat first, but changes the label.
+    _, swapped = placement.rank_loss(
+        scores, torch.tensor([0]), torch.tensor([[0, 2, 1, 3]]), joint=logits
+    )
+    torch.testing.assert_close(swapped, costs[0, placement.ORDERS.index((1, 3, 2, 4))])
+    assert swapped != costs[0, 0]
+    _, missing = placement.rank_loss(
+        scores, torch.tensor([0]), torch.full_like(targets, -1), joint=logits
+    )
+    assert missing == 0
+    assert not torch.autograd.grad(missing, logits)[0].any()
+
+
+def test_actor_order_loss_matches_grp_for_every_order_and_acting_seat():
+    labels = torch.tensor(placement.ORDERS) - 1
+    orders = grp.GlobalReward("global").orders
+    scores = torch.randn(24, 4, 4, requires_grad=True)
+    absolute = torch.einsum("bsr,ksr->bk", scores, orders)
+    ce = torch.nn.functional.cross_entropy(absolute, torch.arange(24))
+    gradient = torch.autograd.grad(ce, scores)[0]
+    marginals = torch.einsum("bk,ksr->bsr", absolute.softmax(-1), orders)
+    for seat in range(4):
+        relative = placement.order_logits(scores.roll(-seat, 1), orders)
+        loss = placement._order_nll(relative[:, None], labels.roll(-seat, 1)[:, None])
+        torch.testing.assert_close(loss, ce)
+        torch.testing.assert_close(torch.autograd.grad(loss, scores)[0], gradient)
+        ranks = placement.rank_marginals(relative, orders)
+        torch.testing.assert_close(ranks.roll(seat, 1), marginals)

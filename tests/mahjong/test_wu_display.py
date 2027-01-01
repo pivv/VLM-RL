@@ -10,6 +10,7 @@ import pytest
 
 from experiments import mahjong_wu as wu
 from experiments import mahjong_wu_display as display
+from experiments import mahjong_wu_monitor as monitor
 from experiments import mahjong_wu_sample as sample
 from experiments.rollout_pool import Pool
 from experiments.run_storage import write_json
@@ -726,6 +727,10 @@ def test_selfplay_watch_counts_offers_and_only_committed_normal_rows(
     assert "선언 통과 후 방총률 14.3% 50.0% 22.2%" in view
     assert "상대 리치 안전패 선택 75.0% 75.0% 75.0%" in view
     assert "학습 표본 5회 AUC 텐파이 0.920" in view
+    monitor.training(rows[:5], {}, "actor", False, 2, compact=True)
+    summary = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "첫 보류 후 선언율 100.0% 50.0% 66.7%" in summary
+    assert "선언/(선언+보류)" not in summary
     monkeypatch.setattr(sys, "argv", argv + ["--through", "2"])
     wu.main()
     assert "항목 1회 2회 합산" in " ".join(

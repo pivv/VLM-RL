@@ -2,7 +2,6 @@
 
 import argparse
 import json
-from itertools import permutations
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +10,7 @@ from torch.nn import functional as F
 
 from vlm_rl.envs.mahjong.env import PublicMove
 from vlm_rl.envs.mahjong.history import EMPTY, FEATURES, finish_hand
-
-ORDERS = tuple(permutations(range(1, 5)))
+from vlm_rl.envs.mahjong.placement import ORDERS
 
 
 def examples(rounds):

@@ -594,7 +594,7 @@ def grp_checks(rows, detail):
 
 def rank_boundaries(rows, detail):
     table, full, rewards = {}, {}, {}
-    hands, final = {}, {}
+    hands, final, orders = {}, {}, {}
     for row in rows:
         name = f"{row['opponent']}@{row['step']}"
         report = row.get("placement", {})
@@ -630,6 +630,15 @@ def rank_boundaries(rows, detail):
         b = row.get("placement", {}).get("boundaries")
         if not b:
             continue
+        if order := b.get("orders"):
+            orders[name] = {
+                "행동": f"{order['n']:,}",
+                "국 전 GRP": f"{order['before']:.4f}",
+                "행동 WU": f"{order['action']:.4f}",
+                "국 후 GRP": f"{order['after']:.4f}",
+                "WU−전 95% CI": _interval(order["action_minus_before_ci"], 4),
+                "후−WU 95% CI": _interval(order["after_minus_action_ci"], 4),
+            }
         final[name] = {
             "행동": f"{b['before']['n']:,}",
             "국 전 순위": f"{b['current_top1']:.1%}" if "current_top1" in b else "-",
@@ -675,6 +684,11 @@ def rank_boundaries(rows, detail):
             "반장 최종 순위 적중 · 마지막 국 제외 · 같은 행동에서 국 전후 순위 유지와 GRP 비교"
         )
         print_table("대상", final)
+    if orders:
+        print(
+            "반장 최종 24조합 NLL · 같은 행동에서 마지막 국 제외 · 낮을수록 좋음 · 시드 쌍 95% CI"
+        )
+        print_table("대상", orders)
     if rewards:
         print(
             "최종 순위 보상 예측 · WU 좌석당 국별 1건 · 마지막 국 제외 · MSE 감소가 양수면 국 후 GRP 개선"

@@ -13,10 +13,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiments.mahjong_rank_probe import ORDERS
 from experiments.run_storage import atomic
 from experiments.run_storage import digest as file_digest
-from vlm_rl.envs.mahjong.placement import BONUS
+from vlm_rl.envs.mahjong.placement import BONUS, ORDERS, order_logits, rank_marginals
 
 PROGRESS = "progress"
 # Experimental S recipe. These values are also part of the resume contract.
@@ -151,8 +150,8 @@ class GlobalReward(nn.Module):
             x = torch.cat((context[:, None].expand(-1, 4, -1), players), -1)
             seats = self.seats(self.project(x))
         y = self.read(seats)
-        logits = torch.einsum("bsr,ksr->bk", y[..., :4], self.orders)
-        ranks = torch.einsum("bk,ksr->bsr", logits.softmax(-1), self.orders)
+        logits = order_logits(y[..., :4], self.orders)
+        ranks = rank_marginals(logits, self.orders)
         delta = 10000 * y[..., 4]
         # The current deposits are eventually assigned, including on a draw.
         delta = delta - delta.mean(1, keepdim=True) + pot[:, None] / 4

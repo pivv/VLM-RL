@@ -504,6 +504,8 @@ class Prediction(NamedTuple):
     hand_rank_logits: torch.Tensor | None = None
     # Clockwise from the acting seat, then final/hand-end, then 1st through 4th.
     rival_rank_logits: torch.Tensor | None = None
+    # Optional 24-way joint training logits for each action and horizon.
+    rank_order_logits: torch.Tensor | None = None
 
 
 def evidence(rows, candidates):

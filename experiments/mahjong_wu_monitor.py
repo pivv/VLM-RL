@@ -250,7 +250,9 @@ def settings(out, info, row, detail):
         )
         if info.get("actor_placement"):
             seats = (
-                "네 좌석 (내 자리 50% · 상대 세 자리 합계 50%)"
+                "네 좌석 24조합 (GRP와 같은 순위 분포)"
+                if info.get("joint_ranks")
+                else "네 좌석 (내 자리 50% · 상대 세 자리 합계 50%)"
                 if info.get("all_seat_ranks")
                 else "내 좌석"
             )
@@ -310,7 +312,9 @@ def settings(out, info, row, detail):
         add(
             "순위 보조 대상",
             lambda s: (
-                "네 좌석"
+                "네 좌석 24조합"
+                if s.get("joint_ranks")
+                else "네 좌석"
                 if s.get("all_seat_ranks")
                 else "내 좌석"
                 if "all_seat_ranks" in s
@@ -723,6 +727,14 @@ def training(rows, info, section, detail, last, *, compact=False):
                         "rival_hand_rank_nll": "상대 정산 NLL",
                         "aux_rank_nll": "순위 손실",
                     }
+                    if any("order_final_rank_nll" in r for r in recent):
+                        keys.update(
+                            order_final_rank_nll="24조합 최종",
+                            order_hand_rank_nll="24조합 정산",
+                        )
+                        print(
+                            "24조합 행은 조합 NLL 두 시점의 평균으로 학습  내·상대 NLL은 좌석별 확률 기준"
+                        )
             print(
                 "실제 행동과 PRISM 순위 표본의 학습 손실. 실전 확률 검증은 arena rank."
             )

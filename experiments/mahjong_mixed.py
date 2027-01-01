@@ -82,6 +82,7 @@ def policy_from_config(cfg):
                 "public_interaction",
                 "actor_placement",
                 "all_seat_ranks",
+                "joint_ranks",
                 "public_latent",
                 "public_hybrid",
                 "opponent_style",

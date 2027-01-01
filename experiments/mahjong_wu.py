@@ -216,8 +216,15 @@ def preflight(args, mark=print):
     if plan.actor_placement:
         from vlm_rl.envs.mahjong import placement
 
+        target = (
+            "네 좌석 24조합"
+            if plan.joint_ranks
+            else "네 좌석"
+            if plan.all_seat_ranks
+            else "내 좌석"
+        )
         print(
-            f"Actor 끝단 순위 보조  {'네 좌석' if plan.all_seat_ranks else '내 좌석'}  손실 ×{plan.opponent_aux * placement.ACTOR_LOSS_FACTOR:g}  "
+            f"Actor 끝단 순위 보조  {target}  손실 ×{plan.opponent_aux * placement.ACTOR_LOSS_FACTOR:g}  "
             "순위 확률 입력 끔  Actor·Critic 정산 전망 유지"
         )
     elif plan.public_interaction:
@@ -1357,6 +1364,7 @@ def train(args):
                 "grp_inputs": "global" if info["profile"] == "large" else None,
                 "grp_paired_gate": info["profile"] == "large",
                 "all_seat_ranks": info.get("all_seat_ranks", False),
+                "joint_ranks": info.get("joint_ranks", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
                 **sampling,

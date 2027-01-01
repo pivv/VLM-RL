@@ -30,8 +30,8 @@ from .test_wu_ftt import build, cli, mixed, options, ppo, setup
 from .test_wu_responses import READY, build_policy, deal, read
 
 
-def sample():
-    model = build_policy("--public-interaction")
+def sample(*switches):
+    model = build_policy("--public-interaction", *switches)
     x = model._inputs([deal(READY, [31]).observation, deal(READY, [33]).observation])
     return model, x
 
@@ -297,8 +297,10 @@ def test_native_declaration_deals_in_before_a_reply():
     assert truth[0, wu_link.INTERACTION] == -1
 
 
-def test_actor_rank_output_uses_action_rows_and_trains_only_actor():
-    model, x = sample()
+@pytest.mark.parametrize("joint", [False, True])
+def test_actor_rank_output_uses_action_rows_and_trains_only_actor(joint):
+    model, x = sample() if joint else sample("--no-joint-ranks")
+    assert model.joint_ranks is joint
     assert model.actor_placement
     assert model.placement_head.readout.weight.shape == (32, 192)
     assert not hasattr(model, "placement_state")
@@ -338,9 +340,31 @@ def test_actor_rank_output_uses_action_rows_and_trains_only_actor():
     for when in ("hand", "final"):
         mean = sum(metrics[f"seat{i}_{when}_rank_nll"] for i in (1, 2, 3)) / 3
         torch.testing.assert_close(metrics[f"rival_{when}_rank_nll"], mean)
-    torch.testing.assert_close(
-        loss, sum(v for k, v in metrics.items() if not k.startswith("seat")) / 4
-    )
+    if joint:
+        orders = forecast.rank_order_logits
+        assert orders.shape == (*valid.shape, 2, 24)
+        for i, (name, own, labels) in enumerate(
+            (
+                ("final", forecast.rank_logits, [(3, 2, 1, 4), (2, 3, 4, 1)]),
+                ("hand", forecast.hand_rank_logits, [(4, 3, 2, 1), (1, 3, 4, 2)]),
+            )
+        ):
+            all_seats = torch.cat(
+                (own.unsqueeze(2), forecast.rival_rank_logits[..., i, :]), 2
+            )
+            sums = all_seats.softmax(-1).sum(-2)
+            torch.testing.assert_close(sums, torch.ones_like(sums))
+            targets = torch.tensor([placement.ORDERS.index(row) for row in labels])
+            expected = torch.nn.functional.cross_entropy(orders[:, 0, i], targets)
+            torch.testing.assert_close(metrics[f"order_{name}_rank_nll"], expected)
+        torch.testing.assert_close(
+            loss, (metrics["order_hand_rank_nll"] + metrics["order_final_rank_nll"]) / 2
+        )
+    else:
+        assert forecast.rank_order_logits is None
+        torch.testing.assert_close(
+            loss, sum(v for k, v in metrics.items() if not k.startswith("seat")) / 4
+        )
     loss.backward()
     assert model.placement_head.readout.weight.grad.abs().sum(1).gt(0).all()
     assert model.placement_head.readout.weight.grad.abs().sum() > 0
@@ -756,9 +780,11 @@ def test_all_seat_rank_resume_keeps_actor_and_adam_history(switches):
         for p in head.parameters():
             p.grad = torch.ones_like(p)
         opt.step()
-    saved = dict(
-        config=before, policy=old.state_dict(), optimizer=deepcopy(opt.state_dict())
-    )
+    saved = {
+        "config": before,
+        "policy": old.state_dict(),
+        "optimizer": deepcopy(opt.state_dict()),
+    }
     after = options.settings(cli("--ftt-model"), 2, run, completed=399)
     cfg = ppo.training_config(build(after))
     assert cfg["all_seat_ranks"] and ppo.compatible_resume(before, cfg, completed=399)
@@ -787,3 +813,44 @@ def test_all_seat_rank_resume_keeps_actor_and_adam_history(switches):
     torch.testing.assert_close(before_logits, after_logits)
     torch.testing.assert_close(prev.placement_features, new.placement_features)
     assert prev.rival_rank_logits is None and new.rival_rank_logits is not None
+
+
+@pytest.mark.parametrize(
+    "switches", [(), ("--public-latent",), ("--public-latent", "--public-hybrid")]
+)
+def test_joint_rank_resume_reuses_four_seat_actor_and_adam(switches):
+    run = setup("--ftt-model", "--public-interaction", "--no-joint-ranks", *switches)
+    run.pop("joint_ranks")
+    before = ppo.training_config(build(run))
+    assert "joint_ranks" not in before and before["all_seat_ranks"]
+    old = mixed.policy_from_config(before).eval()
+    opt = SettlementAdam(old.parameters(), lr=0.001)
+    old.placement_head.readout.weight.grad = torch.ones_like(
+        old.placement_head.readout.weight
+    )
+    opt.step()
+    saved = {
+        "config": before,
+        "policy": old.state_dict(),
+        "optimizer": deepcopy(opt.state_dict()),
+    }
+    after = options.settings(cli("--ftt-model"), 2, run, completed=431)
+    cfg = ppo.training_config(build(after))
+    assert cfg["joint_ranks"] and ppo.compatible_resume(before, cfg, completed=431)
+    model = mixed.policy_from_config(cfg).eval()
+    ppo.upgrade_opponent_style(model, saved)
+    model.load_state_dict(saved["policy"], strict=True)
+    assert "placement_head.orders" not in model.state_dict()
+    migrated = SettlementAdam(model.parameters(), lr=0.001)
+    migrated.load_state_dict(saved["optimizer"])
+    torch.testing.assert_close(
+        opt.state[old.placement_head.readout.weight],
+        migrated.state[model.placement_head.readout.weight],
+    )
+    x = model._inputs([deal(READY, [31]).observation])
+    with torch.no_grad():
+        old_logits, _, prev = old(x, actor_only=True, forecast_predictions=True)
+        new_logits, _, new = model(x, actor_only=True, forecast_predictions=True)
+    torch.testing.assert_close(old_logits, new_logits)
+    assert prev.rank_order_logits is None
+    assert new.rank_order_logits.shape[-2:] == (2, 24)
