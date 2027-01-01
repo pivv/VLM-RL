@@ -296,6 +296,8 @@ def settings(out, info, row, detail):
             "GRP 학습",
             lambda s: "점수차·지속" if s.get("grp_continual") else "기존" if s else "-",
         )
+    if any(s.get("grp_paired_gate") for s in sources.values()):
+        add("GRP 채택", lambda s: "2SE·단조성" if s.get("grp_paired_gate") else "-")
     if info.get("actor_placement"):
         add(
             "순위 보조 대상",
@@ -390,6 +392,112 @@ def settings(out, info, row, detail):
                 print("기록 없음")
 
 
+def _grp_result(check):
+    if check.get("rollback"):
+        return "복귀+AdamW" if check["rollback"] == "adamw" else "가중치 복귀"
+    if check["candidate_rmse"] is None:
+        return "첫 학습"
+    if check["accepted"]:
+        return "채택"
+    return {
+        "worse": "오차 악화",
+        "monotonicity": "단조성 초과",
+        "hold": "차이 작음",
+    }.get(check.get("decision"), "유지")
+
+
+def _grp_summary(checks, normal, current, window):
+    step, latest = checks[-1]
+    adopted = next(((s, c) for s, c in reversed(checks) if c["accepted"]), None)
+    if adopted and isinstance(current, dict):
+        start, c = adopted
+        after = [v for s, v in checks if s > start and "decision" in v]
+        count = sum(v["held_matches"] for v in after)
+        print(
+            f"최근 채택  저장 {start}회  일반 {c['normal_matches']:,}반장 시점"
+            f"  이후 일반 {sum(r['iteration'] > start for r in normal)}갱신"
+            f"  채택 당시 RMSE {c['previous_rmse']:,.1f} → {c['candidate_rmse']:,.1f}점"
+        )
+        if count:
+            rmse = (
+                sum(v["held_matches"] * v["previous_rmse"] ** 2 for v in after) / count
+            ) ** 0.5
+            print(
+                f"현역 채택 이후 새 표본  {count:,}반장  최종 순위 보상 RMSE {rmse:,.1f}점"
+            )
+        elif "decision" in c:
+            print("현역 채택 이후 새 표본 검증 대기")
+    elif not isinstance(current, dict):
+        print("첫 GRP 채택 대기  진행도 사용")
+    else:
+        print("이전 저장본에서 이어받은 GRP  채택 회차 기록 없음")
+    if "decision" not in latest:
+        return
+    recent = [c for _, c in checks[-window:] if "decision" in c]
+    print(
+        f"최근 검증 {len(recent)}회 중 채택 {sum(c['accepted'] for c in recent)}회"
+        f"  단조성 초과 {sum(c['decision'] == 'monotonicity' for c in recent)}회"
+        f"  복귀 {sum(bool(c['rollback']) for c in recent)}회"
+        f"  저장 {step}회  {_grp_result(latest)}  GRP LR {latest['lr']:g}"
+    )
+    predicted = sum(r.get("branch_grp_predicted", 0) for r in normal[-window:])
+    terminal = sum(r.get("branch_grp_terminal", 0) for r in normal[-window:])
+    if predicted + terminal:
+        print(
+            f"PRISM 분기 정산  미종료 추정 {predicted:,}건 ({predicted / (predicted + terminal):.1%})"
+            f"  반장 종료 실측 {terminal:,}건"
+        )
+
+
+def _grp_decisions(checks, detail):
+    def display_rate(k, n):
+        return f"{k / n:.3%}" if n else "-"
+
+    def rate(c, key):
+        return _number((c.get(key) or {}).get("rate"), ".3%")
+
+    print(
+        "반장별 MSE 차이(후보−현역, 천점²)  2표준오차 초과 개선 시 채택 검토  3연속 악화 시 현역 복귀"
+    )
+    print(
+        "1천·4천·1만2천점 이동  받고 하락·내고 상승 합산  한도는 현역 위반률 ×1.5와 0.5% 중 큰 값"
+    )
+    display.print_table(
+        "저장",
+        {
+            str(step): {
+                "MSE 차이": _number(c["paired_mse_delta"], "+.3f"),
+                "±2SE": _number(
+                    2 * c["paired_mse_se"] if c["paired_mse_se"] is not None else None
+                ),
+                "현역 위반": rate(c, "previous_probe"),
+                "후보 위반": rate(c, "candidate_probe"),
+                "한도": _number(c["violation_limit"], ".3%"),
+                "연속 악화": str(c["worse_streak"]),
+                "판정": _grp_result(c),
+            }
+            for step, c in checks
+        },
+    )
+    if not detail:
+        return
+    table = {}
+    for step, c in checks:
+        for label, key in (("현역", "previous_probe"), ("후보", "candidate_probe")):
+            for points, t in (c.get(key) or {}).get("by_points", {}).items():
+                n = t["n"]
+                table[f"{step} {label} {int(points):,}점"] = {
+                    "이동": f"{n:,}",
+                    "받고 하락": display_rate(t["drops"], n),
+                    "내고 상승": display_rate(t["rises"], n),
+                    "순위 상승": f"{t['climbs']:,}",
+                    "순위 상승 중 하락": display_rate(t["climb_drops"], t["climbs"]),
+                }
+    if table:
+        print("금액별 진단  합산 위반률만 채택에 사용")
+        display.print_table("저장·모델·이동액", table)
+
+
 def training(rows, info, section, detail, last, *, compact=False):
     from experiments import mahjong_wu as wu
 
@@ -442,6 +550,21 @@ def training(rows, info, section, detail, last, *, compact=False):
             prism.history(rows)
         return
     if section == "grp":
+        current = next(
+            (
+                r["placement_source"]
+                for r in reversed(rows)
+                if r.get("placement_source")
+            ),
+            None,
+        )
+        checks = [
+            (r["iteration"], r["grp_validation"])
+            for r in rows
+            if r.get("grp_validation")
+        ]
+        if checks:
+            _grp_summary(checks, normal, current, window)
         measured = [r for r in normal[-window:] if r.get("west_sample")]
         if measured:
             games = sum(r["west_sample"] for r in measured)
@@ -459,24 +582,11 @@ def training(rows, info, section, detail, last, *, compact=False):
             print(
                 f"유국만관 정산  일반 {len(draws)}갱신  {sum(r.get('draws.nm', 0) for r in draws):,}/{sum(r['rounds'] for r in draws):,}국"
             )
-        current = next(
-            (
-                r["placement_source"]
-                for r in reversed(rows)
-                if r.get("placement_source")
-            ),
-            None,
-        )
         print(
             "GRP 순위 보상 검증  현재",
             current["file"] if isinstance(current, dict) else current or "-",
             "  RMSE(점)는 낮을수록 좋음",
         )
-        checks = [
-            (r["iteration"], r["grp_validation"])
-            for r in rows
-            if r.get("grp_validation")
-        ]
         if not checks:
             print("저장된 GRP 검증 없음")
             return
@@ -496,9 +606,10 @@ def training(rows, info, section, detail, last, *, compact=False):
                 f"보상용 {source}  점수차 GRP 지속 학습 누적 {latest['candidate_trained'] + latest['train_matches']:,}반장"
                 f"  연속 미채택 {latest['rejected']}회"
             )
-            print(
-                "새 반장 전체 검증 후 같은 표본 학습  후보 RMSE < 현역이면 교체  미채택 시에도 학습 유지"
-            )
+            if "decision" not in latest:
+                print(
+                    "새 반장 전체 검증 후 같은 표본 학습  후보 RMSE < 현역이면 교체  미채택 시에도 학습 유지"
+                )
             if missing := sum(c.get("unavailable_matches", 0) for _, c in continual):
                 print(f"이전 저장본에 남지 않은 {missing:,}반장은 제외")
         display.print_table(
@@ -513,15 +624,14 @@ def training(rows, info, section, detail, last, *, compact=False):
                     "진행도": f"{c['progress_rmse']:,.1f}",
                     "현역": f"{c['previous_rmse']:,.1f}",
                     "후보": _number(c["candidate_rmse"], ",.1f"),
-                    "채택": "첫 학습"
-                    if c["candidate_rmse"] is None
-                    else "예"
-                    if c["accepted"]
-                    else "유지",
+                    "결과": _grp_result(c),
                 }
                 for step, c in checks
             },
         )
+        if gated := [(s, c) for s, c in continual if "decision" in c]:
+            _grp_decisions(gated, detail)
+        continual = [(s, c) for s, c in continual if "decision" not in c]
         if continual:
             print("반장별 MSE 차이(후보−현역, 천점²)와 표준오차  음수면 후보 우세")
             print("타가에게서 1,000점 받아 순위 상승 시 기대 보상 하락률  네 좌석 기준")

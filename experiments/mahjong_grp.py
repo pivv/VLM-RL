@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -28,6 +29,10 @@ WU_SELF_GRP = {
     "lr": 0.0002,
     "seed": 1223,
 }
+TRANSFER_POINTS = (1000, 4000, 12000)
+TRANSFER_TOLERANCE = 0.01
+PROBE_BOARDS = 4096
+ROLLBACK_STREAK = 3
 
 
 def archive(out, data):
@@ -266,23 +271,70 @@ def _warm_start(model, active):
     model.load_state_dict(weights)
 
 
-def _climbs(x):
-    """Same legal +1,000 transfers as arena grp, restricted to rank gains."""
+def _transfers(x, points):
+    """All ordered transfers that keep the match alive and deposits fixed."""
     scores = x[:, 3:]
-    # Unique keys preserve initial East priority on ties. The receiver gains
-    # 1,000 against everyone and a further 1,000 against the paying seat.
+    # Unique keys preserve initial East priority on ties.
     keys = 4 * scores - torch.arange(4, device=x.device)
     gap = keys[:, None, :] - keys[:, :, None]
-    passed = (gap > 0) & (gap < 4000)
-    climbs = passed.any(-1, keepdim=True) | ((gap > 0) & (gap < 8000))
-    legal = (gap != 0) & (scores[:, None, :] >= 1000)
-    legal &= ((x[:, 1, None] < x[:, 0, None]) | (scores + 1000 < 30000))[:, :, None]
-    i, receiver, payer = (legal & climbs).nonzero(as_tuple=True)
+    passed = (gap > 0) & (gap < 4 * points)
+    climbs = passed.any(-1, keepdim=True) | ((gap > 0) & (gap < 8 * points))
+    legal = (gap != 0) & (scores[:, None, :] >= points)
+    legal &= ((x[:, 1, None] < x[:, 0, None]) | (scores + points < 30000))[:, :, None]
+    i, receiver, payer = legal.nonzero(as_tuple=True)
     changed = x[i]
     row = torch.arange(len(i), device=x.device)
-    changed[row, 3 + receiver] += 1000
-    changed[row, 3 + payer] -= 1000
-    return i, receiver, changed
+    changed[row, 3 + receiver] += points
+    changed[row, 3 + payer] -= points
+    return i, receiver, payer, changed, climbs[i, receiver, payer]
+
+
+def _probe(judge, boards, before, utility):
+    """Each transfer checks both seats. Only the pooled rate affects selection."""
+    by_points = {}
+    for points in TRANSFER_POINTS:
+        i, receiver, payer, changed, climbs = _transfers(boards, points)
+        after = (
+            torch.cat([placement(judge, b, utility) for b in changed.split(8192)])
+            if len(i)
+            else before[:0]
+        )
+        delta = after - before[i]
+        row = torch.arange(len(i), device=i.device)
+        drops = delta[row, receiver] < -TRANSFER_TOLERANCE
+        rises = delta[row, payer] > TRANSFER_TOLERANCE
+        down, up, gains, wrong = torch.stack(
+            [drops.sum(), rises.sum(), climbs.sum(), (drops & climbs).sum()]
+        ).tolist()
+        by_points[str(points)] = {
+            "n": len(i),
+            "drops": down,
+            "rises": up,
+            "climbs": gains,
+            "climb_drops": wrong,
+        }
+    checks = 2 * sum(s["n"] for s in by_points.values())
+    violations = sum(s["drops"] + s["rises"] for s in by_points.values())
+    return {
+        "by_points": by_points,
+        "checks": checks,
+        "rate": violations / checks if checks else None,
+    }
+
+
+def _decision(delta, se, rate, limit):
+    """Use match-paired errors. A tie, even at zero SE, keeps the incumbent."""
+    if delta is None:
+        return "first"
+    if se is None:
+        return "hold"
+    if delta > 2 * se:
+        return "worse"
+    if delta < -2 * se:
+        if rate is not None and rate > limit:
+            return "monotonicity"
+        return "accept"
+    return "hold"
 
 
 class SelfGRP:
@@ -379,40 +431,63 @@ class SelfGRP:
         target = x.new_tensor(self.utility, dtype=torch.float32)[
             x.new_tensor(ORDERS)[order] - 1
         ]
-        i, receiver, changed = _climbs(x)
         lengths = x.new_tensor([len(g["boundaries"]) for g in games])
+        # Isolate probe sampling from PPO and GRP minibatch shuffling.
+        rng = torch.Generator().manual_seed(cfg["seed"] + state["seen"])
+        sample = torch.randperm(len(x), generator=rng)[:PROBE_BOARDS].to(x.device)
+        boards = x[sample]
 
         def assess(judge):
-            def expected(boards):
-                return torch.cat(
-                    [placement(judge, b, self.utility) for b in boards.split(8192)]
-                )
-
-            pred = expected(x)
+            pred = torch.cat([placement(judge, b, self.utility) for b in x.split(8192)])
             error = (pred.double() - target).square().mean(1)
             # A hanchan has a single final outcome. Keep its seats and hands
             # together when pairing errors, including repeated dealer turns.
             mse = torch.segment_reduce(error, "mean", lengths=lengths)
-            drops = 0
-            if len(i) and judge != PROGRESS:
-                after = expected(changed).gather(1, receiver[:, None]).flatten()
-                drops = int(((after - pred[i, receiver]) < -0.01).sum())
-            return mse, drops
+            probe = (
+                None
+                if judge == PROGRESS
+                else _probe(judge, boards, pred[sample], self.utility)
+            )
+            return mse, probe
 
         baseline, _ = assess(PROGRESS)
-        old_mse, old_drops = assess(active) if active is not None else (baseline, None)
+        old_mse, previous_probe = (
+            assess(active) if active is not None else (baseline, None)
+        )
         previous = float(old_mse.mean().sqrt())
         # An untrained or just-converted model must first see a training cohort.
-        candidate = drops = mean_delta = se = None
+        candidate = probe = mean_delta = se = None
         if saved:
-            new_mse, drops = assess(model)
+            new_mse, probe = assess(model)
             candidate = float(new_mse.mean().sqrt())
             delta = (new_mse - old_mse) / 1e6  # squared thousands of points
             mean_delta = float(delta.mean())
             if len(delta) > 1:
                 se = float(delta.std() / len(delta) ** 0.5)
-        accepted = candidate is not None and candidate < previous
+        # Epsilon-Prism v760's pooled tolerance, without per-amount gates.
+        previous_rate = previous_probe and previous_probe["rate"]
+        limit = max(0.005, 1.5 * (previous_rate or 0))
+        decision = _decision(mean_delta, se, probe and probe["rate"], limit)
+        accepted = decision == "accept"
         rejected = saved.get("rejected", 0) + 1 if saved and not accepted else 0
+        streak = (
+            saved.get("worse_streak", 0) + 1
+            if decision == "worse" and active is not None
+            else 0
+        )
+        rollback = None
+        if streak >= ROLLBACK_STREAK:
+            _warm_start(model, active)
+            if "active_optimizer" in state:
+                # Optimizer.load_state_dict can share tensors on the same device.
+                opt.load_state_dict(deepcopy(state["active_optimizer"]))
+                rollback = "adamw"
+            else:
+                # Before the first promotion under this policy only the
+                # evaluator weights exist. Do not reuse the rejected moments.
+                opt.state.clear()
+                rollback = "weights"
+        rollbacks = saved.get("rollbacks", 0) + int(rollback is not None)
         report = {
             "iteration": iteration,
             "normal_matches": state["seen"],
@@ -427,16 +502,22 @@ class SelfGRP:
             "accepted": accepted,
             "rejected": rejected,
             "candidate_trained": saved.get("matches", 0),
-            "climbs": len(i),
-            "previous_drops": old_drops,
-            "candidate_drops": drops,
+            "decision": decision,
+            "probe_boards": len(boards),
+            "previous_probe": previous_probe,
+            "candidate_probe": probe,
+            "violation_limit": limit,
+            "worse_streak": streak,
+            "rollback": rollback,
+            "rollbacks": rollbacks,
+            "lr": opt.param_groups[0]["lr"],
             "initial": "learner" if saved else active.inputs if active else "new",
             "unavailable_matches": state["seen"] - state["last_fit"] - len(games),
         }
-        # Publish the exact pre-update weights. The learner continues even
-        # after rejection, independently of the immutable scoring checkpoint.
+        # Keep scoring weights and their optimizer at the same pre-update step.
         if report["accepted"]:
             self._publish(model, report)
+            state["active_optimizer"] = deepcopy(opt.state_dict())
         generator = torch.Generator(device=self.device).manual_seed(
             cfg["seed"] + state["seen"]
         )
@@ -456,6 +537,8 @@ class SelfGRP:
             "optimizer": opt.state_dict(),
             "matches": report["candidate_trained"] + len(games),
             "rejected": rejected,
+            "worse_streak": 0 if rollback else streak,
+            "rollbacks": rollbacks,
         }
         state["last_fit"] = state["seen"]
         # practice_contexts samples the last 64 matches. These rows are never

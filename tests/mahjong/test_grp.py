@@ -339,7 +339,7 @@ def test_wu_grp_score_gaps_dealer_schedule_and_smooth_ties():
     torch.testing.assert_close(pred.ranks.sum(1), torch.ones(len(x), 4))
 
 
-def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path):
+def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path, monkeypatch):
     from experiments import mahjong_grp as grp
     from experiments import mahjong_recovery as recovery
     from experiments.mahjong_wu_scale import WU_UTILITY
@@ -371,7 +371,29 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path):
         utility=WU_UTILITY,
     )
     before = {k: v.clone() for k, v in online.model.state_dict().items()}
-    second = online.refresh(2)
+    # Repeated identical outcomes encourage a nonmonotone seat shortcut.
+    # Check the veto separately, then drive a known-good promotion and resume.
+    rejected = grp.SelfGRP(
+        tmp_path,
+        grp.WU_SELF_GRP,
+        recovery.recover(tmp_path)["self_grp"],
+        utility=WU_UTILITY,
+    )
+    bad = rejected.refresh(2)
+    assert bad["candidate_rmse"] < bad["previous_rmse"]
+    assert bad["decision"] == "monotonicity" and not bad["accepted"]
+    assert rejected.source() == grp.PROGRESS
+    original = grp.placement
+
+    def calibrated(model, x, utility):
+        if model == grp.PROGRESS:
+            return original(model, x, utility)
+        return torch.tensor([15000.0, 0.0, 30000.0, -45000.0]) + x[:, 3:] - 25000
+
+    with monkeypatch.context() as patch:
+        patch.setattr(grp, "placement", calibrated)
+        second = online.refresh(2)
+        assert restored.refresh(2) == second
     assert second["candidate_trained"] == 8192
     assert second["held_matches"] == second["train_matches"] == 64
     assert second["accepted"]
@@ -379,7 +401,8 @@ def test_wu_grp_prequential_full_batch_persistence_and_promotion(tmp_path):
     assert frozen.inputs == "gaps"
     torch.testing.assert_close(frozen.state_dict(), before, rtol=0, atol=0)
     assert not torch.equal(frozen.project.weight, online.model.project.weight)
-    assert restored.refresh(2) == second
+    assert second["candidate_probe"]["rate"] == 0
+    assert int(online.state["active_optimizer"]["state"][0]["step"]) == 64
     torch.testing.assert_close(
         online.state["learner"], restored.state["learner"], rtol=0, atol=0
     )
@@ -436,7 +459,8 @@ def test_wu_grp_old_active_kept_while_converting_pending_data(tmp_path):
     )
 
 
-def test_wu_grp_score_transfers_match_arena():
+@pytest.mark.parametrize("points", [1000, 4000, 12000])
+def test_wu_grp_score_transfers_match_arena(points):
     from experiments import mahjong_grp as grp
     from experiments import mahjong_wu_grp_audit as audit
     from experiments.mahjong_wu_scale import WU_UTILITY
@@ -453,13 +477,22 @@ def test_wu_grp_score_transfers_match_arena():
     with torch.no_grad():
         pred = model(x).ranks.numpy()
         summary = audit._monotonicity(
-            model, x.numpy(), torch.ones(len(x), 4, dtype=torch.bool).numpy(), pred
-        )["groups"]["본인 순위 상승"]
-    row, seat, boards = grp._climbs(x)
-    pred = grp.placement(model, x, WU_UTILITY)[row, seat]
-    after = grp.placement(model, boards, WU_UTILITY)[torch.arange(len(boards)), seat]
-    assert len(row) == summary["n"]
-    assert int((after - pred < -0.01).sum()) == summary["drops"]
+            model,
+            x.numpy(),
+            torch.ones(len(x), 4, dtype=torch.bool).numpy(),
+            pred,
+            points,
+        )["groups"]
+    row, seat, payer, boards, climbs = grp._transfers(x, points)
+    assert (seat != payer).all() and (boards[:, 3:] >= 0).all()
+    assert (boards[:, 3:].sum(1) == x[row, 3:].sum(1)).all()
+    assert (boards[boards[:, 1] >= 8, 3:] < 30000).all()
+    assert int(climbs.sum()) == summary["본인 순위 상승"]["n"]
+    test = grp._probe(model, x, grp.placement(model, x, WU_UTILITY), WU_UTILITY)
+    stats = test["by_points"][str(points)]
+    for key in ("n", "drops", "rises"):
+        assert stats[key] == summary["전체"][key]
+    assert stats["climb_drops"] == summary["본인 순위 상승"]["drops"]
 
 
 def test_continual_grp_weights_each_match_equally_and_only_compares_incumbent(
@@ -496,3 +529,102 @@ def test_continual_grp_weights_each_match_equally_and_only_compares_incumbent(
     assert r["paired_mse_delta"] == pytest.approx(-0.14)
     assert r["paired_mse_se"] == pytest.approx(0.5 / 63**0.5)
     assert r["accepted"]
+
+
+def test_wu_grp_selection_has_one_pooled_guard_and_paired_threshold():
+    from experiments.mahjong_grp import _decision
+
+    assert _decision(None, None, None, 0.005) == "first"
+    assert _decision(-1, None, 0.0, 0.005) == "hold"
+    assert _decision(0, 0, 0, 0.005) == "hold"
+    assert _decision(-2, 1, 0, 0.005) == "hold"
+    assert _decision(2, 1, 0.5, 0.005) == "hold"
+    assert _decision(2.01, 1, 0, 0.005) == "worse"
+    assert _decision(-2.01, 1, 0.005, 0.005) == "accept"
+    assert _decision(-2.01, 1, 0.0051, 0.005) == "monotonicity"
+    assert _decision(-2.01, 1, 0.02, 0.06) == "accept"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_wu_grp_worse_streak_rolls_back_before_learning_latest_batch(
+    tmp_path, monkeypatch, legacy
+):
+    from copy import deepcopy
+
+    from experiments import mahjong_grp as grp
+    from experiments import mahjong_recovery as recovery
+    from experiments.mahjong_wu_scale import WU_UTILITY
+
+    online = grp.SelfGRP(tmp_path, grp.WU_SELF_GRP, utility=WU_UTILITY)
+
+    def run(step):
+        online.observe(
+            {"start": "normal", "grp": [match(step * 64 + i) for i in range(64)]}
+        )
+        return online.refresh(step)
+
+    run(1)
+    truth = torch.tensor([15000.0, 0.0, 30000.0, -45000.0])
+    error = 0
+
+    def predict(model, x, utility):
+        offset = (
+            1000 if model == grp.PROGRESS else error if model is online.model else 0
+        )
+        return (truth + offset).expand(len(x), 4)
+
+    monkeypatch.setattr(grp, "placement", predict)
+    snapshot = deepcopy(online.opt.state_dict())
+    assert run(2)["accepted"]
+    src = online.source()
+    active = grp.frozen(*src)
+    if legacy:
+        del online.state["active_optimizer"]
+    error = 200
+    assert run(3)["worse_streak"] == 1
+    error = 0
+    assert run(4)["worse_streak"] == 0
+    error = 200
+    assert run(5)["worse_streak"] == 1
+    assert run(6)["worse_streak"] == 2
+    recovery.commit(
+        tmp_path,
+        {"iteration": 6, "config": {"device": "cpu"}, "self_grp": online.state},
+        False,
+    )
+    online = grp.SelfGRP(
+        tmp_path,
+        grp.WU_SELF_GRP,
+        recovery.recover(tmp_path)["self_grp"],
+        utility=WU_UTILITY,
+    )
+
+    update = grp._update
+
+    def check_restore(model, opt, *args):
+        torch.testing.assert_close(
+            model.state_dict(), active.state_dict(), rtol=0, atol=0
+        )
+        if legacy:
+            assert not opt.state
+        else:
+            torch.testing.assert_close(opt.state_dict(), snapshot, rtol=0, atol=0)
+        return update(model, opt, *args)
+
+    with monkeypatch.context() as check:
+        check.setattr(grp, "_update", check_restore)
+        report = run(7)
+    assert not report["accepted"] and online.source() == src
+    assert report["worse_streak"] == 3 and report["rollbacks"] == 1
+    assert report["rollback"] == ("weights" if legacy else "adamw")
+    assert report["lr"] == 0.0002
+    assert int(online.opt.state_dict()["state"][0]["step"]) == (1 if legacy else 2)
+    assert run(8)["worse_streak"] == 1
+    assert run(9)["worse_streak"] == 2
+    second = run(10)
+    assert second["rollbacks"] == 2 and second["lr"] == 0.0002
+    assert online.source() == src
+    if not legacy:
+        torch.testing.assert_close(
+            online.state["active_optimizer"], snapshot, rtol=0, atol=0
+        )

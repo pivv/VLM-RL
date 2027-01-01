@@ -51,7 +51,7 @@ def needs_grp_audit(row):
     return (
         source not in (None, "progress", "당시 GRP 없음")
         and source not in row.get("missing", ())
-        and "grp_audit" not in row
+        and ("grp_audit" not in row or "transfer" in (row["grp_audit"] or {}))
     )
 
 
@@ -530,24 +530,30 @@ def grp_checks(rows, detail):
                 "친 종료": f"{d['without']:.3f}",
                 "차이": f"{d['with'] - d['without']:+.3f}",
             }
-        test = audit["transfer"]
-        for group, t in test.get("groups", {}).items():
-            if detail or group == "전체":
-                transfers[f"{name} {group}"] = {
+        tests = audit.get("transfers") or {"1000": audit["transfer"]}
+        for points, test in sorted(tests.items(), key=lambda item: int(item[0])):
+            label = f"{name} {int(points):,}점"
+            for group, t in test.get("groups", {}).items():
+                if not detail and group != "전체":
+                    continue
+                transfers[f"{label} {group}"] = {
                     "검사": f"{t['n']:,}",
-                    "하락": f"{t['drops']:,}",
-                    "보상 하락률": _pct(t["drops"], t["n"]),
+                    "받고 하락": _pct(t["drops"], t["n"]),
+                    "내고 상승": _pct(t["rises"], t["n"]) if "rises" in t else "-",
+                    "양쪽 위반률": _pct(t["drops"] + t["rises"], 2 * t["n"])
+                    if "rises" in t
+                    else "-",
                     "기대순위 악화": _pct(t["worse_rank"], t["n"]),
                     "평균 Δ점": f"{t['mean']:+,.1f}",
                     "최소 Δ점": f"{t['min']:+,.1f}",
                 }
-        if detail and (w := test.get("worst")):
-            _, index, honba, *scores = w["board"]
-            seats = "동남서북"
-            examples.append(
-                f"{name}  {round_label(index)} {honba}본장  기가부터 {'/'.join(map(str, scores))}  "
-                f"{seats[w['donor']]}→{seats[w['receiver']]}  기대 보상 {w['before']:+,.1f} → {w['after']:+,.1f}점"
-            )
+            if detail and (w := test.get("worst")):
+                _, index, honba, *scores = w["board"]
+                seats = "동남서북"
+                examples.append(
+                    f"{label}  {round_label(index)} {honba}본장  기가부터 {'/'.join(map(str, scores))}  "
+                    f"{seats[w['donor']]}→{seats[w['receiver']]}  기대 보상 {w['before']:+,.1f} → {w['after']:+,.1f}점"
+                )
     if accuracy:
         print(
             "반장 최종 순위 적중 · 마지막 국 제외 · WU 좌석당 국별 1건 · 최빈은 자리별, 기대순은 네 자리 정렬"
@@ -560,7 +566,10 @@ def grp_checks(rows, detail):
             print_table("대상", cases)
     if transfers:
         print(
-            "국 후 타가 한 명에게서 WU로 1,000점 이동 · 공탁 고정 · 순위 기대 보상 하락이 0.01점 초과인 경우 집계"
+            "국 후 타가 한 명에게서 WU로 점수 이동 · 공탁 고정 · 0.01점 초과 역방향만 집계"
+        )
+        print(
+            "양쪽 위반률은 받고 하락과 내고 상승의 평균. 나머지 순위·점수 변화는 WU 기준."
         )
         print_table("대상", transfers)
         if examples:

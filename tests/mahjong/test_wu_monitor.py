@@ -943,3 +943,86 @@ def test_grp_continual_monitor_labels_active_and_candidate(tmp_path, capsys):
     output = capsys.readouterr().out
     for term in ("보상용 점수차·남은 친", "16,384반장", "22,000.0", "0.00%"):
         assert term in output
+
+
+def test_grp_monitor_retains_promotion_outside_window_and_distinguishes_rollback(
+    capsys,
+):
+    probe = {
+        "rate": 0.04,
+        "by_points": {
+            "12000": {
+                "n": 500,
+                "drops": 30,
+                "rises": 10,
+                "climbs": 100,
+                "climb_drops": 10,
+            }
+        },
+    }
+    check = {
+        "iteration": 585,
+        "normal_matches": 2457600,
+        "held_matches": 8192,
+        "train_matches": 8192,
+        "held_boards": 80000,
+        "candidate_trained": 8192,
+        "progress_rmse": 24000,
+        "previous_rmse": 23000,
+        "candidate_rmse": 22000,
+        "accepted": True,
+        "decision": "accept",
+        "paired_mse_delta": -45.0,
+        "paired_mse_se": 1.0,
+        "worse_streak": 0,
+        "rejected": 0,
+        "rollback": None,
+        "previous_probe": probe,
+        "candidate_probe": probe,
+        "violation_limit": 0.06,
+        "lr": 0.0002,
+    }
+    row = {
+        "start": "normal",
+        "iteration": 417,
+        "placement_source": {"file": "grp-0585-2457600.pt", "inputs": "gaps"},
+        "grp_validation": check,
+        "branch_grp_predicted": 90,
+        "branch_grp_terminal": 10,
+    }
+    rows = [row]
+    for i in range(1, 4):
+        rows.append(
+            dict(
+                row,
+                iteration=417 + i,
+                grp_validation=dict(
+                    check,
+                    accepted=False,
+                    decision="worse",
+                    worse_streak=i,
+                    previous_rmse=21000,
+                    paired_mse_delta=43.0,
+                    rejected=i,
+                    rollback="adamw" if i == 3 else None,
+                ),
+            )
+        )
+    monitor.training(rows, {}, "grp", True, 1)
+    text = capsys.readouterr().out
+    for term in (
+        "저장 417회",
+        "2,457,600반장",
+        "이후 일반 3갱신",
+        "24,576반장",
+        "21,000.0점",
+        "복귀+AdamW",
+        "12,000점",
+        "6.000%",
+        "10.000%",
+        "90.0%",
+        "0.0002",
+    ):
+        assert term in text
+    monitor.training(rows[:1], {}, "grp", False, 1)
+    assert "새 표본 검증 대기" in capsys.readouterr().out

@@ -5,13 +5,12 @@ from itertools import pairwise
 import numpy as np
 import torch
 
+from experiments.mahjong_grp import TRANSFER_POINTS, TRANSFER_TOLERANCE
 from experiments.mahjong_rank_probe import ORDERS
 from experiments.mahjong_wu_placement import paired_interval, scoreboards
 from experiments.mahjong_wu_scale import WU_UTILITY
 
 GAPS = (1000, 3000, 5000, 10000, 20000)
-# WU uses expected rank utility in raw points. Ignore sub-cent floating noise.
-TOLERANCE = 0.01
 
 
 def _ranks(values):
@@ -107,22 +106,27 @@ def _pairs(judge, boards, final, p, joint):
     }
 
 
-def _monotonicity(judge, boards, owners, p):
-    # A transfer keeps deposits, honba and dealer fixed. A unilateral +1000
+def _monotonicity(judge, boards, owners, p, points=1000):
+    # A transfer keeps deposits, honba and dealer fixed. A unilateral gain
     # would also consume a riichi stick in GRP's inferred deposit feature.
     scores = boards[:, 3:]
-    allowed = owners[:, :, None] & ~np.eye(4, dtype=bool) & (scores[:, None, :] >= 1000)
-    allowed &= ((boards[:, 1, None] < 8) | (scores + 1000 < 30000))[:, :, None]
+    allowed = (
+        owners[:, :, None] & ~np.eye(4, dtype=bool) & (scores[:, None, :] >= points)
+    )
+    allowed &= ((boards[:, 1, None] < boards[:, 0, None]) | (scores + points < 30000))[
+        :, :, None
+    ]
     i, receiver, donor = np.nonzero(allowed)
     if not len(i):
         return {}
     row = np.arange(len(i))
     changed = boards[i].copy()
-    changed[row, 3 + receiver] += 1000
-    changed[row, 3 + donor] -= 1000
+    changed[row, 3 + receiver] += points
+    changed[row, 3 + donor] -= points
     after, _ = _predict(judge, changed)
     prob_change = after[row, receiver] - p[i, receiver]
     delta = prob_change @ WU_UTILITY
+    paid = (after[row, donor] - p[i, donor]) @ WU_UTILITY
     rank_change = prob_change @ np.arange(1, 5)
     initial = _ranks(-scores)[i]
     final = _ranks(-changed[:, 3:])
@@ -140,7 +144,8 @@ def _monotonicity(judge, boards, owners, p):
             d = delta[mask]
             summary[name] = {
                 "n": len(d),
-                "drops": int((d < -TOLERANCE).sum()),
+                "drops": int((d < -TRANSFER_TOLERANCE).sum()),
+                "rises": int((paid[mask] > TRANSFER_TOLERANCE).sum()),
                 "worse_rank": int((rank_change[mask] > 1e-5).sum()),
                 "mean": float(d.mean()),
                 "min": float(d.min()),
@@ -177,5 +182,8 @@ def evaluate(matches, judge):
         "before": _accuracy(seeds, owners, final, before, p[pre]),
         "after": _accuracy(seeds, owners, final, after, p[post]),
         "pairs": _pairs(judge, after, final, p[post], joint[post]),
-        "transfer": _monotonicity(judge, after, owners, p[post]),
+        "transfers": {
+            str(points): _monotonicity(judge, after, owners, p[post], points)
+            for points in TRANSFER_POINTS
+        },
     }

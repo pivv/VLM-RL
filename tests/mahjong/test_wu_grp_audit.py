@@ -61,7 +61,10 @@ def test_nonterminal_scores_pairs_and_transfer(capsys):
     assert pairs["dealer"]["with"] == pytest.approx((1.4 + 3 + 4) / 3)
     # Swapping the first two scores also triggers the artificial drop.
     assert pairs["dealer"]["without"] == pytest.approx((1 + 1.6 + 1.6) / 3)
-    groups = r["transfer"]["groups"]
+    groups = r["transfers"]["1000"]["groups"]
+    assert groups["전체"]["rises"] == 2
+    for amount in ("4000", "12000"):
+        assert r["transfers"][amount]["groups"]["전체"]["drops"] == 0
     assert groups["전체"]["n"] == groups["전체"]["drops"] == 6
     assert groups["전체"]["mean"] == pytest.approx(-9000)
     assert groups["본인 순위 상승"]["worse_rank"] == 2
@@ -73,6 +76,12 @@ def test_nonterminal_scores_pairs_and_transfer(capsys):
     output = capsys.readouterr().out
     assert "epsilon@389 국 후" in output and "본인 순위 상승" in output
     assert "최대 하락 사례" in output and "1~1,000" in output
+    assert "12,000점" in output and "양쪽 위반률" in output
+    legacy = dict(row, grp_source="grp.pt", grp_audit=dict(r))
+    legacy["grp_audit"]["transfer"] = legacy["grp_audit"].pop("transfers")["1000"]
+    assert analysis.needs_grp_audit(legacy)
+    analysis.render([legacy], "grp", detail=True)
+    assert "1,000점" in capsys.readouterr().out
 
 
 def test_ties_west_and_terminal_exclusions():
@@ -82,14 +91,14 @@ def test_ties_west_and_terminal_exclusions():
     assert r["after"]["current"] == 0
     assert r["pairs"]["ties"] == 3
     assert r["pairs"]["gaps"]["전체"]["n"] == 3
-    assert not r["pairs"]["dealer"] and not r["transfer"]
+    assert not r["pairs"]["dealer"] and not any(r["transfers"].values())
     g["rounds"].pop()
     assert audit.evaluate([(g, owner)], Judge()) == {}
     g = game(scores=(25000,) * 4)
     r = audit.evaluate([(g, owner)], Judge())
     assert r["pairs"]["ties"] == 6
     assert not r["pairs"]["gaps"]
-    assert r["transfer"]["groups"]["순서 유지"]["n"] == 1
+    assert r["transfers"]["1000"]["groups"]["순서 유지"]["n"] == 1
 
 
 def test_upgrade_uses_saved_scores_only(tmp_path, monkeypatch):
