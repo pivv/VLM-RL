@@ -26,16 +26,19 @@ from experiments.run_storage import atomic, digest, write_json
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 INTERIM_SEED = 1000670000
 FINAL_SEED = 1000870000
-# Keep the first million at the existing 1,024,000 snapshot. From two million
-# onward use the first committed update crossing each million, without splitting
-# PPO. The last checkpoint has its own tournament and seed block.
-INTERIM_GOALS = (
+# Index both budgets on the same absolute match clock, including after forks.
+INTERIM_INTERVAL = scale.MATCHES
+LARGE_INTERVAL = 5 * INTERIM_INTERVAL
+SMALL_GAMES = 64
+INTERIM_GAMES = 256  # per opponent, including both seating directions
+FINAL_GAMES = 20_000
+
+# Reconstruct the committed prefix of older runs for retries and "previous".
+LEGACY_GOALS = (
     scale.MATCHES,
     1_024_000,
     *range(scale.FTT_FIRST_GOAL, scale.MAHJAX_MATCHES, 1_000_000),
 )
-INTERIM_GAMES = 256  # per opponent, including both seating directions
-FINAL_GAMES = 20_000
 
 
 def long_arena(matches, eval_through):
@@ -60,6 +63,8 @@ def stages(
     curriculum="phased",
     eval_through=None,
     riichi_drill="wide",
+    *,
+    legacy_through=0,
 ):
     if not tables:
         return ()
@@ -74,27 +79,35 @@ def stages(
     matches = 0
     threshold = 81920
     for step, job in enumerate(plan, 1):
-        milestone = False
+        before = matches
         if job.task == "normal":
             matches += job.size
-            milestone = extended and any(
-                matches - job.size < goal <= matches for goal in INTERIM_GOALS
-            )
         end = step == len(plan) or plan[step].phase != job.phase
-        interim = (
-            eval_through is not None
-            and job.task == "normal"
-            and matches <= eval_through
-            and (matches == eval_through or matches % scale.MATCHES == 0)
-        )
-        if not end and not interim and not milestone and matches < threshold:
-            continue
-        if matches >= threshold:
-            # Retain the short-run checkpoints, then sample long runs sparsely.
-            threshold += 20480 if threshold < scale.MATCHES else 1_024_000
+        regular = extended and step > legacy_through and matches >= INTERIM_INTERVAL
+        if regular:
+            # Take the first complete PPO update crossing each target. Starting
+            # the next interval at that update would accumulate rounding drift.
+            if not end and before // INTERIM_INTERVAL == matches // INTERIM_INTERVAL:
+                continue
+            milestone = before // LARGE_INTERVAL < matches // LARGE_INTERVAL
+        else:
+            # Short runs, early curriculum and already committed old snapshots.
+            milestone = extended and any(
+                before < goal <= matches for goal in LEGACY_GOALS
+            )
+            interim = (
+                eval_through is not None
+                and job.task == "normal"
+                and matches <= eval_through
+                and (matches == eval_through or matches % scale.MATCHES == 0)
+            )
+            if not end and not interim and not milestone and matches < threshold:
+                continue
+            if matches >= threshold:
+                threshold += 20480 if threshold < scale.MATCHES else 1_024_000
         pairs = {}
         if suite == "core":
-            if (step in files or milestone) and step != len(plan):
+            if (step in files or milestone or regular) and step != len(plan):
                 pairs = dict.fromkeys(CORE, 16)
         elif (
             extended
@@ -115,7 +128,8 @@ def stages(
                 if suite == "all":
                     pairs["miai-c"] = 32
         if extended:
-            pairs = dict.fromkeys(pairs, INTERIM_GAMES // 2 if milestone else 32)
+            games = INTERIM_GAMES if milestone else SMALL_GAMES
+            pairs = dict.fromkeys(pairs, games // 2)
         rows.append(
             Stage(
                 step,
@@ -161,10 +175,21 @@ def suite_for(out):
 
 
 def plan_for_run(run, out=None):
+    legacy_through = run.get("arena_legacy_through", 0)
+    if (
+        "arena_legacy_through" not in run
+        and out is not None
+        and long_arena(run.get("wu_matches"), run.get("wu_eval_through"))
+    ):
+        # A monitor or the arena worker can start before the first new learner.
+        pointer = review.latest(out)
+        if pointer:
+            legacy_through = review.read(pointer)["step"]
     plan = stages(
         scale.schedule_tables(run),
         run.get("drill_multiplier") or 1,
         suite_for(out) if out is not None else "standard",
+        legacy_through=legacy_through,
         **scale.plan_options(run),
     )
     return fork_plan(plan, run.get("fork"))

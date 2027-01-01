@@ -306,7 +306,13 @@ def preflight(args, mark=print):
         raise ValueError("--until-matches requires --profile large")
     pause = None
     if plan.wu_tables:
-        from experiments.mahjong_wu_evaluation import suite_for
+        from experiments.mahjong_wu_evaluation import long_arena, suite_for
+
+        if long_arena(config.get("wu_matches"), config.get("wu_eval_through")):
+            # Only migrate once. This belongs to run.json, not PPO's schedule.
+            config["arena_legacy_through"] = saved.get(
+                "arena_legacy_through", completed
+            )
 
         if verbose:
             scale.describe(
@@ -314,6 +320,7 @@ def preflight(args, mark=print):
                 plan.wu_drills,
                 suite_for(args.out),
                 origin=saved.get("fork"),
+                legacy_through=config.get("arena_legacy_through", 0),
                 **scale.plan_options(config),
             )
             print(

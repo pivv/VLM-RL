@@ -626,6 +626,7 @@ def describe(
     eval_through=None,
     riichi_drill="wide",
     origin=None,
+    legacy_through=0,
 ):
     from experiments.mahjong_wu_evaluation import (
         FINAL_GAMES,
@@ -661,6 +662,7 @@ def describe(
         curriculum,
         eval_through,
         riichi_drill,
+        legacy_through=legacy_through,
     )
     for stage in fork_plan(schedule, origin):
         if stage.pairs and stage.step <= until:

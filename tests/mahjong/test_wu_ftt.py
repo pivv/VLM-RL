@@ -66,20 +66,25 @@ def test_ftt_server_preset_and_staged_resume():
     assert cfg["shards"] == 8 and cfg["tables_per_gpu"] == 1024
     assert cfg["ppo_microbatch"] == 8192
     assert cfg["canonical_suits"] and model.canonical_suits
-    assert plan.count("mahjax 64반장") == 25
+    assert plan.count("mahjax 64반장") == 72  # 70 regular checks plus two early ones
     assert "저장 후 정지" not in plan
     assert cfg["wu_matches"] == 18_000_000
     assert "22회  일반 9,600반장  wh 64반장" in plan
-    assert "129회  일반 204,800반장  wh 256반장" in plan
+    assert "129회  일반 204,800반장  wh 64반장" in plan
     for step, matches, games in (
         (155, 409_600, 64),
         (233, 1_024_000, 256),
-        (357, 2_000_000, 256),
-        (480, 3_002_368, 256),
+        (364, 2_052_096, 256),
+        (389, 2_256_896, 64),
+        (414, 2_461_696, 64),
+        (439, 2_666_496, 64),
+        (464, 2_871_296, 64),
+        (489, 3_076_096, 256),
         (514, 3_280_896, 64),
-        (724, 5_001_216, 256),
-        (1335, 10_006_528, 256),
-        (2189, 17_002_496, 256),
+        (739, 5_124_096, 256),
+        (1364, 10_244_096, 256),
+        (2239, 17_412_096, 256),
+        (2289, 17_821_696, 64),
     ):
         opponents = ", ".join(
             f"{name} {games}반장"
@@ -318,6 +323,52 @@ def test_ftt_launcher_switches_all_ranks_from_committed_step(tmp_path, monkeypat
         wu.main()
     assert stops == [111, 161]
     assert review.read(out / "run.json")["wu_packing"] == "0x4x8,111x4x2"
+
+
+def test_ftt_resume_keeps_first_arena_cutover_across_restarts(tmp_path, monkeypatch):
+    out = tmp_path / "wu-long"
+    monkeypatch.setenv("WU_BF16", "0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 8)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"GPU {i}")
+    monkeypatch.setattr(wu, "gpu_indices", lambda cuda, n: list(range(n)))
+    argv = [
+        "wu",
+        "train",
+        "--out",
+        str(out),
+        "--skip-checks",
+        "--gpus",
+        "8",
+        "--elastic-gpus",
+        "--practice-pack",
+        "4",
+        "--critic-mode",
+        "vrpo",
+        "--wu-matches",
+        "18000000",
+        "--ftt-model",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(wu, "watch", lambda args, info: 0)
+    wu.main()
+    path = out / "run.json"
+    old = review.read(path)
+    assert old.pop("arena_legacy_through") == 0
+    write_json(path, old)
+    for step in (399, 490):
+        write_json(out / f"commit-{step:04}.json", {"step": step})
+        wu.main()
+        run = review.read(path)
+        assert run["arena_legacy_through"] == 399
+        assert run["schedule"] == old["schedule"]
+        assert [s.step for s in arena.plan_for_run(run, out) if 350 < s.step < 500] == [
+            357,
+            389,
+            414,
+            439,
+            464,
+            489,
+        ]
 
 
 def test_pause_target_is_session_only(tmp_path, monkeypatch):
@@ -726,13 +777,9 @@ def test_periodic_ftt_evaluations_survive_smaller_node_and_legacy_resume():
         high = start + job.size + job.extra
     for run in (cfg, smaller):
         stages = [m for m in arena.plan_for_run(run) if 204800 <= m.matches <= 2000000]
-        assert [m.matches for m in stages] == [i * 204800 for i in range(1, 10)] + [
-            2000000
-        ]
+        assert [m.matches for m in stages] == [i * 204800 for i in range(1, 10)]
         for m in stages:
-            assert dict(m.pairs)["mahjax"] == (
-                128 if m.matches in (204800, 1024000, 2000000) else 32
-            )
+            assert dict(m.pairs)["mahjax"] == (128 if m.matches == 1024000 else 32)
             assert (
                 arena.checkpoint_name(
                     scale.schedule_tables(run), 1, m.step, **scale.plan_options(run)

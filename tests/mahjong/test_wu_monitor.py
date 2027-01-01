@@ -189,8 +189,12 @@ def test_settings_track_restarts_before_and_after_normal_commit(tmp_path, monkey
     write_json(tmp_path / "commit-0002.json", {"step": 2})
     matching = monitor.snapshot(args, "settings", cache)
     assert "저장 확인" in matching and "일반 1회" in matching
-    write_json(tmp_path / "run.json", dict(info, sessions=[old, launch]))
+    write_json(
+        tmp_path / "run.json",
+        dict(info, sessions=[old, launch], arena_legacy_through=1),
+    )
     restart = monitor.snapshot(args, "settings", cache)
+    assert "204,800마다 64반장  1,024,000마다 256반장  1회까지 기존 일정" in restart
     assert all(s in restart for s in ("다른 실행", "켬 v5", "켬 v6", "일반 1회"))
     assert "서1국 14" not in restart
     assert restart.count("+30/+15/0/-45") == 1

@@ -218,6 +218,13 @@ def settings(out, info, row, detail):
     if "prism_response_weight" in row:
         saved["prism_response_weight"] = row["prism_response_weight"]
     print(f"{out if detail else out.name}  최근 실행 {launch.get('start', '-')}")
+    if "arena_legacy_through" in info:
+        cutoff = info["arena_legacy_through"]
+        print(
+            f"아레나 상대당  {evaluation.INTERIM_INTERVAL:,}마다 {evaluation.SMALL_GAMES}반장"
+            f"  {evaluation.LARGE_INTERVAL:,}마다 {evaluation.INTERIM_GAMES}반장"
+            + (f"  {cutoff}회까지 기존 일정" if cutoff else "")
+        )
     if info.get("wu_predictor_lr_factor") == 0:
         entry = info.get("fork", {}).get("tenhou", {})
         print(

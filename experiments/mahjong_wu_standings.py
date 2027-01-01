@@ -259,7 +259,7 @@ class Standing:
 
 def show_rounds(counts):
     print(
-        "순위 PRISM  국별 실행  "
+        "국별 실행  "
         + "  ".join(
             f"{label} {sum(counts[f'standing.{stage}.{r}.n'] for r in range(1, 5)):,}"
             for stage, label in ROUNDS.items()

@@ -53,7 +53,7 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
     standard, full, core = map(plan, ("standard", "all", "core"))
     assert standard[-1].pairs == ()
     after = [s for s in standard if s.matches > 204_800 and s.pairs]
-    assert len(after) == 40
+    assert len(after) == 86
     assert (after[0].step, after[0].matches) == (155, 409_600)
     frozen = ev.fork_plan(standard, {"step": 260, "placement": {"step": 251}})
     assert frozen[0] == ev.Stage(260, 0, "fork-original.pt", ())
@@ -75,7 +75,7 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
         assert set(dict(c.pairs)).issubset({"mahjax", "epsilon"})
         if s.matches == 204_800:
             assert dict(s.pairs) == dict.fromkeys(
-                ("wh", "previous", "wt", "mahjax", "epsilon"), 128
+                ("wh", "previous", "wt", "mahjax", "epsilon"), 32
             )
         if s in after:
             assert s.pairs == tuple((k, n) for k, n in f.pairs if k not in ("wh", "wt"))
@@ -86,26 +86,76 @@ def test_late_ftt_replaces_local_references_only_in_standard_interim():
     assert compare._preflight_players("core") == compare.CORE
 
 
-@pytest.mark.parametrize("packing", ["0x4x8", "0x4x8,150x4x2"])
-def test_million_arenas_use_first_saved_update_and_equal_opponent_budgets(packing):
+@pytest.mark.parametrize("packing", ["0x4x8", "0x4x8,150x4x2", "0x4x8,399x4x3"])
+def test_every_fifth_arena_uses_larger_budget_without_collection_splits(packing):
     options = (packing, 18_000_000, "spiral", 2_000_000, "2x")
     jobs = ev.scale.plan(8192, 1, *options)
     stages = ev.stages(8192, 1, "standard", *options)
     assert len({s.step for s in stages}) == len(stages)
-    targets = (1_024_000, *range(2_000_000, 18_000_000, 1_000_000))
+    targets = range(204_800, 18_000_000, 204_800)
     expected = [ev.scale.stop_at(jobs, n) for n in targets]
+    checks = [s for s in stages if s.matches >= 204_800 and s.pairs]
+    assert [(s.step, s.matches) for s in checks] == expected
     opponents = ("previous", "mahjax", "epsilon", "miai-c")
-    big = []
-    for stage in stages:
-        if stage.matches <= 204_800 or stage.step == len(jobs):
-            continue
-        if (stage.step, stage.matches) in expected:
-            big.append((stage.step, stage.matches))
-            assert dict(stage.pairs) == dict.fromkeys(opponents, 128)
-        else:
-            assert dict(stage.pairs) == dict.fromkeys(opponents, 32)
-    assert big == expected
+    for i, stage in enumerate(checks, 1):
+        assert {n for _, n in stage.pairs} == {128 if i % 5 == 0 else 32}
+        if i > 1:
+            assert tuple(dict(stage.pairs)) == opponents
+        assert ev.checkpoint_name(8192, 1, stage.step, *options) == stage.model
     assert stages[-1].step == len(jobs) and not stages[-1].pairs
+
+
+def test_arena_restart_keeps_old_snapshots_and_uses_absolute_fork_clock(tmp_path):
+    run = {
+        "tables_per_gpu": 1024,
+        "shards": 8,
+        "wu_matches": 18_000_000,
+        "wu_eval_through": 2_000_000,
+        "wu_packing": "0x4x8",
+        "wu_curriculum": "spiral",
+        "wu_riichi_drill": "2x",
+        "fork": {"step": 282, "placement": {"step": 275}},
+    }
+    write_json(tmp_path / "commit-0399.json", {"step": 399})
+    before_launch = ev.plan_for_run(run, tmp_path)
+    run["arena_legacy_through"] = 399
+    write_json(tmp_path / "commit-0490.json", {"step": 490})
+    stages = ev.plan_for_run(run, tmp_path)
+    assert stages == before_launch
+    assert [(s.step, dict(s.pairs)["previous"] * 2) for s in stages[1:10]] == [
+        (285, 64),
+        (311, 64),
+        (337, 64),
+        (357, 256),
+        (389, 64),
+        (414, 64),
+        (439, 64),
+        (464, 64),
+        (489, 256),
+    ]
+    for s in stages[1:6]:
+        for name, n in s.pairs:
+            ev.journal(
+                tmp_path,
+                {
+                    "type": "arena",
+                    "id": [s.step, name],
+                    "step": s.step,
+                    "opponent": name,
+                    "result": {"pairs": n},
+                },
+            )
+    assert ev.arena_status(tmp_path, run, 399)["next"] == (
+        414,
+        2_461_696,
+        "previous",
+        64,
+    )
+    run["fork"]["step"] = 388
+    hybrid = ev.plan_for_run(run, tmp_path)
+    assert hybrid[0].model == "fork-original.pt"
+    assert hybrid[1:] == stages[5:]
+    assert dict(hybrid[5].pairs)["placement"] == 128
 
 
 def test_core_only_at_milestones(tmp_path):
