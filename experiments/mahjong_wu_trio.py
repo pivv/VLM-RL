@@ -27,12 +27,28 @@ DEFAULT_RUNS = tuple(Path(f"runs/wu-ftt-192-{name}") for name in NAMES)
 
 
 @dataclass(frozen=True)
+class DuelCycle:
+    plan: Path
+    matches: int
+    number: int
+    pairs: int
+    tables: int
+
+    def describe(self):
+        return f"{self.matches:,}반장  {self.number}바퀴째  조합당 {self.pairs}쌍"
+
+
+@dataclass(frozen=True)
 class Job:
     label: str
     log: Path
     command: tuple
     source: str = ""
-    compact: bool = False
+    cycle: DuelCycle | None = None
+
+    @property
+    def compact(self):
+        return self.cycle is not None and self.cycle.number > 1
 
 
 @lru_cache(maxsize=2048)
@@ -62,40 +78,61 @@ def snapshots(out, cache, warnings):
 def block(args, count, models, folder, start, pairs, cycle):
     """The first cycle uses existing duel directories, subsequent cycles are disjoint."""
     rows, jobs = [], []
+    paths, completed = {}, {}
     for a, b in combinations(models, 2):
-        (first, sha, sa), (second, other, sb) = models[a], models[b]
+        sha, other = models[a][1], models[b][1]
         tag = f"{a}-vs-{b}"
         dest = (
             args.out / str(count) / tag / f"{sha[:12]}-{other[:12]}-{start}"
             if cycle == 1
             else folder / str(start) / tag
         )
+        paths[a, b] = dest
         result = dest / "comparison.json"
         if result.exists():
             row = review.read(result)
             if (row["A"]["sha256"], row["B"]["sha256"]) != (sha, other):
                 raise ValueError(f"대결 모델 불일치  {result}")
-            if arena.requested_pairs(row) >= pairs:
-                path = dest / "behavior.json"
-                behavior = review.read(path) if path.is_file() else {}
-                rows.append(
-                    dict(
-                        row,
-                        rates=[
-                            list(arena_rates(row[key], behavior.get(player, {})))
-                            for key, player in (("A", "ppo"), ("B", "past"))
-                        ],
-                        matches=count,
-                        a=a,
-                        b=b,
-                        steps=[sa.step, sb.step],
-                        folder=str(dest),
-                    )
+            completed[a, b] = row
+    # Before cycle plans were recorded, an open first cycle could have
+    # 32 pairs. Keep that same seed block for the other matchups on resume.
+    if pairs is None:
+        pairs = max(
+            (arena.requested_pairs(row) for row in completed.values()),
+            default=arena.INTERIM_GAMES // 2,
+        )
+    group = DuelCycle(
+        folder / str(start) / "pairs.json",
+        count,
+        cycle,
+        pairs,
+        min(2 * pairs, args.arena_tables),
+    )
+    for (a, b), dest in paths.items():
+        (first, _, sa), (second, _, sb) = models[a], models[b]
+        tag = f"{a}-vs-{b}"
+        row = completed.get((a, b))
+        if row and arena.requested_pairs(row) >= pairs:
+            path = dest / "behavior.json"
+            behavior = review.read(path) if path.is_file() else {}
+            rows.append(
+                dict(
+                    row,
+                    rates=[
+                        list(arena_rates(row[key], behavior.get(player, {})))
+                        for key, player in (("A", "ppo"), ("B", "past"))
+                    ],
+                    matches=count,
+                    a=a,
+                    b=b,
+                    steps=[sa.step, sb.step],
+                    folder=str(dest),
                 )
-                continue
+            )
+            continue
         jobs.append(
             Job(
-                f"{count:,}반장  {cycle}바퀴째  {tag}  {pairs}쌍",
+                tag,
                 dest / "duel.log",
                 (
                     "duel",
@@ -112,7 +149,7 @@ def block(args, count, models, folder, start, pairs, cycle):
                     "--out",
                     dest,
                 ),
-                compact=cycle > 1,
+                cycle=group,
             )
         )
     return rows, jobs
@@ -123,10 +160,6 @@ def cycle_jobs(args, count, models, latest, summary):
     folder = args.out / str(count) / f"series-{identity}-{args.start}"
     state = folder / "totals.json"
     total = review.read(state) if state.exists() else None
-    initial = max(
-        max((n for _, n in stage.pairs), default=arena.INTERIM_GAMES // 2)
-        for _, _, stage in models.values()
-    )
     while True:
         cycle = total["cycles"] + 1 if total else 1
         start = total["next_seed"] if total else args.start
@@ -135,13 +168,9 @@ def cycle_jobs(args, count, models, latest, summary):
         if total and not continuing and (not latest or args.once):
             jobs = []
             break
-        pairs = args.pairs or (initial if not total else arena.INTERIM_GAMES // 2)
-        if plan.is_file():
-            pairs = review.read(plan)["pairs"]
+        pairs = review.read(plan)["pairs"] if plan.is_file() else args.pairs
         rows, jobs = block(args, count, models, folder, start, pairs, cycle)
         if jobs:
-            if not total:
-                summary["results"].extend(rows)
             break
         if total:
             rows = [
@@ -377,6 +406,13 @@ def show(summary, last, detail=False):
     )
     for gpu, state in enumerate(summary["workers"]):
         print(f"GPU {gpu}  {state}")
+    speed = summary.get("duel_speed")
+    if speed:
+        print(
+            f"직전 완주  {speed['matches']:,}반장  {speed['cycle']}바퀴째  "
+            f"유효 {speed['games']:,}반장 / {speed['seconds']:.1f}초  "
+            f"{speed['games'] / speed['seconds']:.2f}반장/s"
+        )
     for warning in summary["warnings"][:5]:
         print(warning)
     if latest is None:
@@ -419,11 +455,10 @@ def show(summary, last, detail=False):
 def launch(job, device):
     job.log.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=device, PYTHON_BIN=sys.executable)
+    if job.cycle and not job.cycle.plan.is_file():
+        job.cycle.plan.parent.mkdir(parents=True, exist_ok=True)
+        write_json(job.cycle.plan, {"pairs": job.cycle.pairs})
     if job.compact:
-        write_json(
-            job.log.parent.parent / "pairs.json",
-            {"pairs": job.command[job.command.index("--pairs") + 1]},
-        )
         env.update(WU_ARENA_SCORES="0", WU_ARENA_SUMMARY_ONLY="1")
     with job.log.open("ab") as log:
         return subprocess.Popen(
@@ -448,21 +483,58 @@ def shutdown(process):
         process.wait()
 
 
+def running_status(running):
+    first = running[0]
+    if not first.cycle:
+        return f"진행 {first.label}  {first.log}"
+    cycle = first.cycle
+    count = len(running)
+    names = "  ".join(job.label for job in running)
+    return (
+        f"진행 {cycle.describe()}  동시 {count}조합  "
+        f"최대 {count * cycle.tables:,}탁  {names}"
+    )
+
+
+def cycle_speed(cycle, completed, began):
+    """Time all three jobs together, including startup and verification."""
+    elapsed = time.monotonic() - began
+    try:
+        games = 2 * sum(review.read(path)["pairs"] for path in completed)
+    except (OSError, ValueError, KeyError):
+        return None
+    if elapsed <= 0 or not games:
+        return None
+    return {
+        "matches": cycle.matches,
+        "cycle": cycle.number,
+        "games": games,
+        "seconds": elapsed,
+    }
+
+
 def watch(args, devices, stop):
     runs = dict(zip(NAMES, args.runs, strict=True))
     active = {}
     retry = {}
+    timed_cycle = speed = None
+    began = 0.0
+    completed = set()
     failed = False
     try:
         while not stop.is_set():
             retry = {
                 job: until for job, until in retry.items() if until > time.monotonic()
             }
-            for i, (job, process) in list(active.items()):
+            for job, (i, process) in list(active.items()):
                 code = process.poll()
                 if code is None:
                     continue
-                del active[i]
+                del active[job]
+                if job.cycle and not code:
+                    completed.add(job.log.parent / "comparison.json")
+                    if len(completed) == 3:
+                        speed = cycle_speed(job.cycle, completed, began)
                 # A successful replay can still lack a historical GRP. Give
                 # other opponents a turn before trying missing inputs again.
                 retry[job] = (
@@ -479,31 +551,42 @@ def watch(args, devices, stop):
                 "results": [],
                 "backfill": {},
                 "workers": [],
+                "duel_speed": speed,
                 "warnings": [],
             }
             pending = False
             for i, scan in enumerate((comparisons, backfills)):
+                running = [job for job, (gpu, _) in active.items() if gpu == i]
+                limit = args.duel_jobs if i == 0 else 1
                 try:
                     queue = list(scan(args, runs, summary))
                     pending |= bool(queue)
-                    if i not in active and not stop.is_set():
-                        job = next(
-                            (j for j in queue if retry.get(j, 0) <= time.monotonic()),
-                            None,
-                        )
-                        if job:
-                            active[i] = job, launch(job, devices[i])
+                    for job in queue:
+                        if len(running) >= limit or stop.is_set():
+                            break
+                        if job in active or job in retry:
+                            continue
+                        # Fill only this seed block. Never start the next one
+                        # while a slower matchup is still running on GPU 0.
+                        if running and job.cycle != running[0].cycle:
+                            continue
+                        if job.cycle and job.cycle != timed_cycle:
+                            timed_cycle = job.cycle
+                            began = time.monotonic()
+                            completed.clear()
+                        active[job] = i, launch(job, devices[i])
+                        running.append(job)
                     state = f"미완료 {len(queue)}건"
-                    if queue and i not in active:
+                    if queue and not running:
                         state += f"  재시도 대기  {queue[0].log}"
                 except (OSError, ValueError, RuntimeError, KeyError) as exc:
                     failed = True
                     state = f"조회·시작 실패  {exc}"
                     summary["warnings"].append(state)
-                if i in active:
-                    job = active[i][0]
-                    state += f"  진행 {job.label}  {job.log}"
+                if running:
+                    state += "  " + running_status(running)
                 summary["workers"].append(("대결  " if i == 0 else "백필  ") + state)
+            summary["logs"] = [str(job.log) for job in active]
             write_json(args.out / "summary.json", summary)
             show(summary, args.last, args.detail)
             if args.once and not active:
@@ -531,7 +614,7 @@ def main(argv=None):
     parser.add_argument(
         "--pairs",
         type=int,
-        help="pairs per matchup per cycle (default arena budget first, 128 thereafter)",
+        help="pairs per matchup per cycle (default 128, including the first cycle)",
     )
     parser.add_argument(
         "--every",
@@ -541,7 +624,19 @@ def main(argv=None):
         help="target training interval for trio snapshots (default 40960)",
     )
     parser.add_argument("--start", type=int, default=1_001_070_000)
-    parser.add_argument("--arena-tables", type=int, default=256)
+    parser.add_argument(
+        "--arena-tables",
+        type=int,
+        default=256,
+        help="maximum concurrent tables per matchup",
+    )
+    parser.add_argument(
+        "--duel-jobs",
+        type=int,
+        choices=(1, 2, 3),
+        default=3,
+        help="simultaneous matchups on GPU 0 within the same cycle (default 3)",
+    )
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--interval", type=int, default=60)
     parser.add_argument(

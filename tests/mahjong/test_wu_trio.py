@@ -1,4 +1,4 @@
-"""Two independent GPU jobs using the real checkpoint and analysis manifests."""
+"""Concurrent trio duels and backfill using real checkpoint and analysis manifests."""
 
 import os
 import subprocess
@@ -50,6 +50,7 @@ def args(tmp_path):
         start=1001070000,
         pairs=None,
         arena_tables=256,
+        duel_jobs=3,
         batch=128,
         interval=60,
         every=204800,
@@ -83,11 +84,12 @@ def test_wait_for_equal_budgets_and_use_all_three_pairs(args):
         "hybrid",
         "hybrid",
     ]
-    assert all(job.command[4] == 32 for job in jobs)
+    assert all(job.command[4] == 128 for job in jobs)
+    assert sum(job.cycle.tables for job in jobs) == 768
     commit(args.runs[-1], 489)
     jobs, summary = compare(args)
     assert summary["common"] == [3_072_000, 2_867_200, 2_662_400, 2_457_600, 2_256_896]
-    assert [job.command[4] for job in jobs] == [128] * 3 + [32] * 12
+    assert [job.command[4] for job in jobs] == [128] * 15
     assert all(job.command[6] == args.start for job in jobs)
     args.pairs = 64
     assert all(job.command[4] == 64 for job in compare(args)[0])
@@ -195,7 +197,7 @@ def test_two_workers_reuse_and_follow_new_results(args, monkeypatch):
     devices = ["GPU-foo", "GPU-bar"]
     assert trio.watch(args, devices, NoWait()) == 0
     assert len(started) == 9
-    assert [device for _, device in started[:2]] == devices
+    assert [device for _, device in started[:4]] == ["GPU-foo"] * 3 + ["GPU-bar"]
     summary = trio.review.read(args.out / "summary.json")
     assert list(summary["backfill"].values()) == [[2, 2]] * 3
     assert len(summary["results"]) == 3
@@ -272,8 +274,81 @@ def test_failure_does_not_block_the_other_matchups(args, monkeypatch):
     assert len(seen) == 4 and seen[3] == seen[0]
 
 
+def test_parallel_cycle_waits_for_straggler_and_publishes_together(args, monkeypatch):
+    args.once = False
+    started = []
+
+    def launch(job, device):
+        assert device == "0"
+        started.append(job)
+        return SimpleNamespace(
+            poll=lambda: 0 if (job.log.parent / "comparison.json").exists() else None
+        )
+
+    class SlowLast(NoWait):
+        scans = 0
+
+        def wait(self, delay):
+            self.scans += 1
+            status = trio.review.read(args.out / "summary.json")
+            if self.scans == 1:
+                assert len(started) == 3
+                assert len({j.cycle for j in started}) == 1
+                assert len({j.log for j in started}) == 3
+                assert "동시 3조합  최대 768탁" in status["workers"][0]
+                for job in started[:2]:
+                    complete_duel(job)
+                for out in args.runs:
+                    commit(out, 414)
+            elif self.scans == 2:
+                assert len(started) == 3
+                assert "동시 1조합  최대 256탁" in status["workers"][0]
+                assert status["results"] == []
+                assert status["duel_speed"] is None
+                complete_duel(started[-1])
+            elif self.scans == 3:
+                assert len(started) == 6
+                assert [j.cycle.matches for j in started[3:]] == [2_457_600] * 3
+                assert [r["pairs"] for r in status["results"]] == [128] * 3
+                assert status["duel_speed"]["games"] == 768
+                assert status["duel_speed"]["seconds"] > 0
+                for job in started[3:]:
+                    complete_duel(job)
+                args.once = True
+            else:
+                pytest.fail("did not drain completed cycles")
+            return True
+
+    monkeypatch.setattr(trio, "launch", launch)
+    assert trio.watch(args, ["0", "1"], SlowLast()) == 0
+    assert len(trio.review.read(args.out / "summary.json")["results"]) == 6
+
+
+def test_open_first_cycle_keeps_legacy_size_and_new_cycles_use_custom_capacity(args):
+    args.pairs = 32
+    first, _ = compare(args)
+    complete_duel(first[0])
+    args.pairs = None
+    pending, summary = compare(args)
+    assert pending == first[1:]
+    assert summary["results"] == []
+    for job in pending:
+        complete_duel(job)
+    args.once = False
+    second, summary = compare(args)
+    assert [r["pairs"] for r in summary["results"]] == [32] * 3
+    assert [j.command[6] for j in second] == [args.start + 32] * 3
+    assert "최대 768탁" in trio.running_status(second)
+    args.pairs = 168
+    args.arena_tables = 336
+    larger, _ = compare(args)
+    assert "최대 1,008탁" in trio.running_status(larger)
+
+
 def test_polling_picks_up_next_commit_without_restart(args, monkeypatch):
     args.once = False
+    args.duel_jobs = 1
+    args.pairs = 32
     started = []
 
     def launch(job, device):
@@ -286,6 +361,8 @@ def test_polling_picks_up_next_commit_without_restart(args, monkeypatch):
 
         def wait(self, delay):
             self.scans += 1
+            if self.scans == 3:
+                args.pairs = None
             if self.scans == 4:
                 for out in args.runs:
                     commit(out, 414)
@@ -306,13 +383,15 @@ def test_polling_picks_up_next_commit_without_restart(args, monkeypatch):
         0
     ] * 3
     rows = trio.review.read(args.out / "summary.json")["results"]
-    assert [(r["pairs"], r["cycles"]) for r in rows] == [(32, 1)] * 3 + [(160, 2)] * 3
+    assert [(r["pairs"], r["cycles"]) for r in rows] == [(128, 1)] * 3 + [(160, 2)] * 3
 
 
 def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
     args.once = False
+    args.pairs = 32
     for job in compare(args)[0]:
         complete_duel(job)
+    args.pairs = None
     second, first = compare(args)
     assert len(second) == 3 and all(
         job.compact and job.command[4] == 128 for job in second
@@ -339,6 +418,7 @@ def test_repeating_only_commits_full_cycles_and_keeps_history(args, capsys):
     assert [job.command[6] for job in third] == [args.start + 160] * 3
     for out in args.runs:
         commit(out, 414)
+    args.pairs = 32
     for job in compare(args)[0]:
         complete_duel(job)
     _, updated = compare(args)
@@ -445,7 +525,7 @@ def test_pin_intermediate_policy_before_other_runs_catch_up(args):
         path.unlink()
     jobs, summary = compare(args)
     assert summary["common"] == [2_297_856, 2_256_896]
-    assert [job.command[4] for job in jobs] == [128] * 3 + [32] * 3
+    assert [job.command[4] for job in jobs] == [128] * 6
     model = torch.load(jobs[0].command[1], weights_only=True)
     assert set(model) == {"config", "policy"} and model["policy"]["a"].item() == 1
     args.every = 204_800
