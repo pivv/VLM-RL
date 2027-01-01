@@ -646,7 +646,9 @@ def main(argv=None):
     parser.add_argument("--step", type=int)
     parser.add_argument("--opponent")
     parser.add_argument(
-        "--last", type=int, help="Last N completed matches per opponent (default all)"
+        "--last",
+        type=int,
+        help="Last N matches per opponent (default all), or N arena saves with --grp-eval (default 3)",
     )
     parser.add_argument(
         "--device",
@@ -664,6 +666,16 @@ def main(argv=None):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--grp-eval",
+        action="store_true",
+        help="Compare GRPs on identical held-out scoreboards (CPU by default, latest 3 arena steps)",
+    )
+    parser.add_argument(
+        "--baseline-step",
+        type=int,
+        help="Reference GRP at this training save for --grp-eval (default before the global upgrade)",
+    )
+    mode.add_argument(
         "--draw-gate",
         action="store_true",
         help="only compare WU choices with the Actor 34-draw gate on and off",
@@ -679,7 +691,13 @@ def main(argv=None):
         help="Rebuild summaries from recorded and cached readings",
     )
     args = parser.parse_args(argv)
-    if not args.light:
+    if args.grp_eval:
+        if args.gpus != 1 or args.model or args.refresh:
+            parser.error("--grp-eval does not take --model, --refresh or multiple GPUs")
+        args.device = args.device or "cpu"
+    elif args.baseline_step is not None:
+        parser.error("--baseline-step requires --grp-eval")
+    elif not args.light:
         args.device = args.device or "cuda"
     if args.gpus > 1 and (args.light or args.draw_gate or args.device != "cuda"):
         parser.error("--gpus requires full CUDA backfill")
@@ -693,7 +711,12 @@ def main(argv=None):
         )
     try:
         completed, sources = analysis.completed(args.out)
-    except (ValueError, OSError) as exc:
+        if args.grp_eval:
+            from experiments import mahjong_wu_grp_eval
+
+            torch.set_num_threads(1)
+            return mahjong_wu_grp_eval.run(args, completed, sources, paired_jobs)
+    except (ValueError, OSError, RuntimeError) as exc:
         parser.error(str(exc))
     # completed() is newest first across all opponents. The predictor display
     # groups by opponent instead, which can put a retired opponent first.

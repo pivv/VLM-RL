@@ -5,6 +5,7 @@ from collections import Counter
 from experiments import mahjong_wu_arena_report as report
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_display import print_table
+from experiments.mahjong_wu_scale import rank_points
 from experiments.mahjong_wu_standings import round_label
 
 VERSION = 1
@@ -804,3 +805,95 @@ def pair_results(out, *, last, opponent):
             "별도 종국 대조 · 한 자리만 변경 · 제거−사용 · 평균순위와 4위율은 양수, 7단 pt는 음수면 사용 우세"
         )
         print_table("상대·회차·조건·시드", table)
+
+
+def grp_eval(data, *, detail=False):
+    """Display a pinned comparison without reading a checkpoint on the monitor."""
+    labels = [
+        f"{name} {s['inputs']}@{s['step']} ({s['sha256'][:8]})"
+        for name, s in data["models"].items()
+    ]
+    print(f"저장 {data['step']}회 GRP 고정 대조  " + "  ".join(labels))
+    models = data["models"]
+    active = models["현역"]
+    if active["inputs"] == "global":
+        print(f"global 보상 적용 중  동일 현역 첫 기록 {active['first']}회")
+    elif models.get("후보", {}).get("inputs") == "global":
+        print("global 첫 채택 대기  기존 GRP로 보상 계산 중")
+    if "기준" not in models:
+        print("비교할 이전 GRP 없음  구조 변경 전후 개선 여부 미측정")
+    if "자기대국" not in data["samples"]:
+        print("미학습 자기대국 표본 없음  아레나만 평가")
+    if data["arenas"]:
+        print(
+            "패보  " + "  ".join(f"{g['opponent']}@{g['step']}" for g in data["arenas"])
+        )
+    print(
+        f"순위 보상(천점) {rank_points(data['utility'])}  네 자리 평균  반장별 동일 비중  마지막 국 제외"
+    )
+    print(
+        "RMSE(점)·Brier·단조 위반은 낮을수록 좋음  순위↑보상↓는 순위 상승 중 기대 보상이 줄어든 비율"
+    )
+    table, comparison, transfers, groups = {}, {}, {}, {}
+    for name, sample in data["samples"].items():
+        print(
+            f"{name}  {sample['matches']:,}반장  {sample['seeds']:,}시드  {sample['boards']:,}국"
+            f"  단조성 {sample['probe_boards']:,}국  표본 없는 반장 제외 {sample['excluded']:,}건"
+        )
+        for model, record in sample["scores"].items():
+            probe = record.get("probe", {})
+            counts = probe.get("by_points", {})
+            climbs = sum(v["climbs"] for v in counts.values())
+            drops = sum(v["climb_drops"] for v in counts.values())
+            key = f"{name} {model}"
+            table[key] = {
+                "국 전 RMSE": f"{record['pre_rmse']:,.1f}",
+                "국 후 RMSE": f"{record['rmse']:,.1f}",
+                "4위 Brier": f"{record['brier4']:.4f}",
+                "단조 위반": f"{probe['rate']:.3%}"
+                if probe.get("rate") is not None
+                else "-",
+                "순위↑보상↓": _pct(drops, climbs),
+            }
+            if detail:
+                table[key].update(
+                    {
+                        "적중": f"{record['top1']:.1%}",
+                        "Brier": f"{record['brier']:.4f}",
+                        "NLL": f"{record['nll']:.3f}" if "nll" in record else "-",
+                    }
+                )
+                for points, t in counts.items():
+                    transfers[f"{key} {int(points):,}점"] = {
+                        "이동": f"{t['n']:,}",
+                        "받고 하락": _pct(t["drops"], t["n"]),
+                        "내고 상승": _pct(t["rises"], t["n"]),
+                        "순위↑보상↓": f"{t['climb_drops']:,}/{t['climbs']:,}",
+                    }
+        deltas = dict(sample["comparisons"])
+        deltas["현역 국 전→후"] = sample["scores"]["현역"]["update"]
+        for key, change in deltas.items():
+            ci = change["ci"]
+            decision = (
+                "개선" if ci and ci[0] > 0 else "악화" if ci and ci[1] < 0 else "미정"
+            )
+            comparison[f"{name} {key}"] = {
+                "MSE 감소": f"{change['gain']:+.3f}",
+                "시드 95% CI": _interval(ci, 3),
+                "판정": decision,
+            }
+        for key, group in sample["slices"].items():
+            groups[f"{name} {key}"] = {
+                "국": f"{group['boards']:,}",
+                **{m: f"{v:,.1f}" for m, v in group["rmse"].items()},
+            }
+    print_table("같은 국 후 점수판", table)
+    print("보상 MSE 감소(천점²)  양수면 화살표 오른쪽 우세  같은 시드를 묶어 재표집")
+    print_table("대조", comparison)
+    if detail:
+        print("상대·국면별 국 후 RMSE(점)  국별 동일 비중  접전은 3·4위 점수차 기준")
+        print_table("국면", groups)
+        print_table("단조성", transfers)
+    print(
+        "현역은 실제 보상용, 후보는 학습 중. PRISM 행동 선택과 최종 성적에 미치는 효과는 미측정."
+    )

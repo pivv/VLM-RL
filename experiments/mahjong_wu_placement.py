@@ -253,8 +253,15 @@ def paired_interval(seeds, differences):
     if len(counts) < 2:
         return None
     sums = np.bincount(index, weights=differences)
-    draws = np.random.default_rng(1222).integers(len(counts), size=(2000, len(counts)))
-    delta = sums[draws].sum(1) / counts[draws].sum(1)
+    # A fresh GRP cohort can span 8192+ seeds. Bound bootstrap scratch space
+    # while preserving the exact resampling sequence for historical audits.
+    rng = np.random.default_rng(1222)
+    delta = np.empty(2000)
+    batch = max(1, 1_000_000 // len(counts))
+    for start in range(0, len(delta), batch):
+        chunk = delta[start : start + batch]
+        draws = rng.integers(len(counts), size=(len(chunk), len(counts)))
+        chunk[:] = sums[draws].sum(1) / counts[draws].sum(1)
     return np.quantile(delta, [0.025, 0.975]).tolist()
 
 

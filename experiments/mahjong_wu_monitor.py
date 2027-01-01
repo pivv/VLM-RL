@@ -829,6 +829,14 @@ def arena(args, section, cache):
     if cache.get("journal") != stamp:
         cache["games"] = analysis.completed(args.out)[0]
         cache["journal"] = stamp
+    if section == "grp" and not args.opponent:
+        snapshot = args.out / "grp-eval.json"
+        if snapshot.is_file():
+            data = review.read(snapshot)
+            analysis.grp_eval(data, detail=args.detail)
+            if stamp[0] and int(stamp[0].stem[7:]) != data["step"]:
+                print("저장 회차가 달라짐  고정 대조 갱신은 arena-backfill --grp-eval")
+            print("\n대결 당시 GRP 분석")
     grp_blocked = []
     rows, waiting = analysis.records(
         args.out,

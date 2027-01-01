@@ -194,7 +194,7 @@ if [[ "${1:-}" == explain || "${1:-}" == arena-defense || "${1:-}" == arena-audi
     fi
     if [[ -z "${PYTHON_BIN:-}" ]]; then
         cuda=0
-        if [[ "$mode" == backfill && " $* " != *" --light "* && " $* " != *" --device cpu "* && " $* " != *" --device=cpu "* ]]; then
+        if [[ "$mode" == backfill && " $* " != *" --grp-eval "* && " $* " != *" --light "* && " $* " != *" --device cpu "* && " $* " != *" --device=cpu "* ]]; then
             cuda=1
         fi
         case " $* " in
