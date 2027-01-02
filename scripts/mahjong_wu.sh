@@ -131,6 +131,18 @@ if [[ "${1:-}" == launch ]]; then
     exec bash scripts/mahjong_wu.sh "$mode" --gpus "$gpus" "$@"
 fi
 py="${PYTHON_BIN:-python3}"
+if [[ "${1:-}" == paper-study ]]; then
+    shift
+    if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python ]]; then
+        py=.venv-cuda/bin/python
+    fi
+    export PYTHON_BIN="$py"
+    exec "$py" -u -m experiments.mahjong_wu_study "$@"
+fi
+if [[ "${1:-}" == paper ]]; then
+    shift
+    exec "$py" -u -m experiments.mahjong_wu_paper "$@"
+fi
 if [[ "${1:-}" == trio ]]; then
     shift
     if [[ -z "${PYTHON_BIN:-}" && -x .venv-cuda/bin/python && " $* " != *" --status "* ]]; then

@@ -1,5 +1,7 @@
 # WU 한 번 학습하고 다른 PC에서 검토하기
 
+[실험 계획·시간·선행 연구 비교](mahjong-wu-paper-plan.md) · [논문 초안](mahjong-wu-paper.md) · [논문용 수치 수집과 검증](mahjong-wu-paper-data.md) · `bash scripts/mahjong_wu.sh paper`
+
 [VRPO·PPO 비교 실행과 PRISM 데이터 비율 확인](mahjong-wu-vrpo.md)
 
 대규모 WU의 [장치 간 전달, 커리큘럼 준비, 리플레이, 처리량 검증](mahjong-wu-pipeline.md)을 먼저 확인한다.

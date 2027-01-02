@@ -191,6 +191,15 @@ class Runtime:
 
     def configure(self, policy, config, begin):
         self.config = config
+        if getattr(self.opts, "until_rounds", None):
+            from experiments.mahjong_wu_review import committed
+
+            rows = committed(self.opts.out / "metrics.jsonl", max(0, begin - 1))
+            if any(r.get("metrics_incomplete") or "rounds" not in r for r in rows):
+                raise ValueError("--until-rounds requires a complete settlement count")
+            self.rounds_seen = sum(r["rounds"] for r in rows)
+            if self.rounds_seen >= self.opts.until_rounds:
+                return False
         self.device_rows = bool(
             self.links
             and config.get("wu_tables")
@@ -314,6 +323,8 @@ class Runtime:
         recovery.commit(
             out, state, league, before_publish=saved, retain_grp=bool(arena_name)
         )
+        if getattr(self.opts, "until_rounds", None):
+            return self.rounds_seen >= self.opts.until_rounds
         return self.opts.until is not None and state["iteration"] >= self.opts.until
 
     def prefetch(self, args, index, games):
@@ -448,6 +459,10 @@ class Runtime:
         tails = [s.pop("prism_tail_seconds", 0.0) for s in stats]
         workers = [s.pop("worker_timing", {}) for s in stats]
         result = merge(stats)
+        if getattr(self.opts, "until_rounds", None):
+            # Includes each drill exactly once. PRISM simulations are separate.
+            self.rounds_seen += result["rounds"]
+            result["rounds_cumulative"] = self.rounds_seen
         if learner_mib:
             result["learner_pid"] = os.getpid()
             result["learner_before_collect_mib"] = learner_mib
@@ -1001,7 +1016,11 @@ def main():
     )
     ap.add_argument("--lease", type=int, default=120)
     ap.add_argument("--timeout", type=int, default=7200)
-    ap.add_argument("--until", type=int, help="stop after this committed update")
+    stop = ap.add_mutually_exclusive_group()
+    stop.add_argument("--until", type=int, help="stop after this committed update")
+    stop.add_argument(
+        "--until-rounds", type=int, help="stop after this many settled non-branch hands"
+    )
     ap.add_argument("--check-features", action="store_true")
     ap.add_argument("--jax-tables", choices=("cpu", "gpu"))
     ap.add_argument("--aux-replay", type=int)
@@ -1023,6 +1042,13 @@ def main():
     ap.add_argument("--league-size", type=int)
     ap.add_argument("--features", choices=["cpu", "cuda"])
     args = ap.parse_args()
+    if args.until_rounds is not None and (
+        args.until_rounds < 1
+        or args.role != "train"
+        or args.experiment != "WU"
+        or not args.wu_tables
+    ):
+        ap.error("--until-rounds requires WU training and a positive hand count")
     if args.until is not None and args.until < 0:
         ap.error("--until must be nonnegative")
     if (

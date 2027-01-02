@@ -92,8 +92,8 @@ def schedule_options(parser):
     )
     parser.add_argument(
         "--wu-curriculum",
-        choices=("spiral", "phased"),
-        help="five mixed passes or legacy themed phases",
+        choices=("spiral", "phased", "none"),
+        help="mixed passes, legacy themed phases, or only the spiral schedule's normal games",
     )
     parser.add_argument(
         "--wu-riichi-drill",
@@ -310,7 +310,7 @@ def plan(
         raise ValueError("invalid WU table count or drill multiplier")
     if matches < 102_400 or matches % 8:
         raise ValueError("--wu-matches must be a multiple of 8, at least 102400")
-    if curriculum not in ("phased", "spiral"):
+    if curriculum not in ("phased", "spiral", "none"):
         raise ValueError("unknown WU curriculum")
     elastic = elastic_workers(packing) is not None
     if eval_through is not None and (
@@ -338,6 +338,13 @@ def plan(
             riichi_drill,
             align_from,
         )
+    if curriculum == "none":
+        # Preserve each shared normal job's seed clock, batch size, phase and
+        # offset. Elastic worker changes apply above, on the filtered timeline.
+        mixed = plan(
+            tables, multiplier, "", matches, "spiral", riichi_drill=riichi_drill
+        )
+        return tuple(job for job in mixed if job.task == "normal")
     # Each spiral pass gets one fifth of every exercise. Keep the original
     # normal budgets so checkpoints are comparable by actual matches played.
     drills = Counter(t for tasks in WC_PHASES[:-1] for t in tasks if t != "normal")
@@ -691,6 +698,9 @@ def configure(args):
 
 
 def describe_riichi(jobs):
+    if not totals(jobs)["practice_rounds"]:
+        print("커리큘럼 대조군  연습 없음  일반 대국만 진행")
+        return
     wide = sum(j.size for j in jobs if j.task == "wait_drill") // 8
     per = wide + sum(j.size for j in jobs if j.task == "riichi_drill") // 3
     n = wide + 3 * per
@@ -737,7 +747,9 @@ def describe(
         until, pause = stop_at(jobs, until_matches)
         print(f"이번 실행  일반 누적 {pause:,}반장  {until:,}회 저장 후 정지")
     for phase, name in enumerate(PHASES):
-        if curriculum == "spiral" and phase < 5:
+        if curriculum == "none":
+            name = "일반 대국만"
+        elif curriculum == "spiral" and phase < 5:
             name = f"순환 {phase + 1}차"
         rows = [x for x in jobs if x.phase == phase]
         budget = totals(rows)

@@ -301,6 +301,7 @@ def fork(
     control_out=None,
     control_for=None,
     train_observer=None,
+    repeat_step=None,
 ):
     if hybrid and (
         public_latent
@@ -358,7 +359,28 @@ def fork(
             or dst.resolve().is_relative_to(source.resolve())
         ):
             raise ValueError("use a new output directory outside the source run")
-    pointer, saved = _committed(source, origin)
+    checkpoint = origin
+    if repeat_step is not None:
+        if repeat_step < 1 or any(
+            (
+                hybrid,
+                public_latent,
+                train_observer,
+                control_out,
+                control_for,
+                placement_source,
+            )
+        ):
+            raise ValueError(
+                "--repeat-step requires --from, a positive step and a fresh --out"
+            )
+        manifest = source / f"commit-{repeat_step:04}.json"
+        if not manifest.is_file():
+            raise ValueError(
+                f"복구 저장본 없음  {manifest}  평가용 모델만으로는 대조군을 만들 수 없습니다"
+            )
+        checkpoint = {"step": repeat_step, "sha256": review.read(manifest)["sha256"]}
+    pointer, saved = _committed(source, checkpoint)
     step = pointer["step"]
     run = review.read(source / "run.json")
     if bool(run.get("public_interaction")) != bool(
@@ -388,6 +410,15 @@ def fork(
             saved["config"] = dict(cfg, out=str(out), wu_predictor_lr_factor=0.0)
             if control is not None:
                 control["config"] = dict(saved["config"], out=str(control_out))
+        elif repeat_step is not None:
+            cfg = saved["config"]
+            if not cfg.get("public_interaction") or cfg.get("league_size"):
+                raise ValueError(
+                    "--repeat-step needs a public interaction checkpoint without a league"
+                )
+            saved["config"] = dict(cfg, out=str(out))
+            public_latent = cfg.get("public_latent", False)
+            actor_placement = cfg.get("actor_placement", False)
         elif origin is not None:
             _probability_control(saved, out)
         else:
@@ -446,7 +477,13 @@ def fork(
             run["fork"]["input"] = (
                 "latent" if original["config"].get("public_latent") else "prob"
             )
-        reference = parent if train_observer is not None or hybrid else origin
+        if repeat_step is not None:
+            run["fork"]["repeat"] = True
+        reference = (
+            parent
+            if train_observer is not None or hybrid or repeat_step is not None
+            else origin
+        )
         if reference and "placement" in reference and placement_source is None:
             run["fork"]["placement"] = reference["placement"]
             target = models / "placement.pt"

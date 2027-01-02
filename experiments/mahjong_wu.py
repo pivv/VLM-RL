@@ -322,6 +322,8 @@ def preflight(args, mark=print):
     matches, drills = recipe.planned_budget(ppo.training_config(plan), plan.updates, 0)
     goals = {"matches": matches, "practice_rounds": drills}
     target = getattr(args, "until_matches", None)
+    if getattr(args, "until_rounds", None) and not plan.wu_tables:
+        raise ValueError("--until-rounds requires --profile large")
     if target is not None and not plan.wu_tables:
         raise ValueError("--until-matches requires --profile large")
     pause = None
@@ -1001,6 +1003,8 @@ def fleet_command(args, info, role="train"):
         )
     if args.until is not None:
         cmd.extend(["--until", str(args.until)])
+    if role == "train" and getattr(args, "until_rounds", None):
+        cmd.extend(["--until-rounds", str(args.until_rounds)])
     return cmd
 
 
@@ -1361,6 +1365,7 @@ def train(args):
                 "skip_checks": args.skip_checks,
                 "skip_e2e": skip_e2e,
                 "until": args.until,
+                "until_rounds": getattr(args, "until_rounds", None),
                 "pause_matches": info.get("pause_matches"),
                 "revision": info["revision"],
                 "gpus": info["gpus"],
@@ -1405,6 +1410,16 @@ def train(args):
         except BaseException as exc:
             _record_failure(out, exc)
             raise
+        if target := getattr(args, "until_rounds", None):
+            rows = review.committed(out / "metrics.jsonl", step)
+            rounds = sum(r["rounds"] for r in rows)
+            if rounds < target:
+                raise ValueError(f"학습 일정 종료  원국 {rounds:,}/{target:,}국")
+            info["sessions"][-1].update(until=step, rounds_at_stop=rounds)
+            write_json(meta, info)
+            print(
+                f"원국 기준 정지  {step}회  {rounds:,}/{target:,}국  연습 포함  PRISM 분기 제외"
+            )
         if step == len(info["schedule"]):
             package(out)
         else:
@@ -1491,6 +1506,11 @@ def _main():
         "--placement",
         type=Path,
         help="freeze the last committed placement policy for every interim arena",
+    )
+    branch.add_argument(
+        "--repeat-step",
+        type=int,
+        help="retain model and optimizer at a saved public checkpoint for a control experiment",
     )
     source = branch.add_mutually_exclusive_group(required=True)
     source.add_argument("--from", dest="source", type=Path)
@@ -1773,6 +1793,11 @@ def _main():
                 help="stop at a committed update (0 checks initialization)",
             )
             stop.add_argument(
+                "--until-rounds",
+                type=int,
+                help="pause after the first complete update reaching this many hands, including drills and excluding branches",
+            )
+            stop.add_argument(
                 "--until-matches",
                 type=int,
                 help="pause at the first normal batch reaching this cumulative hanchan count, keeping the full schedule",
@@ -1802,6 +1827,7 @@ def _main():
             placement_source=args.placement,
             control_out=args.control_out,
             control_for=args.control_for,
+            repeat_step=args.repeat_step,
         )
     if args.action == "locks":
         show_locks(args.out)
@@ -1900,6 +1926,10 @@ def _main():
             args.out = Path(scratch)
             e2e(args, preflight(args))
     elif args.action == "train":
+        if args.until_rounds is not None and (
+            args.until_rounds < 1 or args.profile == "small"
+        ):
+            p.error("--until-rounds requires a positive hand count and --profile large")
         if args.interval < 1 or (args.until is not None and args.until < 0):
             p.error("positive interval and nonnegative --until required")
 
