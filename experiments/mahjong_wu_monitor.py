@@ -672,6 +672,9 @@ def training(rows, info, section, detail, last, *, compact=False):
         )
         if detail and normal:
             prism.show(normal, last or 10)
+            recent = normal[-(last or 10):]
+            if any("kan.hands" in row for row in recent):
+                display.show_kan(recent, detail=True)
             prism.show(normal, last or 10, effect="공수")
             if normal[-1].get("standing.nominated"):
                 prism.show(normal, last or 10, effect="순위")

@@ -108,5 +108,7 @@ def test_amounts_and_pooled_reports_ignore_legacy_and_practice(capsys, monkeypat
     assert "2~3회 3국 기록 2/3갱신" in output
     assert "2회 | 3 100.000% 3,000 10,300 1/1 100.0%" in output
     assert "깡도라 공개" in output
+    monitor.training(rows, {}, "prism", True, 2)
+    assert "깡도라 공개" in capsys.readouterr().out
     monitor.training(rows[:1], {}, "kan", False, 10)
     assert "미기록" in capsys.readouterr().out

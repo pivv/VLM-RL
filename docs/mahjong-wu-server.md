@@ -1370,7 +1370,7 @@ bash scripts/mahjong_wu.sh watch train --out runs/wu-ftt-192-placement --section
 
 `train / actor --detail`은 일반 대국의 실제 화료 역별 건수와 남4국 순위별 화료 거부·방총을 보여 준다. 화료 거부율의 분모는 우라를 제외하고 단독 화료로 정산했을 때 본인 순위가 유지되는 론 또는 쯔모 기회다. 방총 후 순위 유지와 반장 종료는 실제 정산으로 센다. 고의성은 판정하지 않는다. 새 통계는 수집기 재개 뒤 기록한 일반 갱신부터 제공한다.
 
-`train / actor` 요약에서 깡이 2회 이상 성립한 국 수와 두 번째 깡도라 공개 후 PRISM 포착 국 수를 확인한다. 아래 명령은 같은 일반 자기대국에서 깡 관련 통계만 조회한다.
+`train / actor` 요약에서 깡이 2회 이상 성립한 국 수와 두 번째 깡도라 공개 후 PRISM 포착 국 수를 확인한다. `train / prism --detail`에도 같은 표가 나온다. 아래 명령은 일반 자기대국에서 깡 관련 통계만 조회한다.
 
 ```bash
 bash scripts/mahjong_wu.sh monitor train --out "$out" --section kan --last 20 --detail
