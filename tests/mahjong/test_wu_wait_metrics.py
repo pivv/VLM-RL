@@ -30,7 +30,7 @@ def test_archived_wait_metrics(tmp_path, capsys):
     whole = np.zeros((5, 4, 7), np.float32)
     whole[:2, 1, 0] = [2, -2]
     river = np.zeros((5, 4, 34), np.int16)
-    river[:, 1] = wp.river_codes((2,))
+    river[:, 1] = wp.river_codes((2, 8), 2)
     identity = {"oracle": False}
     np.savez(
         path,
@@ -69,5 +69,17 @@ def test_archived_wait_metrics(tmp_path, capsys):
         analysis.show_waits([row], detail)
         for output in (train, capsys.readouterr().out):
             assert "양면" in output and "버림패 후리텐" in output
+            if not detail:
+                assert "대기 위치 AUC" in output
+                for label in (
+                    "자패",
+                    "완전 스지",
+                    "반스지",
+                    "무스지",
+                    "선언패 스지",
+                    "옆패",
+                    "옆옆패",
+                ):
+                    assert label in output
             assert ("대기패별·양면" in output) == detail
             assert ("대기 위치·옆패" in output) == detail

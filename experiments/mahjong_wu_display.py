@@ -486,7 +486,10 @@ def _show_south4(rows, c, compact):
 
 def _show_actor_yaku(rows, compact):
     measured = [r for r in rows if "actor_yaku.wins" in r]
+    kan = _kan_summary(rows) if compact else ""
     if not measured:
+        if kan:
+            watch_line(kan)
         return
     c = Counter()
     for r in measured:
@@ -500,9 +503,11 @@ def _show_actor_yaku(rows, compact):
     n = c["wins"]
     scope = f"{len(measured)}/{len(rows)}회 " if len(measured) < len(rows) else ""
     if compact:
-        watch_line(
-            f"{scope}화료 {n:,}건  찬타 {c['chanta']:,} 준짱 {c['junchan']:,} 혼·청노두 {c['honroutou'] + c['chinroutou']:,} 역만 {c['yakuman']:,}"
-        )
+        tags = f"찬타 {c['chanta']:,} 준짱 {c['junchan']:,} 혼·청노두 {c['honroutou'] + c['chinroutou']:,} 역만 {c['yakuman']:,}"
+        line = f"{scope}화료 {n:,}건 {tags} {kan}"
+        if kan and cells(line) > watch_width():
+            line = f"{scope}{tags} {kan}"
+        watch_line(line)
         return
     print(
         f"{scope}학습 좌석 실제 화료 {n:,}건  역만은 카조에 포함, 복합역은 유형별 중복 집계"
@@ -554,6 +559,86 @@ def _show_actor_yaku(rows, compact):
             "화료 중 비율": f"{count / n:.4%}" if n else "-",
         }
     print_table("실제 정산", table)
+
+
+def _kan_summary(rows):
+    measured = [r for r in rows if "kan.hands" in r]
+    if not measured:
+        return ""
+    span = f"{len(measured)}/{len(rows)}회 " if len(measured) < len(rows) else ""
+    n, covered, eligible = (
+        sum(r.get(f"kan.multi.{key}", 0) for r in measured)
+        for key in ("hands", "covered", "eligible")
+    )
+    return f"깡2+ {span}{n:,}국 PRISM {covered:,}/{eligible:,}국"
+
+
+def show_kan(rows, *, detail=False):
+    measured = [r for r in rows if "kan.hands" in r]
+    if not measured:
+        print("깡 통계 미기록  새 수집기로 일반 갱신 저장 후 표시")
+        return
+    counts = Counter()
+    for r in measured:
+        counts.update({k: v for k, v in r.items() if k.startswith("kan.")})
+    total = counts["kan.hands"]
+
+    def mean(points, n):
+        return f"{points / n:,.0f}" if n else "-"
+
+    first, last = measured[0]["iteration"], measured[-1]["iteration"]
+    print(
+        f"일반 자기대국 {first}~{last}회  {total:,}국  기록 {len(measured)}/{len(rows)}갱신"
+    )
+    table, decisions = {}, {}
+    groups = [(i, f"{i}회") for i in range(5)] + [
+        ("multi", "2회 이상"),
+        ("riichi", "2장+ 상대 리치"),
+        ("stacked", "도라 중복"),
+    ]
+    for key, label in groups:
+        prefix = f"kan.{key}."
+        c = Counter(
+            {k[len(prefix) :]: v for k, v in counts.items() if k.startswith(prefix)}
+        )
+        n, wins, dealt = c["hands"], c["wins"], c["dealt"]
+        table[label] = {
+            "국": f"{n:,}",
+            "비중": f"{n / total:.3%}" if total else "-",
+            "화료 평균": mean(c["points"], wins),
+            "방총 평균": mean(c["paid"], dealt),
+            "포착/기회 국": f"{c['covered']:,}/{c['eligible']:,}",
+            "포착률": _percent(c["covered"], c["eligible"]),
+        }
+        decisions[label] = {
+            "화료 건": f"{wins:,}",
+            "방총 건": f"{dealt:,}",
+            "실행/결정": f"{c['roots']:,}/{c['choices']:,}",
+            "지점 포착률": _percent(c["roots"], c["choices"]),
+            "미포착 국": f"{c['eligible'] - c['covered']:,}",
+        }
+    print_table("깡", table)
+    print(
+        "깡 k회 성립 시 깡도라 k장 공개 뒤 선택지가 있던 국 중 그때 PRISM 분기를 실행한 비율이 포착률입니다."
+    )
+    print(
+        "2회 이상은 두 번째 공개부터, 상대 리치와 도라 중복은 해당 조건을 충족한 시점부터 집계. 하단 세 행은 중복 가능."
+    )
+    if detail:
+        print_table("포착 조건", decisions)
+        print(
+            "정산 시 깡도라 공개  "
+            + "  ".join(f"{i}장 {counts[f'kan.open.{i}']:,}국" for i in range(5))
+        )
+        print(
+            "화료는 학습 좌석별 본장·공탁 제외 타점, 방총은 방총자의 본장 포함 실지불액. 복수 론 방총은 합산해 1건."
+        )
+        print(
+            "지점은 강제 수를 제외한 학습 좌석의 결정 기준. PRISM은 반복 패산과 대안 수에 관계없이 원국 지점당 1건."
+        )
+        print(
+            "도라 중복은 최초 표시패를 포함해 같은 패종의 표시패가 2장 이상인 국. 2장+ 상대 리치는 깡도라 2장 이상 공개 후 상대 리치 중 결정이 있었던 국."
+        )
 
 
 def show_selfplay(rows, *, compact=False):
@@ -998,23 +1083,31 @@ WAIT_LABELS = {
 
 
 def wait_summary(sources):
-    table = {}
+    table, positions = {}, {}
     for name, metrics in sources.items():
         if not (n := metrics.get("wait_whole_ryanmen", {}).get("n")):
             continue
 
         def auc(key, metrics=metrics):
-            value = metrics.get(key, {}).get("auc")
-            return "-" if value is None else f"{value:.3f}"
+            if key not in metrics:
+                return "-"
+            value = metrics[key].get("auc")
+            return "미정" if value is None else f"{value:.3f}"
 
         table[name] = {
             "좌석": f"{n:,}",
             **{label: auc(f"wait_whole_{k}") for k, label in WAIT_SHAPES.items()},
             "버림패 후리텐": auc("wait_pos_river"),
         }
+        positions[name] = {
+            label.removeprefix("대기 위치·"): auc(key)
+            for key, label in WAIT_LABELS.items()
+            if label.startswith("대기 위치·")
+        }
     if table:
         print("상대 대기 형태 AUC  실제 텐파이에서 해당 형태 하나 이상  중복 가능")
         print_table("대상", table)
+        print_table("대기 위치 AUC", positions)
 
 
 def predictor_labels():

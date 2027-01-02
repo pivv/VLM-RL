@@ -305,6 +305,10 @@ def test_riichi_ankan_prism_compares_both_arms(monkeypatch, kan):
             paired_walls=True,
             branch_repeats=2,
         )
+    assert stats["kan.hands"] == stats["rounds"]
+    for key, total in (("hands", "rounds"), ("dealt", "dealt_in"), ("wins", "wins")):
+        assert sum(stats.get(f"kan.{i}.{key}", 0) for i in range(5)) == stats[total]
+    assert stats.get("kan.1.hands", 0) == int(kan)
     assert stats["riichi.ankan.matches"] == stats["riichi.ankan.eligible"] == 1
     assert (
         stats["prism_selected.riichi_ankan"] == stats["branch_kind.riichi_ankan"] == 1

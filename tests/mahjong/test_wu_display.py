@@ -845,6 +845,10 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     for r in rows:
         r.update(
             {
+                "kan.hands": 91000,
+                "kan.multi.hands": 1234,
+                "kan.multi.eligible": 800,
+                "kan.multi.covered": 123,
                 "actor_yaku.wins": 53000,
                 "actor_yaku.junchan": 42,
                 "actor_yaku.yakuman": 2,
@@ -858,6 +862,7 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     output = capsys.readouterr().out
     assert len(monitor.pages(output, 80, 24)) == 1, output
     assert "준짱 210" in output and "역만 10" in output
+    assert "깡2+ 6,170국" in output and "PRISM 615/4,000국" in output
     rows[1]["riichi.ankan.taken"] = 0
     monitor.training([legacy[0], rows[1]], {}, "actor", True, None)
     text = " ".join(capsys.readouterr().out.replace("|", " ").split())

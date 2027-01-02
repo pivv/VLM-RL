@@ -22,6 +22,7 @@ from experiments import (
     mahjong_tactics,
     mahjong_wu_adam,
     mahjong_wu_graph,
+    mahjong_wu_kan,
     mahjong_wu_prism,
     mahjong_yaku_drills,
 )
@@ -481,6 +482,9 @@ def play(
     drill_seats = {}
     exercise_rows = {}
     riichi_choices = {} if use_wu and training else None
+    kan_study = (
+        mahjong_wu_kan.Study() if use_wu and training and start == "normal" else None
+    )
     riichi_starts = {}
     selectors = {}
     defense = {}
@@ -1912,6 +1916,8 @@ def play(
                                 counts["riichi.ankan.offers"] += 1
                                 counts["riichi.ankan.taken"] += int(c.kind == "ankan")
                     if training and learner and len(t.choices) > 1:
+                        if kan_study is not None:
+                            kan_study.decision(seed, t)
                         paths[seed, seat].append(PolicyStep(o, a, 0.0, logp, v))
                         if flow is not None and rollout_cache is None:
                             host_order[id(o)] = None
@@ -2040,7 +2046,8 @@ def play(
                         counts["draw_seats"] += len(tracked)
                         counts["tenpai"] += sum(s in tracked for s in result["tenpai"])
                     counts["wins"] += sum(w["seat"] in tracked for w in result["wins"])
-                    if riichi_choices is not None and start == "normal":
+                    if kan_study is not None:
+                        kan_study.settle(seed, t, tracked)
                         if t.round == 7:
                             _south4_result(counts, t, tracked)
                         for win in result["wins"]:
@@ -2494,6 +2501,8 @@ def play(
             counts[f"scenario.{name}.second_better"] += int(gap > 0)
             counts[f"scenario.{name}.first_better"] += int(gap < 0)
             counts[f"scenario.{name}.ties"] += int(gap == 0)
+    if kan_study is not None:
+        counts.update(kan_study.report(candidates if selectors else ()))
     if use_linked:
         linked.finish_metrics(supervision)
     if track_forecast and policy.rank_changes:

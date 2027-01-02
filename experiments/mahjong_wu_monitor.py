@@ -27,6 +27,7 @@ SECTIONS = {
         "learning",
         "settings",
         "actor",
+        "kan",
         "riichi",
         "predictor",
         "yaku",
@@ -44,7 +45,12 @@ SECTIONS = {
 }
 
 # Keep narrow filters without duplicating them in the normal rotation.
-TRAIN_SUBSECTIONS = {"river": "yaku", "meld": "yaku", "defense": "response"}
+TRAIN_SUBSECTIONS = {
+    "river": "yaku",
+    "meld": "yaku",
+    "defense": "response",
+    "kan": "actor",
+}
 
 # Unfiltered watch rotates the keys. 'd' expands the related reports in place.
 # Explicit sections and one-shot monitor keep their independent report names.
@@ -629,7 +635,12 @@ def training(rows, info, section, detail, last, *, compact=False):
     ]
     window = last or 5
     if section == "actor":
-        return display.show_selfplay(normal[-window:], compact=compact)
+        display.show_selfplay(normal[-window:], compact=compact)
+        if not compact:
+            display.show_kan(normal[-window:], detail=detail)
+        return
+    if section == "kan":
+        return display.show_kan(normal[-window:], detail=detail)
     if section == "riichi":
         return display.show_riichi_choices(rows, window)
     if section in ("response", "defense"):
@@ -1072,6 +1083,8 @@ def pages(text, columns, lines):
             "점수",
             "리치 기회",
             "AUC/표본",
+            "깡",
+            "포착 조건",
             "선언 후",
             "보류 후",
         ):
