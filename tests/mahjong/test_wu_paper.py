@@ -592,8 +592,9 @@ def test_repeat_step_preserves_state_and_requires_recovery(tmp_path):
     assert len((target / "metrics.jsonl").read_text().splitlines()) == 1
 
 
+@pytest.mark.parametrize("opponent", ["epsilon", "web"])
 def test_study_pins_common_stages_and_archives_matched_seed_results(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, opponent
 ):
     from types import SimpleNamespace
 
@@ -609,12 +610,14 @@ def test_study_pins_common_stages_and_archives_matched_seed_results(
         (out / "models").mkdir()
         (out / "models/arena.pt").write_bytes(k.encode())
     plan = study.pin(runs, None)
-    plan.update(start=1234, epsilon={"test": "test"}, hybrid=str(runs["hybrid"]))
+    plan.update(start=1234, hybrid=str(runs["hybrid"]))
+    plan[opponent] = {"test": "test"}
     folder = study.ROOT / "small"
     folder.mkdir(parents=True)
     write_json(folder / "plan.json", plan)
     for name in study.NAMES:
         data = record(name)
+        data["config"]["opponent"] = opponent
         path = folder / name
         path.mkdir()
         data["config"]["checkpoint"] = data["result"]["A"]["sha256"] = plan["models"][
@@ -645,14 +648,170 @@ def test_study_pins_common_stages_and_archives_matched_seed_results(
     warnings = []
     records = paper.studies(study.ROOT, paper.Archive(tmp_path / "out"), warnings)
     assert not warnings
+    assert records[0]["opponent"] == opponent
     assert records[0]["contrast"]["delta"] == -0.5
     assert records[0]["masks"]["latent"] == summary
     with pytest.raises(ValueError, match="대결 기록 불일치"):
         study.result(plan, folder, "prob", 4)
     assert "pair-audit" in study.command(plan, folder, "no-latent", 1024, 8)
-    assert "epsilon" in study.command(plan, folder, "prob", 1024, 8)
+    cmd = study.command(plan, folder, "prob", 1024, 8)
+    assert opponent in cmd
+    assert cmd[cmd.index("--arena-gpus") + 1] == ("0" if opponent == "web" else "1")
     with pytest.raises(ValueError, match="공통 정규"):
         study.pin(runs, 42)
+
+
+def test_fixed_study_uses_one_budget_and_only_missing_replays(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+    from types import SimpleNamespace
+
+    from experiments import mahjong_wu_evaluation as evaluation
+    from experiments import mahjong_wu_study as study
+
+    monkeypatch.chdir(tmp_path)
+    parent = {"step": 1, "source": "runs/wu-ftt-192-interaction", "sha256": "parent"}
+    make_run(Path("runs"), "interaction", 1)
+    stages = [
+        SimpleNamespace(
+            step=i, matches=10 * i, pairs=(("epsilon", 2),), model=f"{i}.pt"
+        )
+        for i in (12, 13)
+    ]
+    monkeypatch.setattr(evaluation, "plan_for_run", lambda *a: stages)
+    monkeypatch.setattr(study, "epsilon_files", lambda: {"weights": "test"})
+    for name in study.NAMES:
+        out = make_run(Path("runs"), name, 13, parent=parent)
+        (out / "models").mkdir()
+        for stage in stages:
+            (out / "models" / stage.model).write_bytes(f"{name}-{stage.step}".encode())
+        checkpoint = study.digest(out / "models/12.pt")
+        game = record(checkpoint)
+        line = paper.encode(game) + b"\n"
+        if name != "hybrid":
+            more = record(study.digest(out / "models/13.pt"), step=13)
+            extra = paper.encode(dict(more, matches=130)) + b"\n"
+        else:
+            extra = b""
+        (out / "arena.jsonl").write_bytes(line + extra)
+        dest = out / "arena-forecast" / "0012" / "epsilon"
+        dest.mkdir(parents=True)
+        score = {"n": 15, "positive": 3, "wu": {"auc": 0.75, "brier": 0.11}}
+        audit = {"forecast_scores": {"rival_other": {"tenpai": score}}}
+        phases = {"before": 2.5, "action": 2.4, "after": 2.3}
+        bounds = {k: {"n": 10, "brier4": v / 20} for k, v in phases.items()}
+        bounds.update(orders=phases, post_rank_top1=0.52)
+        write_json(
+            dest / "analysis.json",
+            {
+                "version": paper.analysis.VERSION,
+                "step": 12,
+                "opponent": "epsilon",
+                "source": paper.sha(line),
+                "model": checkpoint,
+                "pairs": 2,
+                "public": {"response": {}},
+                "placement": {"boundaries": bounds},
+                "audit": audit if name != "latent" else {},
+                "missing": [],
+            },
+        )
+    cli = ["study", "--only", "now", "--pairs", "4"]
+    folder = study.ROOT / "fixed"
+    monkeypatch.setattr(sys, "argv", [*cli, "--plan"])
+    study.main()
+    preview = capsys.readouterr().out
+    assert not (folder / "plan.json").exists()
+    assert "120반장" in preview and preview.count(" duel ") == 3
+    assert "pair-audit" not in preview and preview.count("arena-backfill") == 1
+    assert "--start 1720000000" in preview and "--step 12" in preview
+    assert "--refresh" in preview and "wu-ftt-192-latent" in preview
+
+    calls = []
+
+    def run(cmd, **kwargs):
+        if cmd[2] == "paper":
+            paper.main(cmd[3:])
+            return
+        calls.append(cmd[2])
+        if cmd[2] == "arena-backfill":
+            path = (
+                Path(cmd[cmd.index("--out") + 1])
+                / "arena-forecast/0012/epsilon/analysis.json"
+            )
+            write_json(path, dict(paper.review.read(path), audit=audit))
+            return
+        assert cmd[2] == "duel" and kwargs["env"]["CUDA_VISIBLE_DEVICES"] in ("0", "1")
+        target = Path(cmd[cmd.index("--out") + 1])
+        target.mkdir()
+        item = record(target.name)
+        item["config"].update(checkpoint=study.digest(Path(cmd[3])), start=1720000000)
+        item["result"]["A"]["sha256"] = item["config"]["checkpoint"]
+        for i, pair in enumerate(item["paired"]["seeds"]):
+            pair["seed"] = 1720000000 + i
+        item["result"].update(
+            requested_pairs=4,
+            excluded_pairs=2,
+            rank_gap=-1 if target.name == "prob" else -0.5,
+        )
+        for k, v in {
+            "config": item["config"],
+            "comparison": item["result"],
+            "paired": item["paired"],
+            "behavior": {},
+            "excluded": {"1720000002": {}, "1720000003": {}},
+        }.items():
+            write_json(target / f"{k}.json", v)
+
+    monkeypatch.setattr(study.subprocess, "run", run)
+    monkeypatch.setattr(study, "gpu_devices", lambda n: ["0", "1"])
+    monkeypatch.setattr(sys, "argv", cli)
+    study.main()
+    output = capsys.readouterr().out
+    brief, manifest = paper.load_report(paper.DEFAULT_SAVE, "latest")
+    assert brief in output and "검증 완료" in output and "prob−latent -0.500" in brief
+    assert "2/4  2.000" in brief and "0.750/0.1100" in brief
+    assert "24조합 NLL 2.500/2.400/2.300" in brief
+    assert "2~12회" in brief and "13회" not in brief
+    assert len(manifest["stats"]["runs"]) == 4
+    assert calls.count("duel") == 3 and calls.count("arena-backfill") == 1
+    study.main()
+    assert len(calls) == 4
+    monkeypatch.setattr(sys, "argv", [*cli, "--pairs", "8"])
+    with pytest.raises(ValueError, match="태그"):
+        study.main()
+    excluded = folder / "hybrid/excluded.json"
+    write_json(excluded, {"1720000001": {}, "1720000003": {}})
+    with pytest.raises(ValueError, match="제외 시드"):
+        study.result(study.review.read(folder / "plan.json"), folder, "hybrid", 4)
+    (study.DEFAULT_RUNS[0] / "models/12.pt").write_bytes(b"other")
+    with pytest.raises(ValueError, match="저장본 불일치"):
+        study.main()
+
+
+def test_web_study_cpu_only_and_separate_from_gpu_trials(tmp_path, monkeypatch):
+    import sys
+
+    from experiments import mahjong_wu_study as study
+
+    manifests = study.web_files()
+    assert len(manifests) == 3
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(study, "web_files", lambda: manifests)
+    monkeypatch.setattr(study, "pin", lambda *a: {"models": {}, "matches": 120})
+    calls = []
+    monkeypatch.setattr(study, "run_jobs", lambda *args: calls.append(args))
+    monkeypatch.setattr(study.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(sys, "argv", ["study", "--only", "web"])
+    study.main()
+    args, plan, folder, jobs, devices = calls[0]
+    assert plan["web"] == manifests and "epsilon" not in plan
+    assert folder == study.ROOT / "web" and args.pairs == 32
+    assert jobs == list(study.NAMES) and devices == [""]
+    monkeypatch.setattr(sys, "argv", ["study", "--only", "masks", "--tag", "web"])
+    with pytest.raises(ValueError, match="--tag"):
+        study.main()
 
 
 @pytest.mark.parametrize(

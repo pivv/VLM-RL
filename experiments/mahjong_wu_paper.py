@@ -17,7 +17,7 @@ from experiments import mahjong_wu_effect as effect
 from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_evaluation import requested_pairs
-from experiments.mahjong_wu_study import LOOKAHEAD, MASKS
+from experiments.mahjong_wu_study import LOOKAHEAD, MASKS, opponent_hash
 from experiments.mahjong_wu_trio import DEFAULT_RUNS, NAMES
 from experiments.rollout_pool import lock
 from experiments.run_storage import atomic, write_json
@@ -142,6 +142,13 @@ class Archive:
         path = self.root / "data" / f"{digest}.json.gz"
         if not path.exists():
             save(path, gzip.compress(raw, compresslevel=3, mtime=0))
+
+    def get(self, key):
+        digest = self.refs[key]
+        raw = gzip.decompress((self.root / "data" / f"{digest}.json.gz").read_bytes())
+        if sha(raw) != digest:
+            raise ValueError(f"수치 무결성 오류  {key}")
+        return json.loads(raw)
 
     def publish(self, lines, stats):
         index = encode({"version": 1, "stats": stats, "files": self.refs})
@@ -625,7 +632,15 @@ def arena(out, step, arc):
                 ),
             )
             evidence["audit"] = select(
-                audit.get("audit") or {}, ("defense", "profiles", "matched")
+                audit.get("audit") or {},
+                (
+                    "defense",
+                    "profiles",
+                    "matched",
+                    "forecast_scores",
+                    "group",
+                    "target",
+                ),
             )
             arc.put(label + "/audit", no_histograms(evidence))
             if name == "epsilon" and (audit.get("public") or {}).get("inputs"):
@@ -800,14 +815,14 @@ def paired(data):
     return values
 
 
-def contrast(left, right):
+def contrast(left, right, *, opponent="epsilon"):
     import numpy as np
 
     if left["matches"] != right["matches"] or not left["matches"]:
         raise ValueError("일반 반장 불일치")
     for row in (left, right):
         if (
-            row["config"].get("opponent") != "epsilon"
+            row["config"].get("opponent") != opponent
             or row["config"].get("game_type") != 169
             or row["config"].get("rules") != "tenhou"
             or row["config"].get("start") is None
@@ -1146,6 +1161,8 @@ def studies(folder, arc, warnings):
             key = f"study/{tag}"
             arc.put(key + "/plan", plan)
             report = {"tag": tag, "matches": plan["matches"], "gaps": {}, "masks": {}}
+            opponent = "web" if "web" in plan else "epsilon"
+            report["opponent"] = opponent
             games = {}
             for name in (*NAMES, *("no-" + v for v in PAIR_VARIANTS)):
                 target = path.with_name(name + ".json")
@@ -1156,6 +1173,8 @@ def studies(folder, arc, warnings):
                 if name in NAMES:
                     if (
                         data["result"]["A"]["sha256"] != plan["models"][name]["sha256"]
+                        or data["config"]["opponent"] != opponent
+                        or data["result"]["B"]["sha256"] != opponent_hash(plan)
                         or data["config"]["start"] != plan["start"]
                         or data["matches"] != plan["matches"]
                         or data["step"] != plan["models"][name]["step"]
@@ -1178,7 +1197,9 @@ def studies(folder, arc, warnings):
                 and requested_pairs(games["prob"]["result"])
                 == requested_pairs(games["latent"]["result"])
             ):
-                report["contrast"] = contrast(games["prob"], games["latent"])
+                report["contrast"] = contrast(
+                    games["prob"], games["latent"], opponent=opponent
+                )
             items.append(report)
         except (OSError, KeyError, ValueError, TypeError) as exc:
             warnings.append(f"별도 대결 {tag} 확인 필요 {exc}")
@@ -1244,8 +1265,9 @@ def paste(stats):
             f"초기 연습 혼합−일반 전용  {a:,}/{b:,}국  {early['pairs']:,}쌍  순위 차이 {early['gap']:+.3f}{interval(early['ci'])}"
         )
     for trial in stats.get("studies", []):
+        rival = "웹 AI" if trial.get("opponent") == "web" else "Epsilon"
         lines.append(
-            f"고정 {trial['tag']} {trial['matches']:,}반장  Epsilon 격차(유효 쌍)"
+            f"고정 {trial['tag']} {trial['matches']:,}반장  {rival} 격차(유효 쌍)"
         )
         if trial["gaps"]:
             lines.append(
@@ -1452,6 +1474,121 @@ def paste(stats):
     return lines
 
 
+def fixed_lines(stats, arc, tag):
+    """The new duel, regular replay and training window have different samples."""
+    trial = next((r for r in stats["studies"] if r["tag"] == tag), None)
+    if not trial or "contrast" not in trial or set(trial["gaps"]) != set(NAMES):
+        raise ValueError(f"고정 대결 미완료  {tag}  " + "  ".join(stats["warnings"]))
+    key = f"study/{tag}"
+    plan = arc.get(key + "/plan")
+    if "arena" not in plan:
+        raise ValueError("--brief는 paper-study --only now의 태그를 지정하세요")
+    n = plan["requested_pairs"]
+    lines = [
+        f"실험 {tag}  일반 {plan['matches']:,}반장  Epsilon {opponent_hash(plan)[:12]}  시드 {plan['start']}부터 모델당 {n:,}쌍",
+        "새 대결  저장·해시  유효/요청  평균순위  WU−Epsilon [95% CI]  4위율  7단 pt",
+    ]
+    predictions, training, controls = [], [], []
+    for name in NAMES:
+        data = arc.get(key + "/" + name)["data"]
+        model = plan["models"][name]
+        step = model["step"]
+        values = paired(data)
+        r = data["result"]
+        if requested_pairs(r) != n or not values:
+            raise ValueError(f"요청 쌍 수 불일치  {name}")
+        points = (0, 90, 45, 0, -135)
+        ranks = [pair["ranks"] for pair in data["paired"]["seeds"]]
+        dan = sum(points[a] - points[b] for a, b in ranks) / (4 * len(values))
+        fourth = sum((a == 4) + (b != 4) for a, b in ranks) / (4 * len(values))
+        gap = sum(v[1] for v in values.values()) / len(values)
+        if abs(gap - r["rank_gap"]) > 1e-8:
+            raise ValueError(f"평균순위 차이 불일치  {name}")
+        lines.append(
+            f"{name}@{step} {model['sha256'][:10]}  {len(values)}/{n}  {2.5 + gap / 2:.3f}  "
+            f"{gap:+.3f} {interval(r.get('rank_gap_95'))}  {fourth:.2%}  {dan:+.2f}"
+        )
+        run = f"wu-ftt-192-{name}"
+        audit = arc.get(f"{run}/arena/{step:04}/epsilon/audit")
+        source = plan["arena"][name]
+        if (audit.get("model"), audit["source"], audit.get("pairs")) != (
+            model["sha256"],
+            source["source"],
+            source["pairs"],
+        ) or audit.get("missing"):
+            raise ValueError(f"정규 아레나 분석 불일치  {name}")
+        scores = audit["audit"]["forecast_scores"].get("rival_other", {})
+        response = audit.get("public", {}).get("response", {})
+        tasks = []
+        for row in (
+            scores.get("tenpai"),
+            scores.get("wait_ready"),
+            scores.get("ron_ready"),
+            response.get("release"),
+            response.get("switch"),
+        ):
+            if not row or not row["n"]:
+                tasks.append("-")
+                continue
+            metric = row.get("wu", row)
+            tasks.append(f"{fmt(metric['auc'])}/{metric['brier']:.4f}")
+        predictions.append(f"{name} {source['pairs']}쌍  " + "  ".join(tasks))
+        placement = audit.get("placement") or {}
+        hand = placement.get("groups", {}).get("전체", {}).get("hand_end") or {}
+        bounds = placement.get("boundaries")
+        if bounds:
+            phases = ("before", "action", "after")
+            detail = f"  최종 4위 Brier 국 전/행동/국 후  {bounds['before']['n']:,}행  "
+            detail += "/".join(f"{bounds[k]['brier4']:.4f}" for k in phases)
+            if orders := bounds.get("orders"):
+                detail += "  24조합 NLL " + "/".join(f"{orders[k]:.3f}" for k in phases)
+            if "current_top1" in hand:
+                detail += (
+                    f"  정산 적중 유지/WU {hand['current_top1']:.1%}/{hand['top1']:.1%}"
+                )
+            predictions.append(detail)
+        else:
+            predictions.append("  국 전후 GRP 비교 미기록")
+        s = stats["runs"][run]
+        start = s["ankan_start"]
+        if start:
+            controls.append(f"{name}@{start['prior']} {start['file_status']}")
+        rows = []
+        for i in range(step, s["fork"]["step"], -1):
+            row = arc.get(f"{run}/train/{i:04}")
+            if i == step and row["normal_total"] != plan["matches"]:
+                raise ValueError(f"학습 누적 반장 수 불일치  {name}")
+            if row["start"] == "normal" and not row.get("metrics_incomplete"):
+                rows.append(row)
+                if len(rows) == stats["last"]:
+                    break
+        if rows:
+            window = recent(list(reversed(rows)), stats["last"])
+            c, eff = window["counts"], window["efficiency"]
+            rates = "/".join(
+                fmt(eff["slots"].get(k, {}).get("gain_per_million"), ".1f")
+                for k in ("Q대조", "기본")
+            )
+            training.append(
+                f"{name} {rows[-1]['iteration']}~{step}회  안깡 {ratio(c.get('riichi.ankan.taken', 0), c.get('riichi.ankan.offers'))}  "
+                f"복수 깡 포착 {ratio(c.get('kan.multi.covered', 0), c.get('kan.multi.eligible'))}({window['kan_updates']}갱신)  "
+                f"대안/백만 Q·기본 {rates}({eff['start']}~{eff['end']}회)"
+            )
+    d = trial["contrast"]
+    lines += [
+        f"공통 {d['common']:,}쌍  대외 격차 prob−latent {d['delta']:+.3f} {interval(d['ci'])}",
+        "정규 Epsilon전 AUC/Brier  미선언 상대 텐파이·대기·론  상대 방출·WU에 밀기 후 내리기",
+        *predictions,
+        "저장 시점까지 일반 학습  안깡 선택/기회  복수 깡 포착/기회 국  분기 100만 스텝당 대안",
+        *training,
+    ]
+    if controls:
+        lines.append("안깡 전용 표집 직전  " + "  ".join(controls))
+    if stats["warnings"] or stats["missing"]:
+        lines.append("수집 주의  " + "  ".join(stats["warnings"] + stats["missing"]))
+    return lines
+
+
 def collect(args):
     roots = args.out or DEFAULT_RUNS
     if not args.out:
@@ -1532,6 +1669,8 @@ def collect(args):
         if not args.out
         else [],
     }
+    if tag := getattr(args, "brief", None):
+        return arc.publish(fixed_lines(stats, arc, tag), stats)
     return arc.publish(paste(stats), stats)
 
 
@@ -1564,6 +1703,13 @@ def main(argv=None):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--brief",
+        nargs="?",
+        const="fixed",
+        metavar="TAG",
+        help="paper-study --only now의 고정 평가를 짧게 저장",
+    )
+    mode.add_argument(
         "--watch", type=int, nargs="?", const=600, help="지정 초마다 수집"
     )
     mode.add_argument(
@@ -1573,6 +1719,8 @@ def main(argv=None):
         "--verify", action="store_true", help="모든 요약과 수치 무결성 확인"
     )
     args = parser.parse_args(argv)
+    if args.brief and args.out:
+        parser.error("--brief는 세 기본 실행 전체를 사용합니다")
     if args.ankan < 0 or args.last < 1 or (args.watch is not None and args.watch < 1):
         parser.error("조회 수와 반복 주기는 양수여야 합니다")
     if args.show or args.verify:
