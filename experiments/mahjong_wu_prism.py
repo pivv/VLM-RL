@@ -12,11 +12,25 @@ from experiments import mahjong_wu_scale as scale
 HAND_CHANGE = ("change_", "tactics_wide", "tactics_narrow")
 EXTRA_GAP = "vrpo_policy_gap_extra"
 Q2_KEEP = {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1.0}
+RARE_VERSION = 2
+RARE_ORDER = "역만 방총·더블론 → 구종구패 10종 이상 → 책임지불 위험 → 구종구패 9종 → 희귀역 → 기타"
+RARE_YAKU_LABELS = {
+    "sanshoku_doukou": "삼색동각",
+    "sankantsu": "산깡쯔",
+    "shousangen": "소삼원",
+    "honroutou": "혼노두",
+    "ryanpeikou": "량페코",
+    "junchan": "준짱",
+    "double_riichi": "더블리치",
+    "rinshan": "영상개화",
+    "last_tile": "해저·하저",
+    "yakuman_win": "역만 화료",
+}
 
 
 def pao_rate(value=None):
     if value is None:
-        value = os.getenv("WU_PAO_PRISM_RATE", "0.5")
+        value = os.getenv("WU_PAO_PRISM_RATE", "1")
     value = float(value)
     if not 0 <= value <= 1:
         raise ValueError("--pao-prism-rate must be in [0, 1]")
@@ -116,6 +130,11 @@ def settings(args, previous, *, vrpo=False):
     pao = getattr(args, "pao_prism_rate", None)
     if pao is None:
         pao = previous.get("pao_prism_rate")
+        # Migrate the original 50% default once, preserving explicit tuning
+        # on subsequent launches (including an explicit return to 50%).
+        if pao == 0.5 and "rare_prism_version" not in previous:
+            pao = None
+    result["rare_prism_version"] = RARE_VERSION
     result["pao_prism_rate"] = pao_rate(pao)
     if vrpo:
         result["prism_layout"] = layout
@@ -171,6 +190,7 @@ def profile(row):
         tuple(session.get("rank_utility") or ()),
         session.get("pao_prism_rate"),
         "riichi.ankan.matches" in row,
+        session.get("rare_prism_version"),
     )
 
 
@@ -194,12 +214,14 @@ def summary(key):
         utility,
         pao,
         ankan,
+        rare_version,
     ) = key
     extra = "공수판단 v1  " if push_fold else ""
     flag = "기록 없음" if rate is None else f"{rate:.1%}"
     return (
         f"{allocation(layout)}  후보 {actions}  순위 v{standings}  "
         f"{extra}오판 슬롯 {flag}  유지율 {overrides}  나 vs 상대 보조 ×{weight:g}"
+        + (f"  희귀 v{rare_version}" if rare_version else "")
         + (f"  책임지불 추첨 {pao:.1%}" if pao is not None else "")
         + ("  리치 후 안깡 최대 1지점" if ankan else "")
         + (f"  1~4위 보상 {scale.rank_points(utility)}천점" if utility else "")
@@ -333,12 +355,22 @@ def _show_rare_frequency(rows, c):
 
     matches = c["rare.matches"]
     kinds = [k.removeprefix("rare.hands.") for k in c if k.startswith("rare.hands.")]
+    v2 = (rows[0].get("learner_session") or {}).get(
+        "rare_prism_version"
+    ) == 2 or "rare.yakuman_ron_hands" in c
+    if v2:
+        kinds = set(kinds).union(
+            RARE_YAKU_LABELS, ("yao9", "yao9_10plus", "yakuman_deal_in")
+        )
     if not matches or not kinds:
         return
     labels = {
+        **RARE_YAKU_LABELS,
         "combo": "복합역",
         "dora": "도라 3개 이상",
-        "yao9": "구종구패",
+        "yao9": "구종구패 9종" if v2 else "구종구패",
+        "yao9_10plus": "구종구패 10종 이상",
+        "yakuman_deal_in": "역만 방총",
         "honitsu": "혼일색",
         "chinitsu": "청일색",
         "yakuman": "역만 접근",
@@ -367,7 +399,28 @@ def _show_rare_frequency(rows, c):
             "실행/8192반장": f"{8192 * executed / matches:,.1f}",
         }
     print(f"희귀 국면 빈도  {matches:,}반장" + (f"  {rounds:,}국" if rounds else ""))
+    if v2:
+        print(f"희귀 v{RARE_VERSION}  {RARE_ORDER}")
+        print(
+            f"실제 역만 방총 {c['rare.yakuman_ron_hands']:,}국 (카조에 포함)  "
+            f"비교 후보 {c['rare.hands.yakuman_deal_in']:,}국  "
+            f"희귀 슬롯 실행 {c['branch_kind.rare_yakuman_deal_in']:,}지점"
+        )
     print_table("희귀 유형", table)
+    if "rare.wins.total" in c:
+        print(
+            f"본 대국 네 좌석 실제 화료 {c['rare.wins.total']:,}건 중 역별 건수  복합역 중복 포함"
+        )
+        tags = {k: label for k, label in RARE_YAKU_LABELS.items() if k != "last_tile"}
+        tags.update(
+            haitei="해저", houtei="하저", chankan="창깡", tenhou="천화", chihou="지화"
+        )
+        print(
+            "  ".join(f"{label} {c['rare.wins.' + k]:,}" for k, label in tags.items())
+        )
+        print(
+            "역만 화료는 천화·지화·카조에 포함. 영상개화 후보는 깡 후 화료 가능한 미확인 패가 있는 선택."
+        )
     overlap = [r for r in rows if "rare.pao_with_yao9" in r]
     if overlap:
         total = sum(r["rare.matches"] for r in overlap)
@@ -468,6 +521,7 @@ def show(rows, last, *, effect=None, compact=False):
         _utility,
         pao,
         _ankan,
+        _rare_version,
     ) = chosen
     period = f"일반 PRISM  {selected[-1]['iteration']}~{selected[0]['iteration']}회 중 {len(selected)}회"
     print(period if compact else f"{period}  {summary(chosen)}")

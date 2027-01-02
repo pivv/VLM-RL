@@ -26,10 +26,16 @@ def test_ftt_migrates_defaults_only_once_and_preserves_tuning(monkeypatch):
     expected = {
         "prism_keep": {"defense_sacrifice": 0.5, "hand_change": 0.5, "wait_switch": 1},
         "prediction_prism_rate": 0.25,
-        "pao_prism_rate": 0.5,
+        "pao_prism_rate": 1.0,
+        "rare_prism_version": 2,
         "prism_layout": "q2",
     }
     assert launch({}) == launch(old) == launch(expected) == expected
+    saved = dict(expected, pao_prism_rate=0.5)
+    del saved["rare_prism_version"]
+    assert launch(saved) == expected
+    assert launch(dict(saved, pao_prism_rate=0.25))["pao_prism_rate"] == 0.25
+    assert launch(launch(saved, pao_prism_rate=0.5))["pao_prism_rate"] == 0.5
     tuned = launch(expected, prism_keep="wait_switch=0.8", prediction_prism_rate=0.35)
     assert tuned["prism_layout"] == "q2"
     assert launch(tuned) == tuned
@@ -38,10 +44,12 @@ def test_ftt_migrates_defaults_only_once_and_preserves_tuning(monkeypatch):
     assert (
         launch(classic)
         == classic
-        == dict(old, prism_layout="classic", pao_prism_rate=0.5)
+        == dict(old, prism_layout="classic", pao_prism_rate=1.0, rare_prism_version=2)
     )
     custom = dict(old, prediction_prism_rate=0)
-    assert launch(custom) == dict(custom, prism_layout="classic", pao_prism_rate=0.5)
+    assert launch(custom) == dict(
+        custom, prism_layout="classic", pao_prism_rate=1.0, rare_prism_version=2
+    )
     assert launch(launch(old, pao_prism_rate=0))["pao_prism_rate"] == 0
     for rate in (-1, 1.1, float("nan")):
         with pytest.raises(ValueError, match="pao-prism-rate"):

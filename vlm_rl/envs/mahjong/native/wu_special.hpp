@@ -10,7 +10,10 @@ enum Type {
     Quiet, FlatDama, Declare, Dama, Width,
     Revive, Enable, Overtake, Widen, Yaku, Dead, NoWin,
     Abort, DoubleSource, DoubleWin, FlatEnd, FlatRon,
-    Potential, Weak=Potential+5, Sparse=Weak+7, Pao=Sparse+7, Types
+    Potential, Weak=Potential+5, Sparse=Weak+7, Pao=Sparse+7,
+    YakumanSource, AbortTen,
+    ThreeTriplets, ThreeKans, SmallDragons, AllTerminalsHonors, TwoSequences, PureOutside,
+    DoubleReach, Replacement, LastTile, YakumanWin, Types
 };
 enum Flag { Defense=1, Tactics=2, Rare=4, Changes=8, Split=16, Watch=32, Predict=64, Cover=128, CompareWaits=256, Standings=512, PushFold=1024 };
 struct Root {
@@ -258,7 +261,7 @@ struct ReadingsBank {
                 Bits m=w.mask();
                 // Same seven natural families as hand_forecast.goals.
                 Bits mask[]={one<<8,Bits(2047)<<10,one<<28,one<<22,
-                             Bits(3)<<47,one<<34,one<<35};
+                             Bits(3)<<47,one<<34,wu_resident::pure_flush};
                 for(int k=0;k<7;++k) if((m&mask[k]) && p[k]>=0)
                     add(MissedYaku,d.root,test?p[k]-.6f:.2f-p[k]);
             }
@@ -749,7 +752,7 @@ struct State {
     int ron_rank[4],source_length,source_tile,source_seat;
     int seats[4],nseat,decl[4],ndecl;
     int order[Types],ntypes,seen[Types],hands[Types-Abort];
-    int hand, doubles, failed;
+    int hand, doubles, failed, yakuman_ron;
 };
 struct Result {
     Root threat,sacrifice,width,declaration,rare;
@@ -771,10 +774,11 @@ struct Result {
     int response_draw;
     int response_decisions[6];
     int pao_seen,pao_hands,pao_eligible;
+    int yakuman_ron,extra[Types-YakumanSource][2];
 };
-static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==157*4);
+static_assert(sizeof(Root)==24 && sizeof(State)<=12288 && sizeof(Result)==182*4);
 struct Page { alignas(8) int row[3072]; };
-struct Report { int row[157]; };
+struct Report { int row[182]; };
 inline int below(Wall& rng,int n) {
     unsigned shift=32;
     for(int i=n;i;i>>=1) --shift;
@@ -868,6 +872,59 @@ struct Sampler {
         }
         return alt.index;
     }
+    // Public opportunities only. Use existing scored waits, never the actual
+    // hidden replacement draw or the eventual ura. One bit per legal action.
+    void yaku_pairs(const Output& o,int v,int a,const long long* x,
+                    const long long* rows,int count,const float* shape,int& keep) {
+        if(o.kind==Ron || o.kind==Tsumo) {
+            const auto& w=o.wins[o.accepted];
+            if(w.yakuman || w.han>=13) keep|=offer(YakumanWin,{v,0,a,1-a});
+            else if(w.mask()&(Bits(3)<<5)) keep|=offer(LastTile,{v,0,a,1-a});
+            return;
+        }
+        bool cut=o.kind==Cut,kan=o.kind>=Open && o.kind<=Added;
+        if(!cut && (o.kind<Chi || o.kind>Added)) return;
+        const auto& me=o.p[o.turn];
+        if(cut && x[11*a+1] && (me.flags&First)) {
+            for(int i=0;i<o.n;++i) if(i!=a && x[11*i] &&
+                    o.choices[i].tile()==o.choices[a].tile()) {
+                keep|=offer(DoubleReach,{v,0,a,i});break;
+            }
+        }
+        Bits present[7]={};
+        if(kan) {
+            int quads=0;
+            for(int i=0;i<me.n;++i) quads+=me.sets[i].kind()>=Open;
+            if(quads==2) present[1]=(one<<o.n)-2;
+        }
+        for(int j=0;j<count;++j) {
+            const auto* y=rows+232*j;
+            if(!y[0]) break;
+            if(y[0]>o.n || (y[3]!=1 && y[3]!=2) || y[22]<=0 || y[23]<=0) continue;
+            Bits action=one<<(int(y[0])-1);
+            // yaku_distance.TYPES + [26,27,30,31,32,33,4]
+            if(y[52]) present[0]|=action;
+            if(y[53]) present[1]|=action;
+            if(y[56]) present[2]|=action;
+            if(y[57]) present[3]|=action;
+            if(y[58]) present[4]|=action;
+            if(y[59]) present[5]|=action;
+            if(kan && y[30]) present[6]|=action;
+        }
+        for(int k=0;k<7;++k) if(present[k]) {
+            wu_resident::Pick alt;
+            for(int i=0;i<o.n;++i) {
+                if(i==a || !x[11*i] || !(((present[k]>>i)^(present[k]>>a))&1)) continue;
+                if(cut) {
+                    if(o.choices[i].kind()!=o.choices[a].kind() ||
+                       o.choices[i].tile()/4==o.choices[a].tile()/4) continue;
+                    int p=int(x[11*i+2])-1;
+                    if(p>=0 && p<14) alt.consider(i,shape[6*p],-shape[6*p+4]);
+                } else if(!a || !i) alt.consider(i,0,0);
+            }
+            if(alt.index>=0) keep|=offer(k==6?Replacement:ThreeTriplets+k,{v,0,a,alt.index});
+        }
+    }
     void observe(const Table& t,const Review& r,const wu_select::Pick& pick,
                  int a,int actor,int critic,const long long* x,const long long* outcomes,
                  int count,const float* shape,const float* risk,const wu_resident::Labels* labels,
@@ -942,21 +999,38 @@ struct Sampler {
             int c=r.nearby[i];
             keep|=offer(config[1+i]+i,{v,0,c>0?c-1:a,c>0?a:-c-1});
         }
-        if(o.kind==Nine) keep|=offer(Abort,{v,0,a,1-a});
+        yaku_pairs(o,v,a,x,outcomes,count,shape,keep);
+        if(o.kind==Nine) {
+            const auto& me=o.p[s];
+            Bits faces=0;
+            for(int i=0;i<me.size;++i) faces|=one<<(me.hand[i]/4);
+            int kinds=0;
+            for(Bits f=faces&wt::orphans;f;f&=f-1) ++kinds;
+            keep|=offer(kinds>=10?AbortTen:Abort,{v,0,a,1-a});
+        }
         else if(o.kind==Ron && a) {
             st.ron[s]={v,0,a,0};
             st.ron_rank[s]=rank_at(o,s,(o.dealer+16-o.round)%4);
             keep=1;
         } else {
-            if(cut && labels && pos>=0) {
+            if((o.kind==Closed || o.kind==Added) && a) {
+                st.source={v,0,a,0};st.source_length=t.length+1;
+                st.source_tile=o.choices[a].tile(3);st.source_seat=s;keep=1;
+            }
+            if(cut && labels && pos>=0 && pos<14) {
                 int hits=0;
                 for(int j=0;j<3;++j) hits+=labels->players[j][35+pos]==1;
-                if(hits>=2) {
+                // Ura is unknown here. Retain single ron sources too, but
+                // admit them only after a confirmed yakuman settlement.
+                if(hits) {
                     wu_resident::Pick alt;
                     for(int j=0;j<o.n;++j) if(o.choices[j].kind()==Cut && x[11*j] &&
                            o.choices[j].tile()/4!=o.choices[a].tile()/4) {
                         int p=int(x[j*11+2])-1;
-                        alt.consider(j,shape[6*p],-shape[6*p+4]);
+                        if(p<0 || p>=14) continue;
+                        bool exposed=false;
+                        for(int l=0;l<3;++l) exposed|=labels->players[l][35+p]==1;
+                        alt.consider(j,exposed,shape[6*p],-shape[6*p+4]);
                     }
                     if(alt.index>=0) {
                         st.source={v,0,a,alt.index};st.source_length=t.length+1;
@@ -1020,12 +1094,14 @@ struct Sampler {
         }
         st.ndecl=0;
         if(flags&Rare) {
-            if(wins==2) {
-                ++st.doubles;
-                if(st.source.version && st.source_length==t.length &&
-                   st.source_seat==o.wins[0].source && st.source_tile==o.tile)
-                    offer(DoubleSource,st.source);
-            }
+            bool yakuman=false;
+            for(int j=0;j<wins;++j)
+                yakuman|=o.wins[j].source!=o.wins[j].seat && o.wins[j].limit==5;
+            st.yakuman_ron+=yakuman;
+            st.doubles+=wins==2;
+            if((yakuman || wins==2) && st.source.version && st.source_length==t.length &&
+               st.source_seat==o.wins[0].source && st.source_tile==o.tile)
+                offer(yakuman?YakumanSource:DoubleSource,st.source);
             for(int j=0;j<wins;++j) {
                 int s=o.wins[j].seat;
                 if(!st.ron[s].version || o.wins[j].source==s) continue;
@@ -1080,10 +1156,16 @@ struct Sampler {
         return select(weighted(stream(first),ids,weights,n));
     }
     int family(int k) {
-        return k<FlatEnd?0:k<Potential?1:k<Weak?2:3;
+        if(k>=ThreeTriplets) return 4;
+        return k<FlatEnd || k==YakumanSource?0:k<Potential?1:k<Weak?2:3;
+    }
+    Root rare_hand(int k,int count) {
+        int h=below(stream(Abort),count);
+        for(int i=0;i<st.hand;++i) if(available(k,i) && !h--) return select(k,i);
+        st.failed=3;return {};
     }
     Root unusual(Result& out,int pao_rate) {
-        int kinds[Types-Abort]={},groups[4]={},ids[Types-Abort],n=0;
+        int kinds[Types-Abort]={},groups[5]={},ids[Types-Abort],n=0;
         double weights[Types-Abort];
         bool weak=false;
         for(int h=0;h<st.hand;++h) {
@@ -1092,29 +1174,32 @@ struct Sampler {
                 int k=st.order[j];
                 if(k>=Abort && available(k,h)) {
                     ++kinds[k-Abort];
-                    if(k==Pao) continue;
+                    if(k==Pao || k==Abort || k==AbortTen) continue;
                     found|=1<<family(k);
                     if(k>=Weak && k<Sparse) weak=true;
                 }
             }
-            for(int g=0;g<4;++g) groups[g]+=(found>>g)&1;
+            for(int g=0;g<5;++g) groups[g]+=(found>>g)&1;
         }
         auto& gen=stream(Abort);
-        int eligible=kinds[Pao-Abort];
-        if(eligible && !groups[0]) {
-            out.pao_eligible=1;
-            if(wu_select::uniform(gen)*16777216.0<pao_rate) {
-                int h=below(gen,eligible);
-                for(int i=0;i<st.hand;++i)
-                    if(available(Pao,i) && !h--) return select(Pao,i);
-                st.failed=3;return {};
+        // Only confirmed yakuman / double ron events belong to tier zero.
+        // Check eligibility after earlier PRISM slots have reserved their roots.
+        if(!groups[0]) {
+            if(kinds[AbortTen-Abort]) return rare_hand(AbortTen,kinds[AbortTen-Abort]);
+            if(kinds[Pao-Abort]) {
+                out.pao_eligible=1;
+                if(wu_select::uniform(gen)*16777216.0<pao_rate)
+                    return rare_hand(Pao,kinds[Pao-Abort]);
             }
+            if(kinds[0]) return rare_hand(Abort,kinds[0]);
         }
+        kinds[0]=kinds[AbortTen-Abort]=kinds[Pao-Abort]=0;
         int mask=0;
         for(int j=0;j<st.ntypes;++j) {
             int k=st.order[j];
-            if(k<Abort || k==Pao || !kinds[k-Abort]) continue;
+            if(k<Abort || !kinds[k-Abort]) continue;
             int g=family(k);
+            if(groups[4] && g!=4 && !groups[0]) continue;
             if(mask>>g&1) continue;
             mask|=1<<g;ids[n]=g;weights[n++]=1./sqrt(double(groups[g]));
         }
@@ -1123,13 +1208,12 @@ struct Sampler {
         n=0;
         for(int j=0;j<st.ntypes;++j) {
             int k=st.order[j];
-            if(k>=Abort && k!=Pao && family(k)==g && kinds[k-Abort] && !(weak && k>=Sparse)) {
+            if(k>=Abort && family(k)==g && kinds[k-Abort] && !(weak && k>=Sparse && k<Pao)) {
                 ids[n]=k;weights[n++]=1./sqrt(double(kinds[k-Abort]));
             }
         }
-        int k=weighted(gen,ids,weights,n),h=below(gen,kinds[k-Abort]);
-        for(int i=0;i<st.hand;++i) if(available(k,i) && !h--) return select(k,i);
-        st.failed=3;return {};
+        int k=weighted(gen,ids,weights,n);
+        return rare_hand(k,kinds[k-Abort]);
     }
     void resolve(Result& out,int pao_rate) {
         if(flags&PushFold) {
@@ -1167,6 +1251,11 @@ struct Sampler {
         for(int k=0;k<Pao;++k) out.seen[k]=st.seen[k];
         for(int k=Abort;k<Pao;++k) out.hands[k-Abort]=st.hands[k-Abort];
         out.pao_seen=st.seen[Pao];out.pao_hands=st.hands[Pao-Abort];
+        out.yakuman_ron=st.yakuman_ron;
+        for(int k=YakumanSource;k<Types;++k) {
+            out.extra[k-YakumanSource][0]=st.seen[k];
+            out.extra[k-YakumanSource][1]=st.hands[k-Abort];
+        }
         out.doubles=st.doubles;out.failed=st.failed;
         if((flags&Predict) && st.readings.admitted) {
             auto& reads=st.readings;

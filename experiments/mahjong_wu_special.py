@@ -13,7 +13,7 @@ import numpy as np
 
 from experiments import mahjong_counterfactual as cf
 from experiments import mahjong_wu_push_fold as response
-from experiments.mahjong_rare import FAMILY, FLAT
+from experiments.mahjong_rare import FAMILY, FLAT, RARE_YAKU
 from experiments.mahjong_wu_standings import KINDS, Commitment, Standing, cases
 from experiments.mahjong_yaku_review import GOALS
 from vlm_rl.envs.mahjong import latency, wu_review
@@ -30,7 +30,10 @@ CHANGES = (
     "break_dead",
     "break_no_win",
 )
-RARE = tuple(FAMILY)
+# Keep native indices through Pao fixed, including the predictor route offsets.
+RARE_EXTRA = ("yakuman_deal_in", "yao9_10plus", *RARE_YAKU)
+REPORT_WIDTH = 158 + 2 * len(RARE_EXTRA)
+RARE = tuple(k for k in FAMILY if k not in RARE_EXTRA) + RARE_EXTRA
 NAMES = (
     tuple("defense_" + x for x in DEFENSE)
     + tuple("tactics_" + x for x in (*TACTICS[:-1], "wide"))
@@ -38,7 +41,7 @@ NAMES = (
     + tuple("rare_" + x for x in RARE)
     + ("tactics_narrow",)
 )
-assert len(NAMES) == 45 and len(GOALS) == 7 and RARE[-1] == "pao"
+assert len(NAMES) == 57 and len(GOALS) == 7 and RARE[24] == "pao"
 
 
 READINGS = (
@@ -273,7 +276,7 @@ class Specialty:
             if delta is not None
             else slots.new_zeros((n, 4))
         )
-        out = zeros(self.pool, max(1, len(finished)), 157)
+        out = zeros(self.pool, max(1, len(finished)), REPORT_WIDTH)
         run(
             self.pool,
             "wu_special_close",
@@ -417,10 +420,13 @@ class Specialty:
             counts["rare.matches"] += 1
             if self.pao_rate:
                 counts["rare.pao_matches"] += int(report[154] > 0)
-                counts["rare.pao_with_yao9"] += int(report[154] > 0 and seen[19] > 0)
+                counts["rare.pao_with_yao9"] += int(
+                    report[154] > 0 and (seen[19] > 0 or report[160] > 0)
+                )
             if report[97]:
                 counts["rare.double_ron_hands"] += int(report[97])
-            for j, name in enumerate(RARE[:-1], 19):
+            counts["rare.yakuman_ron_hands"] += int(report[157])
+            for j, name in enumerate(RARE[:24], 19):
                 if seen[j]:
                     counts[f"rare.{name}_matches"] += 1
                     counts["rare.candidates." + name] += int(seen[j])
@@ -429,6 +435,13 @@ class Specialty:
                 counts["rare.candidates.pao"] += int(report[154])
                 counts["rare.hands.pao"] += int(report[155])
                 counts["rare.pao_eligible"] += int(report[156])
+            for name, (offers, hands) in zip(
+                RARE_EXTRA, report[158:].reshape(-1, 2), strict=True
+            ):
+                if offers:
+                    counts[f"rare.{name}_matches"] += 1
+                    counts["rare.candidates." + name] += int(offers)
+                    counts["rare.hands." + name] += int(hands)
             counts["rare.added" if rare else "rare.skipped"] += 1
             if rare:
                 counts["rare.group." + FAMILY[rare[0].kind[5:]]] += 1

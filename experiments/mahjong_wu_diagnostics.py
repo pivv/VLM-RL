@@ -458,6 +458,17 @@ class Predictions:
             )
             ordinary, family, pattern = meld.targets(codes)
             probs = meld.inputs()
+            if meld.outside is not None:
+                kind = event_forecast.outside_targets(codes[:, 1:])
+                outside = meld.outside_probs()[:, 1:]
+                valid = (kind >= 0) & (meld.outside[:, 1:, 0] != -1e4)
+                for i, key in enumerate(("outside", *event_forecast.OUTSIDE)):
+                    yes = kind == i if i else kind > 0
+                    binary(
+                        "rival_" + key,
+                        outside[..., i],
+                        yes.long().masked_fill(~valid, -1),
+                    )
             if meld.flush is not None:
                 either, pure, suit = event_forecast.flush_targets(codes[:, 1:])
                 p_any, p_pure, p_suit = meld.flush_probs()
@@ -519,6 +530,22 @@ class Predictions:
                 )
         if rivals.scores is not None:
             prices = linked[:256, 1145:1196].reshape(-1, 3, 17).float()
+            han = prices[..., 0]
+            # Pinfu contributes exactly one han. The existing contribution
+            # head therefore already has a binary pinfu target on winners.
+            pinfu = score_forecast.GROUPS.index((7,))
+            binary(
+                "rival_pinfu",
+                rivals.scores.contribution[:256, ..., pinfu].float().sigmoid(),
+                prices[..., 3 + pinfu]
+                .long()
+                .masked_fill(~observed[:, None] | (han <= 0), -1),
+            )
+            binary(
+                "rival_yakuman",
+                rivals.scores.han[:256].float().softmax(-1)[..., -1],
+                (han == 13).long().masked_fill(~observed[:, None] | (han <= 0), -1),
+            )
             amounts = prices[..., 2] * 100
             logits = rivals.scores.points[:256].float()
             expected = logits.softmax(-1) @ wu_fast.constant(

@@ -284,6 +284,8 @@ def preflight(args, mark=print):
             f"버림패 주변 대기 {plan.river_risk}  부로별 역 {plan.meld_yaku}  일색·삼원·사희 계층 예측 {plan.flush_profiles}  "
             f"손패별 이후 울기 {plan.actor_later_calls}"
         )
+    if plan.outside_profiles:
+        print("공개 좌석 찬타 계열  찬타 / 준짱 / 혼·청노두 예측")
     if plan.event_mask or plan.event_noise or plan.event_shuffle:
         print(
             f"일반·PRISM  상대 한 자리 예측 일부 가림 {plan.event_mask:.1%}  확신도 변경 {plan.event_noise:.1%}  대기 교환 시도 {plan.event_shuffle:.1%}"
@@ -1051,6 +1053,7 @@ def watch(args, info):
             "prism_keep",
             "prediction_prism_rate",
             "pao_prism_rate",
+            "rare_prism_version",
             "riichi_ankan_prism",
         )
         stamp = {k: session[k] for k in fields if k in session}
@@ -1070,7 +1073,7 @@ def watch(args, info):
                 "WU_PRISM_LAYOUT": session.get("prism_layout", "classic"),
                 "WU_RANK_PRISM": str(int(session.get("rank_prism", False))),
                 "WU_PRISM_KEEP": prism.describe(session.get("prism_keep", {})),
-                "WU_PAO_PRISM_RATE": str(session.get("pao_prism_rate", 0.5)),
+                "WU_PAO_PRISM_RATE": str(session.get("pao_prism_rate", 1.0)),
                 "WU_PREDICTION_PRISM": str(
                     int(session.get("prediction_prism_rate", 0.5) > 0)
                 ),
@@ -1230,7 +1233,8 @@ def train(args):
                 "일반 PRISM 반장당 상한  " + prism.allocation(sampling["prism_layout"])
             )
         print(
-            f"희귀 PRISM  책임지불 위험·회피 타패 비교  예외 국면 우선 후 대상 반장 중 {sampling['pao_prism_rate']:.1%} 추첨"
+            f"희귀 PRISM v{prism.RARE_VERSION}  {prism.RARE_ORDER}  "
+            f"책임지불 대상 반장 중 {sampling['pao_prism_rate']:.1%} 추첨"
         )
         rank_prism = args.rank_prism
         if rank_prism is None:
@@ -1377,6 +1381,7 @@ def train(args):
                 "grp_paired_gate": info["profile"] == "large",
                 "all_seat_ranks": info.get("all_seat_ranks", False),
                 "joint_ranks": info.get("joint_ranks", False),
+                "outside_profiles": info.get("outside_profiles", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
                 "riichi_ankan_prism": info.get("riichi_ankan_prism", False),
@@ -1721,7 +1726,7 @@ def _main():
             cmd.add_argument(
                 "--pao-prism-rate",
                 type=prism.pao_rate,
-                help="probability of using the existing rare slot for a public liability contrast in eligible matches (0..1, default 0.5)",
+                help="probability of using the existing rare slot for a public liability contrast in eligible matches (0..1, default 1)",
             )
             cmd.add_argument(
                 "--prediction-prism-rate",

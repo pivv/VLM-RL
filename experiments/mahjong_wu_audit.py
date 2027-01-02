@@ -184,8 +184,12 @@ def predict(model, views, batch, *, oracle=None, progress=None):
             add("p.call", discard_calls.probabilities(pred[..., -discard_calls.SIZE :]))
             players = values["forecast"].players
             add("p.yaku", players.conditional())
+            if players.scores is not None:
+                add("p.yakuman", players.scores.han.float().softmax(-1)[..., -1])
             if players.meld is not None:
                 add("p.meld", players.meld.inputs())
+                if players.meld.outside is not None:
+                    add("p.outside", players.meld.outside_probs())
                 if players.meld.flush is not None:
                     add("p.flush", torch.cat(players.meld.flush_probs(), -1))
                 add("p.pattern", players.meld.pattern.float().softmax(-1))
@@ -234,7 +238,6 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
     from vlm_rl.envs.mahjong import discard_calls, event_forecast, safety, turn_forecast
     from vlm_rl.envs.mahjong import hand_forecast as hf
     from vlm_rl.envs.mahjong import opponents as op
-    from vlm_rl.envs.mahjong.constants import YAKUS
 
     match = data["match"]
     seed = match["seed"]
@@ -386,8 +389,7 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                         continue
                     goals = hf.goals(w)
                     code = event_forecast.settled(w, goals, self.board)
-                    names = {YAKUS[k] for k, _ in w["yaku"]}
-                    outside = bool(names & {"chanta", "junchan", "honroutou"})
+                    outside = bool((code >> 14) & 3)
                     suit = -1
                     if goals[5] or goals[6]:
                         pl = self.board.players[s]
@@ -420,6 +422,18 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                     s = views[k].seat
                     order = [(s + j) % 4 for j in (1, 2, 3, 0)]
                     features["actual.outcomes"].append([outcomes[a] for a in order])
+                    features["actual.yakuman"].append(
+                        [
+                            int(a in by_seat and by_seat[a]["limit"] == 5)
+                            for a in order[:3]
+                        ]
+                    )
+                    features["actual.pinfu"].append(
+                        [
+                            int(a in by_seat and 7 in dict(by_seat[a]["yaku"]))
+                            for a in order[:3]
+                        ]
+                    )
                     future = [self.follow.future(k, a) for a in order]
                     features["actual.turn"].append(future)
                     if labels[k] is not None:

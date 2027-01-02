@@ -16,6 +16,11 @@ MELD_GOALS = (0, 1, 2, 5, 6)
 HONORS = ("shousangen", "daisangen", "shousuushi", "daisuushi")
 PATTERNS = ("sanshoku_doujun", "sanshoku_doukou", "ittsu")
 FAMILIES = HONORS + PATTERNS
+# Structural targets include yakuman upgrades. Keep them out of scored han.
+PURE_FLUSH = ("chinitsu", "chuuren pouto", "chuuren pouto 9-wait")
+FLUSH_YAKU = ("honitsu", *PURE_FLUSH)
+OUTSIDE_YAKU = ("chanta", "junchan", "honroutou", "chinroutou")
+OUTSIDE = ("chanta", "junchan", "honroutou_or_chinroutou")
 RIVER_FIELDS = 4 * 3  # valid, publicly safe, marginal threatening wait
 MELD_FIELDS = len(MELD_GOALS) + len(FAMILIES)
 LATER_FIELDS = 3 * 2  # per rival, possible and P(called | we discard this face later)
@@ -25,7 +30,7 @@ LABELS = slice(1200, 1204)
 
 def _pattern(names, win, board):
     if not names.intersection(("ittsu", "sanshoku doujun", "sanshoku doukou")):
-        if not names.intersection(("honitsu", "chinitsu")):
+        if not names.intersection(FLUSH_YAKU):
             return 0
         # 20..22 share the pattern field. A simultaneous straight already
         # carries the suit in 17..19. Old recordings use 0 for an unknown suit.
@@ -75,9 +80,17 @@ def settled(win, goals, board=None):
         return -1
     names = {YAKUS[k] for k, _ in win["yaku"]}
     bits = [goals[i] for i in MELD_GOALS] + [name in names for name in HONORS]
-    return sum(int(flag) << i for i, flag in enumerate(bits)) | (
-        _pattern(names, win, board) << 9
+    # Both forms without sequences share the third class.
+    outside = next(
+        (min(i, 3) for i, name in enumerate(OUTSIDE_YAKU, 1) if name in names), 0
     )
+    code = (
+        sum(int(flag) << i for i, flag in enumerate(bits))
+        | (_pattern(names, win, board) << 9)
+        | (outside << 14)
+    )
+    # Match native int16_t. Only -1 means missing (all flags cannot coexist).
+    return code if code < 32768 else code - 65536
 
 
 def configure(policy, training):
@@ -304,15 +317,19 @@ def groups(events):
     return events[..., GROUP].masked_fill(events[..., OFFSET] == 0, 0)
 
 
+def outside_targets(codes):
+    return ((codes.long() >> 14) & 3).masked_fill(codes == -1, -1)
+
+
 def flush_targets(codes):
     """Winner -> either flush -> purity and suit. -1 skips unknown targets."""
-    pattern = codes.long() >> 9
+    pattern = (codes.long() >> 9) & 31
     pure = (codes.long() >> 4) & 1
     flush = (codes & 24) != 0
-    valid = (codes >= 0) & flush
+    valid = (codes != -1) & flush
     suit = (pattern - 17) % 3
     return (
-        flush.long().masked_fill(codes < 0, -1),
+        flush.long().masked_fill(codes == -1, -1),
         pure.masked_fill(~valid, -1),
         suit.masked_fill(~valid | (pattern < 17) | (pattern > 22), -1),
     )
@@ -349,6 +366,14 @@ class MeldPrediction(NamedTuple):
     flush: torch.Tensor | None = (
         None  # any | win, pure | flush, three suit logits | flush
     )
+    outside: torch.Tensor | None = None  # any | win, three subtypes | outside
+
+    @torch.no_grad()
+    def outside_probs(self, factor=None):
+        """P(family | win) followed by the three marginals given a win."""
+        any_outside = adjust(self.outside[..., :1].sigmoid(), factor)
+        kinds = self.outside[..., 1:].softmax(-1)
+        return torch.cat((any_outside, any_outside * kinds), -1)
 
     @torch.no_grad()
     def flush_probs(self, factor=None):
@@ -375,10 +400,10 @@ class MeldPrediction(NamedTuple):
         bits = torch.arange(9, device=codes.device)
         flags = (codes.long()[..., None] >> bits) & 1
         ordinary = flags[..., : len(MELD_GOALS)].unsqueeze(-2).expand_as(self.logits)
-        valid = self.allowed & (codes >= 0)[..., None, None]
+        valid = self.allowed & (codes != -1)[..., None, None]
         small, big = flags[..., len(MELD_GOALS) :].unflatten(-1, (2, 2)).unbind(-1)
-        family = (small + 2 * big).masked_fill(codes[..., None] < 0, -1)
-        pattern = codes.long() >> 9
+        family = (small + 2 * big).masked_fill(codes[..., None] == -1, -1)
+        pattern = (codes.long() >> 9) & 31
         pattern = pattern.masked_fill((pattern >= 20) & (pattern <= 22), 0)
         return (
             ordinary.float().masked_fill(~valid, -1),
@@ -444,11 +469,15 @@ class MeldInputs(NamedTuple):
 class MeldYaku(nn.Module):
     """One ordinary prediction per set, one honor-family outcome per player."""
 
-    def __init__(self, width, *, flush_profiles=False):
+    def __init__(self, width, *, flush_profiles=False, outside_profiles=False):
         super().__init__()
         self.member = nn.Linear(width, 2 if flush_profiles else len(MELD_GOALS))
         self.flush = nn.Linear(width, 5) if flush_profiles else None
         self.family = nn.Linear(width, (4 if flush_profiles else 6) + 20)
+        self.outside = None
+        if outside_profiles:
+            with torch.random.fork_rng(devices=[]):
+                self.outside = nn.Linear(width, 4)
 
     def forward(
         self, encoded, public, events, state, possible, public_seen, *, reader=None
@@ -586,6 +615,25 @@ class MeldYaku(nn.Module):
         hits = slot.new_zeros(pattern.shape).scatter_add_(2, ids, torch.ones_like(ids))
         impossible = (size > 0).sum(2) > hits + 1
         impossible[..., 0] = False
+        profile = None
+        if self.outside is not None:
+            # Every exposed group needs a terminal or honor, including
+            # concealed kans. A 123/789 chi excludes both routou forms.
+            fixed = size[..., 0] > 0
+            possible = ~(fixed & (counts[..., 2] == 0)).any(-1)
+            run = chi.any(-1)
+            can_run = run | ~fixed.all(-1)
+            no_honors = ~(fixed & (base_face >= 27)).any(-1)
+            mask = torch.stack(
+                (
+                    possible,
+                    possible & can_run,
+                    possible & can_run & no_honors,
+                    possible & ~run,
+                ),
+                -1,
+            )
+            profile = self.outside(public).float().masked_fill(~mask, -1e4)
         return MeldPrediction(
             logits,
             allowed,
@@ -594,4 +642,5 @@ class MeldYaku(nn.Module):
             pattern.masked_fill(impossible, -1e4),
             routes,
             flush,
+            profile,
         )

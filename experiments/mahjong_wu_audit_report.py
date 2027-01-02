@@ -276,8 +276,8 @@ def exposure(z):
     }
     flags = z["actual.ron_yaku"][ids]
     for key, yakus in (
-        ("flush", ("honitsu", "chinitsu")),
-        ("outside", ("chanta", "junchan", "honroutou")),
+        ("flush", ef.FLUSH_YAKU),
+        ("outside", ef.OUTSIDE_YAKU),
         ("sanshoku", ("sanshoku doujun", "sanshoku doukou")),
         ("toitoi", ("toitoi",)),
     ):
@@ -475,6 +475,30 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
     code = truth[..., 8]
     if "yaku" in sections:
         c = out["yaku"]
+        if "p.outside" in z:
+            outside = z["p.outside"][ids, 1:]
+            valid = (
+                view
+                & win
+                & (code != -1)
+                & (z["forecast.players.meld.outside"][ids, 1:, 0] != -1e4)
+            )
+            kind = (code >> 14) & 3
+            for i, name in enumerate(("찬타 계열", "찬타", "준짱", "혼·청노두")):
+                observe(c[name], outside[..., i], kind == i if i else kind > 0, valid)
+        if "p.yakuman" in z and "actual.yakuman" in z:
+            observe(
+                c["역만·카조에"],
+                z["p.yakuman"][ids],
+                z["actual.yakuman"][ids],
+                view & win,
+            )
+        if "forecast.players.scores.contribution" in z and "actual.pinfu" in z:
+            from vlm_rl.envs.mahjong import score_forecast
+
+            pinfu = score_forecast.GROUPS.index((7,))
+            p_pinfu = sigmoid(z["forecast.players.scores.contribution"][ids, :, pinfu])
+            observe(c["핑후"], p_pinfu, z["actual.pinfu"][ids], view & win)
         goals = z["p.yaku"][ids]
         profiles = "p.flush" in z
         for j, key in enumerate(("화료", *hf.SINGLE_GOALS)):
@@ -502,7 +526,9 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
                     unknown = possible[..., 0] & possible[..., 1:].any(-1)
                     both = possible[..., 1:].all(-1)
                     conditional = sigmoid(logits[..., 2] - logits[..., 1])
-                valid = view & win & (code >= 0)
+                valid = view & win & (code != -1)
+                for k, label in enumerate(("소" + name, big)):
+                    observe(c[label], marginal[..., k], kind == k + 1, valid)
                 observe(c[name + " 계열"], total, kind > 0, valid & unknown)
                 observe(
                     c[name + " 중 " + big],
@@ -536,7 +562,7 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
             c["염색 정산"][suit] += int((view & (truth[..., 10] == j)).sum())
         if "p.pattern" in z:
             pat = z["p.pattern"][ids, 1:]
-            actual = code >> 9
+            actual = (code >> 9) & 31
             for lo, hi, key in (
                 (1, 8, "삼색동순"),
                 (8, 17, "삼색동각"),
@@ -583,7 +609,7 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
         routes = z["forecast.players.meld.routes"][ids, 1:]
         for i, key in enumerate(ef.PATTERNS):
             route = routes[..., i]
-            actual = code[..., None] >> 9
+            actual = (code[..., None] >> 9) & 31
             observe(
                 c[key],
                 rel[..., 9 + i],
@@ -617,7 +643,7 @@ GROUPS = {
     "price_miss": "고점 60% 미만 예측",
     "price_high": "저점 8000+ 예측",
     "flush": "혼일·청일",
-    "outside": "찬타·준찬타·혼노두",
+    "outside": "찬타·준짱·혼노두·청노두",
     "sanshoku": "삼색",
     "toitoi": "또이또이",
 }
@@ -782,12 +808,12 @@ def show_profiles(profiles):
                 continue
             if label == "외곽역 정산":
                 print(
-                    "  찬타·준찬타·혼노두 정산  "
+                    "  찬타 계열 정산  "
                     + "  ".join(
                         f"{k} {row[k]}/{row[k + '분모']}"
                         for k in ("하단", "중앙", "상단")
                     )
-                    + "  직접 예측 없음"
+                    + ("" if "찬타 계열" in c else "  직접 예측 없음")
                 )
                 continue
             n = row["n"]

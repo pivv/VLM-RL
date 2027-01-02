@@ -854,3 +854,66 @@ def test_joint_rank_resume_reuses_four_seat_actor_and_adam(switches):
     torch.testing.assert_close(old_logits, new_logits)
     assert prev.rank_order_logits is None
     assert new.rank_order_logits.shape[-2:] == (2, 24)
+
+
+@pytest.mark.parametrize(
+    "switches", [(), ("--public-latent",), ("--public-latent", "--public-hybrid")]
+)
+def test_outside_resume_keeps_actor_and_optimizer(switches):
+    run = setup(
+        "--ftt-model", "--public-interaction", "--no-outside-profiles", *switches
+    )
+    run.pop("outside_profiles")
+    before = ppo.training_config(build(run))
+    assert not before.get("outside_profiles")
+    old = mixed.policy_from_config(before).eval()
+    opt = SettlementAdam(old.parameters(), lr=0.0002)
+    probe = old.placement_head.readout.weight
+    probe.grad = torch.ones_like(probe)
+    opt.step()
+    saved = {
+        "config": before,
+        "policy": old.state_dict(),
+        "optimizer": deepcopy(opt.state_dict()),
+    }
+    after = options.settings(cli("--ftt-model"), 2, run, completed=447)
+    cfg = ppo.training_config(build(after))
+    assert cfg["outside_profiles"] and ppo.compatible_resume(before, cfg, completed=447)
+    model = mixed.policy_from_config(cfg).eval()
+    ppo.upgrade_opponent_style(model, saved)
+    model.load_state_dict(saved["policy"], strict=True)
+    migrated = SettlementAdam(model.parameters(), lr=0.0002)
+    migrated.load_state_dict(saved["optimizer"])
+    torch.testing.assert_close(
+        opt.state[probe], migrated.state[model.placement_head.readout.weight]
+    )
+    x = model._inputs([deal(READY, [31]).observation])
+    with torch.no_grad():
+        old_logits, _, prev = old(x, actor_only=True, forecast_predictions=True)
+        logits, _, current = model(x, actor_only=True, forecast_predictions=True)
+        torch.testing.assert_close(old_logits, logits, rtol=0, atol=0)
+    assert prev.players.meld.outside is None
+    assert current.players.meld.outside.shape == (1, 4, 4)
+    assert not current.players.meld.outside_probs().requires_grad
+    assert model.latent_only == (len(switches) == 1)
+    if model.latent_only:
+        assert model.actor_outside is None
+    else:
+        logits, _, current = model(x, actor_only=True, forecast_predictions=True)
+        logits[0, 0].backward()
+        assert model.actor_outside.weight.grad.abs().sum() > 0
+        assert model.opponents.meld_yaku.outside.weight.grad is None
+        migrated.step()
+    from vlm_rl.envs.mahjong import hand_forecast as hf
+
+    linked = torch.full((1, 1355), -1, dtype=torch.int16)
+    linked[:, 1199] = 1
+    linked[:, 1200:1204] = torch.tensor([0, 1 << 14, -32768, -16384], dtype=torch.int16)
+    linked[:, 960:966] = 0
+    linked[:, 1102] = 1
+    linked[:, 1196:1199] = 0
+    _, _, current = model(tuple(x), actor_only=True, forecast_predictions=True)
+    assert current.players.scores is not None
+    loss = hf.losses(current, [0], (), linked=linked)
+    (loss["forecast_outside_yaku"] + loss["forecast_outside_type_yaku"]).backward()
+    assert model.opponents.meld_yaku.outside.weight.grad.abs().sum() > 0

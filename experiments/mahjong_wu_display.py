@@ -434,6 +434,128 @@ def _show_yao9(rows, totals, compact):
         print("요구패 종류별 집계는 새 수집기의 일반 갱신부터 표시")
 
 
+def _show_south4(rows, c, compact):
+    measured = sum("south4.hands" in r for r in rows)
+    if not measured:
+        if not compact:
+            print("남4국 화료 거부·방총 후 순위는 새 수집기의 일반 갱신부터 집계")
+        return
+
+    def report(ranks):
+        row = {}
+        for kind, label in (("ron", "론"), ("tsumo", "쯔모")):
+            keys = [f"south4.{kind}.{rank}." for rank in ranks]
+            totals = []
+            for phase in ("end", "continue"):
+                n = sum(c[k + phase] for k in keys)
+                passed = sum(c[k + phase + ".pass"] for k in keys)
+                totals.append((passed, n))
+            passed, n = map(sum, zip(*totals, strict=True))
+            row[label + " 거부/기회"] = f"{passed:,}/{n:,}"
+            row[label + " 거부율"] = _percent(passed, n)
+            row[label + " 종국 거부/기회"] = f"{totals[0][0]:,}/{totals[0][1]:,}"
+        keys = [f"south4.deal_in.{rank}" for rank in ranks]
+        n = sum(c[k] for k in keys)
+        stay = sum(c[k + ".stay"] for k in keys)
+        ended = sum(c[k + ".stay_end"] for k in keys)
+        row["유지/방총"] = f"{stay:,}/{n:,}"
+        row["유지율"] = _percent(stay, n)
+        row["유지·종국"] = f"{ended:,}"
+        return row
+
+    total = report(range(1, 5))
+    if compact:
+        scope = f" {measured}/{len(rows)}회" if measured < len(rows) else ""
+        watch_line(
+            f"남4{scope} 순위 유지 시 거부  론 {total['론 거부율']} 쯔모 {total['쯔모 거부율']}"
+            f"  방총 후 유지 {total['유지/방총']}"
+        )
+        return
+    print(
+        f"남4국 {c['south4.hands']:,}국  기록 {measured}/{len(rows)}갱신  선택 직전 본인 순위별"
+    )
+    print(
+        "화료는 우라 제외 단독 정산 예상 순위가 그대로인 기회. 종국은 그중 반장 종료 예상."
+    )
+    print(
+        "방총은 실제 정산 기준으로 복수 론도 한 건. 유지·종국은 방총 후 같은 순위로 반장 종료. 의도 미판정."
+    )
+    table = {f"{i}위": report([i]) for i in range(1, 5)}
+    print_table("남4국", {**table, "전체": total})
+
+
+def _show_actor_yaku(rows, compact):
+    measured = [r for r in rows if "actor_yaku.wins" in r]
+    if not measured:
+        return
+    c = Counter()
+    for r in measured:
+        c.update(
+            {
+                k.removeprefix("actor_yaku."): v
+                for k, v in r.items()
+                if k.startswith("actor_yaku.")
+            }
+        )
+    n = c["wins"]
+    scope = f"{len(measured)}/{len(rows)}회 " if len(measured) < len(rows) else ""
+    if compact:
+        watch_line(
+            f"{scope}화료 {n:,}건  찬타 {c['chanta']:,} 준짱 {c['junchan']:,} 혼·청노두 {c['honroutou'] + c['chinroutou']:,} 역만 {c['yakuman']:,}"
+        )
+        return
+    print(
+        f"{scope}학습 좌석 실제 화료 {n:,}건  역만은 카조에 포함, 복합역은 유형별 중복 집계"
+    )
+    table = {}
+    for label, keys in (
+        ("핑후", "pinfu"),
+        ("탕야오", "tanyao"),
+        ("또이또이", "toitoi"),
+        ("치또이츠", "chiitoitsu"),
+        ("산안커", "sanankou"),
+        ("산깡쯔", "sankantsu"),
+        ("이페코 계열", "iipeiko ryanpeikou"),
+        ("이페코", "iipeiko"),
+        ("량페코", "ryanpeikou"),
+        ("삼색동순", "sanshoku_doujun"),
+        ("삼색동각", "sanshoku_doukou"),
+        ("일기통관", "ittsu"),
+        ("혼·청일색", "honitsu chinitsu chuuren_pouto chuuren_pouto_9-wait"),
+        ("청일 계열", "chinitsu chuuren_pouto chuuren_pouto_9-wait"),
+        ("혼일색", "honitsu"),
+        ("청일색", "chinitsu"),
+        ("찬타 계열", "chanta junchan honroutou chinroutou"),
+        ("혼·청노두", "honroutou chinroutou"),
+        ("찬타", "chanta"),
+        ("준짱", "junchan"),
+        ("혼노두", "honroutou"),
+        ("삼원 계열", "shousangen daisangen"),
+        ("소삼원", "shousangen"),
+        ("대삼원", "daisangen"),
+        ("사희 계열", "shousuushi daisuushi"),
+        ("소사희", "shousuushi"),
+        ("대사희", "daisuushi"),
+        ("역만 합계", "yakuman"),
+        ("카조에", "counted"),
+        ("자일색", "tsuuiisou"),
+        ("녹일색", "ryuuiisou"),
+        ("청노두", "chinroutou"),
+        ("사깡쯔", "suukantsu"),
+        ("사암각", "suuankou suuankou_tanki"),
+        ("국사무쌍", "kokushi_musou kokushi_musou_13-wait"),
+        ("구련보등", "chuuren_pouto chuuren_pouto_9-wait"),
+        ("천화", "tenhou"),
+        ("지화", "chihou"),
+    ):
+        count = sum(c[key] for key in keys.split())
+        table[label] = {
+            "화료 건수": f"{count:,}",
+            "화료 중 비율": f"{count / n:.4%}" if n else "-",
+        }
+    print_table("실제 정산", table)
+
+
 def show_selfplay(rows, *, compact=False):
     """Compact, count-weighted monitor of committed main-game decisions."""
     if not rows:
@@ -445,9 +567,10 @@ def show_selfplay(rows, *, compact=False):
             {
                 k: v
                 for k, v in r.items()
-                if k.startswith(("actions.", "offers.", "riichi."))
+                if k.startswith(("actions.", "offers.", "riichi.", "south4."))
             }
         )
+    south4 = Counter({k: v for k, v in totals.items() if k.startswith("south4.")})
     totals = review.totals(rows) | dict(totals)
     # Do not divide new counters by a window that also includes legacy hands.
     for key in tuple(totals):
@@ -466,6 +589,7 @@ def show_selfplay(rows, *, compact=False):
             f"  {totals['matches']:,}반장  연습·PRISM 분기 제외"
         )
     measured = sum("riichi.ankan.offers" in r for r in rows)
+    show_wins = any("actor_yaku.wins" in r for r in rows)
     for i in range(0, len(rows), 5):
         columns = {
             f"{r['iteration']}회": _selfplay_column(r, compact=compact)
@@ -475,6 +599,14 @@ def show_selfplay(rows, *, compact=False):
             columns["합산"] = _selfplay_column(totals, compact=compact)
             if 0 < measured < len(rows):
                 columns["합산"]["리치 후 안깡 선택률"] = "-"
+        if compact and yao9:
+            for column in columns.values():
+                if "south4.hands" in south4:
+                    column.pop("기타율")
+                if show_wins:
+                    column.pop("리치 기회")
+            if show_wins:
+                title = f"{totals['matches']:,}반장 리치기회 {totals.get('offers.riichi', 0):,}"
         print_table(
             title,
             {
@@ -484,6 +616,8 @@ def show_selfplay(rows, *, compact=False):
         )
     if yao9:
         _show_yao9(rows, totals, compact)
+    _show_south4(rows, south4, compact)
+    _show_actor_yaku(rows, compact)
     if not measured:
         revision = (rows[-1].get("learner_session") or {}).get("revision")
         if revision:
@@ -869,6 +1003,7 @@ def predictor_labels():
             )
         ],
         ("rival_win", "상대 화료"),
+        ("rival_pinfu", "핑후"),
         ("tsumo", "상대 쯔모"),
         ("tsumo_overtaken", "쯔모 역전"),
         ("tsumo_rank_drop", "쯔모 순위하락"),
@@ -887,7 +1022,12 @@ def predictor_labels():
         ("rival_flush_pin", "일색 중 통수"),
         ("rival_flush_sou", "일색 중 삭수"),
         ("rival_honitsu", "혼일색"),
-        ("rival_chinitsu", "청일색"),
+        ("rival_chinitsu", "청일 계열"),
+        ("rival_outside", "찬타 계열"),
+        ("rival_chanta", "찬타"),
+        ("rival_junchan", "준짱"),
+        ("rival_honroutou_or_chinroutou", "혼·청노두"),
+        ("rival_yakuman", "역만·카조에"),
         ("meld_tanyao", "부로 탕야오"),
         ("meld_yakuhai", "부로 역패"),
         ("meld_toitoi", "부로 또이또이"),

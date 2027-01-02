@@ -198,12 +198,15 @@ inline int place(const Output& o,int seat,const int* delta) {
 }
 // Private sampling metadata, never packed into an observation or training target.
 struct RonFamilies { int16_t masks[3][14]; };
+// Shape families include their scored yakuman forms without adding han.
+constexpr Bits pure_flush=(one<<35)|(Bits(3)<<45);
+constexpr Bits terminals=(one<<31)|(one<<44);
 inline int families(Bits m) {
     // tanyao, yakuhai, pairs/triplets, mixed terminals, straights/three suits,
     // flush, yakuman. More than one family can apply to the same candidate.
     Bits groups[]={one<<8,Bits(2047)<<10,(one<<22)|(one<<28)|(one<<29),
-                   (one<<23)|(one<<33)|(one<<31),Bits(7)<<24,
-                   Bits(3)<<34,Bits(32767)<<37};
+                   (one<<23)|(one<<33)|terminals,Bits(7)<<24,
+                   (one<<34)|pure_flush,Bits(32767)<<37};
     int mask=0;
     for(int k=0;k<7;++k) if(m&groups[k]) mask|=1<<k;
     return mask;

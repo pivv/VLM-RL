@@ -45,6 +45,7 @@ UPGRADES = (
     "rival_shape",
     "all_seat_ranks",
     "joint_ranks",
+    "outside_profiles",
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
@@ -75,6 +76,7 @@ LEGACY_EVIDENCE = {
     "river_risk": False,
     "meld_yaku": False,
     "flush_profiles": False,
+    "outside_profiles": False,
     "actor_later_calls": False,
     "oracle_predictor": True,
 }
@@ -109,6 +111,7 @@ VRPO_EVIDENCE = {
     "river_risk": True,
     "meld_yaku": True,
     "flush_profiles": True,
+    "outside_profiles": False,
     "actor_later_calls": True,
     "oracle_predictor": False,
 }
@@ -138,6 +141,13 @@ def evidence_settings(args, mode, saved=None):
         evidence["joint_ranks"] = True
     if evidence["joint_ranks"] and not evidence["all_seat_ranks"]:
         raise ValueError("--joint-ranks requires --all-seat-ranks")
+    if (
+        getattr(args, "outside_profiles", None) is None
+        and "outside_profiles" not in saved
+    ):
+        evidence["outside_profiles"] = (
+            evidence["public_interaction"] and evidence["meld_yaku"]
+        )
     if (
         not saved
         and not evidence["meld_yaku"]
@@ -182,6 +192,8 @@ def rates_at(config, step):
 
 
 def check_event_rates(config):
+    if config.get("outside_profiles") and not config["meld_yaku"]:
+        raise ValueError("outside profiles require meld yaku")
     if config.get("flush_profiles") and not config["meld_yaku"]:
         raise ValueError("flush profiles require meld yaku")
     mask, noise, shuffle = (config[k] for k in EVENT_RATES)
@@ -283,6 +295,10 @@ def evidence_options(parser):
         ("actor_seat_latent", "pass public seat hidden states to the Actor"),
         ("river_risk", "predict waits around opponents' discards"),
         ("meld_yaku", "predict yaku participation for each opponent meld"),
+        (
+            "outside_profiles",
+            "predict outside hands and their three subtypes on public seats",
+        ),
         (
             "flush_profiles",
             "share suit and conditional flush, dragon and wind yaku predictions across sets",

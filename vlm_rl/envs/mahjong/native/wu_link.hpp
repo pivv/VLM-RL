@@ -25,7 +25,7 @@ inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // They cannot supply an extra rank in all three suits. Hence the rank
 // (or straight's suit) is unique even with an unrelated fourth chi.
 inline int pattern(const Win& w,const Output& post) {
-    bool flush=yaku(w,34)||yaku(w,35);
+    bool flush=yaku(w,34)||(w.mask()&wu_resident::pure_flush);
     if(!(flush||yaku(w,24)||yaku(w,25)||yaku(w,26))) return 0;
     const auto& p=post.p[w.seat];
     Bits once=0,twice=0,three=0;
@@ -83,6 +83,12 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
     // including stacked yakuman, independently of han, dora and fu.
     e.winner[s]|=yaku(w,30)<<3 | yaku(w,39)<<4 | yaku(w,50)<<5 | yaku(w,49)<<6;
     e.winner[s]|=pattern(w,post)<<7;
+    // Bits 12..13 become 14..15 of the signed meld label. Outside
+    // hands may also score a three-suit pattern or a flush.
+    int outside=yaku(w,23) ? 1 : yaku(w,33) ? 2 : (w.mask()&wu_resident::terminals) ? 3 : 0;
+    e.winner[s]|=outside<<12;
+    // Keep the structural flush flag separate from the actually scored han.
+    if(w.mask()&wu_resident::pure_flush) e.winner[s]|=1<<14;
 }
 // A discard can be safe against one observer and a push against another.
 // stance[s] is the table-wide read, using all active riichi or, on a
@@ -368,7 +374,8 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
                 const auto* price=end.price[seat];
                 // event_forecast.settled, relative self first. -1 for non-winners.
                 y->meld_goals[j]=(price[7]>0) | (price[8]>0)<<1 | (price[10]>0)<<2 |
-                    (price[11]>0)<<3 | (price[12]>0)<<4 | (end.winner[seat]>>3)<<5;
+                    (price[11]>0)<<3 | ((end.winner[seat]>>14)&1)<<4 |
+                    ((end.winner[seat]>>3)&2047)<<5;
             }
             if(j<3) y->own[j]=f.held[s][j];
             for(int b=0;b<34;++b) y->release[j][b]=(f.later[s][j]>>b)&1;
@@ -426,7 +433,7 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
             auto* v=end.price[p];
             for(int b=0;b<17;++b) y->prices[j][b]=v[b];
             m[1]=v[7]>0;m[2]=v[8]>0;m[3]=v[10]>0;m[4]=v[9]>0;
-            m[5]=(end.winner[p]&4)!=0;m[6]=v[11]>0;m[7]=v[12]>0;
+            m[5]=(end.winner[p]&4)!=0;m[6]=v[11]>0;m[7]=(end.winner[p]>>14)&1;
             m[8]=m[6]&&m[4];m[9]=m[7]&&m[4];m[10]=m[6]&&m[2];
         }
     }

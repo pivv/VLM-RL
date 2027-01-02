@@ -9,6 +9,7 @@ from experiments import mahjong_wu_args as opts
 from experiments.mahjong_wu_diagnostics import Predictions
 from vlm_rl.envs.mahjong import event_forecast as ef
 from vlm_rl.envs.mahjong import hand_forecast as hf
+from vlm_rl.envs.mahjong import score_forecast
 from vlm_rl.envs.mahjong.action_tokens import fixed_yaku
 from vlm_rl.envs.mahjong.constants import YAKUS
 from vlm_rl.envs.mahjong.policy import KINDS
@@ -32,8 +33,10 @@ def profile(*tiles):
     events[0, :-1:3, CARDINALITY] = 3
     state = torch.zeros(1, 89)
     state[0, 8] = 1
-    head = ef.MeldYaku(8, flush_profiles=True)
+    head = ef.MeldYaku(8, flush_profiles=True, outside_profiles=True)
     with torch.no_grad():
+        head.outside.weight.zero_()
+        head.outside.bias.zero_()
         head.flush.weight.zero_()
         head.flush.bias.zero_()
     pred = head(
@@ -45,6 +48,47 @@ def profile(*tiles):
         torch.zeros(1, 34),
     )
     return pred, fixed_yaku(events, state, KINDS, flush_profiles=True)
+
+
+@pytest.mark.parametrize(
+    "tiles, expected",
+    [
+        (((0, 1, 2),), [0.5, 0.25, 0.25, 0]),
+        ((31,), [0.5, 0.25, 0, 0.25]),
+        ((4,), [0, 0, 0, 0]),
+        ((0, 8, 27, 31), [0.5, 0, 0, 0.5]),
+    ],
+)
+def test_outside_families_follow_public_groups(tiles, expected):
+    meld, _ = profile(*tiles)
+    p = meld.outside_probs()[0, 1]
+    assert p.tolist() == pytest.approx(expected)
+    torch.testing.assert_close(p[0], p[1:].sum())
+    assert not meld.outside_probs(torch.zeros(1, 4, 1)).any()
+
+
+def test_outside_labels_retain_flush_and_honor_bits_in_signed_storage():
+    def code(*names):
+        win = {"yaku": [(YAKUS.index(name), 2) for name in names], "tiles": [0]}
+        return ef.settled(win, hf.goals(win))
+
+    codes = torch.tensor(
+        [
+            [
+                code("chanta"),
+                code("junchan", "chinitsu"),
+                code("honroutou", "shousangen"),
+                -1,
+            ]
+        ],
+        dtype=torch.int16,
+    )
+    assert ef.outside_targets(codes).tolist() == [[1, 2, 3, -1]]
+    assert ef.flush_targets(codes)[2].tolist() == [[-1, 0, -1, -1]]
+    meld, _ = profile(31)
+    _, family, pattern = meld.targets(codes)
+    assert family[0, :, 0].tolist() == [0, 0, 1, -1]
+    assert pattern.tolist() == [[0, 0, 0, -1]]
 
 
 def test_value_meld_is_certain_even_if_learned_evidence_is_masked():
@@ -138,7 +182,7 @@ def test_metrics_score_unresolved_winning_seats_once():
     n = len(events)
     state = torch.zeros(n, 89)
     state[:, 8] = 1
-    meld = ef.MeldYaku(8, flush_profiles=True)(
+    meld = ef.MeldYaku(8, flush_profiles=True, outside_profiles=True)(
         torch.rand(n, 4, 8),
         torch.rand(n, 4, 8),
         events,
@@ -149,7 +193,11 @@ def test_metrics_score_unresolved_winning_seats_once():
     forecast = SimpleNamespace(
         players=SimpleNamespace(
             meld=meld,
-            scores=None,
+            scores=SimpleNamespace(
+                han=torch.zeros(n, 3, 13),
+                contribution=torch.zeros(n, 3, 14),
+                points=torch.zeros(n, 3, len(score_forecast.POINTS)),
+            ),
             tsumo_logits=None,
             later_calls=None,
             yaku_logits=torch.zeros(n, 3, 8),
@@ -159,8 +207,10 @@ def test_metrics_score_unresolved_winning_seats_once():
     linked = torch.full((n, 1204), -1, dtype=torch.int16)
     linked[:, 1199] = 1
     linked[:, 1112:1120] = 0
+    linked[:, 1145] = torch.tensor([3, 13, 1, 2])
+    linked[:, 1151] = torch.tensor([0, 0, 1, 0])
     linked[:, 1201] = torch.tensor(
-        [(20 << 9) | 8 | 2, (20 << 9) | 16, (21 << 9) | 16, 1 << 5]
+        [(20 << 9) | 8 | 2, (20 << 9) | 16, (21 << 9) | 16, -16384 | (1 << 5)]
     )
     meters = Predictions()
     meters.add(
@@ -179,6 +229,10 @@ def test_metrics_score_unresolved_winning_seats_once():
     assert (result["rival_flush"]["positive"], result["rival_flush"]["n"]) == (3, 4)
     assert result["rival_pure_given_flush"]["n"] == 2
     assert result["rival_sangen"]["positive"] == 1
+    assert result["rival_honroutou_or_chinroutou"]["positive"] == 1
+    assert result["rival_outside"]["n"] == 4
+    for key in ("rival_pinfu", "rival_yakuman"):
+        assert result[key]["n"] == 4 and result[key]["positive"] == 1
     assert result["rival_big_given_sangen"]["n"] == 1
     assert result["rival_big_given_sangen"]["positive"] == 0
     assert result["rival_big_given_suushi"]["n"] == 0

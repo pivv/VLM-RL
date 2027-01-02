@@ -842,6 +842,22 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     assert "보류 후 같은 타패 리치 10.0% 5.0% 3.3% 2.5% 2.0% 3.3%" in text
     assert "리치 후 안깡 선택률 100.0% 50.0% 33.3% 25.0% 20.0% 33.3%" in text
     assert "구종구패 85.0% 9종 94.4% 10종 0.0% 11종 - 12종 - 13종 -" in text
+    for r in rows:
+        r.update(
+            {
+                "actor_yaku.wins": 53000,
+                "actor_yaku.junchan": 42,
+                "actor_yaku.yakuman": 2,
+                "actor_yaku.ryuuiisou": 1,
+                "south4.hands": 8000,
+                "south4.ron.4.end": 1234,
+                "south4.deal_in.4": 440,
+            }
+        )
+    monitor.training(rows, {}, "actor", False, None, compact=True)
+    output = capsys.readouterr().out
+    assert len(monitor.pages(output, 80, 24)) == 1, output
+    assert "준짱 210" in output and "역만 10" in output
     rows[1]["riichi.ankan.taken"] = 0
     monitor.training([legacy[0], rows[1]], {}, "actor", True, None)
     text = " ".join(capsys.readouterr().out.replace("|", " ").split())
@@ -850,6 +866,7 @@ def test_actor_delayed_riichi_and_ankan_window(out, capsys):
     assert "리치 후 안깡 선택률 미기록 0.0% -" in text
     assert "리치 후 안깡 기회 - 2 -" in text
     assert "리치 후 안깡 실행 - 0 -" in text
+    assert "녹일색 1" in text and "준짱 42" in text
     rows[1]["riichi.ankan.offers"] = 0
     display.show_selfplay([rows[1]], compact=True)
     assert "리치 후 안깡 선택률 기회 0" in " ".join(
@@ -903,3 +920,108 @@ def test_response_status_pools_only_committed_normal_measurements(
     assert "1/10" in view and "선택 후 노텐 기록 없음" in view
     display.show_responses([], 10)
     assert "예측 기록 없음" in capsys.readouterr().out
+
+
+def test_south4_flat_offers_and_actual_deal_in(capsys, monkeypatch):
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from experiments import mahjong_ppo as ppo
+    from vlm_rl.envs.mahjong.env import WinOffer
+
+    c = Counter()
+    # Seat 2 is the initial dealer, so seat 3 wins a tie against seat 0.
+    view = SimpleNamespace(seat=0, dealer=1, round_index=7, scores=(200, 310, 280, 210))
+    view.win = WinOffer(1000, 30, (), (), payments=(10, -10, 0, 0), ends=True)
+    ppo._south4_offer(c, view, "ron", True)
+    view.win = WinOffer(2000, 30, (), (), payments=(20, -20, 0, 0), ends=True)
+    ppo._south4_offer(c, view, "ron", True)  # Moves up to third.
+    assert c["south4.ron.4.end"] == c["south4.ron.4.end.pass"] == 1
+    view.seat = 1
+    view.win = WinOffer(1500, 30, (), (), payments=(-5, 15, -5, -5), ends=False)
+    ppo._south4_offer(c, view, "tsumo", False)
+    assert c["south4.tsumo.1.continue"] == 1
+    table = SimpleNamespace(
+        dealer=1,
+        round=7,
+        phase="end",
+        scores=lambda: [26000, 35000, 21000, 18000],
+        result={
+            "wins": [
+                {
+                    "kind": "ron",
+                    "from": 1,
+                    "seat": 0,
+                    "payments": [0, 1000, 0, 0],
+                    "received": 2000,
+                },
+                {
+                    "kind": "ron",
+                    "from": 1,
+                    "seat": 3,
+                    "payments": [0, 2000, 0, 0],
+                    "received": 2000,
+                },
+            ]
+        },
+    )
+    ppo._south4_result(c, table, [0, 1, 2, 3])
+    assert c["south4.deal_in.1"] == c["south4.deal_in.1.stay_end"] == 1
+    table.scores = lambda: [32000, 30000, 21000, 17000]
+    ppo._south4_result(c, table, [0, 1, 2, 3])
+    assert c["south4.deal_in.1"] == 2 and c["south4.deal_in.1.stay"] == 1
+    rows = [
+        {"iteration": 1, "offers.yao9": 30, "riichi.ankan.offers": 5},
+        {"iteration": 2, "offers.yao9": 0, "riichi.ankan.offers": 3, **c},
+    ]
+    monkeypatch.setenv("COLUMNS", "80")
+    display.show_selfplay(rows, compact=True)
+    output = capsys.readouterr().out
+    assert len(monitor.pages(output, 80, 24)) == 1
+    assert "남4 1/2회 순위 유지 시 거부 론 100.0% 쯔모 0.0% 방총 후 유지 1/2" in output
+    monkeypatch.setenv("COLUMNS", "160")
+    display.show_selfplay(rows)
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "남4국 2국 기록 1/2갱신" in text
+    assert "전체 1/1 100.0% 1/1 0/1 0.0% 0/0 1/2 50.0% 1" in text
+
+
+def test_actor_winning_tags_use_settlement_types(capsys):
+    from collections import Counter
+
+    from experiments import mahjong_ppo as ppo
+
+    counts = Counter()
+    for yaku, limit, yakuman in [
+        ([50, 42], 5, 2),
+        ([23, 25], 0, 0),
+        ([33, 32], 5, 0),
+        ([31, 29], 0, 0),
+    ]:
+        ppo._actor_win(
+            counts, {"yaku": [(k, 1) for k in yaku], "limit": limit, "yakuman": yakuman}
+        )
+    display._show_actor_yaku([{}, counts], False)
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "1/2회 학습 좌석 실제 화료 4건" in text
+    assert "찬타 계열 3 75.0000%" in text
+    assert "역만 합계 2 50.0000%" in text
+    for name in (
+        "량페코",
+        "산안커",
+        "자일색",
+        "소사희",
+        "사희 계열",
+        "이페코 계열",
+        "카조에",
+        "삼색동순",
+    ):
+        assert name + " 1 25.0000%" in text
+    counts.clear()
+    for k in (44, 45, 46):
+        ppo._actor_win(counts, {"yaku": [(k, 1)], "limit": 5, "yakuman": 1})
+    display._show_actor_yaku([counts], False)
+    text = " ".join(capsys.readouterr().out.replace("|", " ").split())
+    assert "찬타 계열 1 " in text and "혼노두 0 " in text and "청노두 1 " in text
+    assert "혼·청일색 2 " in text and "청일색 0 " in text and "구련보등 2 " in text
+    assert "역만 합계 3 " in text

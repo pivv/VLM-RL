@@ -68,6 +68,14 @@ def event_report(model, seat, inputs, pred, public, players):
         names = tuple(hand_forecast.SINGLE_GOALS[i] for i in event_forecast.MELD_GOALS)
         report["public_yaku_given_win"] = []
         flush = players.meld.flush_probs() if players.meld.flush is not None else None
+        outside = (
+            players.meld.outside_probs() if players.meld.outside is not None else None
+        )
+        han = (
+            players.scores.han[0].float().softmax(-1)
+            if players.scores is not None
+            else None
+        )
         for who in range(4):
             offset = (who - seat) % 4
             pattern = patterns[offset]
@@ -113,6 +121,16 @@ def event_report(model, seat, inputs, pred, public, players):
                 }
             )
             families = report["public_yaku_given_win"][-1]["families"]
+            if outside is not None:
+                families.update(
+                    zip(
+                        ("outside", *event_forecast.OUTSIDE),
+                        outside[0, offset].tolist(),
+                        strict=True,
+                    )
+                )
+            if offset and han is not None:
+                families["yakuman_including_counted"] = han[offset - 1, -1].item()
             for key in ("sangen", "suushi"):
                 big = families["dai" + key]
                 total = families["shou" + key] + big

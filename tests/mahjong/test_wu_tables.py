@@ -400,3 +400,114 @@ def test_prism_interleaved_initial_action_waits_for_its_own_report(device):
     assert labels == expected and stats == baseline
     assert pipeline.completed == 3 and pipeline.pending_steps == 0
     assert table.phase == source.phase == "play"
+
+
+def test_double_riichi_quotes_and_actual_win(device):
+    from vlm_rl.envs.mahjong import wu_resident
+    from vlm_rl.envs.mahjong import yaku_distance as yd
+
+    from .test_t_inputs import policy
+
+    # East pair of yaku winds, no sanshoku. Winning on 3s has uncapped
+    # dama quotes and reaches mangan on the uninterrupted first discard.
+    t = deal([27, 27, 27, 0, 1, 2, 10, 11, 12, 18, 19, 31, 31], [33, 32, 30, 29, 20])
+    b = imported([t])[0]
+    m = policy("WU").eval().to(device)
+    with torch.inference_mode():
+        o = wt_batch.encode_batch(
+            m, [b.observation], tables=[b], dispatch=wu_resident.Dispatch([b])
+        )[0]
+    actions = {c.kind: i for i, c in enumerate(t.choices) if c.tiles[0] // 4 == 33}
+    for kind, a in actions.items():
+        x = o.outcomes[o.outcomes[:, yd.PARENT] == a + 1]
+        assert x[:, yd.MODE].tolist() == [yd.RON, yd.TSUMO]
+        reach = kind == "riichi"
+        assert x[:, yd.HAN].tolist() == ([4, 5] if reach else [2, 3])
+        assert x[:, yd.POINTS].tolist() == ([120, 120] if reach else [48, 78])
+        assert (x[:, yd.TYPES + 21] == int(reach)).all()
+        assert not x[:, yd.TYPES + 1].any()
+    step([(t, b)], [actions["riichi"]])
+    for s in (1, 2, 3):
+        while t.choices[0].kind == "pass":
+            step([(t, b)], [0])
+        tile = t.board.players[s].hand[-1]
+        step(
+            [(t, b)],
+            [
+                next(
+                    i
+                    for i, c in enumerate(t.choices)
+                    if c.kind == "discard" and c.tiles == (tile,)
+                )
+            ],
+        )
+    while t.turn != 0:
+        step([(t, b)], [0])
+    assert t.choices[1].kind == "tsumo"
+    step([(t, b)], [1])
+    scored = dict(b.result["wins"][0]["yaku"])
+    assert scored[21] == 2 and 1 not in scored
+
+
+@pytest.mark.parametrize(
+    "hand, draw, expected",
+    [
+        ([0, 0, 0, 8, 8, 8, 9, 9, 9, 17, 17, 17, 18], 18, 44),
+        ([0, 0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8], 8, 45),
+        ([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8], 4, 46),
+    ],
+)
+def test_yakuman_family_labels_preserve_scoring(hand, draw, expected):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from vlm_rl.envs.mahjong import event_forecast as ef
+    from vlm_rl.envs.mahjong import hand_forecast as hf
+    from vlm_rl.envs.mahjong import score_forecast, wu_link
+
+    t = deal([10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 25], [draw], hand)
+    while t.choices[0].kind == "pass":
+        t.play(0)
+    with wt_batch.feature_backend("cpu"):
+        b = imported([t])[0]
+        timeline = wu_link.Timeline(b.pool)
+        # The labels are for the discarder's view, with the south winner at +1.
+        while t.phase == "play":
+            if t.turn == 0 and not timeline.events:
+                a = next(
+                    i
+                    for i, c in enumerate(t.choices)
+                    if c.kind == "discard" and c.tiles[0] // 4 == draw
+                )
+            else:
+                assert t.choices[0].kind == "pass"
+                a = int(t.turn == 1 and t.choices[1].kind == "ron")
+            spec = np.zeros((1, 24), np.int32)
+            spec[0, 0] = b.slot
+            dispatch = SimpleNamespace(
+                specs=spec, targets=SimpleNamespace(host=np.zeros((1, 926), np.int16))
+            )
+            step([(t, b)], [a])
+            timeline.record(
+                dispatch,
+                torch.tensor([a]),
+                [None] * 7 + [torch.zeros(1, 1, 232, dtype=torch.long)],
+                [],
+            )
+        timeline.resolve()
+        win = t.result["wins"][0]
+        assert expected in dict(win["yaku"]) and 35 not in dict(win["yaku"])
+        assert win["yakuman"] and win["limit"] == 5
+        code = ef.settled(win, hf.goals(win), t.board)
+        row = timeline.truth[0]
+        assert row[1201].item() == code
+        assert row[1119].item() == hf.goals(win)[6] == int(expected != 44)
+        assert row[1145 + 12].item() == score_forecast.target(win)[12] == 0
+        assert hf.finish(win)[1] == (expected == 44)
+        assert ef.outside_targets(row[1201]).item() == (3 if expected == 44 else 0)
+        flush, pure, suit = ef.flush_targets(row[1201])
+        if expected == 44:
+            assert not flush
+        else:
+            assert flush and pure and suit == 0

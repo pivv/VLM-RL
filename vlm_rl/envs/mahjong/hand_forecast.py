@@ -56,7 +56,10 @@ def goals(win):
     names = {YAKUS[i] for i in kinds}
     value = bool(kinds.intersection(range(10, 21)))
     pairs = "chiitoitsu" in names
-    mixed, pure = "honitsu" in names, "chinitsu" in names
+    mixed, pure = (
+        "honitsu" in names,
+        bool(names.intersection(event_forecast.PURE_FLUSH)),
+    )
     return (
         "tanyao" in names,
         value,
@@ -75,7 +78,7 @@ def finish(win):
     names = {YAKUS[k] for k, _ in win["yaku"]}
     return (
         "pinfu" in names,
-        bool(names.intersection(("chanta", "junchan", "honroutou"))),
+        bool(names.intersection(event_forecast.OUTSIDE_YAKU)),
         "ittsu" in names,
         "sanshoku doujun" in names,
         "sanshoku doukou" in names,
@@ -1044,6 +1047,19 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
             else:
                 codes = linked.new_full((len(linked), 4), -1)
             labels_meld, family, pattern = players.meld.targets(codes)
+            if players.meld.outside is not None:
+                outside = players.meld.outside
+                kind = event_forecast.outside_targets(codes)
+                parts["forecast_outside_yaku"] = binary(
+                    outside[..., 0],
+                    (kind > 0).float(),
+                    (kind >= 0) & (outside[..., 0] != -1e4),
+                )
+                parts["forecast_outside_type_yaku"] = category(
+                    outside[..., 1:],
+                    (kind - 1).clamp_min(0),
+                    (kind > 0) & ((outside[..., 1:] != -1e4).sum(-1) > 1),
+                )
             learned = labels_meld >= 0
             flush = players.meld.flush
             if flush is not None:

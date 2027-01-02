@@ -46,7 +46,7 @@ from experiments.mahjong_curriculum import (
 from experiments.mahjong_decision_drills import DRILLS, decision_table
 from experiments.mahjong_defense import DefenseReview
 from experiments.mahjong_parallel import ParallelTables, infer, policy_forward
-from experiments.mahjong_rare import FLAT, RareReview
+from experiments.mahjong_rare import FLAT, SCORED, RareReview
 from experiments.mahjong_recipe import S_UTILITY
 from experiments.mahjong_wu_args import (
     EVENT_RATES,
@@ -130,6 +130,58 @@ def log_metrics(path, row):
     with path.open("a") as f:
         print(line, file=f)
     print(summary, flush=True)
+
+
+def _actor_win(counts, win):
+    """Count wins once per learner, with separate tags for stacked yaku."""
+    counts["actor_yaku.wins"] += 1
+    if win["limit"] == 5:
+        counts["actor_yaku.yakuman"] += 1
+        if not win["yakuman"]:
+            counts["actor_yaku.counted"] += 1
+    # Count one winning seat once per tag, even with two value winds.
+    for tag in {YAKUS[k] for k, _ in win["yaku"]}:
+        counts["actor_yaku." + tag.replace(" ", "_")] += 1
+
+
+def _south4_offer(counts, view, kind, decline):
+    """Use only the public single-win quote visible at this decision."""
+    win = view.win
+    if not win or not win.payments:
+        return
+    first = (view.dealer - view.round_index) % 4
+    rank = placement.index(view.scores, view.seat, first)
+    projected = [s + d for s, d in zip(view.scores, win.payments, strict=True)]
+    if placement.index(projected, view.seat, first) != rank:
+        return
+    group = f"south4.{kind}.{rank + 1}." + ("end" if win.ends else "continue")
+    counts[group] += 1
+    counts[group + ".pass"] += int(decline)
+
+
+def _south4_result(counts, table, tracked):
+    """One actual payer per ron hand, including double ron and shared liability."""
+    counts["south4.hands"] += 1
+    wins = table.result["wins"]
+    if not wins or wins[0]["kind"] != "ron":
+        return
+    payer = wins[0]["from"]
+    if payer not in tracked:
+        return
+    first = (table.dealer - table.round) % 4
+    after = table.scores()
+    # Reverse only the actual settlement. Already deposited sticks stay out.
+    before = after.copy()
+    for win in wins:
+        before[win["seat"]] -= win["received"]
+        for seat, paid in enumerate(win["payments"]):
+            before[seat] += paid
+    rank = placement.index(before, payer, first)
+    group = f"south4.deal_in.{rank + 1}"
+    counts[group] += 1
+    if placement.index(after, payer, first) == rank:
+        counts[group + ".stay"] += 1
+        counts[group + ".stay_end"] += int(table.phase == "end")
 
 
 def _riichi_offer(counts, decisions, table, choice, after):
@@ -503,6 +555,10 @@ def play(
     counts = Counter()
     if riichi_choices is not None and start == "normal":
         # Retain measured zeros so old checkpoints can be shown as unmeasured.
+        counts["south4.hands"] = 0
+        counts["actor_yaku.wins"] = 0
+        if rare_prism:
+            counts["rare.wins.total"] = 0
         counts["riichi.hold.same_hand"] = counts["riichi.hold.same_wait"] = 0
         counts["riichi.hold.same_discard"] = 0
         counts["riichi.ankan.offers"] = counts["riichi.ankan.taken"] = 0
@@ -527,7 +583,10 @@ def play(
             )
         if rare_prism:
             rare[seed] = RareReview(
-                seed, branches_per_match + 2 * int(review_contrasts), pao_rate=pao_rate
+                seed,
+                branches_per_match + 2 * int(review_contrasts),
+                pao_rate=pao_rate,
+                wu=getattr(policy, "decision_tokens", False),
             )
         if tactics_prism:
             tactics[seed] = mahjong_tactics.TacticsReview(
@@ -1210,19 +1269,21 @@ def play(
     # Candidate collisions are local to a match. All learnable observations
     # remain alive in paths until the learner is done, so their ids are unique.
     selected = {}
+    # In audit mode the native sampler already counts the same settlements.
+    settlement_counts = Counter() if audit_special else review_counts
 
     def review_edges(ready, flags, views):
         if ready is not None:
             ready.synchronize()
         for (seed, t), flat in zip(views, flags.tolist(), strict=True):
-            rare[seed].settle(t, None, rank_utility, review_counts, flat=flat)
+            rare[seed].settle(t, None, rank_utility, settlement_counts, flat=flat)
 
     def finish_reviews(credits, completed, report=None):
         if time_selection:
             started = thread_time_ns()
         if legacy_reviews:
             for seed, t, delta in credits:
-                rare[seed].settle(t, delta, rank_utility, review_counts)
+                rare[seed].settle(t, delta, rank_utility, settlement_counts)
         if report is not None:
             ready, rows = report
             if ready is not None:
@@ -1834,6 +1895,15 @@ def play(
                                     now = c.kind == "riichi"
                                     offered[seat] = (offered.get(seat, (now,))[0], now)
                             elif (
+                                kind in ("ron", "tsumo")
+                                and riichi_choices is not None
+                                and start == "normal"
+                                and t.round == 7
+                            ):
+                                _south4_offer(
+                                    counts, t.observation, kind, c.kind == "pass"
+                                )
+                            elif (
                                 kind == "ankan"
                                 and riichi_choices is not None
                                 and start == "normal"
@@ -1970,6 +2040,22 @@ def play(
                         counts["draw_seats"] += len(tracked)
                         counts["tenpai"] += sum(s in tracked for s in result["tenpai"])
                     counts["wins"] += sum(w["seat"] in tracked for w in result["wins"])
+                    if riichi_choices is not None and start == "normal":
+                        if t.round == 7:
+                            _south4_result(counts, t, tracked)
+                        for win in result["wins"]:
+                            if win["seat"] in tracked:
+                                _actor_win(counts, win)
+                        if rare_prism:
+                            for win in result["wins"]:
+                                counts["rare.wins.total"] += 1
+                                counts["rare.wins.yakuman_win"] += int(
+                                    win["limit"] == 5
+                                )
+                                tags = {k for k, _ in win["yaku"]}
+                                for name, code in SCORED.items():
+                                    if code in tags:
+                                        counts["rare.wins." + name] += 1
                     if training and drill_block is not None:
                         for win in result["wins"]:
                             if win["seat"] in tracked:
@@ -4372,6 +4458,8 @@ def upgrade_opponent_style(policy, saved):
         )
     if policy.meld_visibility and not saved["config"].get("meld_visibility"):
         prefixes += ("actor_meld_visibility.",)
+    if policy.outside_profiles and not saved["config"].get("outside_profiles"):
+        prefixes += ("opponents.meld_yaku.outside.", "actor_outside.")
     if policy.all_seat_ranks and not saved["config"].get("all_seat_ranks"):
         mahjong_wu_adam.upgrade_ranks(policy, saved)
     if not prefixes:
@@ -4714,6 +4802,7 @@ def main(argv=None, *, runtime=None):
         river_risk=args.river_risk,
         meld_yaku=args.meld_yaku,
         flush_profiles=args.flush_profiles,
+        outside_profiles=args.outside_profiles,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -4826,6 +4915,7 @@ def main(argv=None, *, runtime=None):
         learner_session["rank_utility"] = list(policy.rank_utility)
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
         learner_session["joint_ranks"] = policy.joint_ranks
+        learner_session["outside_profiles"] = policy.outside_profiles
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):

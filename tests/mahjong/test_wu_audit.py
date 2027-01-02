@@ -292,6 +292,20 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     assert c["사희 계열"]["n"] == 3 and c["사희 중 대사희"]["n"] == 1
     assert c["사희 중 대사희"]["predicted"] == 0.5
 
+    truth[0, :, 8] = [1 << 14, -32768, -16384 | (1 << 5)]
+    z["p.outside"] = np.full((1, 4, 4), 0.125)
+    z["forecast.players.meld.outside"] = np.zeros((1, 4, 4))
+    z["p.yakuman"] = np.zeros((1, 3))
+    z["actual.yakuman"] = np.array([[0, 0, 1]])
+    z["forecast.players.scores.contribution"] = np.zeros((1, 3, 14))
+    z["actual.pinfu"] = np.array([[1, 0, 0]])
+    out = {"yaku": defaultdict(Counter)}
+    report.evaluate(z, x, np.array([True]), {"yaku"}, "rival", out)
+    c = out["yaku"]
+    assert c["찬타 계열"]["actual"] == 3
+    for key in ("찬타", "준짱", "혼·청노두", "삼원 계열", "역만·카조에", "핑후"):
+        assert c[key]["actual"] == 1
+
 
 def test_same_shanten_exits_separate_ranking_errors_and_attack_cost():
     # A safer exit exists but the predicted minimum is also dangerous,

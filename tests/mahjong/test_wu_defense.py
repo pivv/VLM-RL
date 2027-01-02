@@ -108,7 +108,8 @@ def test_retention_persists_and_protects_final_wins(monkeypatch):
     assert default == {
         "prism_keep": {},
         "prediction_prism_rate": 0.5,
-        "pao_prism_rate": 0.5,
+        "pao_prism_rate": 1.0,
+        "rare_prism_version": 2,
     }
     ftt = SimpleNamespace(ftt_model=True)
     assert prism.settings(ftt, {})["prism_keep"] == {"wait_switch": 0.5}

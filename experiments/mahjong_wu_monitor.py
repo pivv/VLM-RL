@@ -93,9 +93,13 @@ CORE = {
     "rival_yakuhai",
     "rival_toitoi",
     "rival_flush",
+    "rival_outside",
+    "rival_yakuman",
     "rival_chiitoitsu",
     "rival_sangen",
+    "rival_big_given_sangen",
     "rival_suushi",
+    "rival_big_given_suushi",
     "rival_sanshoku_doujun",
     "rival_sanshoku_doukou",
     "rival_ittsu",
@@ -198,6 +202,9 @@ def predictions(rows, section, detail):
         print("실제 텐파이에서 버림패 주변의 미확인 패종 기준")
     if section in ("meld", "yaku"):
         print("역은 화료한 자리 기준. 부로로 확정된 역패는 예측에서 제외.")
+    if section == "yaku" and detail:
+        print("찬타 계열은 찬타·준짱·혼노두·청노두. 청일 계열은 구련·순정구련 포함.")
+        print("계열 내 대삼원·대사희는 대소 미확정 표본만 집계.")
     if not table and not amounts and not diagnostics:
         print("해당 예측 표본 없음")
 
@@ -321,6 +328,17 @@ def settings(out, info, row, detail):
                 else "-"
             ),
         )
+    if any("outside_profiles" in s for s in sources.values()):
+        add(
+            "찬타 계열 예측",
+            lambda s: (
+                "3종"
+                if s.get("outside_profiles")
+                else "끔"
+                if "outside_profiles" in s
+                else "-"
+            ),
+        )
     add("순위 PRISM", _rank_setting)
     add(
         "후보·슬롯 배분·보충",
@@ -330,7 +348,17 @@ def settings(out, info, row, detail):
         ),
     )
     add("오판 추첨", lambda s: _number(s.get("prediction_prism_rate"), ".1%"))
-    add("책임지불 추첨", lambda s: _number(s.get("pao_prism_rate"), ".1%"))
+    add(
+        "책임지불 추첨",
+        lambda s: (
+            _number(s.get("pao_prism_rate"), ".1%")
+            + (
+                f" (희귀 v{s['rare_prism_version']})"
+                if s.get("rare_prism_version")
+                else ""
+            )
+        ),
+    )
     if any("riichi_ankan_prism" in s for s in sources.values()):
         add(
             "리치 후 안깡 유지",
