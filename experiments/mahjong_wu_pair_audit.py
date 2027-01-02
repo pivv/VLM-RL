@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +18,7 @@ from experiments.mahjong_wu_discard_check import label
 from experiments.mahjong_wu_display import cells
 from experiments.mahjong_wu_gap_check import _committed_policy
 from experiments.mahjong_wu_sensitivity import check_model, remove_forecasts
+from experiments.mahjong_wu_study import LOOKAHEAD
 from experiments.rollout_pool import lock
 from experiments.run_storage import write_json
 from vlm_rl.envs.mahjong.constants import PAD_HAND
@@ -120,6 +121,90 @@ def observe(c, table, on, off, modes):
         c["off_avoid"] += ca and not cb
 
 
+@contextmanager
+def mask_lookahead(model, variant):
+    """Ablate Actor projections only. Preserve legal moves, tile IDs and public risk."""
+    from experiments.mahjong_wu_draw_gate import mask_forecast
+    from vlm_rl.envs.mahjong import calculated_hand as calc
+
+    if variant not in LOOKAHEAD or not (model.public_hybrid and model.actor_placement):
+        raise ValueError("전망 대조는 Actor 순위 보조가 있는 hybrid에서 지원합니다")
+    if not model.decision_tokens or model.call_head == "followup":
+        raise ValueError("전망 대조에는 WU 행동 토큰 모델이 필요합니다")
+    hand = variant in ("hand", "hand-draw")
+    draw = variant in ("draw", "hand-draw")
+    cut = None
+    draw_calls = 0
+
+    def hide_draw(gate, args):
+        nonlocal draw_calls
+        draw_calls += 1
+        return mask_forecast(gate, args)
+
+    def hide_quotes(module, args, kwargs):
+        # Called on every preview as well as the resolved batch. This projection
+        # feeds both the hand tiles and the riichi / decline option tokens.
+        nonlocal cut
+        values, ranks, opened, choices, inventory = args
+        cut = choices[..., 0:1] == 1
+        masked = values.masked_fill(cut, 0)
+        # calc.calculate packs 11 shape fields followed by board, retained
+        # dora and a valid-discard flag. Keep the directly observed facts.
+        masked[..., 1:4] = values[..., 1:4]  # closed, riichi, yakuhai
+        masked[..., 11 : len(calc.SCALES) + 1] = values[..., 11 : len(calc.SCALES) + 1]
+        masked[..., calc.EXPOSURE] = values[..., calc.EXPOSURE]
+        if kwargs.get("settlement") is not None:
+            kwargs = dict(
+                kwargs, settlement=kwargs["settlement"].masked_fill(cut[..., None], 0)
+            )
+        return (masked, ranks, opened, choices, inventory), kwargs
+
+    def fixed_draw(module, args, output):
+        # The first 14 entries are populated by plain discards only. The
+        # remaining action slots also include calls and actual win offers.
+        return torch.cat(
+            (
+                torch.zeros_like(output[:, :PAD_HAND]),
+                output[:, PAD_HAND:].masked_fill(cut, 0),
+            ),
+            dim=1,
+        )
+
+    def discard_rows(module, args, output):
+        return output.masked_fill(cut, 0)
+
+    def zero(module, args, output):
+        return torch.zeros_like(output)
+
+    actions = model.actions
+    with ExitStack() as hooks:
+        if hand:
+            hooks.enter_context(
+                model.actor_decoder.forecast.register_forward_pre_hook(
+                    hide_quotes, with_kwargs=True
+                )
+            )
+            hooks.enter_context(
+                model.actor_fixed_draw.register_forward_hook(fixed_draw)
+            )
+            for layer in (model.shape_projection, model.actor_frontier):
+                hooks.enter_context(layer.register_forward_hook(zero))
+            for layer in (
+                actions.outcomes,
+                actions.widths,
+                actions.route_widths,
+                actions.riichi_delta,
+            ):
+                hooks.enter_context(layer.register_forward_hook(discard_rows))
+        if draw:
+            hooks.enter_context(
+                actions.draw_encoder.register_forward_pre_hook(hide_draw)
+            )
+        yield
+    if (hand and cut is None) or (draw and not draw_calls):
+        raise ValueError(f"Actor 전망 경로 미실행 {variant}")
+
+
 class Probe:
     def __init__(self, variant=None, no_prob=None):
         self.variant = variant
@@ -149,6 +234,9 @@ class Probe:
     def masked(self, model, tables, jobs):
         # Encode again inside the intervention so the chi/pon and declaration
         # follow-up discard proposals can change as well.
+        if self.variant in LOOKAHEAD:
+            with mask_lookahead(model, self.variant):
+                return batch.decisions(model, tables)
         if self.variant:
             from experiments.mahjong_wu_public_audit import masked
 
@@ -427,8 +515,8 @@ def main(argv=None):
     p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     p.add_argument(
         "--remove",
-        choices=("prob", "latent", "both", "all"),
-        help="hybrid 제거 대상. 기본은 세 조건 각각 비교",
+        choices=("prob", "latent", "both", "all", *LOOKAHEAD),
+        help="기본·all은 공개 예측 세 조건. hand 타패 직후, draw 34종 계산값, hand-draw 둘 다",
     )
     p.add_argument("--pairs", type=int, default=32)
     p.add_argument("--start", type=int, default=1000870000)
@@ -467,7 +555,9 @@ def main(argv=None):
         from experiments.mahjong_wu_public_audit import VARIANTS, stripped
 
         variants = VARIANTS if args.remove in (None, "all") else [args.remove]
-        args.no_prob = stripped(model) if args.remove != "latent" else None
+        args.no_prob = (
+            stripped(model) if "prob" in variants or "both" in variants else None
+        )
     for name in dict.fromkeys(args.opponents):
         for args.variant in variants:
             evaluate(args, step, digest, model, name)

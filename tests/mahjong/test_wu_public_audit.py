@@ -157,11 +157,87 @@ def test_hybrid_pair_probe_keeps_other_seats_intact():
         walls.reset(tables)
         wu_table.Engine(tables, walls)
         clean = audit.batch.decisions(model, tables)
-        for key in public.VARIANTS:
+        for key in (*public.VARIANTS, *audit.LOOKAHEAD):
             probe = audit.Probe(key, no_prob)
             assert probe.normal(model, tables, jobs) == clean
             assert probe.counts[jobs[0]]["offers"] == 1
             assert audit.batch.decisions(model, tables) == clean
+
+
+@torch.inference_mode()
+def test_discard_and_draw_interventions_are_independent():
+    from contextlib import ExitStack
+
+    from experiments import mahjong_wu_pair_audit as audit
+    from vlm_rl.envs.mahjong import calculated_hand as calc
+
+    model = build_policy(
+        "--public-interaction",
+        "--actor-placement",
+        "--public-latent",
+        "--public-hybrid",
+        "--detailed-routes",
+    )
+    views = [deal(READY, [31]).observation]
+
+    def inspect(key=None):
+        quotes, shapes, plans, widths = [], [], [], []
+        with ExitStack() as stack:
+            if key:
+                stack.enter_context(audit.mask_lookahead(model, key))
+            stack.enter_context(
+                model.actor_decoder.forecast.register_forward_pre_hook(
+                    lambda m, args: quotes.append((args[0].clone(), args[3].clone()))
+                )
+            )
+            stack.enter_context(
+                model.shape_projection.register_forward_hook(
+                    lambda m, args, out: shapes.append(out.clone())
+                )
+            )
+            stack.enter_context(
+                model.actions.route_widths.register_forward_hook(
+                    lambda m, args, out: widths.append(out.clone())
+                )
+            )
+            stack.enter_context(
+                model.actions.draw_encoder.register_forward_pre_hook(
+                    lambda m, args: plans.append(args[1].clone())
+                )
+            )
+            scores = model.action_logits(views)
+        assert quotes and shapes and plans and widths
+        return scores, quotes[0], shapes[0], plans[0], widths[0]
+
+    normal, (values, choices), shape, plans, widths = inspect()
+    cut = choices[..., 0] == 1
+    assert cut.any() and (choices[cut][:, 1] == 1).any()
+    assert values[cut][..., : calc.QUOTE_END].any() and shape.any()
+    for key in audit.LOOKAHEAD:
+        scores, (facts, legal), tiles, draws, routes = inspect(key)
+        torch.testing.assert_close(legal, choices)
+        torch.testing.assert_close(
+            facts[..., calc.EXPOSURE], values[..., calc.EXPOSURE]
+        )
+        torch.testing.assert_close(facts[~cut], values[~cut])
+        if key == "draw":
+            torch.testing.assert_close(facts, values)
+            torch.testing.assert_close(tiles, shape)
+            torch.testing.assert_close(routes, widths)
+        else:
+            torch.testing.assert_close(facts[..., 11:16], values[..., 11:16])
+            assert not facts[cut][..., 0].any()
+            assert not facts[cut][..., 4:11].any()
+            assert not facts[cut][..., 16 : calc.EXPOSURE.start].any()
+            assert not facts[cut][..., calc.EXPOSURE.stop :].any()
+            assert not tiles.any() and not routes[cut].any()
+        if key == "hand":
+            torch.testing.assert_close(draws, plans)
+        else:
+            assert not draws[..., :3].any() and not torch.equal(draws, plans)
+            torch.testing.assert_close(draws[..., 3] & 1, plans[..., 3] & 1)
+        assert torch.isfinite(scores[torch.isfinite(normal)]).all()
+        torch.testing.assert_close(model.action_logits(views), normal)
 
 
 def test_backfill_upgrades_legacy_reports_once(tmp_path, monkeypatch):

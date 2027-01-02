@@ -17,12 +17,14 @@ from experiments import mahjong_wu_effect as effect
 from experiments import mahjong_wu_prism as prism
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_evaluation import requested_pairs
+from experiments.mahjong_wu_study import LOOKAHEAD, MASKS
 from experiments.mahjong_wu_trio import DEFAULT_RUNS, NAMES
 from experiments.rollout_pool import lock
 from experiments.run_storage import atomic, write_json
 
 DEFAULT_SAVE = Path("runs/wu-paper")
-VARIANTS = ("prob", "latent", "both")
+VARIANTS = MASKS
+PAIR_VARIANTS = (*VARIANTS, *LOOKAHEAD)
 METRICS = ("tenpai", "wait_ready", "ron_ready", "win_points")
 PREFIXES = (
     "riichi.",
@@ -626,10 +628,12 @@ def arena(out, step, arc):
                 audit.get("audit") or {}, ("defense", "profiles", "matched")
             )
             arc.put(label + "/audit", no_histograms(evidence))
-            if (audit.get("public") or {}).get("inputs"):
-                cache[name] = audit
+            if name == "epsilon" and (audit.get("public") or {}).get("inputs"):
+                cache["inputs"] = audit
         if draw:
             arc.put(label + "/draw", draw)
+            if name == "epsilon" and (draw.get("draw") or {}).get("전체", {}).get("n"):
+                cache["draw"] = draw
         history.append(
             {
                 "step": i,
@@ -908,7 +912,7 @@ def audits(out, arc):
             raise ValueError(f"입력 대조 표본 수 오류  {path}")
         # Keep sufficient statistics per seed for paired intervals and cross-mask checks.
         arc.put(f"{out.name}/{path.relative_to(out)}", data)
-        if cfg.get("opponent") == "self" and cfg.get("variant") in VARIANTS:
+        if cfg.get("opponent") == "self" and cfg.get("variant") in PAIR_VARIANTS:
             if any(
                 (r["seed"], r["seat"]) != (cfg["start"] + i, i % 4)
                 for i, r in enumerate(data["rows"])
@@ -964,7 +968,7 @@ def interval(ci):
 
 
 def ratio(n, d):
-    return f"{n}/{d}" if d else "-"
+    return f"{n}/{d}" if d and n is not None else "-"
 
 
 def transition(out, info, rows, step):
@@ -1009,8 +1013,11 @@ def collect_run(out, info, arc, last, depth, warnings):
         for (i, name), (data, _) in games.items()
         if name == "epsilon" and i > parent and data.get("matches")
     }
-    inputs = cache.get("epsilon")
-    if inputs:
+    draw = cache.get("draw")
+    if draw and draw["step"] > parent:
+        stats["draw"] = select(draw, ("step", "model", "pairs", "source", "draw"))
+    inputs = cache.get("inputs")
+    if inputs and inputs["step"] > parent:
         stats["inputs"] = {
             "step": inputs["step"],
             "overall": {
@@ -1023,16 +1030,16 @@ def collect_run(out, info, arc, last, depth, warnings):
     return stats, epsilon, masks
 
 
-def mask_contrasts(rows):
+def mask_contrasts(rows, variants=VARIANTS):
     """Resample common seeds jointly for contrasts of the three ablations."""
     import numpy as np
 
-    if any(not rows.get(k) for k in VARIANTS):
+    if any(not rows.get(k) for k in variants):
         return None
-    n = min(len(rows[k]) for k in VARIANTS)
+    n = min(len(rows[k]) for k in variants)
     effects = []
     mismatch = 0
-    for group in zip(*(rows[k] for k in VARIANTS)):
+    for group in zip(*(rows[k] for k in variants)):
         if any("on" not in r or "off" not in r for r in group):
             return None
         if len({(r["seed"], r["seat"]) for r in group}) != 1:
@@ -1041,8 +1048,14 @@ def mask_contrasts(rows):
         p, l, b = (r["off"]["rank"] - r["on"]["rank"] for r in group)
         effects.append((p - l, b - p, b - l, b - p - l))
     result = {"common": n, "normal_mismatch": mismatch}
+    first, second, both = variants
     for key, vector in zip(
-        ("prob_minus_latent", "both_minus_prob", "both_minus_latent", "interaction"),
+        (
+            f"{first}_minus_{second}",
+            f"{both}_minus_{first}",
+            f"{both}_minus_{second}",
+            "interaction",
+        ),
         zip(*effects, strict=True),
         strict=True,
     ):
@@ -1065,13 +1078,15 @@ def mask_summary(masks):
         return None
     key = max(grouped)
     conditions = grouped[key]
+    rows = {k: v["rows"] for k, v in conditions.items()}
     return {
         "step": key[0],
         "sha256": key[1],
         "start": key[2],
         "device": key[3],
         "groups": {k: v["summary"] for k, v in conditions.items()},
-        "contrasts": mask_contrasts({k: v["rows"] for k, v in conditions.items()}),
+        "contrasts": mask_contrasts(rows),
+        "lookahead_contrasts": mask_contrasts(rows, LOOKAHEAD),
     }
 
 
@@ -1132,7 +1147,7 @@ def studies(folder, arc, warnings):
             arc.put(key + "/plan", plan)
             report = {"tag": tag, "matches": plan["matches"], "gaps": {}, "masks": {}}
             games = {}
-            for name in (*NAMES, *("no-" + v for v in VARIANTS)):
+            for name in (*NAMES, *("no-" + v for v in PAIR_VARIANTS)):
                 target = path.with_name(name + ".json")
                 if not target.is_file():
                     continue
@@ -1361,26 +1376,67 @@ def paste(stats):
                 f"동일 국면 epsilon@{probe['step']}  prob/latent/둘 다 제거 행동변경  "
                 + " / ".join(changes)
             )
+        if replay := s.get("draw"):
+            overall = replay["draw"]["전체"]
+            n = overall["n"]
+            rates = []
+            for prefix in ("masked_", ""):
+                rates.append(
+                    "/".join(
+                        fmt(
+                            overall[prefix + k] / n if prefix + k in overall else None,
+                            ".2%",
+                        )
+                        for k in ("changed", "tv")
+                    )
+                )
+            reach = replay["draw"].get("리치 기회", {})
+            offers = reach.get("n", 0)
+            declared = "/".join(
+                fmt(reach[k] / offers if offers and k in reach else None, ".1%")
+                for k in ("reach", "masked_reach", "off")
+            )
+            lines.append(
+                f"  34종 epsilon@{replay['step']}  재현 {ratio(overall.get('reproduced'), n)}  "
+                f"변경/TV 계산값 가림 {rates[0]} 게이트 제거 {rates[1]}  "
+                f"선언 정상/가림/제거 {declared}({offers:,})"
+            )
     if m := stats.get("masks"):
         lines.append(
             f"hybrid@{m['step']} self  제거−정상 순위 [95% CI]  시드 {m['start']}"
         )
-        for k in VARIANTS:
+        labels = {"hand": "타패 직후", "draw": "34종 계산값", "hand-draw": "전망 둘 다"}
+        for k in PAIR_VARIANTS:
+            if k in LOOKAHEAD and k not in m["groups"]:
+                continue
             row = m["groups"].get(k)
             if row:
+                c = row.get("actions", {})
+                changes = ""
+                if n := c.get("decisions"):
+                    changes = f"  변경 {c.get('changed', 0):,}/{n:,} ({c.get('changed', 0) / n:.2%})"
+                if k in LOOKAHEAD and (offers := c.get("offers")):
+                    rate = (c.get("off_declare", 0) - c.get("on_declare", 0)) / offers
+                    changes += f"  선언 {100 * rate:+.2f}%p({offers:,})"
+                if last := row.get("last"):
+                    changes += f"  4위 {last['delta']:+.2f}%p"
                 lines.append(
-                    f"  {k} {row['pairs']}쌍  {row['rank']['delta']:+.3f} "
-                    f"{interval(row['rank']['ci'])}  첫 차이 불일치 {row['unexpected']}"
+                    f"  {labels.get(k, k)} {row['pairs']}쌍  {row['rank']['delta']:+.3f} "
+                    f"{interval(row['rank']['ci'])}{changes}  첫 차이 불일치 {row['unexpected']}"
                 )
             else:
                 lines.append(f"  {k} 대기")
-        if shared := m.get("contrasts"):
-            direct, joint = shared["prob_minus_latent"], shared["interaction"]
-            lines.append(
-                f"  공통 {shared['common']:,}쌍  정상 결과 불일치 {shared['normal_mismatch']}  "
-                f"확률 제거−잠재 제거 {direct['delta']:+.3f}{interval(direct['ci'])}  "
-                f"동시 제거 효과−개별 효과 합 {joint['delta']:+.3f}{interval(joint['ci'])}"
-            )
+        for field, key, label in (
+            ("contrasts", "prob_minus_latent", "확률 제거−잠재 제거"),
+            ("lookahead_contrasts", "hand_minus_draw", "타패 직후 제거−34종 제거"),
+        ):
+            if shared := m.get(field):
+                direct, joint = shared[key], shared["interaction"]
+                lines.append(
+                    f"  공통 {shared['common']:,}쌍  정상 결과 불일치 {shared['normal_mismatch']}  "
+                    f"{label} {direct['delta']:+.3f}{interval(direct['ci'])}  "
+                    f"동시 제거 효과−개별 효과 합 {joint['delta']:+.3f}{interval(joint['ci'])}"
+                )
     else:
         lines.append("hybrid 종국 대조 대기")
     if stats["missing"]:

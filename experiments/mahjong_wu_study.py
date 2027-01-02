@@ -17,6 +17,7 @@ from experiments.run_storage import digest, write_json
 
 ROOT = Path("runs/wu-paper-matches")
 MASKS = ("prob", "latent", "both")
+LOOKAHEAD = ("hand", "draw", "hand-draw")
 SCRIPT = ["bash", "scripts/mahjong_wu.sh"]
 
 
@@ -205,7 +206,14 @@ def main():
         type=int,
         help="공통 일반 반장 수. 최초 생략 시 최신 공통 정규 아레나",
     )
-    parser.add_argument("--only", choices=("external", "masks", "all"), default="all")
+    parser.add_argument(
+        "--only", choices=("external", "masks", "lookahead", "all"), default="all"
+    )
+    parser.add_argument(
+        "--with-lookahead",
+        action="store_true",
+        help="hybrid 공개 예측 입력 대조에 타패 직후·34종·둘 다 가림을 추가",
+    )
     parser.add_argument("--pairs", type=int, default=1024)
     parser.add_argument("--start", type=int, default=1800000000)
     parser.add_argument("--gpus", type=int, choices=(1, 2), default=2)
@@ -214,6 +222,8 @@ def main():
     )
     parser.add_argument("--plan", action="store_true", help="저장본과 실행 명령만 확인")
     args = parser.parse_args()
+    if args.with_lookahead and args.only == "external":
+        parser.error("--with-lookahead는 입력 대조에서만 사용하세요")
     if not (
         0 < args.pairs <= 1_000_000
         and args.pairs % 4 == 0
@@ -231,7 +241,7 @@ def main():
             runs, args.matches if args.matches is not None else old.get("matches")
         )
         plan.update(start=args.start, hybrid=str(runs["hybrid"]))
-        if args.only != "masks":
+        if args.only in ("all", "external"):
             plan["epsilon"] = epsilon_files()
         elif old.get("epsilon"):
             plan["epsilon"] = old["epsilon"]
@@ -240,10 +250,12 @@ def main():
                 "이 태그의 저장본·시드·상대가 바뀌었습니다. 다른 --tag를 지정하세요."
             )
         jobs = []
-        if args.only != "masks":
+        if args.only in ("all", "external"):
             jobs.extend(NAMES)
-        if args.only != "external":
+        if args.only in ("all", "masks"):
             jobs.extend("no-" + m for m in MASKS)
+        if args.with_lookahead or args.only == "lookahead":
+            jobs.extend("no-" + m for m in LOOKAHEAD)
         print(
             f"{plan['matches']:,}반장  "
             + "  ".join(

@@ -125,7 +125,22 @@ def arena(out, name):
     )
     write_json(
         dest / "draw-gate.json",
-        {**common, "version": paper.analysis.DRAW_VERSION, "source": "obsolete"},
+        {
+            **common,
+            "version": paper.analysis.DRAW_VERSION,
+            "source": common["source"] if name == "prob" else "obsolete",
+            "draw": {
+                "전체": {
+                    "n": 100,
+                    "changed": 4,
+                    "reproduced": 99,
+                    "tv": 3,
+                    "masked_changed": 2,
+                    "masked_tv": 1,
+                },
+                "리치 기회": {"n": 10, "reach": 7, "masked_reach": 8, "off": 6},
+            },
+        },
     )
     write_json(
         dest / "summary.json",
@@ -175,7 +190,7 @@ def test_capture_defaults_ancestors_and_common_seeds(tmp_path, monkeypatch, caps
             },
         },
     )
-    for variant in paper.VARIANTS:
+    for variant in paper.PAIR_VARIANTS:
         cfg = {
             "step": 12,
             "opponent": "self",
@@ -193,6 +208,14 @@ def test_capture_defaults_ancestors_and_common_seeds(tmp_path, monkeypatch, caps
                 "summary": {
                     "pairs": 1,
                     "rank": {"delta": 1, "ci": None},
+                    "actions": {
+                        "changed": 5,
+                        "decisions": 40,
+                        "on_declare": 4,
+                        "off_declare": 3,
+                        "offers": 10,
+                    },
+                    "last": {"delta": -1},
                     "unexpected": 0,
                 },
                 "rows": [{"seed": 99, "seat": 0}],
@@ -232,8 +255,12 @@ def test_capture_defaults_ancestors_and_common_seeds(tmp_path, monkeypatch, caps
     assert stats["contrast"]["final"]
     assert stats["contrast"]["models"][0]["rates"] == [0.5, 0.25, 0, 0.25]
     assert stats["trio"][0]["games"] == 60
-    assert set(stats["masks"]["groups"]) == set(paper.VARIANTS)
+    assert set(stats["masks"]["groups"]) == set(paper.PAIR_VARIANTS)
     prob = stats["runs"]["wu-ftt-192-prob"]
+    assert "재현 99/100" in summary and "가림 2.00%/1.00%" in summary
+    assert "전망 둘 다 1쌍" in summary
+    assert "변경 5/40 (12.50%)  선언 -10.00%p(10)  4위 -1.00%p" in summary
+    assert prob["draw"]["draw"]["전체"]["masked_changed"] == 2
     assert prob["own"]["matches"] == 20 and prob["gpu_hours"] == pytest.approx(0.2)
     assert prob["rounds_recorded"] == 1200 and prob["rounds_missing_updates"] == 0
     eff = prob["recent"]["efficiency"]
@@ -628,6 +655,37 @@ def test_study_pins_common_stages_and_archives_matched_seed_results(
         study.pin(runs, 42)
 
 
+@pytest.mark.parametrize(
+    ("mode", "options", "variants"),
+    [
+        ("lookahead", [], paper.LOOKAHEAD),
+        ("masks", [], paper.VARIANTS),
+        ("masks", ["--with-lookahead"], paper.PAIR_VARIANTS),
+    ],
+)
+def test_study_selects_independent_mask_sets(
+    tmp_path, monkeypatch, capsys, mode, options, variants
+):
+    import sys
+
+    from experiments import mahjong_wu_study as study
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        study,
+        "pin",
+        lambda *a: {
+            "models": {"hybrid": {"step": 12, "sha256": "abc"}},
+            "matches": 120,
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["study", "--plan", "--only", mode, *options])
+    study.main()
+    lines = capsys.readouterr().out.splitlines()[1:]
+    assert [line.split("--remove ")[1].split()[0] for line in lines] == list(variants)
+    assert not (study.ROOT / "main" / "plan.json").exists()
+
+
 def test_joint_removals_are_paired_on_same_seed_prefix():
     def sample(i, rank):
         return {
@@ -647,6 +705,11 @@ def test_joint_removals_are_paired_on_same_seed_prefix():
     assert result["normal_mismatch"] == 0
     assert result["prob_minus_latent"]["delta"] == 0.5
     assert result["interaction"] == {"delta": 2.0, "ci": [2.0, 2.0]}
+    alt = paper.mask_contrasts(
+        dict(zip(paper.LOOKAHEAD, rows.values(), strict=True)), paper.LOOKAHEAD
+    )
+    assert alt["hand_minus_draw"] == result["prob_minus_latent"]
+    assert alt["interaction"] == result["interaction"]
     rows["latent"][1]["seat"] = 0
     with pytest.raises(ValueError, match="시드"):
         paper.mask_contrasts(rows)
