@@ -10,6 +10,7 @@ from experiments.mahjong_style_joint import light_input
 from experiments.mahjong_tenhou_archive import hands, ints, public_events
 from vlm_rl.envs.mahjong import (
     discard_calls,
+    dora_forecast,
     placement,
     rival_shape,
     shape,
@@ -156,6 +157,7 @@ class Hand:
         keep = sample and not view.seats[seat].reached and len(view.choices) > 1
         if keep:
             link = np.full(wu_link.WIDTH, -1, np.int16)
+            link[wu_link.HIDDEN_DORA] = dora_forecast.target(board, view)
             y = link[:820].reshape(4, 205)
             y[:] = op.discard_targets(
                 board,

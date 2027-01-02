@@ -941,7 +941,17 @@ def show_tenhou(checks):
 
 # Training stores metric keys and arena reports store their Korean labels.
 # Keep the family totals and their component predictions together in both.
+DORA_AMOUNTS = {
+    "rival_hidden_dora": "숨은 도라 직접",
+    "rival_count_dora": "숨은 도라 34패",
+    "rival_hidden_red": "숨은 적도라",
+    "rival_win_dora": "화료 도라",
+    "rival_win_red": "화료 적도라",
+}
 YAKU_PROFILES = {
+    "rival_red_m": "적5만 보유",
+    "rival_red_p": "적5통 보유",
+    "rival_red_s": "적5삭 보유",
     "rival_outside": "찬타 계열",
     "rival_chanta": "찬타",
     "rival_junchan": "준짱",

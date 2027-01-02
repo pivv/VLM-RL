@@ -744,6 +744,7 @@ def losses(
     declared=None,
     defense_weight=1.0,
     linked=None,
+    hidden_dora=None,
     shape_labels=None,
 ):
     """Each task has its own denominator. Only legal ron offers supervise points."""
@@ -759,6 +760,17 @@ def losses(
                 profiles, rows, COUNT_START, weights, linked=linked
             )
         )
+    if getattr(profiles, "dora", None) is not None and (
+        linked is not None or hidden_dora is not None
+    ):
+        from . import dora_forecast, wu_link
+
+        codes = (
+            wu_link.dora_targets(linked)
+            if linked is not None
+            else profiles.dora.new_tensor(hidden_dora, dtype=torch.long)
+        )
+        parts.update(dora_forecast.losses(profiles.dora, codes))
     # Preserve structural waits before the downstream legal-threat masking.
     local_labels = (
         y[:, :3, : 1 + FACES].clone()
@@ -1105,6 +1117,7 @@ class OpponentHeads(nn.Module):
     ):
         super().__init__()
         self.tiles = tile_reader
+        self.dora = None
         self.wait_head = None
         self.structured = structured
         self.attention = attention
@@ -1427,6 +1440,15 @@ class OpponentHeads(nn.Module):
                     profile = self.wait_head(
                         queries[0], pred, wait_codes, summary=queries[1]
                     )
+                    if self.dora is not None:
+                        profile = profile._replace(
+                            dora=self.dora(
+                                queries[0],
+                                queries[1],
+                                *tile_inputs[1][:2],
+                                t[:, PAD_HAND:],
+                            )
+                        )
                     if self.tiles.local_supervision:
                         if self.tiles.interaction is not None:
                             profile = profile._replace(interaction=queries.pop())

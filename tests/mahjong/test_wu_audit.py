@@ -293,6 +293,14 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     assert c["사희 중 대사희"]["predicted"] == 0.5
 
     truth[0, :, 8] = [1 << 14, -32768, -16384 | (1 << 5)]
+    z["actual.bonus"] = np.array([[33, 0, 2]])
+    z["p.hidden_dora"] = np.array([[1.5, 0.25, 2.0]])
+    z["p.count_dora"] = np.array([[1.0, 0.0, 2.0]])
+    z["p.hidden_red"] = np.full((1, 3, 3), 0.1)
+    z["wait.dora"] = np.zeros((1, 4, 24))
+    z["wait.dora"][..., 22] = -1e4
+    z["p.win_bonus"] = np.ones((1, 3, 2))
+    z["actual.win_bonus"] = np.array([[[2, 1], [0, 0], [1, 0]]])
     z["actual.concealed"] = np.array([[1, 2, 3]])
     z["p.concealed"] = np.full((1, 4, 4), 0.125)
     z["forecast.players.meld.concealed"] = np.zeros((1, 4, 3))
@@ -306,6 +314,10 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     out = {"yaku": defaultdict(Counter)}
     report.evaluate(z, x, np.array([True]), {"yaku"}, "rival", out)
     c = out["yaku"]
+    assert c["숨은 도라 직접"]["actual"] == 3 and c["숨은 도라 34패"]["square"] == 0
+    assert c["숨은 도라 직접"]["absolute"] == 0.75
+    assert c["적5만 보유"]["actual"] == 1 and c["적5통 보유"]["n"] == 0
+    assert c["화료 도라"]["actual"] == 3 and c["화료 적도라"]["actual"] == 1
     assert c["찬타 계열"]["actual"] == 3
     assert c["산안커"]["n"] == 3 and c["산안커"]["actual"] == 1
     assert c["이페코 계열"]["n"] == c["이페코 계열"]["actual"] == 2

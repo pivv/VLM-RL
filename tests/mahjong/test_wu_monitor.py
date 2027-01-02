@@ -141,6 +141,14 @@ def test_monitor_no_model_committed_only(tmp_path):
 def test_yaku_summary_includes_subtypes_in_train_and_arena(capsys):
     sample = {"n": 20, "positive": 1, "mean_p": 0.03, "auc": 0.88, "brier": 0.05}
     metrics = {
+        "rival_hidden_dora": {
+            "n": 20,
+            "mean_p": 0.345,
+            "mean_y": 0.42,
+            "mae": 0.313,
+            "rmse": 0.455,
+        },
+        "rival_red_s": sample,
         "rival_outside": sample,
         "rival_chanta": sample,
         "rival_junchan": dict(sample, positive=0, auc=None),
@@ -186,6 +194,14 @@ def test_yaku_summary_includes_subtypes_in_train_and_arena(capsys):
         "사희 중 대사희",
     )
     profile = {k: {"n": 20, "predicted": 0.6, "actual": 1, "square": 1} for k in labels}
+    profile["숨은 도라 직접"] = {
+        "n": 20,
+        "predicted": 6.9,
+        "actual": 8,
+        "square": 4,
+        "absolute": 6,
+    }
+    profile["적5삭 보유"] = profile["산안커"]
     profile["사희 중 대사희"] = {"n": 0, "predicted": 0, "actual": 0, "square": 0}
     game = {
         "opponent": "previous",
@@ -196,6 +212,7 @@ def test_yaku_summary_includes_subtypes_in_train_and_arena(capsys):
     arena = capsys.readouterr().out
     for view in (train, arena):
         assert "미기록" not in view
+        assert "숨은 도라 직접" in view and "0.345" in view and "적5삭 보유" in view
         assert set(labels) <= {
             s.split("|")[0].strip().removeprefix("previous@447 ")
             for s in view.splitlines()

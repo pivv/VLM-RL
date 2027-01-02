@@ -19,6 +19,7 @@ from experiments.mahjong_wu_audit_diagnosis import (
     snapshot,
     web_predictions,
 )
+from experiments.mahjong_wu_display import DORA_AMOUNTS, YAKU_PROFILES
 from vlm_rl.envs.mahjong import event_forecast as ef
 from vlm_rl.envs.mahjong import hand_forecast as hf
 from vlm_rl.envs.mahjong import opponents as op
@@ -397,11 +398,20 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
                 target = labels[..., column]
                 observe(c[label], prob, target <= limit, view & (target >= 0))
         counts = z["counts"][ids, 1:]
-        held = 1 - np.exp(counts[..., 0] - np.logaddexp.reduce(counts, axis=-1))
+        distribution = np.exp(
+            counts - np.logaddexp.reduce(counts, axis=-1, keepdims=True)
+        )
+        actual = y[..., op.COUNT_START : op.ROUTE_START]
         observe(
             c["보유"],
-            held,
-            y[..., op.COUNT_START : op.ROUTE_START] > 0,
+            1 - distribution[..., 0],
+            actual > 0,
+            view[..., None] & (actual >= 0),
+        )
+        observe(
+            c["34패 보유 장수"],
+            distribution @ np.arange(5, dtype=distribution.dtype),
+            actual,
             view[..., None],
         )
         turns = z["actual.turn"][ids, :3]
@@ -475,6 +485,42 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
     code = truth[..., 8]
     if "yaku" in sections:
         c = out["yaku"]
+        if "p.hidden_dora" in z and "actual.bonus" in z:
+            from vlm_rl.envs.mahjong import dora_forecast
+
+            codes = z["actual.bonus"][ids]
+            valid = view & (y[..., 0] >= 0) & (codes >= 0)
+            for field in ("hidden_dora", "count_dora"):
+                observe(
+                    c[DORA_AMOUNTS["rival_" + field]],
+                    z["p." + field][ids],
+                    codes & 31,
+                    valid,
+                )
+            red = z["p.hidden_red"][ids]
+            held = (codes[..., None] >> np.arange(5, 8)) & 1
+            valid &= codes < 256
+            observe(
+                c[DORA_AMOUNTS["rival_hidden_red"]], red.sum(-1), held.sum(-1), valid
+            )
+            for i, suit in enumerate("mps"):
+                unseen = (
+                    z["wait.dora"][ids, 1:, dora_forecast.BINS + i]
+                    != dora_forecast.MASK
+                )
+                observe(
+                    c[YAKU_PROFILES["rival_red_" + suit]],
+                    red[..., i],
+                    held[..., i],
+                    valid & unseen,
+                )
+            for i, key in enumerate(("rival_win_dora", "rival_win_red")):
+                observe(
+                    c[DORA_AMOUNTS[key]],
+                    z["p.win_bonus"][ids, :, i],
+                    z["actual.win_bonus"][ids, :, i],
+                    view & win,
+                )
         if "p.concealed" in z and "actual.concealed" in z:
             kinds = z["actual.concealed"][ids]
             raw = z["forecast.players.meld.concealed"][ids, 1:]
@@ -836,7 +882,10 @@ def show_profiles(profiles):
             if not n:
                 print(f"  {label}  표본 없음")
                 continue
-            if label.endswith("실점"):
+            if label in DORA_AMOUNTS.values() or label == "34패 보유 장수":
+                unit = "장" if label == "34패 보유 장수" else "판"
+                detail = f"예측 {row['predicted'] / n:.3f}{unit}  실측 {row['actual'] / n:.3f}{unit}  MAE {row['absolute'] / n:.3f}  RMSE {(row['square'] / n) ** 0.5:.3f}"
+            elif label.endswith("실점"):
                 detail = f"{row['predicted'] / n:,.0f}점  {row['actual'] / n:,.0f}점  {row['absolute'] / n:,.0f}점"
             else:
                 detail = f"{row['predicted'] / n:7.2%}  {row['actual'] / n:7.2%}  {row['square'] / n:.4f}"

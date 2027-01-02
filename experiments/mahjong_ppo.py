@@ -3136,6 +3136,15 @@ def _optimize(
                         if linked is None
                         else None,
                         linked=linked,
+                        hidden_dora=[
+                            getattr(
+                                supervision.get(("forecast", id(o))), "hidden_dora", ()
+                            )
+                            or (-1,) * 4
+                            for o in obs
+                        ]
+                        if linked is None and getattr(policy, "dora_profiles", False)
+                        else None,
                         shape_labels=shape_labels,
                         # WU field 8 is the pre-discard safety of each hand slot
                         # against each rival, aligned with the legal ron labels.
@@ -4460,6 +4469,8 @@ def upgrade_opponent_style(policy, saved):
         prefixes += ("actor_meld_visibility.",)
     if policy.outside_profiles and not saved["config"].get("outside_profiles"):
         prefixes += ("opponents.meld_yaku.outside.", "actor_outside.")
+    if policy.dora_profiles and not saved["config"].get("dora_profiles"):
+        prefixes += ("opponents.dora.", "actor_dora.")
     if policy.concealed_profiles and not saved["config"].get("concealed_profiles"):
         prefixes += ("opponents.meld_yaku.concealed.", "actor_concealed.")
     if policy.all_seat_ranks and not saved["config"].get("all_seat_ranks"):
@@ -4806,6 +4817,7 @@ def main(argv=None, *, runtime=None):
         flush_profiles=args.flush_profiles,
         outside_profiles=args.outside_profiles,
         concealed_profiles=args.concealed_profiles,
+        dora_profiles=args.dora_profiles,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -4919,6 +4931,7 @@ def main(argv=None, *, runtime=None):
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
         learner_session["joint_ranks"] = policy.joint_ranks
         learner_session["outside_profiles"] = policy.outside_profiles
+        learner_session["dora_profiles"] = policy.dora_profiles
         learner_session["concealed_profiles"] = policy.concealed_profiles
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from

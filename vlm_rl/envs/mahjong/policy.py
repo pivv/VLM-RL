@@ -602,6 +602,7 @@ class MahjongPolicy(DiscreteActorCritic):
         flush_profiles=False,
         outside_profiles=False,
         concealed_profiles=False,
+        dora_profiles=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -1800,6 +1801,16 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.actor_fixed_draw = nn.Linear(1, width, bias=False)
                 draw = self.actions.draw_encoder
                 draw.switch = nn.Linear(2, draw.face.size(-1), bias=False)
+        self.dora_profiles = dora_profiles
+        if dora_profiles:
+            from . import dora_forecast
+
+            if not public_interaction:
+                raise ValueError("dora_profiles requires public_interaction")
+            with torch.random.fork_rng(devices=[]):
+                self.opponents.dora = dora_forecast.DoraHead(width)
+                self.actor_dora = nn.Linear(dora_forecast.ACTOR, width, bias=False)
+                nn.init.zeros_(self.actor_dora.weight)
         self.placement_outcomes = placement_outcomes
         self.pair_melds = pair_melds
         self.pair_input_mlp = pair_input_mlp
@@ -3206,6 +3217,14 @@ class MahjongPolicy(DiscreteActorCritic):
                         )
                         actor_tiles = torch.cat((actor_tiles, later), -1)
                 if not self.latent_only:
+                    if self.dora_profiles:
+                        from . import dora_forecast
+
+                        actor_memory = actor_memory + self.actor_dora(
+                            dora_forecast.actor_inputs(
+                                seat_wait.dora, t[:, :PAD_HAND, 1], scores, suits
+                            )
+                        )
                     score_features = scores.features()
                     actor_memory = actor_memory + F.pad(
                         self.actor_scores(score_features), (0, 0, 1, 0)

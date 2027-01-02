@@ -4,6 +4,7 @@ import torch
 
 from vlm_rl.envs.mahjong import (
     discard_calls,
+    dora_forecast,
     event_forecast,
     hand_forecast,
     rival_shape,
@@ -64,6 +65,7 @@ class Predictions:
     def __init__(self):
         self.counts = {}
         self.errors = {}
+        self.amounts = {}
         self.defense = None
         self.ranking = None
         self.noten = None
@@ -232,6 +234,14 @@ class Predictions:
             keys, probs, labels = zip(*group)
             self._binary_batch(keys, torch.stack(probs), torch.stack(labels))
 
+    def _amount(self, key, p, y, valid):
+        delta = p - y
+        values = torch.stack(
+            (torch.ones_like(p), p, y.float(), delta.abs(), delta.square()), -1
+        )
+        sums = values.masked_fill(~valid[..., None], 0).reshape(-1, 5).sum(0)
+        self.amounts[key] = self.amounts.get(key, 0) + sums
+
     def _collect(self, pred, linked, forecast, inputs, selected, river_reader, binary):
         # One sample from every eighth shuffled microbatch, before that
         # minibatch's gradient step. Never feed metrics back to either head.
@@ -380,11 +390,37 @@ class Predictions:
             pred[1][:256, 0, 1:35].float().sigmoid(),
             y[:, 3, 1:35].masked_fill(y[:, 3, op.SAFE] != 0, -1),
         )
-        binary(
-            "held",
-            1 - pred[2][:256, 1:].float().softmax(-1)[..., 0],
-            y[:, :3, op.COUNT_START : op.ROUTE_START].clamp_max(1),
-        )
+        distribution = pred[2][:256, 1:].float().softmax(-1)
+        held = y[:, :3, op.COUNT_START : op.ROUTE_START]
+        binary("held", 1 - distribution[..., 0], held.clamp_max(1))
+        expected_counts = dora_forecast.expected_counts(distribution)
+        self._amount("held_count", expected_counts, held, held >= 0)
+        dora = getattr(pred[3], "dora", None) if len(pred) > 3 else None
+        if dora is not None:
+            raw = dora[:256]
+            codes = wu_link.dora_targets(linked[:256])
+            bonus, red = dora_forecast.estimates(raw)
+            actual, reds = dora_forecast.labels(codes)
+            valid = (codes[:, 1:] >= 0) & (y[:, :3, 0] >= 0)
+            baseline = dora_forecast.from_expected(
+                expected_counts, tokens[:, PAD_HAND:]
+            )
+            self._amount("rival_hidden_dora", bonus[:, 1:], actual[:, 1:], valid)
+            self._amount("rival_count_dora", baseline, actual[:, 1:], valid)
+            self._amount(
+                "rival_hidden_red",
+                red[:, 1:].sum(-1),
+                reds[:, 1:].sum(-1),
+                valid & (codes[:, 1:] < 256),
+            )
+            unseen = dora_forecast.red_valid(raw, codes)
+            for i, suit in enumerate("mps"):
+                keep = valid & unseen[:, i, None]
+                binary(
+                    "rival_red_" + suit,
+                    red[:, 1:, i],
+                    reds[:, 1:, i].masked_fill(~keep, -1),
+                )
         for j in range(3):
             binary(
                 f"ready_in_{j + 1}",
@@ -538,6 +574,15 @@ class Predictions:
         if rivals.scores is not None:
             prices = linked[:256, 1145:1196].reshape(-1, 3, 17).float()
             han = prices[..., 0]
+            if dora is not None:
+                win_bonus = dora_forecast.winning(rivals.scores)[:256]
+                for i, k in enumerate(("rival_win_dora", "rival_win_red")):
+                    self._amount(
+                        k,
+                        win_bonus[..., i],
+                        prices[..., 3 + dora_forecast.WIN_GROUPS[i]],
+                        observed[:, None] & (han > 0),
+                    )
             # Pinfu contributes exactly one han. The existing contribution
             # head therefore already has a binary pinfu target on winners.
             pinfu = score_forecast.GROUPS.index((7,))
@@ -579,11 +624,26 @@ class Predictions:
             fields.append(self.noten.flatten())
         if self.release is not None:
             fields.append(self.release)
+        amounts = sorted(self.amounts)
+        fields.extend(self.amounts[k] for k in amounts)
         joined = torch.cat(fields)
         if world > 1:
             torch.distributed.all_reduce(joined)
         x = joined.cpu().double()
         result = {}
+        if amounts:
+            end = -5 * len(amounts)
+            for key, (n, p, y, absolute, square) in zip(
+                amounts, x[end:].reshape(-1, 5).tolist(), strict=True
+            ):
+                result[key] = {
+                    "n": int(n),
+                    "mean_p": p / n if n else None,
+                    "mean_y": y / n if n else None,
+                    "mae": absolute / n if n else None,
+                    "rmse": (square / n) ** 0.5 if n else None,
+                }
+            x = x[:end]
         if self.release is not None:
             for pool, (n, top, random) in zip(
                 ("all", "held"), x[-6:].reshape(2, 3).tolist(), strict=True

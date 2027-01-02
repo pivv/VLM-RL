@@ -54,6 +54,8 @@ def test_held_copy_and_no_future_leak():
         return row[7][wu_link.INTERACTION + 1 :].reshape(4, 24)[1, 3]
 
     assert release(a) == 13 and release(b) == 34
+    assert a[7][wu_link.HIDDEN_DORA][1] & 64
+    np.testing.assert_array_equal(a[7][wu_link.HIDDEN_DORA], b[7][wu_link.HIDDEN_DORA])
 
 
 def test_release_top_uses_rivals_and_splits_ties():

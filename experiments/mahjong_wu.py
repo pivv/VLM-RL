@@ -286,6 +286,8 @@ def preflight(args, mark=print):
         )
     if plan.outside_profiles:
         print("공개 좌석 찬타 계열  찬타 / 준짱 / 혼·청노두 예측")
+    if plan.dora_profiles:
+        print("공개 좌석 숨은 도라·적5 보유 예측")
     if plan.concealed_profiles:
         print("공개 좌석 산안커·이페코·량페코 예측")
     if plan.event_mask or plan.event_noise or plan.event_shuffle:
@@ -1384,6 +1386,7 @@ def train(args):
                 "all_seat_ranks": info.get("all_seat_ranks", False),
                 "joint_ranks": info.get("joint_ranks", False),
                 "outside_profiles": info.get("outside_profiles", False),
+                "dora_profiles": info.get("dora_profiles", False),
                 "concealed_profiles": info.get("concealed_profiles", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,

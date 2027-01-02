@@ -98,6 +98,7 @@ def predict(model, views, batch, *, oracle=None, progress=None):
     from experiments.mahjong_vs_sl import choose_greedy
     from vlm_rl.envs.mahjong import (
         discard_calls,
+        dora_forecast,
         wt_batch,
     )
     from vlm_rl.envs.mahjong import event_forecast as ef
@@ -184,6 +185,16 @@ def predict(model, views, batch, *, oracle=None, progress=None):
             add("p.call", discard_calls.probabilities(pred[..., -discard_calls.SIZE :]))
             players = values["forecast"].players
             add("p.yaku", players.conditional())
+            raw = values["wait"].dora
+            if raw is not None:
+                bonus, red = dora_forecast.estimates(raw)
+                add("p.hidden_dora", bonus[:, 1:])
+                add("p.hidden_red", red[:, 1:])
+                add(
+                    "p.count_dora",
+                    dora_forecast.from_counts(values["counts"][:, 1:], events),
+                )
+                add("p.win_bonus", dora_forecast.winning(players.scores))
             if players.scores is not None:
                 add("p.yakuman", players.scores.han.float().softmax(-1)[..., -1])
             if players.meld is not None:
@@ -237,7 +248,13 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
     from experiments import mahjong_arena_discards as tiles
     from experiments.mahjong_pairs import play_match
     from play.mahjong.table import Table
-    from vlm_rl.envs.mahjong import discard_calls, event_forecast, safety, turn_forecast
+    from vlm_rl.envs.mahjong import (
+        discard_calls,
+        dora_forecast,
+        event_forecast,
+        safety,
+        turn_forecast,
+    )
     from vlm_rl.envs.mahjong import hand_forecast as hf
     from vlm_rl.envs.mahjong import opponents as op
 
@@ -304,6 +321,10 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                     tiles_s = self.board.players[s].hand
                     hand[j, : len(tiles_s)] = tiles_s
                 features["actual.hands"].append(hand)
+                if getattr(model, "dora_profiles", False):
+                    features["actual.bonus"].append(
+                        dora_forecast.target(self.board, v)[1:]
+                    )
                 y = None
                 yaku = np.zeros((3, 14), np.int64)
                 if v.choices[0].kind == "discard":
@@ -423,6 +444,10 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                     outcomes.append(
                         (1, *goals[: len(hf.SINGLE_GOALS)], code, outside, suit)
                     )
+                bonuses = {
+                    s: [dict(w["yaku"]).get(i, 0) for i in (52, 54)]
+                    for s, w in by_seat.items()
+                }
                 for k in range(self.first, len(views)):
                     s = views[k].seat
                     order = [(s + j) % 4 for j in (1, 2, 3, 0)]
@@ -436,6 +461,10 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                     features["actual.concealed"].append(
                         [concealed[a] for a in order[:3]]
                     )
+                    if getattr(model, "dora_profiles", False):
+                        features["actual.win_bonus"].append(
+                            [bonuses.get(a, (0, 0)) for a in order[:3]]
+                        )
                     features["actual.pinfu"].append(
                         [
                             int(a in by_seat and 7 in dict(by_seat[a]["yaku"]))

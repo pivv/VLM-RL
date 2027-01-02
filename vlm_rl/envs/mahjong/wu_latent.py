@@ -48,6 +48,7 @@ DROPPED = tuple(
         "actor_flush",
         "actor_outside",
         "actor_concealed",
+        "actor_dora",
         "actor_yaku_families",
         "actor_routes",
         "actor_meld_visibility",

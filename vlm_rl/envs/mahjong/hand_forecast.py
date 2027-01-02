@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from . import (
     action_payments,
+    dora_forecast,
     event_forecast,
     extra_routes,
     placement,
@@ -119,12 +120,14 @@ class Target(NamedTuple):
     yaku_review: tuple = ()  # relative seat and goal from a natural near-route decision
     meld_goals: tuple = ()  # one settled yaku bitset per relative seat, self first
     concealed_yaku: tuple = ()
+    hidden_dora: tuple = ()
 
 
 class RoundLabels:
     """Record every move, including forced discards. Only train on stored decisions."""
 
     def __init__(self, *, turn_forecasts=False):
+        self.hidden_dora = {}
         self.timeline = tf.Timeline() if turn_forecasts else None
         self.pending = []
         self.positions = {}
@@ -154,6 +157,7 @@ class RoundLabels:
             if not self.pending:
                 self.timeline.start(table.board)
             if train:
+                self.hidden_dora[id(obs)] = dora_forecast.target(table.board, view)
                 self.timeline.record(id(obs), view.seat, discard is not None)
         if train:
             self.positions[id(obs)] = (
@@ -271,6 +275,7 @@ class RoundLabels:
                 if self.timeline is not None
                 else (),
                 meld_goals=meld_goals[seat:] + meld_goals[:seat],
+                hidden_dora=self.hidden_dora.pop(key, ()),
                 concealed_yaku=concealed[seat:] + concealed[:seat],
             )
         self.called_by.clear()

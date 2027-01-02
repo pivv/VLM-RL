@@ -4,7 +4,7 @@ from collections import Counter
 
 from experiments import mahjong_wu_arena_report as report
 from experiments import mahjong_wu_review as review
-from experiments.mahjong_wu_display import YAKU_PROFILES, print_table
+from experiments.mahjong_wu_display import DORA_AMOUNTS, YAKU_PROFILES, print_table
 from experiments.mahjong_wu_scale import rank_points
 from experiments.mahjong_wu_standings import round_label
 
@@ -368,7 +368,7 @@ NOTES = {
     "q": "갈림은 론패·회피패가 공존하는 타패. 3패 회피는 상위 3개에 회피패가 있는 비율.",
     "river": "같은 무늬 미확인 ±1·2패. 전체는 중복 패종을 제외하고 옆패는 직전 타패 기준. 대기는 텐파이 조건부.",
     "meld": "화료한 상대의 부로별 역 관련성. 반복 관측 포함.",
-    "yaku": "상대 화료 및 화료 조건부 역. 반복 관측 포함.",
+    "yaku": "상대 손패 도라, 화료 및 화료 조건부 역. 반복 관측 포함.",
     "predictor": "WU 차례에서 관측한 세 좌석 기준. 같은 모델 좌석 포함.",
 }
 
@@ -460,8 +460,30 @@ def render(rows, section, detail=False, *, grouped=False):
         print("타패당 실방총과 즉시 론 노출 비교  Q는 상대 손패를 아는 오라클")
     elif section in NOTES:
         print(NOTES[section])
+    if section in ("yaku", "predictor") and not detail:
+        labels = DORA_AMOUNTS.values() if section == "yaku" else ("34패 보유 장수",)
+        bonus = {}
+        for r in rows:
+            profile = r.get("audit", {}).get("profiles", {}).get(section, {})
+            for label in labels:
+                c = profile.get(label, {})
+                if n := c.get("n"):
+                    bonus[f"{r['opponent']}@{r['step']} {label}"] = {
+                        "표본": f"{n:,}",
+                        "예측": f"{c['predicted'] / n:.3f}",
+                        "실측": f"{c['actual'] / n:.3f}",
+                        "MAE": f"{c['absolute'] / n:.3f}",
+                        "RMSE": f"{(c['square'] / n) ** 0.5:.3f}",
+                    }
+        if bonus:
+            print_table("도라(판)" if section == "yaku" else "패종별(장)", bonus)
+        if bonus and section == "yaku":
+            print(
+                "숨은 도라 직접·34패는 같은 타패 기회에서 비교. 적5 보유율은 해당 적5가 공개되기 전 기준."
+            )
     if section == "yaku":
         for key, name in (
+            ("숨은 도라 직접", "숨은 도라·적5"),
             ("찬타 계열", "찬타 계열"),
             ("산안커", "산안커·이페코·량페코"),
         ):

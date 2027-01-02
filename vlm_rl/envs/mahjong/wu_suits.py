@@ -210,6 +210,10 @@ class View:
         if price is not None:
             price = gather(price, torch.cat((self.back, 34 + self.inverse), 1), 2)
         local = wait.local_ready_wait
+        if wait.dora is not None:
+            from .dora_forecast import BINS
+
+            wait = wait._replace(dora=replace_axis(wait.dora, BINS, self.inverse))
         if wait.interaction is not None:
             from .wu_interaction import FIELDS
 

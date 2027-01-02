@@ -465,15 +465,16 @@ def test_yaku_family_labels_preserve_scoring(hand, draw, expected):
 
     import numpy as np
 
+    from vlm_rl.envs.mahjong import dora_forecast, score_forecast, wu_link
     from vlm_rl.envs.mahjong import event_forecast as ef
     from vlm_rl.envs.mahjong import hand_forecast as hf
-    from vlm_rl.envs.mahjong import score_forecast, wu_link
 
     t = deal([10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 25], [draw], hand)
     while t.choices[0].kind == "pass":
         t.play(0)
     with wt_batch.feature_backend("cpu"):
         b = imported([t])[0]
+        hidden = dora_forecast.target(t.board, t.observation)
         timeline = wu_link.Timeline(b.pool)
         # The labels are for the discarder's view, with the south winner at +1.
         while t.phase == "play":
@@ -503,6 +504,7 @@ def test_yaku_family_labels_preserve_scoring(hand, draw, expected):
         assert expected in dict(win["yaku"]) and 35 not in dict(win["yaku"])
         code = ef.settled(win, hf.goals(win), t.board)
         row = timeline.truth[0]
+        assert row[wu_link.HIDDEN_DORA].tolist() == list(hidden)
         assert row[1201].item() == code
         kind = {9: 2, 29: 1, 32: 3}.get(expected, 0)
         assert ef.concealed_code(win) == kind

@@ -50,6 +50,7 @@ def test_public_output_and_actor_seats(monkeypatch):
     reader.layer.self_attn.out_proj.weight.normal_(std=0.1)
     x = tuple(x)  # discard the preview computed before changing the weights
     first = read(model, x)[-1]
+    assert first.dora.shape == (2, 4, 24)
     assert first.interaction.shape == (2, 4, 5, 69)
     assert first.matchup_logits is None
     fields, release = wu_interaction.probabilities(first.interaction)
@@ -58,6 +59,7 @@ def test_public_output_and_actor_seats(monkeypatch):
     x[1][:, :14, 1] = x[1][:, :14, 1].roll(2, 1)
     x[0][:, 20:88] = 0
     again = read(model, x)[-1]
+    torch.testing.assert_close(first.dora, again.dora, atol=0, rtol=0)
     torch.testing.assert_close(first.interaction, again.interaction, atol=0, rtol=0)
     monkeypatch.setattr(wu_fast, "fused", lambda _: True)
     fast = read(model, x)[-1]
@@ -70,6 +72,8 @@ def test_observed_scene_only_and_independent_ppo_gradient():
     model, x = sample()
     logits, _, pred, public, counts, profile = read(model, x)
     linked = torch.full((2, wu_link.WIDTH), -1, dtype=torch.int16)
+    linked[0, wu_link.HIDDEN_DORA] = torch.tensor([0, 33, 0, 0])
+    linked[0, :820] = 0
     linked[0, wu_link.INTERACTION] = 1
     y = linked[0, wu_link.INTERACTION + 1 :].view(4, 24)
     y[:, :6] = torch.tensor([2, 0, -1, 34, 34, 34])
@@ -86,6 +90,11 @@ def test_observed_scene_only_and_independent_ppo_gradient():
         linked=linked,
         ron_safety=x[8],
     )
+    (parts["hidden_dora"] + parts["red_owner"]).backward(retain_graph=True)
+    assert model.opponents.dora.bonus.weight.grad.abs().sum() > 0
+    assert model.opponents.dora.red.weight.grad.abs().sum() > 0
+    assert model.opponents.tiles.count.weight.grad is None
+    assert model.opponents.tiles.face.weight.grad.abs().sum() > 0
     costs = [v for k, v in parts.items() if k.startswith("interaction_")]
     assert len(costs) == 10
     sum(costs).backward(retain_graph=True)
@@ -106,6 +115,9 @@ def test_observed_scene_only_and_independent_ppo_gradient():
         torch.zeros(2, dtype=torch.long),
     )
     scores = meter.report()
+    assert scores["held_count"]["n"] == 3 * 34
+    for key in ("rival_hidden_dora", "rival_count_dora", "rival_hidden_red"):
+        assert scores[key]["n"] == 3 and scores[key]["mean_y"] == pytest.approx(1 / 3)
     assert scores["interaction_release"]["n"] == 4 * 34
     assert scores["interaction_release"]["positive"] == 1
     assert scores["interaction_fold"]["positive"] == 1
@@ -865,9 +877,11 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
         "--ftt-model",
         "--public-interaction",
         "--no-concealed-profiles",
+        "--no-dora-profiles",
         "--outside-profiles" if prior_outside else "--no-outside-profiles",
         *switches,
     )
+    run.pop("dora_profiles")
     run.pop("concealed_profiles")
     if not prior_outside:
         run.pop("outside_profiles")
@@ -885,6 +899,7 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
     }
     after = options.settings(cli("--ftt-model"), 2, run, completed=447)
     cfg = ppo.training_config(build(after))
+    assert cfg["dora_profiles"]
     assert cfg["outside_profiles"] and cfg["concealed_profiles"]
     assert ppo.compatible_resume(before, cfg, completed=447)
     model = mixed.policy_from_config(cfg).eval()
@@ -908,10 +923,13 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
     assert not current.players.meld.outside_probs().requires_grad
     assert model.latent_only == (len(switches) == 1)
     if model.latent_only:
+        assert model.actor_dora is None
         assert model.actor_outside is None and model.actor_concealed is None
     else:
         logits, _, current = model(x, actor_only=True, forecast_predictions=True)
         logits[0, 0].backward()
+        assert model.actor_dora.weight.grad.abs().sum() > 0
+        assert model.opponents.dora.red.weight.grad is None
         assert model.actor_concealed.weight.grad.abs().sum() > 0
         assert model.opponents.meld_yaku.concealed.weight.grad is None
         assert model.actor_outside.weight.grad.abs().sum() > 0
@@ -922,7 +940,13 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
 
     linked = torch.full((1, wu_link.WIDTH), -1, dtype=torch.int16)
     linked[:, wu_link.CONCEALED_YAKU] = torch.tensor([[1, 2, 3, 0]])
-    assert wu_link.concealed_targets(linked[:, :-4]).eq(-1).all()
+    assert wu_link.concealed_targets(linked[:, :-8]).eq(-1).all()
+    assert (
+        wu_link.concealed_targets(linked[:, :-4])
+        .eq(linked[:, wu_link.CONCEALED_YAKU])
+        .all()
+    )
+    assert wu_link.dora_targets(linked[:, :-4]).eq(-1).all()
     linked[:, 1199] = 1
     linked[:, 1200:1204] = torch.tensor([0, 1 << 14, -32768, -16384], dtype=torch.int16)
     linked[:, 960:966] = 0

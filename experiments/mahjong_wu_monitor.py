@@ -85,6 +85,7 @@ CORE = {
     "ready_in_1",
     "ready_in_2",
     "held",
+    "held_count",
     "called",
     "later_calls",
     "win_points",
@@ -94,6 +95,7 @@ CORE = {
     "rival_toitoi",
     "rival_flush",
     *display.YAKU_PROFILES,
+    *display.DORA_AMOUNTS,
     "rival_chiitoitsu",
     "rival_sanshoku_doujun",
     "rival_sanshoku_doukou",
@@ -130,6 +132,7 @@ def predictions(rows, section, detail, *, info=None):
     if section == "yaku":
         info = info or {}
         for key, flag, name in (
+            ("rival_hidden_dora", "dora_profiles", "숨은 도라·적5"),
             ("rival_outside", "outside_profiles", "찬타 계열"),
             ("rival_sanankou", "concealed_profiles", "산안커·이페코·량페코"),
         ):
@@ -147,9 +150,10 @@ def predictions(rows, section, detail, *, info=None):
         return
     previous, old = next(samples, (None, {}))
     print(f"학습 표본 {step}회  이전 {previous or '-'}회  예측/실측(%)")
-    labels = dict(display.predictor_labels())
+    labels = dict(display.predictor_labels()) | display.DORA_AMOUNTS
+    labels["held_count"] = "34패 보유 장수"
     labels["win_points"] = "상대 화료 타점"
-    table, amounts = {}, {}
+    table, amounts, bonus = {}, {}, {}
     keys = dict.fromkeys((*labels, *metrics))
     for key in sorted(keys, key=lambda k: family(k) != section):
         m = metrics.get(key)
@@ -172,6 +176,15 @@ def predictions(rows, section, detail, *, info=None):
                 "예측/실측": f"{expected}/{100 * m['positive'] / n:.2f}" if n else "-",
                 "양성/표본": f"{m['positive']:,}/{n:,}" if n else "표본 없음",
             }
+        elif key in display.DORA_AMOUNTS or key == "held_count":
+            bonus[label] = {
+                "예측": _number(m["mean_p"]),
+                "실측": _number(m["mean_y"]),
+                "MAE": _number(m["mae"]),
+                "RMSE": _number(m["rmse"]),
+                "이전 RMSE": _number(old.get(key, {}).get("rmse")),
+                "표본": f"{m['n']:,}",
+            }
         elif "mae" in m:
             amounts[label] = {
                 "MAE": _number(m.get("mae"), ",.0f"),
@@ -180,6 +193,13 @@ def predictions(rows, section, detail, *, info=None):
             }
     if table:
         display.print_table("항목", table)
+    if bonus and section == "predictor":
+        display.print_table("패종별(장)", bonus)
+    elif bonus:
+        display.print_table("도라(판)", bonus)
+        print(
+            "숨은 도라는 현재 손패 기준. 34패는 패종별 보유 예측으로 환산. 화료는 상대 화료 시 정산 기준."
+        )
     if amounts:
         display.print_table("점수", amounts)
     diagnostics = False
@@ -363,6 +383,11 @@ def settings(out, info, row, detail):
                 if "concealed_profiles" in s
                 else "-"
             ),
+        )
+    if any("dora_profiles" in s for s in sources.values()):
+        add(
+            "숨은 도라·적5",
+            lambda s: {True: "켬", False: "끔"}.get(s.get("dora_profiles"), "-"),
         )
     add("순위 PRISM", _rank_setting)
     add(

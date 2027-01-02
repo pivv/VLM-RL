@@ -16,11 +16,12 @@ struct Truth {
             ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3], hand_rank;
     int16_t rival_final[3], rival_hand[3];
     int16_t concealed_yaku[4]; // Relative seats, -1 for non-winners.
+    int16_t hidden_dora[4]; // Pre-action dora han + red suit bits (see dora_forecast.py).
     // Scratch during record, then one label row per seat in observer order.
     int16_t scene, interaction[4][24];
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==113*4);
-static_assert(sizeof(Truth)==1359*2);
+static_assert(sizeof(Truth)==1363*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // A scored three-set pattern leaves just one free set and one pair.
 // They cannot supply an extra rank in all three suits. Hence the rank
@@ -218,6 +219,21 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
     }
     if(!y) return;
     y->valid=pre.n>1 && k!=Ron && k!=Tsumo && k!=Nine;
+    if(y->valid) {
+        // Never count a called tile, exposed kan, future indicator or ura.
+        int faces[5];
+        for(int d=0;d<pre.ndora;++d) faces[d]=wu::dora(pre.dora[d]);
+        for(int j=0;j<4;++j) {
+            const auto& held=pre.p[(s+j)%4];
+            int bonus=0, red=0;
+            for(int i=0;i<held.size;++i) {
+                int id=held.hand[i];
+                for(int d=0;d<pre.ndora;++d) bonus+=faces[d]==id/4;
+                if(id==16 || id==52 || id==88) red|=1<<(id/36);
+            }
+            y->hidden_dora[j]=bonus | ((pre.game&2 ? 8 : red)<<5);
+        }
+    }
     if(grouped==2 && y->valid && (k==Cut || k==Reach || e.offer)) {
         y->scene=k==Reach?1:k>=Chi && k<=Open?k-Chi+2:0;
         for(int j=0;j<4;++j) {
