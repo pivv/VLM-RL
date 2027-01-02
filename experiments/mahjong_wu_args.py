@@ -46,6 +46,7 @@ UPGRADES = (
     "all_seat_ranks",
     "joint_ranks",
     "outside_profiles",
+    "concealed_profiles",
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
@@ -77,6 +78,7 @@ LEGACY_EVIDENCE = {
     "meld_yaku": False,
     "flush_profiles": False,
     "outside_profiles": False,
+    "concealed_profiles": False,
     "actor_later_calls": False,
     "oracle_predictor": True,
 }
@@ -112,6 +114,7 @@ VRPO_EVIDENCE = {
     "meld_yaku": True,
     "flush_profiles": True,
     "outside_profiles": False,
+    "concealed_profiles": False,
     "actor_later_calls": True,
     "oracle_predictor": False,
 }
@@ -141,13 +144,9 @@ def evidence_settings(args, mode, saved=None):
         evidence["joint_ranks"] = True
     if evidence["joint_ranks"] and not evidence["all_seat_ranks"]:
         raise ValueError("--joint-ranks requires --all-seat-ranks")
-    if (
-        getattr(args, "outside_profiles", None) is None
-        and "outside_profiles" not in saved
-    ):
-        evidence["outside_profiles"] = (
-            evidence["public_interaction"] and evidence["meld_yaku"]
-        )
+    for key in ("outside_profiles", "concealed_profiles"):
+        if getattr(args, key, None) is None and key not in saved:
+            evidence[key] = evidence["public_interaction"] and evidence["meld_yaku"]
     if (
         not saved
         and not evidence["meld_yaku"]
@@ -192,6 +191,8 @@ def rates_at(config, step):
 
 
 def check_event_rates(config):
+    if config.get("concealed_profiles") and not config["meld_yaku"]:
+        raise ValueError("concealed profiles require meld yaku")
     if config.get("outside_profiles") and not config["meld_yaku"]:
         raise ValueError("outside profiles require meld yaku")
     if config.get("flush_profiles") and not config["meld_yaku"]:
@@ -298,6 +299,10 @@ def evidence_options(parser):
         (
             "outside_profiles",
             "predict outside hands and their three subtypes on public seats",
+        ),
+        (
+            "concealed_profiles",
+            "predict sanankou, iipeiko and ryanpeikou on public seats",
         ),
         (
             "flush_profiles",

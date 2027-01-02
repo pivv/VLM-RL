@@ -118,6 +118,7 @@ class Target(NamedTuple):
     payments: tuple = ()
     yaku_review: tuple = ()  # relative seat and goal from a natural near-route decision
     meld_goals: tuple = ()  # one settled yaku bitset per relative seat, self first
+    concealed_yaku: tuple = ()
 
 
 class RoundLabels:
@@ -183,6 +184,9 @@ class RoundLabels:
         meld_goals = tuple(
             event_forecast.settled(by_seat.get(s), outcomes[s][1:], board)
             for s in range(4)
+        )
+        concealed = tuple(
+            event_forecast.concealed_code(by_seat.get(s)) for s in range(4)
         )
         released = [0] * 4
         offered = [()] * 4
@@ -267,6 +271,7 @@ class RoundLabels:
                 if self.timeline is not None
                 else (),
                 meld_goals=meld_goals[seat:] + meld_goals[:seat],
+                concealed_yaku=concealed[seat:] + concealed[:seat],
             )
         self.called_by.clear()
         self.pending.clear()
@@ -1059,6 +1064,29 @@ def losses(pred, actions, targets, *, rare_yaku_weight=1.0, linked=None):
                     outside[..., 1:],
                     (kind - 1).clamp_min(0),
                     (kind > 0) & ((outside[..., 1:] != -1e4).sum(-1) > 1),
+                )
+            if players.meld.concealed is not None:
+                from . import wu_link
+
+                kind = (
+                    chosen.new_tensor(
+                        [t.concealed_yaku or (-1,) * 4 for t in labels],
+                        dtype=torch.long,
+                    )
+                    if linked is None
+                    else wu_link.concealed_targets(linked).masked_fill(
+                        ~observed[:, None], -1
+                    )
+                )
+                san, pair, double = players.meld.concealed.unbind(-1)
+                parts["forecast_sanankou_yaku"] = binary(
+                    san, (kind == 1).float(), (kind >= 0) & (san != -1e4)
+                )
+                parts["forecast_peikou_yaku"] = binary(
+                    pair, (kind >= 2).float(), (kind >= 0) & (pair != -1e4)
+                )
+                parts["forecast_ryanpeikou_yaku"] = binary(
+                    double, (kind == 3).float(), (kind >= 2) & (double != -1e4)
                 )
             learned = labels_meld >= 0
             flush = players.meld.flush

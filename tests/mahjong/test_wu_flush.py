@@ -9,7 +9,7 @@ from experiments import mahjong_wu_args as opts
 from experiments.mahjong_wu_diagnostics import Predictions
 from vlm_rl.envs.mahjong import event_forecast as ef
 from vlm_rl.envs.mahjong import hand_forecast as hf
-from vlm_rl.envs.mahjong import score_forecast
+from vlm_rl.envs.mahjong import score_forecast, wu_link
 from vlm_rl.envs.mahjong.action_tokens import fixed_yaku
 from vlm_rl.envs.mahjong.constants import YAKUS
 from vlm_rl.envs.mahjong.policy import KINDS
@@ -28,13 +28,23 @@ def test_run_contract():
         opts.evidence_settings(cli("--flush-profiles"), "vrpo", prior)
 
 
-def profile(*tiles):
+def profile(*tiles, kans=0):
     events = sets(*tiles, seat=1)
     events[0, :-1:3, CARDINALITY] = 3
+    if kans:
+        fixed = events[0, : 3 * kans].reshape(kans, 3, -1)
+        groups = torch.cat([fixed, fixed[:, :1]], dim=1)
+        groups[..., 0] = KINDS.index("ankan")
+        groups[:, 0, CARDINALITY] = 4
+        events = torch.cat((groups.flatten(0, 1)[None], events[:, 3 * kans :]), dim=1)
     state = torch.zeros(1, 89)
     state[0, 8] = 1
-    head = ef.MeldYaku(8, flush_profiles=True, outside_profiles=True)
+    head = ef.MeldYaku(
+        8, flush_profiles=True, outside_profiles=True, concealed_profiles=True
+    )
     with torch.no_grad():
+        head.concealed.weight.zero_()
+        head.concealed.bias.zero_()
         head.outside.weight.zero_()
         head.outside.bias.zero_()
         head.flush.weight.zero_()
@@ -167,6 +177,26 @@ def test_low_probability_ranking_retains_calibration_buckets():
     assert neg[0] == pos[0] == pos[1] == pos[15] == 1 and sum(pos) == 3
 
 
+@pytest.mark.parametrize(
+    "tiles, kans, expected",
+    [
+        ((), 0, [0.5, 0.5, 0.25, 0.25]),
+        ((1,), 0, [0.5, 0, 0, 0]),
+        ((1, 2), 0, [0, 0, 0, 0]),
+        ((1, 2), 1, [0.5, 0, 0, 0]),
+        ((1,), 1, [0.5, 0.5, 0.5, 0]),
+        ((1, 2), 2, [0.5, 0.5, 0.5, 0]),
+        ((1, 2, 3), 3, [0.5, 0, 0, 0]),
+    ],
+)
+def test_concealed_profiles_follow_fixed_sets(tiles, kans, expected):
+    pred, _ = profile(*tiles, kans=kans)
+    assert pred.concealed_probs()[0, 1].tolist() == expected
+    p = pred.concealed_probs(torch.full((1, 4, 1), 2.0))
+    torch.testing.assert_close(p[..., 1], p[..., 2:].sum(-1))
+    assert not pred.concealed_probs(torch.zeros(1, 4, 1)).any()
+
+
 def test_concealed_suits_ignore_padding_and_collapse_red():
     ids = torch.tensor([[[0, 5, 39, 48, 57, 32]]], dtype=torch.uint8)
     torch.testing.assert_close(
@@ -182,7 +212,9 @@ def test_metrics_score_unresolved_winning_seats_once():
     n = len(events)
     state = torch.zeros(n, 89)
     state[:, 8] = 1
-    meld = ef.MeldYaku(8, flush_profiles=True, outside_profiles=True)(
+    meld = ef.MeldYaku(
+        8, flush_profiles=True, outside_profiles=True, concealed_profiles=True
+    )(
         torch.rand(n, 4, 8),
         torch.rand(n, 4, 8),
         events,
@@ -204,7 +236,8 @@ def test_metrics_score_unresolved_winning_seats_once():
             yaku_mask=None,
         )
     )
-    linked = torch.full((n, 1204), -1, dtype=torch.int16)
+    linked = torch.full((n, wu_link.WIDTH), -1, dtype=torch.int16)
+    linked[:, wu_link.CONCEALED_YAKU.start + 1] = torch.tensor([1, 0, 2, 3])
     linked[:, 1199] = 1
     linked[:, 1112:1120] = 0
     linked[:, 1145] = torch.tensor([3, 13, 1, 2])
@@ -231,6 +264,12 @@ def test_metrics_score_unresolved_winning_seats_once():
     assert result["rival_sangen"]["positive"] == 1
     assert result["rival_honroutou_or_chinroutou"]["positive"] == 1
     assert result["rival_outside"]["n"] == 4
+    assert (
+        result["rival_sanankou"]["n"] == 4 and result["rival_sanankou"]["positive"] == 1
+    )
+    assert result["rival_peikou"]["n"] == result["rival_peikou"]["positive"] == 2
+    for key in ("rival_iipeiko", "rival_ryanpeikou", "rival_ryan_given_peikou"):
+        assert result[key]["n"] == 2 and result[key]["positive"] == 1
     for key in ("rival_pinfu", "rival_yakuman"):
         assert result[key]["n"] == 4 and result[key]["positive"] == 1
     assert result["rival_big_given_sangen"]["n"] == 1

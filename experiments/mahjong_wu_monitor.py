@@ -127,15 +127,21 @@ def _number(x, fmt=".3f"):
 def predictions(rows, section, detail, *, info=None):
     samples = display.predictor_rows(rows)
     step, metrics = next(samples, (None, {}))
-    if section == "yaku" and "rival_outside" not in metrics:
+    if section == "yaku":
         info = info or {}
-        enabled = info.get("outside_profiles")
-        if enabled is True:
-            print("찬타 계열 켬  찬타·준짱·혼·청노두 측정값이 저장된 일반 갱신 대기")
-        elif enabled is False:
-            print("찬타 계열 예측 끔  실행 설정은 train / settings에서 확인")
-        elif info.get("public_interaction") or "rival_flush" in metrics:
-            print("찬타 계열 예측 미기록  새 코드로 학습 재개 후 일반 갱신부터 표시")
+        for key, flag, name in (
+            ("rival_outside", "outside_profiles", "찬타 계열"),
+            ("rival_sanankou", "concealed_profiles", "산안커·이페코·량페코"),
+        ):
+            if key in metrics:
+                continue
+            enabled = info.get(flag)
+            if enabled is True:
+                print(f"{name} 켬  측정값이 저장된 일반 갱신 대기")
+            elif enabled is False:
+                print(f"{name} 예측 끔  실행 설정은 train / settings에서 확인")
+            elif info.get("public_interaction") or "rival_flush" in metrics:
+                print(f"{name} 예측 미기록  새 코드로 학습 재개 후 일반 갱신부터 표시")
     if not metrics:
         print("일반 예측기 측정 대기")
         return
@@ -209,6 +215,10 @@ def predictions(rows, section, detail, *, info=None):
     if section == "yaku" and detail:
         print("찬타 계열은 찬타·준짱·혼노두·청노두. 청일 계열은 구련·순정구련 포함.")
         print("계열 내 대삼원·대사희는 대소 미확정 표본만 집계.")
+        if "rival_peikou" in metrics:
+            print(
+                "이페코 계열은 이페코와 량페코의 합. 계열 중 량페코는 두 역이 모두 가능했던 계열 화료 기준."
+            )
     if not table and not amounts and not diagnostics:
         print("해당 예측 표본 없음")
 
@@ -340,6 +350,17 @@ def settings(out, info, row, detail):
                 if s.get("outside_profiles")
                 else "끔"
                 if "outside_profiles" in s
+                else "-"
+            ),
+        )
+    if any("concealed_profiles" in s for s in sources.values()):
+        add(
+            "산안커·이페코·량페코",
+            lambda s: (
+                "켬"
+                if s.get("concealed_profiles")
+                else "끔"
+                if "concealed_profiles" in s
                 else "-"
             ),
         )

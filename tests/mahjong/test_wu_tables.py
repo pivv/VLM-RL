@@ -452,12 +452,15 @@ def test_double_riichi_quotes_and_actual_win(device):
 @pytest.mark.parametrize(
     "hand, draw, expected",
     [
+        ([0, 1, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 27], 27, 9),
+        ([0, 1, 2, 0, 1, 2, 6, 7, 8, 6, 7, 8, 27], 27, 32),
+        ([0, 0, 0, 4, 4, 4, 8, 8, 8, 1, 2, 3, 27], 27, 29),
         ([0, 0, 0, 8, 8, 8, 9, 9, 9, 17, 17, 17, 18], 18, 44),
         ([0, 0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8], 8, 45),
         ([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8], 4, 46),
     ],
 )
-def test_yakuman_family_labels_preserve_scoring(hand, draw, expected):
+def test_yaku_family_labels_preserve_scoring(hand, draw, expected):
     from types import SimpleNamespace
 
     import numpy as np
@@ -498,10 +501,15 @@ def test_yakuman_family_labels_preserve_scoring(hand, draw, expected):
         timeline.resolve()
         win = t.result["wins"][0]
         assert expected in dict(win["yaku"]) and 35 not in dict(win["yaku"])
-        assert win["yakuman"] and win["limit"] == 5
         code = ef.settled(win, hf.goals(win), t.board)
         row = timeline.truth[0]
         assert row[1201].item() == code
+        kind = {9: 2, 29: 1, 32: 3}.get(expected, 0)
+        assert ef.concealed_code(win) == kind
+        assert row[wu_link.CONCEALED_YAKU].tolist() == [-1, kind, -1, -1]
+        if kind:
+            return
+        assert win["yakuman"] and win["limit"] == 5
         assert row[1119].item() == hf.goals(win)[6] == int(expected != 44)
         assert row[1145 + 12].item() == score_forecast.target(win)[12] == 0
         assert hf.finish(win)[1] == (expected == 44)

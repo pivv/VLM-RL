@@ -859,13 +859,20 @@ def test_joint_rank_resume_reuses_four_seat_actor_and_adam(switches):
 @pytest.mark.parametrize(
     "switches", [(), ("--public-latent",), ("--public-latent", "--public-hybrid")]
 )
-def test_outside_resume_keeps_actor_and_optimizer(switches):
+@pytest.mark.parametrize("prior_outside", [False, True])
+def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
     run = setup(
-        "--ftt-model", "--public-interaction", "--no-outside-profiles", *switches
+        "--ftt-model",
+        "--public-interaction",
+        "--no-concealed-profiles",
+        "--outside-profiles" if prior_outside else "--no-outside-profiles",
+        *switches,
     )
-    run.pop("outside_profiles")
+    run.pop("concealed_profiles")
+    if not prior_outside:
+        run.pop("outside_profiles")
     before = ppo.training_config(build(run))
-    assert not before.get("outside_profiles")
+    assert not before.get("concealed_profiles")
     old = mixed.policy_from_config(before).eval()
     opt = SettlementAdam(old.parameters(), lr=0.0002)
     probe = old.placement_head.readout.weight
@@ -878,7 +885,8 @@ def test_outside_resume_keeps_actor_and_optimizer(switches):
     }
     after = options.settings(cli("--ftt-model"), 2, run, completed=447)
     cfg = ppo.training_config(build(after))
-    assert cfg["outside_profiles"] and ppo.compatible_resume(before, cfg, completed=447)
+    assert cfg["outside_profiles"] and cfg["concealed_profiles"]
+    assert ppo.compatible_resume(before, cfg, completed=447)
     model = mixed.policy_from_config(cfg).eval()
     ppo.upgrade_opponent_style(model, saved)
     model.load_state_dict(saved["policy"], strict=True)
@@ -892,21 +900,29 @@ def test_outside_resume_keeps_actor_and_optimizer(switches):
         old_logits, _, prev = old(x, actor_only=True, forecast_predictions=True)
         logits, _, current = model(x, actor_only=True, forecast_predictions=True)
         torch.testing.assert_close(old_logits, logits, rtol=0, atol=0)
-    assert prev.players.meld.outside is None
+    assert (prev.players.meld.outside is not None) == prior_outside
+    assert prev.players.meld.concealed is None
+    assert current.players.meld.concealed.shape == (1, 4, 3)
+    assert not current.players.meld.concealed_probs().requires_grad
     assert current.players.meld.outside.shape == (1, 4, 4)
     assert not current.players.meld.outside_probs().requires_grad
     assert model.latent_only == (len(switches) == 1)
     if model.latent_only:
-        assert model.actor_outside is None
+        assert model.actor_outside is None and model.actor_concealed is None
     else:
         logits, _, current = model(x, actor_only=True, forecast_predictions=True)
         logits[0, 0].backward()
+        assert model.actor_concealed.weight.grad.abs().sum() > 0
+        assert model.opponents.meld_yaku.concealed.weight.grad is None
         assert model.actor_outside.weight.grad.abs().sum() > 0
         assert model.opponents.meld_yaku.outside.weight.grad is None
         migrated.step()
     from vlm_rl.envs.mahjong import hand_forecast as hf
+    from vlm_rl.envs.mahjong import wu_link
 
-    linked = torch.full((1, 1355), -1, dtype=torch.int16)
+    linked = torch.full((1, wu_link.WIDTH), -1, dtype=torch.int16)
+    linked[:, wu_link.CONCEALED_YAKU] = torch.tensor([[1, 2, 3, 0]])
+    assert wu_link.concealed_targets(linked[:, :-4]).eq(-1).all()
     linked[:, 1199] = 1
     linked[:, 1200:1204] = torch.tensor([0, 1 << 14, -32768, -16384], dtype=torch.int16)
     linked[:, 960:966] = 0
@@ -915,5 +931,7 @@ def test_outside_resume_keeps_actor_and_optimizer(switches):
     _, _, current = model(tuple(x), actor_only=True, forecast_predictions=True)
     assert current.players.scores is not None
     loss = hf.losses(current, [0], (), linked=linked)
-    (loss["forecast_outside_yaku"] + loss["forecast_outside_type_yaku"]).backward()
+    keys = ("outside", "outside_type", "sanankou", "peikou", "ryanpeikou")
+    sum(loss["forecast_" + k + "_yaku"] for k in keys).backward()
+    assert model.opponents.meld_yaku.concealed.weight.grad.abs().sum(-1).gt(0).all()
     assert model.opponents.meld_yaku.outside.weight.grad.abs().sum() > 0

@@ -15,11 +15,12 @@ struct Truth {
             result[3][11], prices[3][17], own[3], valid, meld_goals[4], stance[3], declare[3], branch, later_hit[3], later_ron[3], later_points[3], personal[3], arm, option, reversal[3],
             ron_gain[3], self_draw, draw_gain, draw_up[3], draw_paid[3], draw_down[3], triggered[3], draw_value[3], switched[3], hand_rank;
     int16_t rival_final[3], rival_hand[3];
+    int16_t concealed_yaku[4]; // Relative seats, -1 for non-winners.
     // Scratch during record, then one label row per seat in observer order.
     int16_t scene, interaction[4][24];
 };
 static_assert(sizeof(Cursor)==18*4 && sizeof(Event)==113*4);
-static_assert(sizeof(Truth)==1355*2);
+static_assert(sizeof(Truth)==1359*2);
 inline int yaku(const Win& w,int k) {return int((w.mask()>>k)&1);}
 // A scored three-set pattern leaves just one free set and one pair.
 // They cannot supply an extra rank in all three suits. Hence the rank
@@ -89,6 +90,9 @@ inline void won(Event& e,const Output& pre,const Output& post,int j) {
     e.winner[s]|=outside<<12;
     // Keep the structural flush flag separate from the actually scored han.
     if(w.mask()&wu_resident::pure_flush) e.winner[s]|=1<<14;
+    // Scored sanankou, iipeikou and ryanpeikou are mutually exclusive.
+    int concealed=yaku(w,29) ? 1 : yaku(w,32) ? 3 : yaku(w,9) ? 2 : 0;
+    e.winner[s]|=concealed<<15;
 }
 // A discard can be safe against one observer and a push against another.
 // stance[s] is the table-wide read, using all active riichi or, on a
@@ -372,6 +376,7 @@ inline void resolve(const Event& e,const Event& end,const Event& last, Future& f
             int seat=(s+j)%4;
             if(end.winner[seat]) {
                 const auto* price=end.price[seat];
+                y->concealed_yaku[j]=(end.winner[seat]>>15)&3;
                 // event_forecast.settled, relative self first. -1 for non-winners.
                 y->meld_goals[j]=(price[7]>0) | (price[8]>0)<<1 | (price[10]>0)<<2 |
                     (price[11]>0)<<3 | ((end.winner[seat]>>14)&1)<<4 |

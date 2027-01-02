@@ -4460,6 +4460,8 @@ def upgrade_opponent_style(policy, saved):
         prefixes += ("actor_meld_visibility.",)
     if policy.outside_profiles and not saved["config"].get("outside_profiles"):
         prefixes += ("opponents.meld_yaku.outside.", "actor_outside.")
+    if policy.concealed_profiles and not saved["config"].get("concealed_profiles"):
+        prefixes += ("opponents.meld_yaku.concealed.", "actor_concealed.")
     if policy.all_seat_ranks and not saved["config"].get("all_seat_ranks"):
         mahjong_wu_adam.upgrade_ranks(policy, saved)
     if not prefixes:
@@ -4803,6 +4805,7 @@ def main(argv=None, *, runtime=None):
         meld_yaku=args.meld_yaku,
         flush_profiles=args.flush_profiles,
         outside_profiles=args.outside_profiles,
+        concealed_profiles=args.concealed_profiles,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -4916,6 +4919,7 @@ def main(argv=None, *, runtime=None):
         learner_session["all_seat_ranks"] = policy.all_seat_ranks
         learner_session["joint_ranks"] = policy.joint_ranks
         learner_session["outside_profiles"] = policy.outside_profiles
+        learner_session["concealed_profiles"] = policy.concealed_profiles
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from
     if args.wu_packing and not getattr(args, "probe_shards", 0):

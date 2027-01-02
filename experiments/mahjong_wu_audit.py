@@ -188,6 +188,8 @@ def predict(model, views, batch, *, oracle=None, progress=None):
                 add("p.yakuman", players.scores.han.float().softmax(-1)[..., -1])
             if players.meld is not None:
                 add("p.meld", players.meld.inputs())
+                if players.meld.concealed is not None:
+                    add("p.concealed", players.meld.concealed_probs())
                 if players.meld.outside is not None:
                     add("p.outside", players.meld.outside_probs())
                 if players.meld.flush is not None:
@@ -381,6 +383,9 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                 )
             if self.phase != "play":
                 by_seat = {w["seat"]: w for w in self.result["wins"]}
+                concealed = [
+                    event_forecast.concealed_code(by_seat.get(s)) for s in range(4)
+                ]
                 outcomes = []
                 for s in range(4):
                     w = by_seat.get(s)
@@ -427,6 +432,9 @@ def replay(data, name, side, model, batch, oracle=False, progress=None):
                             int(a in by_seat and by_seat[a]["limit"] == 5)
                             for a in order[:3]
                         ]
+                    )
+                    features["actual.concealed"].append(
+                        [concealed[a] for a in order[:3]]
                     )
                     features["actual.pinfu"].append(
                         [

@@ -286,6 +286,8 @@ def preflight(args, mark=print):
         )
     if plan.outside_profiles:
         print("공개 좌석 찬타 계열  찬타 / 준짱 / 혼·청노두 예측")
+    if plan.concealed_profiles:
+        print("공개 좌석 산안커·이페코·량페코 예측")
     if plan.event_mask or plan.event_noise or plan.event_shuffle:
         print(
             f"일반·PRISM  상대 한 자리 예측 일부 가림 {plan.event_mask:.1%}  확신도 변경 {plan.event_noise:.1%}  대기 교환 시도 {plan.event_shuffle:.1%}"
@@ -1382,6 +1384,7 @@ def train(args):
                 "all_seat_ranks": info.get("all_seat_ranks", False),
                 "joint_ranks": info.get("joint_ranks", False),
                 "outside_profiles": info.get("outside_profiles", False),
+                "concealed_profiles": info.get("concealed_profiles", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,
                 "riichi_ankan_prism": info.get("riichi_ankan_prism", False),

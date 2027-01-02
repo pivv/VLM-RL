@@ -8,9 +8,17 @@ from . import event_forecast, wu_resident, yaku_distance
 HAND_RANK = event_forecast.LABELS.stop + 47
 RIVAL_FINAL = slice(HAND_RANK + 1, HAND_RANK + 4)
 RIVAL_HAND = slice(RIVAL_FINAL.stop, RIVAL_FINAL.stop + 3)
-INTERACTION = RIVAL_HAND.stop
+CONCEALED_YAKU = slice(RIVAL_HAND.stop, RIVAL_HAND.stop + 4)
+INTERACTION = CONCEALED_YAKU.stop
 INTERACTION_WIDTH = 1 + 4 * 24
 WIDTH = INTERACTION + INTERACTION_WIDTH
+
+
+def concealed_targets(linked):
+    # The interaction block stays last, including on older replay rows.
+    if linked.size(1) < WIDTH:
+        return linked.new_full((len(linked), 4), -1)
+    return linked[:, CONCEALED_YAKU]
 
 
 class Timeline:
@@ -178,6 +186,7 @@ def validate(data, paths, supervision):
         np.testing.assert_array_equal(price, t.opponent_scores)
         np.testing.assert_array_equal(row[1196:1199], t.turns)
         np.testing.assert_array_equal(row[event_forecast.LABELS], t.meld_goals)
+        np.testing.assert_array_equal(row[CONCEALED_YAKU], t.concealed_yaku)
 
 
 TRIAL_FIELDS = 47

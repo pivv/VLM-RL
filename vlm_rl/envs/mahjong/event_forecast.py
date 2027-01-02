@@ -21,6 +21,7 @@ PURE_FLUSH = ("chinitsu", "chuuren pouto", "chuuren pouto 9-wait")
 FLUSH_YAKU = ("honitsu", *PURE_FLUSH)
 OUTSIDE_YAKU = ("chanta", "junchan", "honroutou", "chinroutou")
 OUTSIDE = ("chanta", "junchan", "honroutou_or_chinroutou")
+CONCEALED = ("sanankou", "peikou", "iipeiko", "ryanpeikou")
 RIVER_FIELDS = 4 * 3  # valid, publicly safe, marginal threatening wait
 MELD_FIELDS = len(MELD_GOALS) + len(FAMILIES)
 LATER_FIELDS = 3 * 2  # per rival, possible and P(called | we discard this face later)
@@ -91,6 +92,16 @@ def settled(win, goals, board=None):
     )
     # Match native int16_t. Only -1 means missing (all flags cannot coexist).
     return code if code < 32768 else code - 65536
+
+
+def concealed_code(win):
+    """Scored form only. A ron-completed triplet may cost the hand sanankou."""
+    if win is None:
+        return -1
+    names = {YAKUS[k] for k, _ in win["yaku"]}
+    if "sanankou" in names:
+        return 1
+    return 3 if "ryanpeikou" in names else 2 if "iipeiko" in names else 0
 
 
 def configure(policy, training):
@@ -367,6 +378,33 @@ class MeldPrediction(NamedTuple):
         None  # any | win, pure | flush, three suit logits | flush
     )
     outside: torch.Tensor | None = None  # any | win, three subtypes | outside
+    concealed: torch.Tensor | None = None  # sanankou, peikou, ryanpeikou | peikou
+
+    @torch.no_grad()
+    def concealed_probs(self, factor=None):
+        """Marginals given a win, in CONCEALED order."""
+        base = adjust(self.concealed[..., :2].sigmoid(), factor)
+        peikou = base[..., 1:]
+        double = peikou * self.concealed[..., 2:].sigmoid()
+        return torch.cat((base, peikou - double, double), -1)
+
+    @torch.no_grad()
+    def concealed_metrics(self, codes):
+        """Use the same public eligibility and denominators in train and arena."""
+        raw = self.concealed[:, 1:]
+        san, pair, double = (raw != -1e4).unbind(-1)
+        valid = codes >= 0
+        probs = self.concealed_probs()[:, 1:]
+        yield "sanankou", probs[..., 0], codes == 1, valid & san
+        yield "peikou", probs[..., 1], codes >= 2, valid & pair
+        yield "iipeiko", probs[..., 2], codes == 2, valid & pair
+        yield "ryanpeikou", probs[..., 3], codes == 3, valid & double
+        yield (
+            "ryan_given_peikou",
+            raw[..., 2].sigmoid(),
+            codes == 3,
+            (codes >= 2) & double,
+        )
 
     @torch.no_grad()
     def outside_probs(self, factor=None):
@@ -469,15 +507,28 @@ class MeldInputs(NamedTuple):
 class MeldYaku(nn.Module):
     """One ordinary prediction per set, one honor-family outcome per player."""
 
-    def __init__(self, width, *, flush_profiles=False, outside_profiles=False):
+    def __init__(
+        self,
+        width,
+        *,
+        flush_profiles=False,
+        outside_profiles=False,
+        concealed_profiles=False,
+    ):
         super().__init__()
         self.member = nn.Linear(width, 2 if flush_profiles else len(MELD_GOALS))
         self.flush = nn.Linear(width, 5) if flush_profiles else None
         self.family = nn.Linear(width, (4 if flush_profiles else 6) + 20)
-        self.outside = None
-        if outside_profiles:
+        self.outside = self.concealed = None
+        if outside_profiles or concealed_profiles:
             with torch.random.fork_rng(devices=[]):
-                self.outside = nn.Linear(width, 4)
+                if outside_profiles:
+                    self.outside = nn.Linear(width, 4)
+                if concealed_profiles:
+                    from .policy import KINDS
+
+                    self.ankan = KINDS.index("ankan")
+                    self.concealed = nn.Linear(width, 3)
 
     def forward(
         self, encoded, public, events, state, possible, public_seen, *, reader=None
@@ -504,6 +555,11 @@ class MeldYaku(nn.Module):
                 winds,
                 face,
                 events[..., OFFSET] != 3,
+                *(
+                    (events[..., 0] == self.ankan,)
+                    if self.concealed is not None
+                    else ()
+                ),
             ),
             -1,
         )
@@ -634,6 +690,20 @@ class MeldYaku(nn.Module):
                 -1,
             )
             profile = self.outside(public).float().masked_fill(~mask, -1e4)
+        concealed = None
+        if self.concealed is not None:
+            # Count fixed groups once. A kakan and its earlier pon share a slot.
+            fixed = size[..., 0] > 0
+            opened = (fixed & (counts[..., 7] == 0)).sum(-1)
+            total = fixed.sum(-1)
+            # One open set is compatible with three concealed triplets.
+            # A closed kan preserves menzen but uses one of four set slots.
+            allowed_shapes = torch.stack(
+                (opened <= 1, (opened == 0) & (total <= 2), total == 0), -1
+            )
+            concealed = (
+                self.concealed(public).float().masked_fill(~allowed_shapes, -1e4)
+            )
         return MeldPrediction(
             logits,
             allowed,
@@ -643,4 +713,5 @@ class MeldYaku(nn.Module):
             routes,
             flush,
             profile,
+            concealed,
         )

@@ -10,6 +10,7 @@ from vlm_rl.envs.mahjong import (
     score_forecast,
     wu_fast,
     wu_interaction,
+    wu_link,
     wu_rollout,
 )
 from vlm_rl.envs.mahjong import opponents as op
@@ -458,6 +459,12 @@ class Predictions:
             )
             ordinary, family, pattern = meld.targets(codes)
             probs = meld.inputs()
+            if meld.concealed is not None:
+                kinds = wu_link.concealed_targets(linked[:256])[:, 1:].masked_fill(
+                    ~observed[:, None], -1
+                )
+                for key, p, yes, valid in meld.concealed_metrics(kinds):
+                    binary("rival_" + key, p, yes.long().masked_fill(~valid, -1))
             if meld.outside is not None:
                 kind = event_forecast.outside_targets(codes[:, 1:])
                 outside = meld.outside_probs()[:, 1:]

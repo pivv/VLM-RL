@@ -601,6 +601,7 @@ class MahjongPolicy(DiscreteActorCritic):
         meld_yaku=False,
         flush_profiles=False,
         outside_profiles=False,
+        concealed_profiles=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -667,6 +668,9 @@ class MahjongPolicy(DiscreteActorCritic):
         if outside_profiles and not (meld_yaku and opponent_yaku):
             raise ValueError("outside profiles require meld and seat yaku")
         self.outside_profiles = outside_profiles
+        if concealed_profiles and not (meld_yaku and opponent_yaku):
+            raise ValueError("concealed profiles require meld and seat yaku")
+        self.concealed_profiles = concealed_profiles
         if actor_later_calls and not (decision_tokens and whole_waits):
             raise ValueError("later call evidence requires WU per-face forecasts")
         if (
@@ -1648,6 +1652,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         width,
                         flush_profiles=flush_profiles,
                         outside_profiles=outside_profiles,
+                        concealed_profiles=concealed_profiles,
                     )
                     if flush_profiles:
                         # Shared public flush head replaces two independent seat logits.
@@ -1665,6 +1670,12 @@ class MahjongPolicy(DiscreteActorCritic):
                         with torch.random.fork_rng(devices=[]):
                             self.actor_outside = nn.Linear(4, width, bias=False)
                             nn.init.zeros_(self.actor_outside.weight)
+                    if concealed_profiles:
+                        with torch.random.fork_rng(devices=[]):
+                            self.actor_concealed = nn.Linear(
+                                len(event_forecast.CONCEALED), width, bias=False
+                            )
+                            nn.init.zeros_(self.actor_concealed.weight)
                     extra += event_forecast.MELD_FIELDS
                 river = self.actor_table.river
                 extended = nn.Linear(river.in_features + extra, width, bias=False)
@@ -3121,6 +3132,10 @@ class MahjongPolicy(DiscreteActorCritic):
                     if self.outside_profiles:
                         actor_memory = actor_memory + self.actor_outside(
                             meld.outside_probs(yaku_scale)
+                        )
+                    if self.concealed_profiles:
+                        actor_memory = actor_memory + self.actor_concealed(
+                            meld.concealed_probs(yaku_scale)
                         )
                     meld = meld.inputs(yaku_scale)
                     actor_memory = actor_memory + self.actor_yaku_families(meld.seats)

@@ -475,6 +475,22 @@ def evaluate(z, x, selected, sections, target, out, web=None, scores=None):
     code = truth[..., 8]
     if "yaku" in sections:
         c = out["yaku"]
+        if "p.concealed" in z and "actual.concealed" in z:
+            kinds = z["actual.concealed"][ids]
+            raw = z["forecast.players.meld.concealed"][ids, 1:]
+            probs = z["p.concealed"][ids, 1:]
+            valid = view & win & (kinds >= 0)
+            san, pair, double = (valid & (raw[..., i] != -1e4) for i in range(3))
+            observe(c["산안커"], probs[..., 0], kinds == 1, san)
+            observe(c["이페코 계열"], probs[..., 1], kinds >= 2, pair)
+            observe(c["이페코"], probs[..., 2], kinds == 2, pair)
+            observe(c["량페코"], probs[..., 3], kinds == 3, double)
+            observe(
+                c["계열 중 량페코"],
+                sigmoid(raw[..., 2]),
+                kinds == 3,
+                double & (kinds >= 2),
+            )
         if "p.outside" in z:
             outside = z["p.outside"][ids, 1:]
             valid = (

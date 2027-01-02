@@ -461,18 +461,22 @@ def render(rows, section, detail=False, *, grouped=False):
     elif section in NOTES:
         print(NOTES[section])
     if section == "yaku":
-        missing = [
-            f"{r['opponent']}@{r['step']}"
-            for r in rows
-            if "찬타 계열" not in r.get("audit", {}).get("profiles", {}).get("yaku", {})
-        ]
-        if missing:
-            print(
-                f"찬타 계열 예측 미기록 {len(missing)}건  "
-                + "  ".join(missing[:5])
-                + (" …" if len(missing) > 5 else "")
-                + "  예측이 켜진 저장본의 대결과 백필 후 표시"
-            )
+        for key, name in (
+            ("찬타 계열", "찬타 계열"),
+            ("산안커", "산안커·이페코·량페코"),
+        ):
+            missing = [
+                f"{r['opponent']}@{r['step']}"
+                for r in rows
+                if key not in r.get("audit", {}).get("profiles", {}).get("yaku", {})
+            ]
+            if missing:
+                print(
+                    f"{name} 예측 미기록 {len(missing)}건  "
+                    + "  ".join(missing[:5])
+                    + (" …" if len(missing) > 5 else "")
+                    + "  예측이 켜진 저장본의 대결과 백필 후 표시"
+                )
     if section == "endgame":
         print_table(
             "대상",

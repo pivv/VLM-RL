@@ -293,6 +293,10 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     assert c["사희 중 대사희"]["predicted"] == 0.5
 
     truth[0, :, 8] = [1 << 14, -32768, -16384 | (1 << 5)]
+    z["actual.concealed"] = np.array([[1, 2, 3]])
+    z["p.concealed"] = np.full((1, 4, 4), 0.125)
+    z["forecast.players.meld.concealed"] = np.zeros((1, 4, 3))
+    z["forecast.players.meld.concealed"][0, 1, 1:] = -1e4
     z["p.outside"] = np.full((1, 4, 4), 0.125)
     z["forecast.players.meld.outside"] = np.zeros((1, 4, 4))
     z["p.yakuman"] = np.zeros((1, 3))
@@ -303,6 +307,11 @@ def test_archived_honor_profiles_have_conditional_denominators(width):
     report.evaluate(z, x, np.array([True]), {"yaku"}, "rival", out)
     c = out["yaku"]
     assert c["찬타 계열"]["actual"] == 3
+    assert c["산안커"]["n"] == 3 and c["산안커"]["actual"] == 1
+    assert c["이페코 계열"]["n"] == c["이페코 계열"]["actual"] == 2
+    for key in ("이페코", "량페코", "계열 중 량페코"):
+        assert c[key]["n"] == 2 and c[key]["actual"] == 1
+    assert c["계열 중 량페코"]["predicted"] == 1
     for key in ("찬타", "준짱", "혼·청노두", "삼원 계열", "역만·카조에", "핑후"):
         assert c[key]["actual"] == 1
 
