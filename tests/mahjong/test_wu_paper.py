@@ -913,3 +913,177 @@ def test_early_duel_requires_matched_budgets_and_current_model_hashes(
     runs["wu-ftt-192-early-none"]["hand_limit"] = 80
     assert paper.early_duel(path, runs, arc, warnings) is None
     assert warnings
+
+
+def test_ankan_timing_uses_post_optimizer_choices_and_contiguous_updates():
+    rows = [
+        dict(
+            iteration=i,
+            matches=8,
+            update_seconds=60,
+            **{"riichi.ankan.offers": n, "riichi.ankan.taken": k},
+        )
+        for i, (k, n) in enumerate(
+            [(10, 10)] * 4
+            + [(10, 20), (1, 10), (8, 10), (3, 5), (5, 10), (7, 10), (5, 10)],
+            1,
+        )
+    ]
+    for row in rows[5:]:
+        row["riichi.ankan.matches"] = 8
+    start = {"first": 6}
+    result = paper.ankan_change(rows, start)
+    assert result["activation"]["rate"] == 0.1
+    assert result["before"]["rate"] == pytest.approx(50 / 60)
+    assert result["windows"]["1"]["rate"] == 0.8
+    assert result["windows"]["5"]["delta_pp"] == pytest.approx(
+        100 * (28 / 45 - 50 / 60)
+    )
+    assert result["sustained"]["start"] == 8
+    through = result["sustained"]["through"]
+    assert (
+        through["end"],
+        through["updates"],
+        through["matches"],
+        through["seconds"],
+    ) == (10, 4, 32, 240)
+    assert "10" not in result["windows"]
+    for patch in (
+        {"metrics_incomplete": True},
+        {"riichi.ankan.offers": 0},
+        {"learner_session": {"prism_keep": {"riichi_ankan": 0.5}}},
+    ):
+        cut = rows.copy()
+        cut[7] = dict(cut[7], **patch)
+        state = paper.ankan_change(cut, start)
+        assert state["observed"] == 1 and "sustained" not in state
+    assert "before" not in paper.ankan_change(rows[1:], start)
+
+
+def test_paper_history_rebuilds_saved_cut_with_no_live_files(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    folder = Path("runs")
+    name = "wu-ftt-192-interaction"
+    parent = {"source": "runs/wu-ftt-192-placement", "step": 5, "sha256": "abc"}
+    out = make_run(folder, "interaction", 18, parent=parent)
+    log = out / "metrics.jsonl"
+    rows = paper.review.committed(log, 18)
+    for i, r in enumerate(rows, 1):
+        r.update(vrpo_own_mse=0.013, vrpo_other_mse=0.023, q_policy_v_mse=0.3)
+        r["learner_session"].update(prism_layout="classic" if i <= 7 else "q2")
+        r["predictor_metrics"]["tenpai"] = {"auc": 0.9}
+        if i >= 6:
+            r.update(
+                {"riichi.ankan.offers": 10, "riichi.ankan.taken": 10 if i <= 12 else 5}
+            )
+    log.write_bytes(b"".join(paper.encode(r) + b"\n" for r in rows))
+    old = make_run(folder, "old", 3, zipped=True)
+    old.rename(folder / "wu-vrpo-6x128")
+    trio = folder / "wu-trio"
+    trio.mkdir()
+    write_json(
+        trio / "summary.json",
+        {
+            "results": [
+                {
+                    "a": a,
+                    "b": b,
+                    "pairs": 10,
+                    "matches": 120,
+                    "A": {"avg_rank": 2.4},
+                    "B": {"avg_rank": 2.6},
+                    "gap_histogram": [0, 0, 5, 0, 5, 0, 0],
+                }
+                for a, b in combinations(paper.NAMES, 2)
+            ]
+        },
+    )
+    paper.main(["--last", "1"])
+    dest = paper.DEFAULT_SAVE
+    key = paper.review.read(dest / "latest.json")["id"]
+    short = capsys.readouterr().out
+    _, index = paper.load_report(dest, key)
+    assert "wu-vrpo-6x128" in index["stats"]["runs"]
+    history = index["stats"]["runs"][name]["q_history"]
+    assert [(p["first"], p["last"]) for p in history] == [(6, 7), (8, 11), (12, 18)]
+    assert history[0]["metrics"]["q_policy_v_mse"]["median"] == 0.3
+    assert history[0]["q_points"] == 2 and history[0]["paired_updates"] == 2
+    assert index["stats"]["pilot"]["pilot_pairs"] == 10
+    assert index["stats"]["pilot"]["pairs"] == 1024
+    assert len(index["stats"]["inherited"]) == 1
+    # Re-create a legacy manifest without the derived fields.
+    arc = paper.Archive(dest)
+    arc.refs = index["files"]
+    st = index["stats"]
+    for run in st["runs"].values():
+        for field in ("ankan_change", "q_history", "recovery"):
+            run.pop(field)
+    arc.publish(["legacy"], st)
+    legacy = paper.review.read(dest / "latest.json")["id"]
+    out.rename(tmp_path / "gone")
+    paper.main(["--history", legacy])
+    full = capsys.readouterr().out
+    assert "interaction@12" in full and "13~15회  +3갱신 30반장" in full
+    assert "vrpo classic" in full and "vrpo q2" in full
+    assert "placement(상속)" in full and "1,024쌍 예상" in full
+    assert "대기 0.7000 → 0.4000  기준 도달 @10  5갱신 50반장" in full
+    assert "텐파이 0.9000 → 0.9000  초기 하락 미관측" in full
+    assert "론 - → -  표본 부족" in full
+    assert paper.load_report(dest, "latest")[0] == full
+    assert paper.load_report(dest, key)[0] == short
+    paper.main(["--verify"])
+    assert "검증 완료" in capsys.readouterr().out
+
+
+def test_precision_is_in_paired_rank_gap_units():
+    data = record()
+    assert paper.duel_precision(data) is None
+    data["paired"]["seeds"][1]["ranks"] = [3, 1]
+    result = paper.duel_precision(data)
+    assert result["sd"] == pytest.approx(2**0.5)
+    assert result["half_width"] == pytest.approx(1.959964)
+    assert result["mde80"] == pytest.approx(2.801585)
+    assert result["required"] == {"0.05": 6280, "0.1": 1570}
+    assert paper.precision([0, 0, 0, 1, 0, 0, 0], 1024) is None
+
+
+def test_live_history_keeps_critic_distinct_from_q_layout(tmp_path, capsys):
+    out = make_run(tmp_path, "prob", 12)
+    meta = paper.review.read(out / "run.json")
+    write_json(out / "run.json", dict(meta, critic_mode="vrpo"))
+    paper.main(["--out", str(out), "--save", str(tmp_path / "stats"), "--history"])
+    report = capsys.readouterr().out
+    assert "prob@12" in report and "직전 5갱신 부족" in report
+    assert "vrpo -  Q/반장 0.10" in report
+    assert "Q−Actor 직접 비교 미기록" in report
+
+
+def test_q_disagreement_uses_per_kind_not_overlapping_totals():
+    raw = {
+        "iteration": 4,
+        "event_rates": {"event_mask": 0.01},
+        "normal_matches_seen": 128,
+        "decision_q.roots": 800,
+        "decision_q.measured": 300,
+        "decision_q.margin_sum": 400,
+        "decision_q.discard.roots": 20,
+        "decision_q.discard.disagree": 12,
+        "decision_q.discard.measured": 4,
+        "decision_q.discard.margin_sum": -20,
+        "decision_q.vrpo_policy_gap.roots": 10,
+        "decision_q.vrpo_policy_gap.measured": 4,
+        "decision_q.vrpo_policy_gap.margin_sum": 30,
+        "decision_q.vrpo_policy_gap.q_better": 3,
+        "decision_q.vrpo_other_up.roots": 7,
+        "decision_q.vrpo_other_up.measured": 1,
+        "decision_q.vrpo_other_up.margin_sum": 20,
+        "decision_q.vrpo_other_up.actor_better": 1,
+    }
+    row = paper.compact(raw)
+    assert row == raw
+    data = paper.q_history([row], "vrpo")[0]["decision_q"]
+    assert data["기본"]["roots"] == 20 and data["기본"]["margin"] == -5
+    assert data["Q대조"]["roots"] == 17 and data["Q대조"]["measured"] == 5
+    assert data["Q대조"]["margin"] == 10

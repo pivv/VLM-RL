@@ -8,9 +8,10 @@ import sys
 import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from itertools import groupby
+from itertools import groupby, pairwise
+from math import ceil, sqrt
 from pathlib import Path
-from statistics import median
+from statistics import NormalDist, median
 
 from experiments import mahjong_wu_analysis as analysis
 from experiments import mahjong_wu_effect as effect
@@ -33,6 +34,7 @@ PREFIXES = (
     "branch_wall_",
     "prediction_prism.",
     "defense.",
+    "decision_q.",
     "review.",
     "commitment.",
     "wait_switch.",
@@ -101,6 +103,9 @@ FIELDS = {
     "predictor_lr",
     "q_loss",
     "q_gap_loss",
+    "q_policy_v_mse",
+    "critic_mode",
+    "normal_matches_seen",
     "value_explained_variance",
     "branch_loss",
     "metrics_incomplete",
@@ -248,7 +253,12 @@ def compact(row):
         if (k in FIELDS or k.startswith(PREFIXES) or k.endswith("_rank_nll"))
         and isinstance(v, (float, int, str))
     }
-    small.update(select(row, ("learner_session", "grp_validation", "placement_source")))
+    small.update(
+        select(
+            row,
+            ("learner_session", "grp_validation", "placement_source", "event_rates"),
+        )
+    )
     if scores := row.get("predictor_metrics"):
         small["predictor_metrics"] = no_histograms(scores)
     return small
@@ -376,7 +386,7 @@ def gpu_hours(rows, start):
     )
 
 
-def recovery(rows, step, end, width=3):
+def recovery(rows, step, end, width=3, *, task="wait_ready"):
     """A single pre/post window on the inherited timeline, ending before the next fork."""
     before = [r for r in rows if r["iteration"] <= step][-5:]
     after = [r for r in rows if step < r["iteration"] <= end]
@@ -384,7 +394,7 @@ def recovery(rows, step, end, width=3):
 
     def metric(row):
         if not row.get("metrics_incomplete"):
-            return row.get("predictor_metrics", {}).get("wait_ready", {}).get("auc")
+            return row.get("predictor_metrics", {}).get(task, {}).get("auc")
 
     base = list(map(metric, before))
     values = list(map(metric, after))
@@ -396,7 +406,13 @@ def recovery(rows, step, end, width=3):
     ):
         return dict(result, status="표본 부족")
     target, first = median(base), median(values[:width])
-    result.update(before=target, first=first)
+    result.update(
+        before=target,
+        first=first,
+        before_start=before[0]["iteration"],
+        first_end=after[width - 1]["iteration"],
+        observed=len(after),
+    )
     if first >= target:
         return dict(result, status="초기 하락 미관측")
     for i in range(width + 1, len(values) + 1):
@@ -406,24 +422,25 @@ def recovery(rows, step, end, width=3):
             return dict(
                 result,
                 status="기준 도달",
+                updates=i,
                 step=after[i - 1]["iteration"],
                 matches=sum(r["matches"] for r in after[:i]),
             )
     return dict(result, status="관측 내 미도달")
 
 
+def protocol(row):
+    return (
+        prism.profile(row),
+        row.get("prism_effect_version"),
+        row.get("prism_effect_declare_first"),
+    )
+
+
 def efficiencies(rows):
     # Apply the monitor's definition to the most recent stable sampling period.
     if not rows:
         return {}
-
-    def protocol(r):
-        return (
-            prism.profile(r),
-            r.get("prism_effect_version"),
-            r.get("prism_effect_declare_first"),
-        )
-
     last = protocol(rows[-1])
     by_slot = defaultdict(Counter)
     gain_deltas = []
@@ -463,13 +480,93 @@ def efficiencies(rows):
     }
 
 
+def action_comparisons(rows):
+    """Use only disjoint per-kind counts, excluding the decision_q totals."""
+    by_slot = defaultdict(Counter)
+    for row in rows:
+        for key, value in row.items():
+            if not key.startswith("decision_q."):
+                continue
+            kind, sep, field = key.removeprefix("decision_q.").partition(".")
+            if sep and (slot := prism.slot(kind)) in ("기본", "Q대조"):
+                by_slot[slot][field] += value
+    return {
+        slot: dict(c, margin=c["margin_sum"] / c["measured"] if c["measured"] else None)
+        for slot, c in by_slot.items()
+        if c["roots"]
+    }
+
+
+def q_history(rows, mode):
+    """Separate actual Critic mode from how PRISM selects Q comparisons."""
+
+    def key(row):
+        if row.get("metrics_incomplete"):
+            return None
+        session = row.get("learner_session") or {}
+        critic = row.get("critic_mode") or session.get("critic_mode")
+        if not critic and ("vrpo_own_mse" in row or "vrpo_other_mse" in row):
+            critic = "vrpo"
+        return critic or mode, protocol(row)
+
+    periods = []
+    for settings, group in groupby(rows, key):
+        if settings is None:
+            continue
+        block = list(group)
+        critic, (profile, version, declare) = settings
+        values = efficiencies(block)
+        metrics = {}
+        for field in (
+            "vrpo_own_mse",
+            "vrpo_other_mse",
+            "q_policy_v_mse",
+            "q_loss",
+            "q_gap_loss",
+            "value_explained_variance",
+        ):
+            samples = [r[field] for r in block if field in r]
+            if samples:
+                metrics[field] = {"n": len(samples), "median": median(samples)}
+        roots = [
+            sum(v for k, v in r.items() if k.startswith("branch_kind.vrpo_"))
+            for r in block
+            if any(k.startswith("branch_kind.") for k in r)
+        ]
+        periods.append(
+            {
+                "first": block[0]["iteration"],
+                "last": block[-1]["iteration"],
+                "updates": len(block),
+                "matches": sum(r["matches"] for r in block)
+                if all("matches" in r for r in block)
+                else None,
+                "critic": critic,
+                "layout": profile[4],
+                "profile": prism.summary(profile),
+                "version": version,
+                "declare_first": declare,
+                "metrics": metrics,
+                "decision_q": action_comparisons(block),
+                "slots": select(values["slots"], ("Q대조", "기본")),
+                "paired_updates": values["paired_updates"],
+                "gain_delta": values["q_minus_base_gain_median"],
+                "q_points": sum(roots) if len(roots) == len(block) else None,
+            }
+        )
+    return periods
+
+
+def ankan_keep(row):
+    session = row.get("learner_session") or {}
+    if session.get("riichi_ankan_prism") or "riichi.ankan.matches" in row:
+        return session.get("prism_keep", {}).get("riichi_ankan", 1)
+
+
 def ankan_start(out, rows):
     # Model-only snapshots cannot reproduce Adam, GRP, or the collector RNG.
     for row in rows:
-        session = row.get("learner_session") or {}
-        if not (session.get("riichi_ankan_prism") or row.get("riichi.ankan.matches")):
-            continue
-        if session.get("prism_keep", {}).get("riichi_ankan", 1) == 0:
+        if not ankan_keep(row):
             continue
         step = row["iteration"] - 1
         manifest = out / f"commit-{step:04}.json"
@@ -496,10 +593,9 @@ def ankan_periods(rows):
     def status(row):
         if row.get("metrics_incomplete") or "riichi.ankan.offers" not in row:
             return "미기록"
-        s = row.get("learner_session") or {}
-        if not (s.get("riichi_ankan_prism") or "riichi.ankan.matches" in row):
+        if (keep := ankan_keep(row)) is None:
             return "전용 기록 전"
-        return f"유지 {s.get('prism_keep', {}).get('riichi_ankan', 1):.1%}"
+        return f"유지 {keep:.1%}"
 
     periods = []
     for label, group in groupby(rows, status):
@@ -533,6 +629,72 @@ def ankan_periods(rows):
             }
         )
     return periods
+
+
+def ankan_change(rows, start):
+    """Choices in the first active rollout predate its optimizer step."""
+    if not start:
+        return None
+    i = next(j for j, r in enumerate(rows) if r["iteration"] == start["first"])
+    keep = ankan_keep(rows[i])
+
+    def measured(r):
+        return (
+            not r.get("metrics_incomplete")
+            and r.get("riichi.ankan.offers", 0) > 0
+            and 0 <= r.get("riichi.ankan.taken", 0) <= r["riichi.ankan.offers"]
+        )
+
+    def window(block):
+        n = sum(r["riichi.ankan.offers"] for r in block)
+        k = sum(r.get("riichi.ankan.taken", 0) for r in block)
+        rates = [
+            r.get("riichi.ankan.taken", 0) / r["riichi.ankan.offers"] for r in block
+        ]
+        return {
+            "start": block[0]["iteration"],
+            "end": block[-1]["iteration"],
+            "updates": len(block),
+            "offers": n,
+            "taken": k,
+            "rate": k / n,
+            "range": [min(rates), max(rates)],
+            "seconds": sum(r["update_seconds"] for r in block)
+            if all("update_seconds" in r for r in block)
+            else None,
+            "matches": sum(r["matches"] for r in block)
+            if all("matches" in r for r in block)
+            else None,
+        }
+
+    result = {"first": start["first"], "keep": keep, "windows": {}}
+    if not measured(rows[i]):
+        return dict(result, status="첫 기록 공백")
+    result["activation"] = window([rows[i]])
+    before = rows[max(0, i - 5) : i]
+    if len(before) < 5 or not all(
+        measured(r) and ankan_keep(r) == ankan_keep(before[-1]) for r in before
+    ):
+        return dict(result, status="직전 5갱신 부족")
+    base = result["before"] = window(before)
+    after = []
+    result["status"] = "관측 종료"
+    for r in rows[i + 1 :]:
+        if not measured(r) or ankan_keep(r) != keep:
+            result["status"] = "기록 공백 또는 설정 변경"
+            break
+        after.append(r)
+        if len(after) in (1, 3, 5, 10, 20):
+            period = window(after)
+            period["delta_pp"] = (period["rate"] - base["rate"]) * 100
+            result["windows"][str(len(after))] = period
+        # An exploratory time-to-change measure, not a sequential hypothesis test.
+        if len(after) >= 3 and "sustained" not in result:
+            latest = window(after[-3:])
+            if latest["range"][1] <= base["rate"] - 0.10 + 1e-12:
+                result["sustained"] = dict(latest, through=window(after))
+    result["observed"] = len(after)
+    return result
 
 
 def recent(rows, last):
@@ -815,6 +977,50 @@ def paired(data):
     return values
 
 
+def precision(hist, pairs):
+    """Normal approximation for a future two-sided paired rank-gap test."""
+    n = sum(hist)
+    if len(hist) != 7 or n < 2 or min(hist) < 0 or pairs < 2:
+        return None
+    gaps = [i / 2 for i in range(-3, 4)]
+    mean = sum(c * x for c, x in zip(hist, gaps, strict=True)) / n
+    sd = sqrt(
+        sum(c * (x - mean) ** 2 for c, x in zip(hist, gaps, strict=True)) / (n - 1)
+    )
+    if not sd:
+        return None
+    z = NormalDist().inv_cdf
+    scale = (z(0.975) + z(0.8)) * sd
+    return {
+        "pilot_pairs": n,
+        "sd": sd,
+        "pairs": pairs,
+        "half_width": z(0.975) * sd / sqrt(pairs),
+        "mde80": scale / sqrt(pairs),
+        "required": {str(g): ceil((scale / g) ** 2) for g in (0.05, 0.1)},
+    }
+
+
+def duel_precision(data):
+    hist = [0] * 7
+    for _, gap in paired(data).values():
+        hist[3 + int(2 * gap)] += 1
+    return precision(hist, sum(hist))
+
+
+def pilot_precision(stats, arc):
+    for stage in reversed(stats["trio"]):
+        count = stage["matches"]
+        for row in arc.get(f"trio/{count}"):
+            hist = row.get("gap_histogram")
+            if (
+                (row["a"], row["b"]) == ("prob", "latent")
+                and hist
+                and sum(hist) == row["pairs"]
+            ) and (plan := precision(hist, 1024)):
+                return dict(plan, matches=count)
+
+
 def contrast(left, right, *, opponent="epsilon"):
     import numpy as np
 
@@ -997,10 +1203,22 @@ def transition(out, info, rows, step):
             and info.get("public_interaction") is not False
         ):
             start = parent["step"]
-            stat = recovery(rows, start, step)
+            tasks = {k: recovery(rows, start, step, task=k) for k in METRICS[:3]}
+            stat = dict(tasks["wait_ready"], tasks=tasks)
             stat.update(source=source, child=child, origin=parent.get("sha256"))
             return stat
         child, step = source, parent["step"]
+
+
+def training_events(out, info, normal, stats):
+    parent = stats["fork"].get("step", 0)
+    rows = [r for r in normal if r["iteration"] > parent]
+    mode = info.get("critic_mode") or info.get("config", {}).get("critic_mode")
+    stats.update(
+        q_history=q_history(rows, mode),
+        ankan_change=ankan_change(rows, stats["ankan_start"]),
+        recovery=transition(out, info, normal, stats["step"]),
+    )
 
 
 def collect_run(out, info, arc, last, depth, warnings):
@@ -1018,9 +1236,9 @@ def collect_run(out, info, arc, last, depth, warnings):
         ankan=ankan_periods(
             [r for r in normal if r["iteration"] > stats["fork"].get("step", 0)]
         ),
-        recovery=transition(out, info, normal, step),
         goal=(info.get("goals") or {}).get("matches", info.get("wu_matches")),
     )
+    training_events(out, arc.get(f"{out.name}/run"), normal, stats)
     parent = stats["fork"].get("step", 0)
     stats["opponents"] = arena_comparisons(out, games, arc, parent, depth, warnings)
     epsilon = {
@@ -1138,13 +1356,14 @@ def early_duel(folder, runs, arc, warnings):
             counts.append(run["rounds_recorded"])
         if len(targets) != 1 or data["config"].get("opponent") != "past":
             raise ValueError("국수 목표 또는 상대 불일치")
-        paired(dict(data, result=result))
+        plan = duel_precision(dict(data, result=result))
         arc.put("early/duel", dict(data, result=result))
         return {
             "rounds": counts,
             "pairs": result["pairs"],
             "gap": result["rank_gap"],
             "ci": result.get("rank_gap_95"),
+            "precision": plan,
         }
     except (OSError, KeyError, ValueError, TypeError) as exc:
         warnings.append(f"초기 대결 확인 필요 {exc}")
@@ -1589,6 +1808,201 @@ def fixed_lines(stats, arc, tag):
     return lines
 
 
+def summarize_events(stats, arc):
+    transitions = {}
+    inherited = {}
+    for name, run in stats["runs"].items():
+        if event := run["recovery"]:
+            key = event["origin"] or (event["source"], event["parent_step"])
+            if key not in transitions or event["through"] < transitions[key]["through"]:
+                transitions[key] = event
+        # A fork stores its ancestors' exact committed rows. Use these when a
+        # source was moved, but never give them the child's present-day config.
+        for parent in lineage(run):
+            source = Path(parent.get("source") or "").name
+            if not source or source in stats["runs"]:
+                continue
+            end = parent["step"]
+            key = f"{source}@{end}-{parent.get('sha256', '')}"
+            if key not in inherited:
+                first = (parent.get("parent") or {}).get("step", 0) + 1
+                rows = (arc.get(f"{name}/train/{i:04}") for i in range(first, end + 1))
+                inherited[key] = {
+                    "name": source,
+                    "via": name,
+                    "q_history": q_history(
+                        [r for r in rows if r["start"] == "normal"], None
+                    ),
+                }
+    stats["transitions"] = list(transitions.values())
+    stats["inherited"] = inherited
+    stats["pilot"] = pilot_precision(stats, arc)
+
+
+def archived_history(root, key):
+    """Recalculate from this exact archived cut, without consulting the live runs."""
+    if key == "latest":
+        key = review.read(root / "latest.json")["id"]
+    _, index = load_report(root, key)
+    stats = index["stats"]
+    arc = Archive(root)
+    arc.refs = index["files"]
+    for name, run in stats["runs"].items():
+        rows = (arc.get(f"{name}/train/{i:04}") for i in range(1, run["step"] + 1))
+        training_events(
+            Path(name),
+            arc.get(f"{name}/run"),
+            [r for r in rows if r["start"] == "normal"],
+            run,
+        )
+    if stats.get("early"):
+        stats["early"]["precision"] = duel_precision(arc.get("early/duel"))
+    summarize_events(stats, arc)
+    stats.setdefault("history_source", key)
+    return arc.publish(history_lines(stats), stats)
+
+
+def history_lines(stats):
+    lines = ["WU 변경 이력  확정 일반 갱신  - 미기록"]
+    if source := stats.get("history_source"):
+        lines.append(f"원본  {source}")
+    lines.append(
+        "리치 후 안깡  직전 5갱신 → 첫 활성(갱신 전 정책) → 이후 누적 1·3·5·10·20갱신"
+    )
+    for name, run in stats["runs"].items():
+        result = run["ankan_change"]
+        if not result:
+            continue
+        short = name.removeprefix("wu-ftt-192-")
+        head = f"{short}@{result['first']}  직전 {run['ankan_start']['file_status']}"
+        base = result.get("before")
+        if not base:
+            lines.append(f"{head}  {result['status']}")
+            continue
+        windows = result["windows"]
+        rates = " ".join(
+            fmt(windows.get(str(n), {}).get("rate"), ".1%") for n in (1, 3, 5, 10, 20)
+        )
+        active = result["activation"]
+        lines.append(
+            f"{head}  {base['taken']:,}/{base['offers']:,}({base['rate']:.1%}) → {active['rate']:.1%} → {rates}"
+        )
+        change = result.get("sustained")
+        when = f"{result['observed']}갱신 내 미관측  {result['status']}"
+        if change:
+            end = change["through"]
+            when = f"{change['start']}~{change['end']}회  +{end['updates']}갱신 {fmt(end['matches'], ',')}반장"
+            if end["seconds"]:
+                when += f" {end['seconds'] / 60:.1f}분"
+        if post := windows.get("5"):
+            l, h = base["range"]
+            a, b = post["range"]
+            lines.append(
+                f"  첫 5갱신 {post['taken']:,}/{post['offers']:,}  {post['delta_pp']:+.2f}%p  갱신별 범위 {l:.1%}~{h:.1%} → {a:.1%}~{b:.1%}  3회 지속 {when}"
+            )
+        else:
+            lines.append(f"  3회 지속 {when}")
+    lines.append(
+        "3회 지속은 직전 5갱신 합산보다 매회 10%p 이상 낮은 첫 구간. 시간은 활성 다음부터 확인까지. 인과 미측정."
+    )
+    lines.append(
+        "공개 상호작용 전환  학습 AUC 중앙값  직전 5회 → 첫 3회  이후 3회 이동 중앙값 기준"
+    )
+    if not stats["transitions"]:
+        lines.append("  placement → interaction 분기 기록 미확인")
+    for event in stats["transitions"]:
+        lines.append(
+            f"  {event['source']}@{event['parent_step']} → {event['child']}@{event['through']}"
+        )
+        for key, label in zip(METRICS[:3], ("텐파이", "대기", "론"), strict=True):
+            task = event["tasks"][key]
+            desc = task["status"]
+            if "step" in task:
+                desc += (
+                    f" @{task['step']}  {task['updates']}갱신 {task['matches']:,}반장"
+                )
+            lines.append(
+                f"  {label} {fmt(task.get('before'), '.4f')} → {fmt(task.get('first'), '.4f')}  {desc}"
+            )
+    lines.append(
+        "Critic·PRISM  모드·슬롯 전환 전후와 최근 구간  내/타가 Q MSE 중앙값  대안·순개선은 분기 백만 스텝당 Q/기본"
+    )
+    sources = [
+        *stats["runs"].items(),
+        *((r["name"] + "(상속)", r) for r in stats["inherited"].values()),
+    ]
+    for name, run in sources:
+        periods = run["q_history"]
+        if not periods:
+            continue
+        short = name.removeprefix("wu-ftt-192-")
+        latest = len(periods) - 1
+        show = {latest}
+        for i, (a, b) in enumerate(pairwise(periods)):
+            if (a["critic"], a["layout"]) != (b["critic"], b["layout"]):
+                show.update((i, i + 1))
+        for i in sorted(show):
+            p = periods[i]
+            roots = (
+                p["q_points"] / p["matches"]
+                if p["q_points"] is not None and p["matches"]
+                else None
+            )
+            mse = "/".join(
+                fmt(p["metrics"].get(k, {}).get("median"), ".5f")
+                for k in ("vrpo_own_mse", "vrpo_other_mse")
+            )
+            gain, net = (
+                "/".join(
+                    fmt(p["slots"].get(slot, {}).get(metric), ",.1f")
+                    for slot in ("Q대조", "기본")
+                )
+                for metric in ("gain_per_million", "net_per_million")
+            )
+            lines.append(
+                f"  {short} {p['first']}~{p['last']}  {p['critic'] or '-'} {p['layout'] or '-'}  Q/반장 {fmt(roots, '.2f')}  MSE {mse}  대안 {gain}  순개선 {net}  공통 {p['paired_updates']}회"
+            )
+            if i == latest and p["decision_q"]:
+                details = []
+                for slot in ("Q대조", "기본"):
+                    if c := p["decision_q"].get(slot):
+                        details.append(
+                            f"{slot} {fmt(c['margin'], '+,.0f')}점({c.get('measured', 0):,}건)"
+                        )
+                lines.append("    1위 불일치·양쪽 실행  Q−Actor  " + "  ".join(details))
+    if not any(p["decision_q"] for _, run in sources for p in run["q_history"]):
+        lines.append("  Q−Actor 직접 비교 미기록  원본 metrics의 decision_q 확인 필요")
+    for name, run in stats["runs"].items():
+        if target := run.get("hand_limit"):
+            lines.append(
+                f"원국 {name.removeprefix('wu-ftt-192-')} {run['rounds_recorded']:,}/{target:,}국  미기록 {run['rounds_missing_updates']}회"
+            )
+    if duel := stats.get("early"):
+        lines.append(
+            f"초기 혼합−일반  {duel['pairs']:,}쌍  순위 차이 {duel['gap']:+.3f} {interval(duel['ci'])}"
+        )
+        plan = duel["precision"]
+        source = "초기 대결"
+    else:
+        plan = stats.get("pilot")
+        source = f"trio prob−latent {plan['matches']:,}반장 참고" if plan else ""
+    if plan:
+        req = plan["required"]
+        lines.append(
+            f"{source} {plan['pilot_pairs']:,}쌍 SD {plan['sd']:.3f}  {plan['pairs']:,}쌍 예상 95% 반폭 {plan['half_width']:.3f}  80% 검출 차이 {plan['mde80']:.3f}"
+        )
+        lines.append(
+            f"  양측 5% 정규 근사  차이 0.05/0.10에 약 {req['0.05']:,}/{req['0.1']:,}쌍  학습 반복 변동 제외"
+        )
+    else:
+        lines.append("직접 대결의 시드 쌍별 분산 추정 대기")
+    if stats["missing"]:
+        lines.append("원본 미확인  " + "  ".join(stats["missing"]))
+    if stats["warnings"]:
+        lines.append("확인 필요  " + "  ".join(stats["warnings"]))
+    return lines
+
+
 def collect(args):
     roots = args.out or DEFAULT_RUNS
     if not args.out:
@@ -1596,7 +2010,11 @@ def collect(args):
             *roots,
             *(
                 p
-                for p in sorted(Path("runs").glob("wu-ftt-192-*"))
+                for p in sorted(Path("runs").glob("wu*"))
+                if (
+                    p.name == "wu"
+                    or p.name.startswith(("wu-ftt-", "wu-vrpo", "wu-ppo"))
+                )
                 if p not in roots and (p / "run.json").exists()
             ),
         )
@@ -1605,7 +2023,7 @@ def collect(args):
     if not seen:
         raise ValueError("확정 학습 기록 없음  --out 경로 확인 필요")
     arc = Archive(args.save)
-    data, models, transitions = {}, {}, {}
+    data, models = {}, {}
     masks = None
     focus = []
     for name, (out, info) in seen.items():
@@ -1634,10 +2052,6 @@ def collect(args):
                 masks = mask_summary(records)
         if out in roots and (args.out or short in NAMES):
             focus.append(name)
-        if event := stat["recovery"]:
-            key = event["origin"] or (event["source"], event["parent_step"])
-            if key not in transitions or event["through"] < transitions[key]["through"]:
-                transitions[key] = event
         if stat["incomplete"]:
             warnings.append(f"{short} 미완전 {stat['incomplete']}회")
     if not data:
@@ -1656,7 +2070,6 @@ def collect(args):
         "missing": missing,
         "warnings": warnings,
         "focus": focus,
-        "transitions": list(transitions.values()),
         "contrast": comparisons(models),
         "masks": masks,
         "trio": matches,
@@ -1669,6 +2082,9 @@ def collect(args):
         if not args.out
         else [],
     }
+    summarize_events(stats, arc)
+    if getattr(args, "history", None) is not None:
+        return arc.publish(history_lines(stats), stats)
     if tag := getattr(args, "brief", None):
         return arc.publish(fixed_lines(stats, arc, tag), stats)
     return arc.publish(paste(stats), stats)
@@ -1680,7 +2096,7 @@ def main(argv=None):
         "--out",
         type=Path,
         nargs="+",
-        help="WU 실행 폴더들. 기본 prob·latent·hybrid와 과거 192 실행",
+        help="WU 실행 폴더들. 기본 prob·latent·hybrid와 과거 FTT·VRPO·PPO 실행",
     )
     parser.add_argument(
         "--trio",
@@ -1703,6 +2119,13 @@ def main(argv=None):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--history",
+        nargs="?",
+        const="",
+        metavar="ID",
+        help="변경·회복과 대결 표본 수. ID 지정 시 해당 수집본만 재집계",
+    )
+    mode.add_argument(
         "--brief",
         nargs="?",
         const="fixed",
@@ -1719,6 +2142,8 @@ def main(argv=None):
         "--verify", action="store_true", help="모든 요약과 수치 무결성 확인"
     )
     args = parser.parse_args(argv)
+    if args.history and (args.out or args.trio or args.ankan):
+        parser.error("과거 수집본은 --out, --trio, --ankan과 함께 쓸 수 없습니다")
     if args.brief and args.out:
         parser.error("--brief는 세 기본 실행 전체를 사용합니다")
     if args.ankan < 0 or args.last < 1 or (args.watch is not None and args.watch < 1):
@@ -1736,7 +2161,11 @@ def main(argv=None):
     while True:
         try:
             with lock(args.save / "paper.lock", wait=False):
-                result = collect(args)
+                result = (
+                    archived_history(args.save, args.history)
+                    if args.history
+                    else collect(args)
+                )
                 key = review.read(args.save / "latest.json")["id"]
             print(result, end="", flush=True)
             print("저장 ", args.save / "reports" / (key + ".txt"), file=sys.stderr)
