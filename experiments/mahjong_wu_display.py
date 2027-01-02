@@ -939,6 +939,26 @@ def show_tenhou(checks):
     )
 
 
+# Training stores metric keys and arena reports store their Korean labels.
+# Keep the family totals and their component predictions together in both.
+YAKU_PROFILES = {
+    "rival_outside": "찬타 계열",
+    "rival_chanta": "찬타",
+    "rival_junchan": "준짱",
+    "rival_honroutou_or_chinroutou": "혼·청노두",
+    "rival_pinfu": "핑후",
+    "rival_yakuman": "역만·카조에",
+    "rival_sangen": "삼원 계열",
+    "rival_shousangen": "소삼원",
+    "rival_daisangen": "대삼원",
+    "rival_big_given_sangen": "삼원 중 대삼원",
+    "rival_suushi": "사희 계열",
+    "rival_shousuushi": "소사희",
+    "rival_daisuushi": "대사희",
+    "rival_big_given_suushi": "사희 중 대사희",
+}
+
+
 def predictor_labels():
     return (
         ("tenpai", "텐파이"),
@@ -1003,7 +1023,7 @@ def predictor_labels():
             )
         ],
         ("rival_win", "상대 화료"),
-        ("rival_pinfu", "핑후"),
+        *YAKU_PROFILES.items(),
         ("tsumo", "상대 쯔모"),
         ("tsumo_overtaken", "쯔모 역전"),
         ("tsumo_rank_drop", "쯔모 순위하락"),
@@ -1023,24 +1043,11 @@ def predictor_labels():
         ("rival_flush_sou", "일색 중 삭수"),
         ("rival_honitsu", "혼일색"),
         ("rival_chinitsu", "청일 계열"),
-        ("rival_outside", "찬타 계열"),
-        ("rival_chanta", "찬타"),
-        ("rival_junchan", "준짱"),
-        ("rival_honroutou_or_chinroutou", "혼·청노두"),
-        ("rival_yakuman", "역만·카조에"),
         ("meld_tanyao", "부로 탕야오"),
         ("meld_yakuhai", "부로 역패"),
         ("meld_toitoi", "부로 또이또이"),
         ("meld_honitsu", "부로 혼일색"),
         ("meld_chinitsu", "부로 청일색"),
-        ("rival_sangen", "삼원 계열"),
-        ("rival_big_given_sangen", "삼원 중 대삼원"),
-        ("rival_shousangen", "소삼원"),
-        ("rival_daisangen", "대삼원"),
-        ("rival_suushi", "사희 계열"),
-        ("rival_big_given_suushi", "사희 중 대사희"),
-        ("rival_shousuushi", "소사희"),
-        ("rival_daisuushi", "대사희"),
         ("rival_sanshoku_doujun", "삼색동순"),
         ("rival_sanshoku_doukou", "삼색동각"),
         ("rival_ittsu", "일기통관"),

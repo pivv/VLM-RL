@@ -93,13 +93,8 @@ CORE = {
     "rival_yakuhai",
     "rival_toitoi",
     "rival_flush",
-    "rival_outside",
-    "rival_yakuman",
+    *display.YAKU_PROFILES,
     "rival_chiitoitsu",
-    "rival_sangen",
-    "rival_big_given_sangen",
-    "rival_suushi",
-    "rival_big_given_suushi",
     "rival_sanshoku_doujun",
     "rival_sanshoku_doukou",
     "rival_ittsu",
@@ -129,9 +124,18 @@ def _number(x, fmt=".3f"):
     return "-" if x is None else format(x, fmt)
 
 
-def predictions(rows, section, detail):
+def predictions(rows, section, detail, *, info=None):
     samples = display.predictor_rows(rows)
     step, metrics = next(samples, (None, {}))
+    if section == "yaku" and "rival_outside" not in metrics:
+        info = info or {}
+        enabled = info.get("outside_profiles")
+        if enabled is True:
+            print("찬타 계열 켬  찬타·준짱·혼·청노두 측정값이 저장된 일반 갱신 대기")
+        elif enabled is False:
+            print("찬타 계열 예측 끔  실행 설정은 train / settings에서 확인")
+        elif info.get("public_interaction") or "rival_flush" in metrics:
+            print("찬타 계열 예측 미기록  새 코드로 학습 재개 후 일반 갱신부터 표시")
     if not metrics:
         print("일반 예측기 측정 대기")
         return
@@ -144,7 +148,7 @@ def predictions(rows, section, detail):
     for key in sorted(keys, key=lambda k: family(k) != section):
         m = metrics.get(key)
         group = family(key)
-        if not m or not m.get("n"):
+        if not m or (not m.get("n") and key not in display.YAKU_PROFILES):
             continue
         if group != section and TRAIN_SUBSECTIONS.get(group) != section:
             continue
@@ -159,8 +163,8 @@ def predictions(rows, section, detail):
                 "AUC": _number(m.get("auc")),
                 "이전": _number(old.get(key, {}).get("auc")),
                 "Brier": _number(m["brier"], ".4f"),
-                "예측/실측": f"{expected}/{100 * m['positive'] / n:.2f}",
-                "양성/표본": f"{m['positive']:,}/{n:,}",
+                "예측/실측": f"{expected}/{100 * m['positive'] / n:.2f}" if n else "-",
+                "양성/표본": f"{m['positive']:,}/{n:,}" if n else "표본 없음",
             }
         elif "mae" in m:
             amounts[label] = {
@@ -814,7 +818,7 @@ def training(rows, info, section, detail, last, *, compact=False):
         if section == "q":
             prism.show(normal, last or 10, effect="q", compact=compact)
         return
-    predictions(rows, section, detail)
+    predictions(rows, section, detail, info=info)
 
 
 def speed(out, section, detail, last, cache):

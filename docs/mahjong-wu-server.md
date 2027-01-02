@@ -1370,7 +1370,7 @@ bash scripts/mahjong_wu.sh watch train --out runs/wu-ftt-192-placement --section
 
 `train / actor --detail`은 일반 대국의 실제 화료 역별 건수와 남4국 순위별 화료 거부·방총을 보여 준다. 화료 거부율의 분모는 우라를 제외하고 단독 화료로 정산했을 때 본인 순위가 유지되는 론 또는 쯔모 기회다. 방총 후 순위 유지와 반장 종료는 실제 정산으로 센다. 고의성은 판정하지 않는다. 새 통계는 수집기 재개 뒤 기록한 일반 갱신부터 제공한다.
 
-`train / yaku --detail`은 화료 시 역별 확률과 계열 안에서의 구분 성능을 표시한다. 삼원·사희는 계열별 소·대로 나눈다. 찬타 계열은 찬타, 준짱, 혼·청노두의 세 갈래로 본다. 역만·카조에는 13판 이상 타점 예측을 쓴다. 자일색·녹일색·청노두의 개별 빈도는 `actor` 상세에서 볼 수 있다.
+`train / yaku`와 `arena / yaku` 요약에서 찬타 계열 전체와 찬타·준짱·혼청노두, 핑후, 소·대삼원, 소·대사희를 확인한다. 역만·카조에는 13판 이상 타점 예측을 쓴다. 학습의 `표본 없음`은 해당 측정을 수행했으나 평가 대상이 0건인 경우다. `미기록`은 저장 자료에 예측값이 없는 경우다. 자일색·녹일색·청노두의 개별 빈도는 `actor` 상세에서 볼 수 있다.
 
 ```bash
 bash scripts/mahjong_wu.sh watch train --out "$out" --section actor riichi predictor yaku q grp rank prism

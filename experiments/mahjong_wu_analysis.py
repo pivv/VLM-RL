@@ -4,7 +4,7 @@ from collections import Counter
 
 from experiments import mahjong_wu_arena_report as report
 from experiments import mahjong_wu_review as review
-from experiments.mahjong_wu_display import print_table
+from experiments.mahjong_wu_display import YAKU_PROFILES, print_table
 from experiments.mahjong_wu_scale import rank_points
 from experiments.mahjong_wu_standings import round_label
 
@@ -316,8 +316,15 @@ def _compact(row, section, detail=False, *, grouped=False):
                     fields,
                 )
     else:
-        for label, c in audit.get("profiles", {}).get(section, {}).items():
-            if label not in CORE[section] or not c.get("n"):
+        profile = audit.get("profiles", {}).get(section, {})
+        labels = profile
+        if section == "yaku":
+            labels = dict.fromkeys((*YAKU_PROFILES.values(), *profile))
+        for label in labels:
+            if label not in CORE[section] or label not in profile:
+                continue
+            c = profile[label]
+            if not c.get("n") and section != "yaku":
                 continue
             n = c["n"]
             yield (
@@ -326,7 +333,7 @@ def _compact(row, section, detail=False, *, grouped=False):
                     "표본": f"{n:,}",
                     "예측": _pct(c["predicted"], n),
                     "실제": _pct(c["actual"], n),
-                    "Brier": f"{c['square'] / n:.4f}",
+                    "Brier": f"{c['square'] / n:.4f}" if n else "-",
                 },
             )
 
@@ -346,12 +353,7 @@ CORE = {
         "tanyao",
         "yakuhai",
         "혼·청일색",
-        "찬타 계열",
-        "역만·카조에",
-        "삼원 계열",
-        "삼원 중 대삼원",
-        "사희 계열",
-        "사희 중 대사희",
+        *YAKU_PROFILES.values(),
         "삼색동순",
         "삼색동각",
         "일기통관",
@@ -458,6 +460,19 @@ def render(rows, section, detail=False, *, grouped=False):
         print("타패당 실방총과 즉시 론 노출 비교  Q는 상대 손패를 아는 오라클")
     elif section in NOTES:
         print(NOTES[section])
+    if section == "yaku":
+        missing = [
+            f"{r['opponent']}@{r['step']}"
+            for r in rows
+            if "찬타 계열" not in r.get("audit", {}).get("profiles", {}).get("yaku", {})
+        ]
+        if missing:
+            print(
+                f"찬타 계열 예측 미기록 {len(missing)}건  "
+                + "  ".join(missing[:5])
+                + (" …" if len(missing) > 5 else "")
+                + "  예측이 켜진 저장본의 대결과 백필 후 표시"
+            )
     if section == "endgame":
         print_table(
             "대상",

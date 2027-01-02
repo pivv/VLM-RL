@@ -138,6 +138,91 @@ def test_monitor_no_model_committed_only(tmp_path):
     assert "텐파이" in text and "new_metric" not in text and "\033" not in text
 
 
+def test_yaku_summary_includes_subtypes_in_train_and_arena(capsys):
+    sample = {"n": 20, "positive": 1, "mean_p": 0.03, "auc": 0.88, "brier": 0.05}
+    metrics = {
+        "rival_outside": sample,
+        "rival_chanta": sample,
+        "rival_junchan": dict(sample, positive=0, auc=None),
+        "rival_honroutou_or_chinroutou": sample,
+        "rival_pinfu": sample,
+        "rival_yakuman": sample,
+        "rival_shousangen": sample,
+        "rival_daisangen": sample,
+        "rival_shousuushi": sample,
+        "rival_daisuushi": sample,
+        "rival_big_given_suushi": dict(
+            sample, n=0, positive=0, auc=None, brier=None, mean_p=None
+        ),
+    }
+    row = {"iteration": 447, "start": "normal", "predictor_metrics": metrics}
+    monitor.training([row], {}, "yaku", False, None, compact=True)
+    train = capsys.readouterr().out
+    assert "0/20" in next(s for s in train.splitlines() if s.startswith("준짱 "))
+    assert "표본 없음" in next(
+        s for s in train.splitlines() if s.startswith("사희 중 대사희 ")
+    )
+    labels = (
+        "찬타 계열",
+        "찬타",
+        "준짱",
+        "혼·청노두",
+        "핑후",
+        "역만·카조에",
+        "소삼원",
+        "대삼원",
+        "소사희",
+        "대사희",
+        "사희 중 대사희",
+    )
+    profile = {k: {"n": 20, "predicted": 0.6, "actual": 1, "square": 1} for k in labels}
+    profile["사희 중 대사희"] = {"n": 0, "predicted": 0, "actual": 0, "square": 0}
+    game = {
+        "opponent": "previous",
+        "step": 447,
+        "audit": {"profiles": {"yaku": profile}},
+    }
+    analysis.render([game], "yaku")
+    arena = capsys.readouterr().out
+    for view in (train, arena):
+        assert "미기록" not in view
+        assert set(labels) <= {
+            s.split("|")[0].strip().removeprefix("previous@447 ")
+            for s in view.splitlines()
+            if "|" in s
+        }
+    del profile["찬타 계열"]
+    analysis.render([game], "yaku")
+    assert "찬타 계열 예측 미기록 1건  previous@447" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        ({}, "미기록"),
+        ({"outside_profiles": False}, "예측 끔"),
+        ({"outside_profiles": True}, "갱신 대기"),
+    ],
+)
+def test_yaku_summary_distinguishes_unrecorded_metrics(flags, message, capsys):
+    row = {
+        "iteration": 446,
+        "start": "normal",
+        "predictor_metrics": {
+            "rival_flush": {
+                "n": 40,
+                "positive": 1,
+                "mean_p": 0.02,
+                "auc": 0.87,
+                "brier": 0.04,
+            }
+        },
+    }
+    monitor.training([row], flags, "yaku", False, None)
+    text = capsys.readouterr().out
+    assert message in text and "혼·청일색" in text and "0/0" not in text
+
+
 def test_rank_monitor_shows_own_and_rivals_after_upgrade(capsys):
     row = {
         "iteration": 400,
