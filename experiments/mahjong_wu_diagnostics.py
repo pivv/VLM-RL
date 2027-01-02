@@ -15,6 +15,7 @@ from vlm_rl.envs.mahjong import (
     wu_rollout,
 )
 from vlm_rl.envs.mahjong import opponents as op
+from vlm_rl.envs.mahjong import wait_profiles as wp
 from vlm_rl.envs.mahjong import yaku_distance as yd
 from vlm_rl.envs.mahjong.constants import PAD_HAND
 
@@ -234,6 +235,48 @@ class Predictions:
             keys, probs, labels = zip(*group)
             self._binary_batch(keys, torch.stack(probs), torch.stack(labels))
 
+    @torch.no_grad()
+    def waits(self, shape, whole, position, river, codes, targets):
+        """Three other seats, given real tenpai. Match the head's training stages."""
+        active = targets[..., 0] == 1
+        if whole is not None:
+            active = active & wp.wait_onset(targets[..., op.STAGE])
+        mask = (codes > 0) & active[..., None]
+        truth = wp.unpack((codes | river).masked_fill(~mask, 0), torch.int8)
+        seat = truth.amax(-2)
+        valid = mask.any(-1)
+
+        def measure(prefix, names, prob, actual, keep):
+            self._binary_batch(
+                [prefix + name for name in names],
+                prob.flatten(0, -2).T,
+                actual.masked_fill(~keep[..., None], -1).flatten(0, -2).T,
+            )
+
+        measure(
+            "wait_face_",
+            wp.SHAPES,
+            wp.shape_probabilities(shape.float()),
+            truth[..., : wp.S],
+            mask,
+        )
+        if whole is not None:
+            measure(
+                "wait_whole_",
+                wp.SHAPES,
+                whole.float().sigmoid(),
+                seat[..., : wp.S],
+                valid,
+            )
+        possible = wp.unpack(river, torch.bool)[..., wp.S :].any(-2)
+        measure(
+            "wait_pos_",
+            wp.POSITIONS,
+            position.float().sigmoid() * possible,
+            seat[..., wp.S :],
+            valid,
+        )
+
     def _amount(self, key, p, y, valid):
         delta = p - y
         values = torch.stack(
@@ -344,6 +387,18 @@ class Predictions:
         binary("tenpai_quiet", p[..., 0], y[:, :3, 0].masked_fill(declared, -1))
         sl = slice(1, 35)
         waits = y[:, :3, sl]
+        if len(pred) > 3 and getattr(pred[3], "shape_logits", None) is not None:
+            profile = pred[3]
+            self.waits(
+                profile.shape_logits[:256, 1:],
+                profile.whole_logits[:256, 1:]
+                if profile.whole_logits is not None
+                else None,
+                profile.position_logits[:256, 1:],
+                profile.river_codes[:256, 1:],
+                linked[:256, 824:960].reshape(-1, 4, 34)[:, 1:],
+                y[:, :3],
+            )
         unknown = y[:, :3, op.SAFE] == 0
         binary("wait", p[..., sl], waits.masked_fill(~unknown, -1))
         binary(

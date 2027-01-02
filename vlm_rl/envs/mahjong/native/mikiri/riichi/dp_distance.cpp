@@ -206,19 +206,19 @@ inline int st_idx(int c1, int c2, int sets) {
 enum class SuitMode { Standard, WithPeikou, WithPeikouAndPinfu };
 
 struct SuitResult {
-    SuitRows normal, duplicate, pinfu;
+    SuitRows normal, pairs[3], pinfu;
 };
 
 // Exact physical 9-rank suit DP enforcing target[r] <= cap[r] for all r in 0..8, sets <= max_sets.
 template <SuitMode mode>
 SuitResult suit_dp(const int hand[9], const int cap[9], int max_sets, bool discard) {
     struct State {
-        SuitCost any, dup, seq;
+        SuitCost any, pairs[3], seq;
     };
     using PairStates = std::array<State, 2>;
     std::array<PairStates, ST_SIZE> layer[2]{};
     State& start = layer[0][st_idx(0, 0, 0)][0];
-    start.any.cost = start.seq.cost = 0;
+    start.any.cost = start.seq.cost = start.pairs[0].cost = 0;
 
     for (int r = 0; r < 9; ++r) {
         const auto& cur = layer[r % 2];
@@ -233,9 +233,12 @@ SuitResult suit_dp(const int hand[9], const int cap[9], int max_sets, bool disca
             const uint16_t bit = favorable ? (1u << r) : 0;
             to.any.relax(from.any.cost + add, from.any.favorable | bit);
             if constexpr (mode != SuitMode::Standard) {
-                // Peikou requires at least one duplicate sequence (runs >= 2 at some rank r <= 6).
-                const SuitCost& prev = runs >= 2 ? from.any : from.dup;
-                to.dup.relax(prev.cost + add, prev.favorable | bit);
+                // A triple run has one duplicate pair, a quadruple has two.
+                const int add_pairs = runs / 2;
+                for (int n = 0; n + add_pairs <= max_sets / 2; ++n) {
+                    const auto prev = from.pairs[n];
+                    to.pairs[n+add_pairs].relax(prev.cost + add, prev.favorable | bit);
+                }
             }
             if (mode == SuitMode::WithPeikouAndPinfu && pungs == 0) {
                 to.seq.relax(from.seq.cost + add, from.seq.favorable | bit);
@@ -271,36 +274,91 @@ SuitResult suit_dp(const int hand[9], const int cap[9], int max_sets, bool disca
         for (int pair = 0; pair <= 1; ++pair) {
             const State& end = layer[1][st_idx(0, 0, sets)][pair];
             result.normal.entries[sets][pair] = end.any;
-            if constexpr (mode != SuitMode::Standard) result.duplicate.entries[sets][pair] = end.dup;
+            if constexpr (mode != SuitMode::Standard) {
+                for (int n = 0; n <= 2; ++n) result.pairs[n].entries[sets][pair] = end.pairs[n];
+            }
             if constexpr (mode == SuitMode::WithPeikouAndPinfu) result.pinfu.entries[sets][pair] = end.seq;
         }
     }
     return result;
 }
 
-// Capacity-exact outside wing DP (11 legal (runs, pung, pair) choices for {terminal, mid, inner}).
-Rows capped_outside_wing_dp(int h0, int h1, int h2, int c0, int c1, int c2) {
-    Rows res = inf_rows();
-    for (int a = 0; a <= 4; ++a) {
-        if (a > c1 || a > c2) continue;
-        const int cost12 = std::max(a - h1, 0) + std::max(a - h2, 0);
-        for (int t = 0; t <= 1; ++t) {
-            if (a + t > 4) continue;
-            for (int p = 0; p <= 1; ++p) {
-                const int u0 = a + 3 * t + 2 * p;
-                if (u0 > 4 || u0 > c0) continue;
-                const int total = std::max(u0 - h0, 0) + cost12;
-                res.cost[a + t][p] = std::min(res.cost[a + t][p], std::min(total, INF));
-            }
+// VLM-RL. Retain the cheapest targets *and* all favorable single edits
+// when joining disjoint sets of ranks. One pass serves all 34 possible draws.
+using HandCost = EditCost<uint64_t>;
+struct Paths {
+    HandCost costs[5][2]{};
+};
+
+inline void join(Paths& dst, const Paths& left, const Paths& right, int sets) {
+    for (int i = 0; i <= sets; ++i) for (int p = 0; p <= 1; ++p) {
+        const auto a = left.costs[i][p];
+        if (a.cost == INF) continue;
+        for (int j = 0; j <= sets - i; ++j) for (int q = 0; q <= 1 - p; ++q) {
+            const auto b = right.costs[j][q];
+            dst.costs[i+j][p+q].relax(a.cost + b.cost, a.favorable | b.favorable);
         }
     }
-    return res;
 }
 
-Rows capped_outside_suit_dp(const int hand[9], const int cap[9]) {
-    const Rows left = capped_outside_wing_dp(hand[0], hand[1], hand[2], cap[0], cap[1], cap[2]);
-    const Rows right = capped_outside_wing_dp(hand[8], hand[7], hand[6], cap[8], cap[7], cap[6]);
-    return combine(left, right);
+// Each edge uses zero or more copies of 123/789 and optional terminal
+// triplet or pair. A terminal in a fixed meld also consumes capacity.
+struct Outside {
+    Paths plain, runs;
+};
+Outside outside_paths(const int* hand, const int* cap, bool discard, int sets) {
+    Outside paths{};
+    paths.plain.costs[0][0].cost = 0;
+    for (int wing = 0; wing < 6; ++wing) {
+        const int dir = wing % 2 ? -1 : 1;
+        const int f = 9 * (wing / 2) + (dir < 0 ? 8 : 0);
+        Outside local{}, next{};
+        for (int seq = 0; seq <= sets; ++seq) {
+            if (seq > cap[f+dir] || seq > cap[f+2*dir]) break;
+            for (int kind = 0; kind < 3; ++kind) {
+                const int pung = kind == 1, pair = kind == 2;
+                const int terminal = seq + 3 * pung + 2 * pair;
+                if (terminal > cap[f] || seq + pung > sets) continue;
+                int cost = 0;
+                uint64_t mask = 0;
+                for (int i = 0; i < 3; ++i) {
+                    const int t = f + i * dir;
+                    const int missing = (i ? seq : terminal) - hand[t];
+                    cost += std::max(0, missing);
+                    if (discard ? missing < 0 : missing > 0) mask |= uint64_t(1) << t;
+                }
+                (seq ? local.runs : local.plain).costs[seq+pung][pair].relax(cost, mask);
+            }
+        }
+        join(next.plain, paths.plain, local.plain, sets);
+        join(next.runs, paths.plain, local.runs, sets);
+        join(next.runs, paths.runs, local.plain, sets);
+        join(next.runs, paths.runs, local.runs, sets);
+        paths = next;
+    }
+    return paths;
+}
+
+struct Peikou {
+    Paths counts[3]{};
+};
+Peikou peikou_paths(const SuitResult* suits, int sets, bool sanma) {
+    Peikou paths{};
+    paths.counts[0].costs[0][0].cost = 0;
+    for (int s = sanma ? 1 : 0; s < 3; ++s) {
+        Peikou next{};
+        for (int n = 0; n <= sets / 2; ++n) {
+            Paths local{};
+            for (int k = 2*n; k <= sets; ++k) for (int p = 0; p <= 1; ++p) {
+                const auto a = suits[s].pairs[n].entries[k][p];
+                local.costs[k][p].relax(a.cost, uint64_t(a.favorable) << (s*9));
+            }
+            for (int b = 0; b+n <= sets / 2; ++b)
+                join(next.counts[b+n], paths.counts[b], local, sets);
+        }
+        paths = next;
+    }
+    return paths;
 }
 
 int gates_cost_suit(const int hand[9]) {
@@ -522,8 +580,8 @@ PrivateDistanceResult compute_private_distances(
     std::array<SuitRows, 3> tanyao{};
 
     // Base rows across all 4 groups (3 suits + honors).
-    std::array<Rows, 4> base_norm{}, base_out{}, base_pinfu{};
-    std::array<Rows, 3> base_tan{}, base_dup{};
+    std::array<Rows, 4> base_norm{}, base_pinfu{};
+    std::array<Rows, 3> base_tan{};
     std::array<int, 3> base_gates = {INF, INF, INF};
 
     auto manzu_pinfu = [](const int sh[9]) {
@@ -536,10 +594,8 @@ PrivateDistanceResult compute_private_distances(
     for (int s = 0; s < 3; ++s) {
         const int* sh = hand34 + 9 * s;
         const int* cap = capacity.data() + 9 * s;
-        base_out[s] = capped_outside_suit_dp(sh, cap);
         if (is_3p && s == 0) {
             base_norm[s] = pung_dp(sh, cap, 9);
-            base_dup[s] = inf_rows();
             base_tan[s] = inf_rows();
             base_tan[s].cost[0][0] = 0;
             base_pinfu[s] = meld_count == 0 ? manzu_pinfu(sh) : inf_rows();
@@ -563,12 +619,10 @@ PrivateDistanceResult compute_private_distances(
         }
         if (meld_count == 0) base_gates[s] = gates_cost_suit(sh);
         base_norm[s] = suits[s].normal.rows();
-        base_dup[s] = suits[s].duplicate.rows();
         base_tan[s] = tanyao[s].rows();
         base_pinfu[s] = suits[s].pinfu.rows();
     }
     base_norm[3] = pung_dp(hand34 + 27, capacity.data() + 27, 7);
-    base_out[3] = base_norm[3];
     const Rows base_winds = pung_dp(hand34 + 27, capacity.data() + 27, 4);
     const Rows base_dragons = pung_dp(hand34 + 31, capacity.data() + 31, 3);
 
@@ -585,7 +639,6 @@ PrivateDistanceResult compute_private_distances(
     base_pinfu[3] = make_pinfu_honors(hand34 + 27);
 
     const auto norm_comps = complements(base_norm);
-    const auto out_comps = complements(base_out);
     const auto pinfu_comps = complements(base_pinfu);
     const std::array<Rows, 3> suited_comp = {
         combine(base_norm[1], base_norm[2]),
@@ -605,26 +658,13 @@ PrivateDistanceResult compute_private_distances(
         combine(suited_comp[2], base_winds),
     };
 
-    // Precompute peikou dup_other_comp[g] (g=0..3).
-    std::array<Rows, 4> dup_other_comp{};
-    for (int g = 0; g < 4; ++g) {
-        dup_other_comp[g] = inf_rows();
-        if (!peikou) continue;
-        for (int s = 0; s < 3; ++s) {
-            if (s == g || (is_3p && s == 0)) continue;
-            int r0 = -1, r1 = -1;
-            for (int q = 0; q < 4; ++q) {
-                if (q != g && q != s) {
-                    if (r0 < 0) r0 = q;
-                    else r1 = q;
-                }
-            }
-            const Rows cand = combine(base_dup[s], combine(base_norm[r0], base_norm[r1]));
-            for (int n = 0; n <= 4; ++n) {
-                dup_other_comp[g].cost[n][0] = std::min(dup_other_comp[g].cost[n][0], cand.cost[n][0]);
-                dup_other_comp[g].cost[n][1] = std::min(dup_other_comp[g].cost[n][1], cand.cost[n][1]);
-            }
-        }
+    const Outside edges = outside_allowed
+        ? outside_paths(hand34, capacity.data(), discard, num_sets) : Outside{};
+    const Peikou duplicates = peikou ? peikou_paths(suits.data(), num_sets, is_3p) : Peikou{};
+    bool fixed_honor = false, fixed_suit = false;
+    for (int t = 0; t < 34; ++t) {
+        if (t >= 27) fixed_honor |= exposed[t] != 0;
+        else fixed_suit |= exposed[t] != 0;
     }
 
     // Precompute base yakuhai honor rows (for suited edits).
@@ -801,7 +841,7 @@ PrivateDistanceResult compute_private_distances(
         }
     }
 
-    // Evaluate all 16 families for one hand (delta == 0 -> seat, or single-tile edit at `tile`).
+    // Evaluate all families for one hand (delta == 0 -> seat, or single-tile edit at `tile`).
     auto eval_lane = [&](int tile, int delta) -> std::array<int, NUM_DISTANCE_FAMILIES> {
         std::array<int, NUM_DISTANCE_FAMILIES> out{};
         out.fill(INF);
@@ -884,26 +924,35 @@ PrivateDistanceResult compute_private_distances(
         // 7. Toitoi
         if (toitoi_allowed) out[7] = pure_cost;
 
-        // 8. Outside
-        if (outside_allowed) {
-            const Rows local_out = (g < 3)
-                ? capped_outside_suit_dp(h + 9 * g, capacity.data() + 9 * g)
-                : local_norm;
-            out[8] = complete(local_out, out_comps[g], num_sets);
+        // All suited edits come from the masks on tied optimal targets.
+        // Honors can supply only triplets and the pair.
+        const Rows& honor_rows = g == 3 ? local_norm : base_norm[3];
+        for (int k = 0; k <= num_sets; ++k) for (int p = 0; p <= 1; ++p) {
+            const int honors = honor_rows.cost[num_sets-k][1-p];
+            if (honors >= INF) continue;
+            auto finish = [&](const Paths& paths) {
+                return std::min(INF, honors + paths.costs[k][p].edited(tile, g < 3 ? delta : 0));
+            };
+            if (outside_allowed) {
+                // Suited middle tiles (4..6) cannot belong to either wing.
+                const int change = g < 3 && (rank < 3 || rank > 5) ? delta : 0;
+                const int plain = honors + edges.plain.costs[k][p].edited(tile, change);
+                const int runs = honors + edges.runs.costs[k][p].edited(tile, change);
+                // Historical parent also permits all honors.
+                out[8] = std::min(out[8], std::min(plain, runs));
+                const int detail = (fixed_honor || num_sets > k || !p) ? 16 : 17;
+                out[detail] = std::min(out[detail], chi_any ? std::min(plain, runs) : runs);
+                if (!chi_any && (fixed_suit || k || p)) out[18] = std::min(out[18], plain);
+            }
+            if (peikou && k >= 2) {
+                out[19] = std::min(out[19], finish(duplicates.counts[1]));
+                if (k == 4) out[20] = std::min(out[20], finish(duplicates.counts[2]));
+            }
         }
+        out[12] = std::min(out[19], out[20]);
 
         // 9. Ittsu, 10. Sanshoku doujun, 11. Sanshoku doukou
         for (int i = 0; i < 3; ++i) out[9 + i] = routes[i].edited(tile, delta);
-
-        // 12. Peikou
-        if (peikou) {
-            int best_pk = complete(local_norm, dup_other_comp[g], num_sets);
-            if (g < 3) {
-                const Rows local_dup = suits[g].duplicate.rows(rank, delta);
-                best_pk = std::min(best_pk, complete(local_dup, norm_comps[g], num_sets));
-            }
-            out[12] = best_pk;
-        }
 
         // 13. Sanankou
         {
@@ -980,12 +1029,12 @@ PrivateDistanceResult compute_private_distances(
                         if (!pung_tiles[31 + d]) drg_miss += std::max(3 - h[31 + d], 0);
                     }
                     if (free_d == 0) {
-                        yk = std::min(yk, drg_miss + pair_cost_over(h, mask_non_drg));
+                        out[21] = drg_miss + pair_cost_over(h, mask_non_drg);
                     } else {
                         const int rest1 = (g < 3)
                             ? complete(local_norm, suited_wind_comp[g], 1)
                             : complete(suited_all_base, local_winds, 1);
-                        yk = std::min(yk, drg_miss + rest1);
+                        out[21] = drg_miss + rest1;
                     }
                 }
             }
@@ -1000,23 +1049,25 @@ PrivateDistanceResult compute_private_distances(
                     sum_wpn += wpn[w];
                 }
                 if (num_sets - (4 - wind_pungs) == 0) {
-                    yk = std::min(yk, sum_wpn + pair_cost_over(h, mask_non_wind));
+                    out[23] = sum_wpn + pair_cost_over(h, mask_non_wind);
                 }
                 const int free_sw = num_sets - (3 - wind_pungs);
                 if (wind_pungs <= 3 && (free_sw == 0 || free_sw == 1)) {
                     int small_w = INF;
                     for (int w = 0; w < 4; ++w) small_w = std::min(small_w, sum_wpn - wpn[w] + wprn[w]);
                     if (free_sw == 0) {
-                        yk = std::min(yk, small_w);
+                        out[22] = small_w;
                     } else {
                         int non_w_1 = local_dragons.cost[1][0];
                         for (int s = 0; s < 3; ++s) {
                             non_w_1 = std::min(non_w_1, (g == s ? local_norm : base_norm[s]).cost[1][0]);
                         }
-                        yk = std::min(yk, small_w + non_w_1);
+                        out[22] = small_w + non_w_1;
                     }
                 }
             }
+
+            yk = std::min({yk, out[21], out[22], out[23]});
 
             // 15.5 Tsuuiisou (standard + 7 honor pairs)
             if (honors_only_melds) {
@@ -1070,15 +1121,16 @@ PrivateDistanceResult compute_private_distances(
         return out;
     };
 
-    auto encode_cat = [&](int v) -> int8_t {
+    auto encode_cat = [&](int f, int v) -> int8_t {
         if (v >= INF) return DISTANCE_UNREACHABLE;
+        if (f >= LEGACY_FAMILIES) return static_cast<int8_t>(v);
         return static_cast<int8_t>(kind * 9 + std::min(v, 8));
     };
 
     PrivateDistanceResult out{};
     const auto seat_raw = eval_lane(0, 0);
     for (int f = 0; f < NUM_DISTANCE_FAMILIES; ++f) {
-        out.seat_yaku[f] = encode_cat(seat_raw[f]);
+        out.seat_yaku[f] = encode_cat(f, seat_raw[f]);
     }
 
     const int delta = kind ? -1 : 1;
@@ -1094,7 +1146,7 @@ PrivateDistanceResult compute_private_distances(
         }
         const auto tile_raw = eval_lane(t, delta);
         for (int f = 0; f < NUM_DISTANCE_FAMILIES; ++f) {
-            out.tile_struct[t][f] = encode_cat(tile_raw[f]);
+            out.tile_struct[t][f] = encode_cat(f, tile_raw[f]);
         }
     }
 

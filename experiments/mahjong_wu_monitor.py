@@ -191,6 +191,15 @@ def predictions(rows, section, detail, *, info=None):
                 "편향": _number(m.get("bias"), "+,.0f"),
                 "표본": f"{m['n']:,}",
             }
+    if section == "predictor":
+        if "wait_whole_ryanmen" not in metrics:
+            print("대기 형태 미기록  새 코드로 학습 재개 후 일반 갱신부터 표시")
+        elif detail:
+            print(
+                "대기 포함·위치는 상대 좌석별, 대기패별은 실제 대기 패종별. 첫 텐파이·재진입·대기 변경·리치 기준."
+            )
+        else:
+            display.wait_summary({f"학습 {step}회": metrics})
     if table:
         display.print_table("항목", table)
     if bonus and section == "predictor":
@@ -202,7 +211,7 @@ def predictions(rows, section, detail, *, info=None):
         )
     if amounts:
         display.print_table("점수", amounts)
-    diagnostics = False
+    diagnostics = section == "predictor" and "wait_whole_ryanmen" in metrics
     if section == "response":
         for pool, title in (("all", "34종"), ("held", "실제 보유 2종 이상")):
             if c := metrics.get(f"interaction_top_{pool}"):
@@ -383,6 +392,11 @@ def settings(out, info, row, detail):
                 if "concealed_profiles" in s
                 else "-"
             ),
+        )
+    if any("detailed_routes" in s for s in sources.values()):
+        add(
+            "내 역 거리·34종 쯔모",
+            lambda s: "31경로" if s.get("detailed_routes") else "20경로",
         )
     if any("dora_profiles" in s for s in sources.values()):
         add(
@@ -900,13 +914,15 @@ def arena(args, section, cache):
     if compact and section in ("match", "riichi", "predictor"):
         if section == "match":
             options["last"] = args.last
-        return evaluation.show_results(
+        evaluation.show_results(
             args.out,
             summary=section == "match",
             predictor=section != "match",
             watch_section=section,
             **options,
         )
+        if section != "predictor":
+            return
     if section in ("match", "timing", "riichi"):
         if section == "timing":
             return evaluation.show_results(args.out, timing=True, **options)
@@ -961,6 +977,8 @@ def arena(args, section, cache):
         analysis.show_missing(grp_blocked, grp_only=True)
         if not rows:
             return
+    if compact and section == "predictor":
+        return analysis.show_waits(rows)
     analysis.render(rows, section, args.detail, grouped=compact)
 
 

@@ -19,10 +19,10 @@ def _key(choice):
 def mask_forecast(module, args):
     # Preserve the physical face, availability, plan routing, rinshan mode
     # and passage history. Hide only the packed results for each next draw.
-    tokens, plans, slots, state = args
+    tokens, plans, slots, state, *details = args
     masked = torch.zeros_like(plans)
     masked[..., 3] = plans[..., 3] & (1 | RINSHAN)
-    return tokens, masked, slots, state
+    return tokens, masked, slots, state, *(None for _ in details)
 
 
 def record(groups, view, actual, normal, off, model, masked=None):

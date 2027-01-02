@@ -222,6 +222,7 @@ class OutcomeReader(nn.Module):
         opportunities=None,
         wait_safety=None,
         ippatsu_embedding=None,
+        route_details=None,
     ):
         # Normalize without clipping long paths, particularly seven pairs
         # and thirteen orphans. Feasibility is encoded independently.
@@ -244,6 +245,10 @@ class OutcomeReader(nn.Module):
                 -1,
             )
             features = features + self.extra(values) * rows[..., yaku.KNOWN, None]
+        if route_details is not None:
+            features = (
+                features + self.details(route_details) * rows[..., yaku.KNOWN, None]
+            )
         if opportunities is not None:
             features = (
                 features + self.belief(opportunities) * rows[..., yaku.KNOWN, None]
@@ -364,6 +369,7 @@ class ActionTokens(nn.Module):
         opportunities=None,
         wait_safety=None,
         ippatsu_embedding=None,
+        route_details=None,
         special_risk=None,
         return_memory=False,
     ):
@@ -399,6 +405,7 @@ class ActionTokens(nn.Module):
                 opportunities=opportunities,
                 wait_safety=wait_safety,
                 ippatsu_embedding=ippatsu_embedding,
+                route_details=route_details,
             )
             if return_memory:
                 result, memory = result

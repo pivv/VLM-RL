@@ -4469,6 +4469,12 @@ def upgrade_opponent_style(policy, saved):
         prefixes += ("actor_meld_visibility.",)
     if policy.outside_profiles and not saved["config"].get("outside_profiles"):
         prefixes += ("opponents.meld_yaku.outside.", "actor_outside.")
+    if policy.detailed_routes and not saved["config"].get("detailed_routes"):
+        prefixes += tuple(
+            f"{tower}actions.{layer}.details."
+            for tower in ("", "critic_features.")
+            for layer in ("outcomes", "draw_encoder")
+        )
     if policy.dora_profiles and not saved["config"].get("dora_profiles"):
         prefixes += ("opponents.dora.", "actor_dora.")
     if policy.concealed_profiles and not saved["config"].get("concealed_profiles"):
@@ -4818,6 +4824,7 @@ def main(argv=None, *, runtime=None):
         outside_profiles=args.outside_profiles,
         concealed_profiles=args.concealed_profiles,
         dora_profiles=args.dora_profiles,
+        detailed_routes=args.detailed_routes,
         oracle_forecast=args.oracle_forecast,
         oracle_risk=args.oracle_risk,
         draw_gate_layer=args.draw_gate_layer,
@@ -4932,6 +4939,7 @@ def main(argv=None, *, runtime=None):
         learner_session["joint_ranks"] = policy.joint_ranks
         learner_session["outside_profiles"] = policy.outside_profiles
         learner_session["dora_profiles"] = policy.dora_profiles
+        learner_session["detailed_routes"] = policy.detailed_routes
         learner_session["concealed_profiles"] = policy.concealed_profiles
     schedule_updates = args.schedule_updates or args.updates
     tempo_start = args.tempo_from

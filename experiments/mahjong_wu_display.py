@@ -974,10 +974,54 @@ YAKU_PROFILES = {
 }
 
 
+WAIT_SHAPES = {
+    "ryanmen": "양면",
+    "shanpon": "샤보",
+    "penchan": "변짱",
+    "kanchan": "간짱",
+    "tanki": "단기",
+    "chiitoitsu": "치또이",
+    "kokushi": "국사",
+}
+WAIT_LABELS = {
+    **{f"wait_whole_{key}": f"대기 포함·{name}" for key, name in WAIT_SHAPES.items()},
+    **{f"wait_face_{key}": f"대기패별·{name}" for key, name in WAIT_SHAPES.items()},
+    "wait_pos_river": "버림패 후리텐",
+    "wait_pos_full_suji": "대기 위치·완전 스지",
+    "wait_pos_half_suji": "대기 위치·반스지",
+    "wait_pos_no_suji": "대기 위치·무스지",
+    "wait_pos_honor": "대기 위치·자패",
+    "wait_pos_riichi_suji": "대기 위치·선언패 스지",
+    "wait_pos_adjacent": "대기 위치·옆패",
+    "wait_pos_two_away": "대기 위치·옆옆패",
+}
+
+
+def wait_summary(sources):
+    table = {}
+    for name, metrics in sources.items():
+        if not (n := metrics.get("wait_whole_ryanmen", {}).get("n")):
+            continue
+
+        def auc(key, metrics=metrics):
+            value = metrics.get(key, {}).get("auc")
+            return "-" if value is None else f"{value:.3f}"
+
+        table[name] = {
+            "좌석": f"{n:,}",
+            **{label: auc(f"wait_whole_{k}") for k, label in WAIT_SHAPES.items()},
+            "버림패 후리텐": auc("wait_pos_river"),
+        }
+    if table:
+        print("상대 대기 형태 AUC  실제 텐파이에서 해당 형태 하나 이상  중복 가능")
+        print_table("대상", table)
+
+
 def predictor_labels():
     return (
         ("tenpai", "텐파이"),
         ("wait_ready", "텐파이 대기"),
+        *WAIT_LABELS.items(),
         ("ron_ready", "텐파이 론"),
         ("tenpai_quiet", "비리치 텐파이"),
         ("wait_quiet", "비리치 미확인 대기"),

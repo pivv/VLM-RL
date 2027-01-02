@@ -220,27 +220,41 @@ inline int outside_pairs(const Hand& h, int face, int delta) {
     return 13 - min(7, singles + min(6, honors)) - min(7, doubles + min(6, pairs));
 }
 
-constexpr int edits = 35 * 9;
+constexpr int edit_width = 17, edits = 35 * edit_width;
+static_assert(edit_width == mikiri::riichi::NUM_DISTANCE_FAMILIES - 7);
+
+// WU keeps bit 0 of each of the 34 immediate-wait shorts for the wait.
+// Bits 1..8 are subtype draws, 9..11 suited flush-family draws. The high
+// nibble of the first eight shorts stores distance + 1 (0 = incompatible).
+inline void clear_route_draws(int16_t* row) {
+    for (int f = 0; f < 34; ++f) row[117+f] &= 0xf001;
+}
 inline void extra(const Hand& h, int8_t* out) {
     uint16_t m[4];
     for (int i = 0; i < 4; ++i) m[i] = h.meld[i];
     auto r = mikiri::riichi::compute_private_distances(h.h, m, h.nm, h.seat, h.round);
     for (int t = 0; t < 35; ++t) {
-        for (int j = 0; j < 9; ++j) {
+        for (int j = 0; j < edit_width; ++j) {
             int c = j ? j + 7 : 4;
             int v = t == 34 ? r.seat_yaku[c] : r.tile_struct[t][c];
-            out[t*9+j] = v < 0 || v == 18 ? -1 : v % 9 - 1;
+            out[t*edit_width+j] = v < 0 || v == 18 ? -1 : (j < 9 ? v % 9 : v) - 1;
         }
     }
     if (h.nm) return;
+    // The no-sequence subtype also accepts seven distinct outside pairs.
+    for (int t = 0; t < 35; ++t) {
+        if (t != 34 && (h.size == 13 ? h.h[t] == 4 : !h.h[t])) continue;
+        auto& value = out[t*edit_width + 11];
+        value = min(int(value), outside_pairs(h, t, h.size == 13 ? 1 : -1));
+    }
     if (h.size == 13) {
-        int current = min(int(out[34*9+1]), outside_pairs(h, -1, 0));
-        out[34*9+1] = current;
+        int current = min(int(out[34*edit_width+1]), outside_pairs(h, -1, 0));
+        out[34*edit_width+1] = current;
         if (current <= 0) return;
     }
     for (int f = 0; f < 34; ++f) {
         if (h.size == 13 ? ((orphans >> f) & 1) && h.h[f] < 4 : h.h[f] > 0)
-            out[f*9+1] = min(int(out[f*9+1]), outside_pairs(h, f, h.size == 13 ? 1 : -1));
+            out[f*edit_width+1] = min(int(out[f*edit_width+1]), outside_pairs(h, f, h.size == 13 ? 1 : -1));
     }
 }
 
@@ -426,13 +440,26 @@ inline void tokens(const Hand& h, const Safety& info, const Bits* result, const 
 
     for (int f = 0; f < 34; ++f) {
         int left = 4 - h.seen[f];
+        const auto* current = edit + 34*edit_width;
+        int packed = f < 8 ? (current[9+f] + 1) << 12 : 0;
+        if (left > 0) {
+            for (int g = 0; g < 8; ++g) {
+                int d = current[9+g], next = edit[f*edit_width+9+g];
+                if (d > 0 && next >= 0 && next < d) packed |= 2 << g;
+            }
+            for (int g = 0; g < 3; ++g) {
+                const Bits flush = best(result[7+2*g], result[8+2*g]);
+                if (cost(flush) > 1 && ((flush >> f) & 1)) packed |= 512 << g;
+            }
+        }
+        row[117+f] = int16_t(packed);
         bool improves = (useful >> f) & 1;
         for (int j = 0; j < 4; ++j) if ((info.durable[f] >> j) & 1) {
             row[224+2*j] += h.h[f] > 0;
             row[225+2*j] += h.h[f];
         }
         for (int g = 0; g < 9; ++g) {
-            int before = edit[34*9+g], after = edit[f*9+g];
+            int before = edit[34*edit_width+g], after = edit[f*edit_width+g];
             if (left && before > 0 && after >= 0 && after < before) {
                 t.faces[f][1] |= 1 << g;
                 row[200 + 9*improves + g] += left;

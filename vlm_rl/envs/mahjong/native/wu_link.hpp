@@ -177,7 +177,7 @@ inline void record(Cursor& c, Event& e,int index,const Output& pre,const Output&
     for(int j=0;j<width;++j) {
         const auto* row=outcomes+232*j;
         if(row[0]==action+1)
-            for(int f=0;f<34;++f) e.hand|=row[immediate+f]!=0;
+            for(int f=0;f<34;++f) e.hand|=(row[immediate+f]&1)!=0;
     }
     for(int p=0;p<4;++p) {
         const auto& me=pre.p[p];

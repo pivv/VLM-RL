@@ -529,6 +529,29 @@ def features(
                     improving,
                     visible,
                 )
+            if choice_draws is not None:
+                from . import prospects
+
+                draws = (
+                    not base[REACHED] and obs.remaining >= 5 and choice.kind not in KANS
+                )
+                flushes = ()
+                if draws:
+                    flushes = prospects.routes(
+                        counts,
+                        fixed,
+                        valuable,
+                        chi=chi,
+                        open_simple=not opened or not (obs.game_type & 4),
+                    )[len(YAKU) :]
+                row[IMMEDIATE:WAIT_END] = extra_routes.pack_details(
+                    counts,
+                    extra_routes.pack_melds(melds),
+                    (winds[0] - 27, winds[1] - 27),
+                    visible,
+                    flushes,
+                    draws=draws,
+                )
             quotes = []
             rinshan = choice_draws is not None and choice.kind in KANS
             if s == 0:
@@ -536,7 +559,7 @@ def features(
                 # A chi/pon or passing on a draw still requires another choice.
                 # Structural waits include exhausted, furiten and no-yaku faces.
                 if immediate and (resolved or not row[FOLLOWUP]):
-                    row[IMMEDIATE:WAIT_END][waiting] = 1
+                    row[IMMEDIATE:WAIT_END][waiting] |= 1
                 if any(t // 4 in waiting for t in (*me.discards, *thrown)):
                     row[FURITEN] = 1
                 if board is None:

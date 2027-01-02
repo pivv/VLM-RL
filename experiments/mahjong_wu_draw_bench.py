@@ -139,7 +139,7 @@ def host(arrays):
     lanes, stride = history.shape
     results = np.empty((n, 22), np.int64)
     draws = np.empty((n, 34, 105), np.int64)
-    extra = np.empty((total, 35, 9), np.int8)
+    extra = np.empty((total, 35, wt_kernels.EDIT_WIDTH), np.int8)
     tokens = np.empty((n, wt_kernels.TOKEN_FIELDS), np.int16)
     safety = np.empty((lanes, 5, 34), np.uint8)
     prices = np.empty((n, 36, 2), np.int16)

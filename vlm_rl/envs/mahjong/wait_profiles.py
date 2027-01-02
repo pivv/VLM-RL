@@ -116,7 +116,7 @@ def encode(obs, outcomes, faces, *, freeze=False, followups=None):
         if offset == 0:
             mine, declared = river, declaration
     # Multiple ron/tsumo price quotes can belong to the same action.
-    ready = outcomes[:, yd.IMMEDIATE : yd.WAIT_END].any(1)
+    ready = (outcomes[:, yd.IMMEDIATE : yd.WAIT_END] & 1).any(1)
     seen = set()
     for row in outcomes[ready]:
         i = int(row[yd.PARENT]) - 1
@@ -139,7 +139,7 @@ def encode(obs, outcomes, faces, *, freeze=False, followups=None):
             )
         if cut is not None and not (freeze and declared >= 0):
             position = river_codes(mine | {cut // 4}, declared)
-        for f in np.flatnonzero(row[yd.IMMEDIATE : yd.WAIT_END]):
+        for f in np.flatnonzero(row[yd.IMMEDIATE : yd.WAIT_END] & 1):
             codes[4 + i, f] = shape_code(counts, int(f)) | int(position[f])
     return codes
 
@@ -387,6 +387,11 @@ def seat_targets(prediction, targets, count_start):
     return truth, mask
 
 
+def wait_onset(stage):
+    """First or regained tenpai, changed waits, or riichi declaration."""
+    return (stage == 1) | (stage == 7) | (stage == 3) | (stage == 4)
+
+
 def seat_losses(prediction, targets, count_start, weights=None, *, linked=None):
     logits = prediction.shape_logits
     if linked is None:
@@ -396,10 +401,7 @@ def seat_losses(prediction, targets, count_start, weights=None, *, linked=None):
         mask = codes != 0
         if prediction.whole_logits is not None:
             stage = linked[:, :820].reshape(-1, 4, 205)[:, :, 100].roll(1, dims=1)
-            mask = (
-                mask
-                & ((stage == 1) | (stage == 7) | (stage == 3) | (stage == 4))[..., None]
-            )
+            mask = mask & wait_onset(stage)[..., None]
         truth = unpack(
             (codes | prediction.river_codes).masked_fill(~mask, 0), logits.dtype
         )

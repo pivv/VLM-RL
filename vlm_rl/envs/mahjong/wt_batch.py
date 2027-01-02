@@ -438,7 +438,7 @@ def discard_outcomes(obs, choices, draw_faces, choice_draws, ippatsu_quotes):
     edits = batch.extra[
         yd._counts(obs.hand), packed, (obs.seat - obs.dealer) % 4, obs.round_index // 4
     ]
-    rows[:, yd.MORE_YAKU : yd.NAGASHI] = edits[faces]
+    rows[:, yd.MORE_YAKU : yd.NAGASHI] = edits[faces, : len(extra_routes.FAMILIES)]
     if not any(me.called) and all(t // 4 in ORPHANS for t in me.discards):
         rows[:, yd.NAGASHI] = [f in ORPHANS for f in faces]
     if draw_faces is not None and obs.drawn and obs.hand[-1] in tiles:

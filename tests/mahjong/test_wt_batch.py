@@ -116,7 +116,7 @@ def test_transfer_includes_only_packed_quotes_and_reduced_tokens(n, total):
         torch.arange(n * 22).view(n, 22),
         torch.arange(n * 34 * 105).view(n, 34, 105)[:, :, 103:],
         torch.full((n, wt_kernels.TOKEN_FIELDS), -3000, dtype=torch.int16),
-        torch.full((total, 35, 9), -5, dtype=torch.int8),
+        torch.full((total, 35, wt_kernels.EDIT_WIDTH), -5, dtype=torch.int8),
         torch.full((2, 5, 34), 7, dtype=torch.uint8),
     ]
     for view, values in zip(device, expected, strict=True):

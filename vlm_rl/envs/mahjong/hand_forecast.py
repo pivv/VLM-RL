@@ -150,7 +150,7 @@ class RoundLabels:
         discard = choice.tiles[0] // 4 if choice.kind in ("discard", "riichi") else None
         rows = obs.outcomes
         immediate = rows[rows[:, yd.PARENT] == action + 1, yd.IMMEDIATE : yd.WAIT_END]
-        waiting = tuple(np.flatnonzero(immediate.any(0)).tolist())
+        waiting = tuple(np.flatnonzero((immediate & 1).any(0)).tolist())
         # Privileged information is used only here, never in the observation.
         ready = tuple(table.board.check_player_is_tenpai(i) for i in range(4))
         if self.timeline is not None:
@@ -528,7 +528,7 @@ def evidence(rows, candidates):
     suits = rows[..., yd.WIDTH + 1 : yd.IMPROVING : 2].unflatten(
         -1, (3, len(yd.ROUTES))
     )
-    immediate = rows[..., yd.IMMEDIATE : yd.WAIT_END]
+    immediate = rows[..., yd.IMMEDIATE : yd.WAIT_END] & 1
     # Deduplicate red/ordinary quotes. The opponent model predicts one face.
     ron = (rows[..., yd.MODE] == yd.RON) & (rows[..., yd.FOLLOWUP] == 0)
     face = (rows[..., yd.WAIT] - 1) % FACES

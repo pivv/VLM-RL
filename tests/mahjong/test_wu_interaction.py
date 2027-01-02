@@ -116,6 +116,7 @@ def test_observed_scene_only_and_independent_ppo_gradient():
     )
     scores = meter.report()
     assert scores["held_count"]["n"] == 3 * 34
+    assert "wait_whole_ryanmen" in scores and "wait_pos_river" in scores
     for key in ("rival_hidden_dora", "rival_count_dora", "rival_hidden_red"):
         assert scores[key]["n"] == 3 and scores[key]["mean_y"] == pytest.approx(1 / 3)
     assert scores["interaction_release"]["n"] == 4 * 34
@@ -878,10 +879,12 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
         "--public-interaction",
         "--no-concealed-profiles",
         "--no-dora-profiles",
+        "--no-detailed-routes",
         "--outside-profiles" if prior_outside else "--no-outside-profiles",
         *switches,
     )
     run.pop("dora_profiles")
+    run.pop("detailed_routes")
     run.pop("concealed_profiles")
     if not prior_outside:
         run.pop("outside_profiles")
@@ -899,7 +902,7 @@ def test_yaku_resume_keeps_actor_and_optimizer(switches, prior_outside):
     }
     after = options.settings(cli("--ftt-model"), 2, run, completed=447)
     cfg = ppo.training_config(build(after))
-    assert cfg["dora_profiles"]
+    assert cfg["dora_profiles"] and cfg["detailed_routes"]
     assert cfg["outside_profiles"] and cfg["concealed_profiles"]
     assert ppo.compatible_resume(before, cfg, completed=447)
     model = mixed.policy_from_config(cfg).eval()

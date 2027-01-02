@@ -603,6 +603,7 @@ class MahjongPolicy(DiscreteActorCritic):
         outside_profiles=False,
         concealed_profiles=False,
         dora_profiles=False,
+        detailed_routes=False,
         oracle_forecast=False,
         oracle_risk=True,
         draw_gate_layer=1,
@@ -1801,6 +1802,14 @@ class MahjongPolicy(DiscreteActorCritic):
                 self.actor_fixed_draw = nn.Linear(1, width, bias=False)
                 draw = self.actions.draw_encoder
                 draw.switch = nn.Linear(2, draw.face.size(-1), bias=False)
+        self.detailed_routes = detailed_routes
+        if detailed_routes:
+            from . import wu_routes
+
+            if not public_interaction:
+                raise ValueError("detailed_routes requires public_interaction")
+            for actions in (self.actions, self.critic_features.actions):
+                wu_routes.install(actions)
         self.dora_profiles = dora_profiles
         if dora_profiles:
             from . import dora_forecast
@@ -2811,6 +2820,13 @@ class MahjongPolicy(DiscreteActorCritic):
             suits = wu_suits.View(wu_suits.hand_order(state, t, public_order))
             model_tokens, model_state = suits.tokens(t), suits.state(state)
             plans = suits.plans(plans)
+        route_details = route_draws = None
+        if self.detailed_routes:
+            from . import wu_routes
+
+            route_details, route_draws = wu_routes.features(
+                extra[1], state, draw_slots, branches, suits
+            )
         inventory = actor_t[:, :PAD_HAND] if self.table_context else actor_t
         actor_mask = F.pad(inventory[..., 0] == 0, (1, 0), value=False)
         token_mask = mask = actor_mask
@@ -3864,6 +3880,7 @@ class MahjongPolicy(DiscreteActorCritic):
                         option_input=take(early[1]) if early is not None else None,
                         opportunities=draws,
                         wait_safety=take(wait_safety),
+                        route_details=take(route_details),
                         **kwargs,
                     )
 
@@ -4105,6 +4122,7 @@ class MahjongPolicy(DiscreteActorCritic):
                                     take(plans),
                                     take(draw_slots),
                                     take(model_state),
+                                    route_draws=take(route_draws),
                                     central=critic and self.central is not None,
                                     stock=stock[..., -1] if stock is not None else None,
                                     passage=None if critic else draw_passage,

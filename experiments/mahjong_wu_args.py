@@ -48,6 +48,7 @@ UPGRADES = (
     "outside_profiles",
     "concealed_profiles",
     "dora_profiles",
+    "detailed_routes",
 )
 LEGACY_EVIDENCE = {
     "public_interaction": False,
@@ -81,6 +82,7 @@ LEGACY_EVIDENCE = {
     "outside_profiles": False,
     "concealed_profiles": False,
     "dora_profiles": False,
+    "detailed_routes": False,
     "actor_later_calls": False,
     "oracle_predictor": True,
 }
@@ -118,6 +120,7 @@ VRPO_EVIDENCE = {
     "outside_profiles": False,
     "concealed_profiles": False,
     "dora_profiles": False,
+    "detailed_routes": False,
     "actor_later_calls": True,
     "oracle_predictor": False,
 }
@@ -147,8 +150,9 @@ def evidence_settings(args, mode, saved=None):
         evidence["joint_ranks"] = True
     if evidence["joint_ranks"] and not evidence["all_seat_ranks"]:
         raise ValueError("--joint-ranks requires --all-seat-ranks")
-    if getattr(args, "dora_profiles", None) is None and "dora_profiles" not in saved:
-        evidence["dora_profiles"] = evidence["public_interaction"]
+    for key in ("dora_profiles", "detailed_routes"):
+        if getattr(args, key, None) is None and key not in saved:
+            evidence[key] = evidence["public_interaction"]
     for key in ("outside_profiles", "concealed_profiles"):
         if getattr(args, key, None) is None and key not in saved:
             evidence[key] = evidence["public_interaction"] and evidence["meld_yaku"]
@@ -304,6 +308,10 @@ def evidence_options(parser):
         (
             "outside_profiles",
             "predict outside hands and their three subtypes on public seats",
+        ),
+        (
+            "detailed_routes",
+            "add 11 structural yaku routes to WU hand and draw forecasts",
         ),
         (
             "dora_profiles",
@@ -669,6 +677,8 @@ def settings(args, count, saved=None, *, completed=0):
     if evidence["pair_melds"] and not evidence["pair_hands"]:
         raise ValueError("--pair-melds requires --pair-hands")
     public = evidence["public_interaction"]
+    if evidence["detailed_routes"] and not public:
+        raise ValueError("--detailed-routes requires --public-interaction")
     if evidence["dora_profiles"] and not public:
         raise ValueError("--dora-profiles requires --public-interaction")
     if evidence["public_hybrid"] and not evidence["public_latent"]:

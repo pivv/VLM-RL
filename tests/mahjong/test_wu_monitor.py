@@ -1021,6 +1021,19 @@ def test_draw_gate_choice_rule_and_independent_cache(tmp_path, capsys):
     assert "--refresh" in capsys.readouterr().out
 
 
+def test_detailed_routes_monitor_shows_old_and_resumed_settings(tmp_path, capsys):
+    info = {"sessions": [{"detailed_routes": True}], "public_interaction": True}
+    row = {
+        "iteration": 401,
+        "start": "normal",
+        "learner_session": {"public_interaction": True},
+    }
+    monitor.settings(tmp_path, info, row, False)
+    report = capsys.readouterr().out
+    assert "내 역 거리·34종 쯔모" in report
+    assert "31경로" in report and "20경로" in report
+
+
 def test_grp_continual_monitor_labels_active_and_candidate(tmp_path, capsys):
     info = {"sessions": [{"grp_continual": True}], "public_interaction": True}
     row = {

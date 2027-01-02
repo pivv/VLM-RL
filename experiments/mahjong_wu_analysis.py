@@ -3,6 +3,7 @@
 from collections import Counter
 
 from experiments import mahjong_wu_arena_report as report
+from experiments import mahjong_wu_display as display
 from experiments import mahjong_wu_review as review
 from experiments.mahjong_wu_display import DORA_AMOUNTS, YAKU_PROFILES, print_table
 from experiments.mahjong_wu_scale import rank_points
@@ -53,6 +54,13 @@ def needs_grp_audit(row):
         source not in (None, "progress", "당시 GRP 없음")
         and source not in row.get("missing", ())
         and ("grp_audit" not in row or "transfer" in (row["grp_audit"] or {}))
+    )
+
+
+def needs_waits(row):
+    return (
+        "predictor" in (row.get("audit") or {}).get("profiles", {})
+        and "wait_metrics" not in row
     )
 
 
@@ -438,6 +446,33 @@ def draw_results(rows, detail):
     )
 
 
+def show_waits(rows, detail=False):
+    data = {f"{r['opponent']}@{r['step']}": r.get("wait_metrics", {}) for r in rows}
+    if any(needs_waits(r) for r in rows):
+        print("대기 형태 집계 대기 · arena-backfill로 기존 자료 갱신")
+    if any(r.get("wait_metrics") == {} for r in rows):
+        print("대기 형태 예측을 기록하지 않은 대결은 제외")
+    display.wait_summary(data)
+    if not detail:
+        return
+    print(
+        "대기 포함·위치는 상대 좌석별, 대기패별은 실제 대기 패종별. 첫 텐파이·재진입·대기 변경·리치 기준."
+    )
+    for name, metrics in data.items():
+        table = {}
+        for key, label in display.WAIT_LABELS.items():
+            metric = metrics.get(key, {})
+            if n := metric.get("n"):
+                auc = metric.get("auc")
+                table[label] = {
+                    "AUC": "-" if auc is None else f"{auc:.3f}",
+                    "Brier": f"{metric['brier']:.4f}",
+                    "예측/실측": f"{metric['mean_p']:.2%}/{metric['positive'] / n:.2%}",
+                    "양성/표본": f"{metric['positive']:,}/{n:,}",
+                }
+        print_table(name, table)
+
+
 def render(rows, section, detail=False, *, grouped=False):
     if section == "draw":
         return draw_results(rows, detail)
@@ -460,6 +495,8 @@ def render(rows, section, detail=False, *, grouped=False):
         print("타패당 실방총과 즉시 론 노출 비교  Q는 상대 손패를 아는 오라클")
     elif section in NOTES:
         print(NOTES[section])
+    if section == "predictor":
+        show_waits(rows, detail)
     if section in ("yaku", "predictor") and not detail:
         labels = DORA_AMOUNTS.values() if section == "yaku" else ("34패 보유 장수",)
         bonus = {}

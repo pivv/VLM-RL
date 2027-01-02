@@ -1,7 +1,6 @@
 """T's extra structural routes. No weights, wall simulation or opponent tiles.
 
-Vendored MIT source from https://github.com/nanomena/mikiri/tree/v2613/src/mikiri/riichi
-is unmodified. Build in a private temporary directory once per encoding process.
+Extended MIT source from https://github.com/nanomena/mikiri/tree/v2613/src/mikiri/riichi. Build in a private temporary directory once per encoding process.
 """
 
 import ctypes
@@ -30,6 +29,20 @@ FAMILIES = (
 )
 COLUMNS = (4, 8, 9, 10, 11, 12, 13, 14, 15)
 OUTSIDE = FAMILIES.index("outside")
+# Shousangen is already in FAMILIES. The first eight packed flags follow
+# these subtypes, then three flush families in physical suit order.
+SUBTYPES = (
+    "chanta",
+    "junchan",
+    "honroutou_or_chinroutou",
+    "iipeiko",
+    "ryanpeikou",
+    "daisangen",
+    "shousuushi",
+    "daisuushi",
+)
+DETAILS = (*SUBTYPES, "flush_m", "flush_p", "flush_s")
+RAW_WIDTH = 16 + len(SUBTYPES)
 
 
 def _outside_pairs(counts):
@@ -76,7 +89,7 @@ def _bridge():
         ctypes.c_int,
         ctypes.c_int,
         ctypes.c_int,
-        array(np.int8, shape=(35, 16), flags="C_CONTIGUOUS"),
+        array(np.int8, shape=(35, RAW_WIDTH), flags="C_CONTIGUOUS"),
     ]
     fn.restype = ctypes.c_int
     lib.switch_waits.argtypes = [
@@ -115,6 +128,10 @@ def pack_melds(melds):
 
 
 def routes(before, packed, seat_wind, round_wind):
+    return extended(before, packed, seat_wind, round_wind)[:, : len(FAMILIES)]
+
+
+def extended(before, packed, seat_wind, round_wind):
     batch = prepared()
     if batch is not None:
         return batch.extra[before, packed, seat_wind, round_wind]
@@ -133,7 +150,7 @@ def _routes(before, packed, seat_wind, round_wind):
         raise ValueError("invalid effective hand size")
     melds = np.full(4, 65535, np.uint16)
     melds[: len(packed)] = packed
-    raw = np.empty((35, 16), np.int8)
+    raw = np.empty((35, RAW_WIDTH), np.int8)
     if _bridge().hand_distances(
         np.asarray(before, np.int32), melds, len(packed), seat_wind, round_wind, raw
     ):
@@ -144,7 +161,17 @@ def _routes(before, packed, seat_wind, round_wind):
 def decode(before, packed, raw):
     cols = raw[:, COLUMNS]
     result = np.where((cols < 0) | (cols == 18), -1, cols % 9 - 1)
+    sub = raw[:, 16:]
+    detail = np.where((sub <= 0) | (sub == 18), -1, sub - 1)
     if not packed:
+        for t in range(35):
+            delta = 1 if sum(before) == 13 else -1
+            if t != 34 and not 0 <= before[t] + delta <= 4:
+                continue
+            counts = list(before)
+            if t < 34:
+                counts[t] += delta
+            detail[t, 2] = min(detail[t, 2], _outside_pairs(counts))
         # The target for "outside" includes honroutou. It is the one
         # family here where the native path omits an eligible pairs hand.
         counts = list(before)
@@ -166,4 +193,26 @@ def decode(before, packed, raw):
                         result[face, OUTSIDE], _outside_pairs(counts)
                     )
                     counts[face] += 1
-    return result
+    return np.concatenate((result, detail), axis=1)
+
+
+def pack_details(counts, melds, winds, visible, flushes, *, draws):
+    """Companion to wt::tokens. Bit zero stays available for immediate waits."""
+    edit = extended(counts, melds, *winds)[:, len(FAMILIES) :]
+    packed = np.zeros(34, np.int16)
+    packed[: len(SUBTYPES)] = (edit[34].astype(np.int16) + 1) << 12
+    if not draws:
+        return packed
+    closer = (edit[:34] >= 0) & (edit[:34] < edit[34])
+    packed |= (closer @ (2 << np.arange(len(SUBTYPES)))).astype(np.int16)
+    for s in range(3):
+        pair = flushes[2 * s : 2 * s + 2]
+        best = min((p.shanten for p in pair if p.shanten >= 0), default=-1)
+        if best > 0:
+            for p in pair:
+                if p.shanten == best:
+                    packed |= (((p.improving >> np.arange(34)) & 1) << (9 + s)).astype(
+                        np.int16
+                    )
+    packed[np.asarray(visible) >= 4] &= np.int16(-4096)
+    return packed

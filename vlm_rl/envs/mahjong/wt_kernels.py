@@ -18,6 +18,7 @@ from .wu_cubin import _ok
 ROOT = Path(__file__).with_name("native")
 DP = ROOT / "mikiri" / "riichi" / "dp_distance"
 KERNEL = ROOT / "wt_features.cpp"
+EDIT_WIDTH = 17  # wt::edit_width, transient distances for 9 families + 8 subtypes
 TOKEN_FIELDS = 634 + 4 * 34 * 2 + 1  # wt::Tokens, including transient price variants
 NAMES = (
     "wt_local",
@@ -170,7 +171,7 @@ def _output_views(buffer, n, total, lanes):
         (torch.int64, (n, 22)),
         (torch.int64, (n, 34, 2)),
         (torch.int16, (n, TOKEN_FIELDS)),
-        (torch.int8, (total, 35, 9)),
+        (torch.int8, (total, 35, EDIT_WIDTH)),
         (torch.uint8, (lanes, 5, 34)),
     )
     offset = 0
@@ -183,7 +184,11 @@ def _output_views(buffer, n, total, lanes):
 
 
 def _output_bytes(n, total, lanes):
-    return n * (8 * (22 + 34 * 2) + 2 * TOKEN_FIELDS) + total * 35 * 9 + lanes * 5 * 34
+    return (
+        n * (8 * (22 + 34 * 2) + 2 * TOKEN_FIELDS)
+        + total * 35 * EDIT_WIDTH
+        + lanes * 5 * 34
+    )
 
 
 # These CUDA functions take one additional nullable pointer. The ordinary
@@ -368,7 +373,7 @@ def run(
     if device == "cpu":
         result = np.empty((n, 22), np.int64)
         draws = np.zeros((n, 34, 105), np.int64)
-        extra = np.empty((total, 35, 9), np.int8)
+        extra = np.empty((total, 35, EDIT_WIDTH), np.int8)
         tokens = np.zeros((n, TOKEN_FIELDS), np.int16)
         safety = np.empty((lanes, 5, 34), np.uint8)
         args = (rows, *targets(), result, draws, extra, tokens, history, safety)

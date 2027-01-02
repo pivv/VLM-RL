@@ -428,6 +428,53 @@ def prepare(args, game, source, checkpoint):
     return jobs, pairs
 
 
+def wait_metrics(jobs):
+    """Reuse archived heads and true waits without another policy pass."""
+    from experiments.mahjong_wu_diagnostics import Predictions
+    from vlm_rl.envs.mahjong import opponents as op
+    from vlm_rl.envs.mahjong import wait_profiles as wp
+
+    stats = Predictions()
+    fields = (
+        "wait.shape_logits",
+        "wait.whole_logits",
+        "wait.position_logits",
+        "wait.river_codes",
+    )
+    for src, path, identity, _ in jobs:
+        with np.load(path, allow_pickle=False) as z:
+            meta = audit.read(z, "meta")
+            expected = dict(
+                identity, oracle=meta["oracle"], game_sha256=review.digest(src)
+            )
+            if meta != expected:
+                raise ValueError(f"대기 형태 분석 패보 불일치  {path}")
+            if any(k not in z.files for k in fields):
+                return {}
+            ids = [
+                i
+                for i, p in enumerate(audit.read(z, "positions"))
+                if p["voluntary"] and p["wu"]
+            ]
+            if not ids:
+                continue
+            y = z["labels"][ids, :3]
+            codes = np.zeros((*y.shape[:2], 34), np.int16)
+            for i, j in np.argwhere(y[..., 0] == 1):
+                counts = tuple(y[i, j, op.COUNT_START : op.ROUTE_START].tolist())
+                for face in np.flatnonzero(y[i, j, 1:35] == 1):
+                    codes[i, j, face] = wp.shape_code(counts, int(face))
+            stats.waits(
+                *(torch.from_numpy(z[k][ids, 1:]) for k in fields),
+                torch.from_numpy(codes),
+                torch.from_numpy(y),
+            )
+    report = stats.report()
+    for metric in report.values():
+        metric.pop("histogram", None)
+    return report
+
+
 @torch.inference_mode()
 def rebuild(args, game, source, checkpoint):
     from experiments import mahjong_wu_placement as placement
@@ -441,7 +488,8 @@ def rebuild(args, game, source, checkpoint):
     public = analysis.needs_public(row, run)
     boundaries = analysis.needs_boundaries(row)
     check_grp = analysis.needs_grp_audit(row)
-    if not (public or boundaries or check_grp):
+    waits = analysis.needs_waits(row)
+    if not (public or boundaries or check_grp or waits):
         return done
     options, jobs, folder, digest = paired_jobs(args, game, source)
     path = report.forecast_folder(args.out, game) / "analysis.json"
@@ -507,13 +555,17 @@ def rebuild(args, game, source, checkpoint):
                 row["placement"] = reports[name]
                 _, row["sections"]["rank"] = capture(placement.display, reports)
                 write_json(path, row)
+    if (public or waits) and any(not job[1].is_file() for job in jobs):
+        jobs, pairs = prepare(args, game, source, checkpoint)
+        if pairs is None:
+            return False
+    if waits:
+        print(f"{step}회 {name}  대기 형태·버림패 후리텐 집계", flush=True)
+        row["wait_metrics"] = wait_metrics(jobs)
+        write_json(path, row)
     if public:
         from experiments import mahjong_wu_public_audit
 
-        if any(not job[1].is_file() for job in jobs):
-            jobs, pairs = prepare(args, game, source, checkpoint)
-            if pairs is None:
-                return False
         try:
             hybrid = model() if run.get("public_hybrid") else None
         except MissingCheckpoint:

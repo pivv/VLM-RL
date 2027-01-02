@@ -299,6 +299,7 @@ def _ready(out, step, name, source, draw, inode, modified, public):
     return draw or not (
         analysis.needs_boundaries(cached)
         or analysis.needs_grp_audit(cached)
+        or analysis.needs_waits(cached)
         or analysis.needs_public(cached, {"public_interaction": public})
     )
 

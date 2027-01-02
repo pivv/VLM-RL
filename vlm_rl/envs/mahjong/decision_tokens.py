@@ -208,7 +208,9 @@ class DrawEncoder(nn.Module):
         return prior * torch.sigmoid(scores + q[..., -1:])
 
     @latency.component("draw_encoder")
-    def forward(self, tokens, plans, slots, state, *, stock=None, passage=None):
+    def forward(
+        self, tokens, plans, slots, state, details=None, *, stock=None, passage=None
+    ):
         # Same candidate outcomes in both towers. Only the central critic
         # can remove draws fully accounted for by the other concealed hands.
         left = (1 - state[:, 54:88]).clamp(0, 1) if stock is None else stock
@@ -217,6 +219,10 @@ class DrawEncoder(nn.Module):
         mass = available * valid
         x = draw_recovery.draw_features(plans, mass)
         x = self.project(x) + self.face
+        if details is not None:
+            from . import wu_routes
+
+            x = x + self.details(wu_routes.draw_bits(details).to(x.dtype))
         if hasattr(self, "switch"):
             flags = plans[..., 3]
             changes = torch.stack(((flags & 128) != 0, (flags & 256) != 0), -1)
@@ -282,6 +288,7 @@ class Selection(NamedTuple):
     stock: torch.Tensor | None = None
     passage: torch.Tensor | None = None
     latent: torch.Tensor | None = None
+    route_draws: torch.Tensor | None = None
 
 
 def member_links(indices, pointers, slots):
@@ -322,6 +329,7 @@ class Alternatives(nn.Module):
             stock,
             passage,
             latent,
+            route_draws,
         ) = selection
         # Run the adapter *after* local safety, neighbor counts, opponent
         # forecasts and per-discard evidence have joined the physical rows.
@@ -387,7 +395,13 @@ class Alternatives(nn.Module):
         for completed, layer in enumerate(decoder.layers, start=1):
             if completed == draws.layer:
                 decisions = draws(
-                    x[:, : n + k], plans, slots, state, stock=stock, passage=passage
+                    x[:, : n + k],
+                    plans,
+                    slots,
+                    state,
+                    route_draws,
+                    stock=stock,
+                    passage=passage,
                 )
                 x = torch.cat((decisions, x[:, n + k :]), 1)
             # The extra queries are already present. Only keep their final

@@ -188,7 +188,7 @@ inline void waiting(const View& v, const Context& c, const Cut& q, const Hand& h
     for (int f=0;f<34;++f) if ((waits>>f)&1) {
         Bits scores[2]={};
         int shape=preview(h,h.h,f,scores);
-        row[117+f]=1;
+        row[117+f]|=1;
         r.codes[f]=shape|relation(river,reach,f);
         bool seen[2]={};
         int free_red=(!(v.game&2) && f<27 && f%9==4 && !(c.visible_red&(1<<(f/9))));
@@ -253,7 +253,7 @@ inline void detail(const View& v, const Context& c, const Cut& q, const Event* m
     if (v.reached[0] && v.furiten) row[21]=1;
     if (!discard && f<34) row[1]=face(q.cut,v.game);
     if (f<34) row[168]=v.alive[0] && ((orphans>>f)&1);
-    for (int j=0;j<9;++j) row[159+j]=edits_in[q.before*edits+f*9+j];
+    for (int j=0;j<9;++j) row[159+j]=edits_in[q.before*edits+f*edit_width+j];
     if (pass && row[16] && s>0) {
         row[151]=row[152]=1;
         row[154]=row[156]=row[111]; row[155]=row[157]=row[112];
@@ -268,6 +268,7 @@ inline void detail(const View& v, const Context& c, const Cut& q, const Event* m
     if (q.kind!=1 || reach || v.remaining<=1) for(int j=172;j<178;++j) row[j]=0;
     if (!s) waiting(v,c,q,h,info[h.lane],r);
     if (kan || reach || v.remaining<5) {
+        clear_route_draws(row);
         for(int j=178;j<224;++j) row[j]=0;
         if (kan) for(int m=0;m<34;++m) r.plan[m][3]=65|(src.faces[m][3]&32);
         return;

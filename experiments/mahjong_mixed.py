@@ -106,6 +106,7 @@ def policy_from_config(cfg):
                 "outside_profiles",
                 "concealed_profiles",
                 "dora_profiles",
+                "detailed_routes",
                 "oracle_forecast",
                 "oracle_risk",
                 "draw_gate_layer",

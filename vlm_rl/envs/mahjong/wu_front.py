@@ -131,7 +131,9 @@ class Front:
         groups = hands.new_empty((n, 4, 10, 5), dtype=torch.int64)
         result = hands.new_empty((n, 22), dtype=torch.int64)
         draws = hands.new_zeros((n, 34, 105), dtype=torch.int64)
-        extra = self.extra = hands.new_empty((total, 35, 9), dtype=torch.int8)
+        extra = self.extra = hands.new_empty(
+            (total, 35, wt_kernels.EDIT_WIDTH), dtype=torch.int8
+        )
         tokens = self.tokens = hands.new_zeros(
             (n, wt_kernels.TOKEN_FIELDS), dtype=torch.int16
         )

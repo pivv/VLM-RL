@@ -193,7 +193,7 @@ KERNEL = ROOT / "wt_features.cpp"
 
 
 def _source():
-    # Keep the vendored DP unchanged. Use libcudacxx in place of host STL.
+    # Use the same extended Mikiri DP with libcudacxx in place of host STL.
     # Invalid rows are rejected before launch. A new failed invariant must
     # fault the kernel rather than silently produce an ordinary training row.
     src = DP.with_suffix(".hpp").read_text() + "\n" + DP.with_suffix(".cpp").read_text()

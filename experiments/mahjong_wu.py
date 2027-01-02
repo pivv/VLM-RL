@@ -286,6 +286,8 @@ def preflight(args, mark=print):
         )
     if plan.outside_profiles:
         print("공개 좌석 찬타 계열  찬타 / 준짱 / 혼·청노두 예측")
+    if plan.detailed_routes:
+        print("내 역 거리·34종 쯔모 31경로  혼청일·찬타·이페코·삼원·사희 세분화")
     if plan.dora_profiles:
         print("공개 좌석 숨은 도라·적5 보유 예측")
     if plan.concealed_profiles:
@@ -1387,6 +1389,7 @@ def train(args):
                 "joint_ranks": info.get("joint_ranks", False),
                 "outside_profiles": info.get("outside_profiles", False),
                 "dora_profiles": info.get("dora_profiles", False),
+                "detailed_routes": info.get("detailed_routes", False),
                 "concealed_profiles": info.get("concealed_profiles", False),
                 "rank_prism": rank_prism,
                 "rank_prism_version": rank_version,

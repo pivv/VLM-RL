@@ -133,10 +133,11 @@ inline bool reply(const View& v, const Event* moves, const ReplyJob& r,
         row[151]=1; row[152]=1;
         row[154]=row[156]=row[111]; row[155]=row[157]=row[112];
     }
-    for (int b=0; b<9; ++b) row[159+b]=edits_in[r.before*edits+f*9+b];
+    for (int b=0; b<9; ++b) row[159+b]=edits_in[r.before*edits+f*edit_width+b];
     for (int b=172;b<178;++b) row[b]=0;
     auto* plan=result.plan+1;
     if (kan || v.remaining<5) {
+        clear_route_draws(row);
         for (int b=178;b<224;++b) row[b]=0;
         if (kan) for (int m=0;m<34;++m) plan[m*4+3]=65 | (src.faces[m][3]&32);
         return true;
@@ -259,11 +260,12 @@ inline void assemble(const View& v, const Event* moves, const Hand* hands,
         auto* row=out.outcomes[j];
         for (int b=0; b<232; ++b) row[b]=src.outcome[b];
         row[0]=i+1;
-        for (int b=0; b<9; ++b) row[159+b]=edits_in[v.before*edits+f*9+b];
+        for (int b=0; b<9; ++b) row[159+b]=edits_in[v.before*edits+f*edit_width+b];
         row[168]=v.alive[0] && ((orphans>>f)&1);
         auto* plan=out.plans[j]; plan[0]=j+1;
         if (v.remaining<=1) for(int c=172;c<178;++c) row[c]=0;
         if (v.remaining<5) {
+            clear_route_draws(row);
             // No full turn remains for a draw forecast. Preserve reserves
             // and ukeire, including draws that would make a dead wait.
             for(int c=178;c<224;++c) row[c]=0;
