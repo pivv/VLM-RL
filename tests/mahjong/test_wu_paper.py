@@ -49,6 +49,13 @@ def make_run(root, name, steps, *, parent=None, zipped=False):
             "prism_effect_version": 1,
             "branch_kind.vrpo_policy_gap": 1,
             "effect.vrpo_policy_gap.repeated": 1,
+            "effect.vrpo_policy_gap.actor": 1,
+            "effect.vrpo_policy_gap.gain": 1,
+            "branch_kind.discard": 2,
+            "effect.discard.repeated": 2,
+            "effect.discard.actor": 2,
+            "effect.discard.gain": 1,
+            "prism_kind.discard.steps": 2000,
             "effect.vrpo_policy_gap.adopt": 1,
             "effect.vrpo_policy_gap.both": 1,
             "prism_kind.vrpo_policy_gap.steps": 1000,
@@ -229,7 +236,14 @@ def test_capture_defaults_ancestors_and_common_seeds(tmp_path, monkeypatch, caps
     prob = stats["runs"]["wu-ftt-192-prob"]
     assert prob["own"]["matches"] == 20 and prob["gpu_hours"] == pytest.approx(0.2)
     assert prob["rounds_recorded"] == 1200 and prob["rounds_missing_updates"] == 0
-    assert prob["recent"]["efficiency"]["slots"]["Q대조"]["net_per_million"] == 1000
+    eff = prob["recent"]["efficiency"]
+    assert eff["slots"]["Q대조"]["net_per_million"] == 1000
+    assert eff["slots"]["기본"]["gain_rate"] == 0.5
+    assert eff["slots"]["Q대조"]["gain_per_million"] == 1000
+    # The ankan slot was introduced at 12, so 11 is a different protocol.
+    assert eff["start"] == 12 and eff["paired_updates"] == 1
+    assert eff["q_minus_base_gain_median"] == 500
+    assert "Q대조/기본  대안율 100.0%/50.0%  대안/백만 1,000.0/500.0" in summary
     assert (
         prob["ankan_start"]["prior"] == 11
         and prob["ankan"][0]["label"] == "전용 기록 전"
@@ -338,6 +352,37 @@ def test_invalid_or_partial_pairs():
     b["config"]["game_type"] = 171
     with pytest.raises(ValueError, match="규칙"):
         paper.contrast(a, b)
+
+
+def test_q_discovery_counts_points_and_only_pairs_complete_updates():
+    first = {
+        "iteration": 1,
+        "prism_effect_version": 1,
+        "branch_kind.vrpo_policy_gap": 3,
+        "effect.vrpo_policy_gap.repeated": 3,
+        "effect.vrpo_policy_gap.actor": 2,
+        "effect.vrpo_policy_gap.gain": 1,
+        "prism_kind.vrpo_policy_gap.steps": 2000,
+        "branch_kind.discard": 1,
+        "effect.discard.repeated": 1,
+        "effect.discard.actor": 1,
+        "prism_kind.discard.steps": 500,
+    }
+    second = dict(first, iteration=2)
+    second.pop("prism_kind.discard.steps")
+    second["effect.vrpo_policy_gap.actor"] = 1
+    second["prism_kind.vrpo_policy_gap.steps"] = 6000
+    data = paper.efficiencies([first, second])
+    assert data["slots"]["Q대조"]["gain_rate"] == pytest.approx(2 / 3)
+    assert data["slots"]["Q대조"]["gain_per_million"] == 250
+    assert data["slots"]["기본"]["gain_per_million"] is None
+    assert data["paired_updates"] == 1
+    assert data["q_minus_base_gain_median"] == 500
+    second["effect.vrpo_policy_gap.repeated"] = 1
+    data = paper.efficiencies([second])
+    assert data["slots"]["Q대조"]["gain_rate"] is None
+    assert data["paired_updates"] == 0
+    assert data["q_minus_base_gain_median"] is None
 
 
 def test_curriculum_excludes_inherited_unknown_and_normal():

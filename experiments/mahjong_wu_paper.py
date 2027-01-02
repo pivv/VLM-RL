@@ -417,6 +417,7 @@ def efficiencies(rows):
 
     last = protocol(rows[-1])
     by_slot = defaultdict(Counter)
+    gain_deltas = []
     start = None
     for row in reversed(rows):
         if protocol(row) != last:
@@ -424,15 +425,30 @@ def efficiencies(rows):
         start = row["iteration"]
         if row.get("prism_effect_version") != effect.VERSION:
             break
+        update = defaultdict(Counter)
         for name in row:
             if name.startswith("branch_kind."):
                 kind = name.removeprefix("branch_kind.")
-                by_slot[prism.slot(kind)].update(effect._measured(row, [kind]))
+                update[prism.slot(kind)].update(effect._measured(row, [kind]))
+        for slot, counts in update.items():
+            by_slot[slot].update(counts)
+        q, base = (effect._efficiency(update[k], "gain") for k in ("Q대조", "기본"))
+        if q is not None and base is not None:
+            gain_deltas.append(q - base)
     return {
         "start": start,
         "end": rows[-1]["iteration"],
+        "q_minus_base_gain_median": median(gain_deltas) if gain_deltas else None,
+        "paired_updates": len(gain_deltas),
         "slots": {
-            slot: {**counts, "net_per_million": effect._efficiency(counts, "net")}
+            slot: {
+                **counts,
+                "gain_rate": counts["gain"] / counts["actor"]
+                if counts["actor"] and not counts["partial"]
+                else None,
+                "gain_per_million": effect._efficiency(counts, "gain"),
+                "net_per_million": effect._efficiency(counts, "net"),
+            }
             for slot, counts in by_slot.items()
         },
     }
@@ -1266,6 +1282,15 @@ def paste(stats):
             lines.append(
                 f"  학습@{latest['step']} AUC 텐파이/대기/론 {auc}  PRISM {slots['start']}~{slots['end']} 순개선/백만 Q/기본/순위 {net}"
             )
+            if slots["paired_updates"]:
+                pair = [slots["slots"][k] for k in ("Q대조", "기본")]
+                rates = "/".join(fmt(d["gain_rate"], ".1%") for d in pair)
+                per_million = "/".join(fmt(d["gain_per_million"], ",.1f") for d in pair)
+                lines.append(
+                    f"  Q대조/기본  대안율 {rates}  대안/백만 {per_million}  "
+                    f"갱신별 차이 중앙값 {slots['q_minus_base_gain_median']:+,.1f}"
+                    f"({slots['paired_updates']}회)"
+                )
         if s["ankan"]:
             segments = []
             for period in s["ankan"][-2:]:
